@@ -9,6 +9,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-x20-dev.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6877-oneplus-ivan.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6877-xiaomi-pissarro.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6897-lenovo-tb373fu.dtb
+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6878-nothing-tetris.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-bananapi-bpi-r64.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt7981b-cudy-wr3000-v1.dtb
