@@ -364,8 +364,18 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
 
 	if (pkt->shdr.error_type == HFI_ERR_SESSION_UNSUPPORTED_STREAM) {
 		buf->flags = V4L2_BUF_FLAG_ERROR;
-		iris_vb2_queue_error(inst);
-		iris_inst_change_state(inst, IRIS_INST_ERROR);
+
+		/*
+		 * Firmware also reports this when parsing one frame's header times
+		 * out, so only a stream that never decoded is really unsupported.
+		 */
+		if (inst->sequence_cap) {
+			dev_warn_ratelimited(inst->core->dev, "firmware rejected frame at %llu us\n",
+					     div_u64(m2m_buffer->vb.vb2_buf.timestamp, NSEC_PER_USEC));
+		} else {
+			iris_vb2_queue_error(inst);
+			iris_inst_change_state(inst, IRIS_INST_ERROR);
+		}
 	}
 
 	if (!(buf->attr & BUF_ATTR_QUEUED))
@@ -765,7 +775,8 @@ static void iris_hfi_gen1_flush_debug_queue(struct iris_core *core, u8 *packet)
 			struct hfi_msg_sys_debug_pkt *pkt =
 				(struct hfi_msg_sys_debug_pkt *)packet;
 
-			dev_dbg(core->dev, "%s", pkt->msg_data);
+			/* Messages start with a newline */
+			dev_warn_ratelimited(core->dev, "firmware: %s", pkt->msg_data + 1);
 		}
 	}
 }

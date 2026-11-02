@@ -81,6 +81,7 @@
 #define HFI_BUFFER_INTERNAL_SCRATCH_1			0x7
 #define HFI_BUFFER_INTERNAL_SCRATCH_2			0x8
 
+#define HFI_PROPERTY_SYS_DEBUG_CONFIG			0x1
 #define HFI_PROPERTY_SYS_CODEC_POWER_PLANE_CTRL		0x5
 #define HFI_PROPERTY_SYS_IMAGE_VERSION			0x6
 
@@ -333,6 +334,15 @@ struct hfi_msg_session_flush_done_pkt {
 
 struct hfi_enable {
 	u32 enable;
+};
+
+#define HFI_DEBUG_MSG_ERROR				0x8
+#define HFI_DEBUG_MSG_FATAL				0x10
+#define HFI_DEBUG_MODE_QUEUE				0x1
+
+struct hfi_debug_config {
+	u32 config;
+	u32 mode;
 };
 
 struct hfi_profile_level {
