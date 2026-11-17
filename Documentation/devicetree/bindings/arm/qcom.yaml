@@ -1141,6 +1141,11 @@ properties:
 
       - items:
           - enum:
+              - nothing,pong
+          - const: qcom,sm8475
+
+      - items:
+          - enum:
               - motorola,rtwo
               - oneplus,aston
               - qcom,sm8550-hdk
