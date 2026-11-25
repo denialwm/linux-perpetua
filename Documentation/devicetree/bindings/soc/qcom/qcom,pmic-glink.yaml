@@ -63,6 +63,7 @@ properties:
           - const: qcom,pmic-glink
       - items:
           - enum:
+              - nubia,kaanapali-pmic-glink
               - oneplus,kaanapali-pmic-glink
               - xiaomi,kaanapali-pmic-glink
           - const: qcom,kaanapali-pmic-glink
