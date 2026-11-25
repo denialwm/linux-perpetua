@@ -362,24 +362,29 @@ struct qcom_battmgr_wireless {
 
 struct qcom_battmgr_oplus {
 	bool otg_state;
-	bool input_suspended;
 	u32 value;
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
 	u32 voltage_mv;
-	/*
-	 * The host's charge policy, which the OnePlus SM8750 firmware does
-	 * not keep: the charge behaviour and the charge level thresholds.
-	 * @threshold_hold is set once the level reached the end threshold
-	 * and until it falls below the start one; @charging is what the
-	 * host last told the firmware.
-	 */
+	/* The source PDOs of the last READ_BUFFER reply, 0 past the last. */
+	u32 source_pdos[OPLUS_SOURCE_PDOS];
+};
+
+/*
+ * The host's charge policy, for firmwares that keep none of their own: the
+ * charge behaviour and the charge level thresholds. The firmware only
+ * enables or disables charging and suspends the input, which each variant
+ * does in qcom_battmgr_set_charging() and qcom_battmgr_set_input_limit().
+ * @threshold_hold is set once the level reached the end threshold and until
+ * it falls below the start one; @charging is what the host last told the
+ * firmware; @input_suspended is whether the host suspended the input.
+ */
+struct qcom_battmgr_policy {
 	enum power_supply_charge_behaviour behaviour;
 	unsigned int start_threshold;
 	unsigned int end_threshold;
 	bool threshold_hold;
 	bool charging;
-	/* The source PDOs of the last READ_BUFFER reply, 0 past the last. */
-	u32 source_pdos[OPLUS_SOURCE_PDOS];
+	bool input_suspended;
 };
 
 /*
@@ -443,6 +448,7 @@ struct qcom_battmgr {
 	struct qcom_battmgr_usb usb;
 	struct qcom_battmgr_wireless wireless;
 	struct qcom_battmgr_oplus oplus;
+	struct qcom_battmgr_policy policy;
 	struct qcom_battmgr_charge_limit charge_limit;
 	/*
 	 * Charging held off while the charger stays connected: the system
@@ -763,14 +769,14 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
  * charge behaviour, or by the charge level thresholds in automatic mode.
  * Only the OnePlus SM8750 battery offers either, so the others never hold.
  */
-static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
+static bool qcom_battmgr_policy_charge_held(struct qcom_battmgr *battmgr)
 {
-	return battmgr->oplus.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
-	       battmgr->oplus.threshold_hold;
+	return battmgr->policy.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
+	       battmgr->policy.threshold_hold;
 }
 
 /* Called with @battmgr->lock held. Whether a source is attached now. */
-static bool qcom_battmgr_oplus_source_online(struct qcom_battmgr *battmgr)
+static bool qcom_battmgr_policy_source_online(struct qcom_battmgr *battmgr)
 {
 	/* A failed read keeps the state read before. */
 	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
@@ -820,11 +826,11 @@ static int qcom_battmgr_bat_oplus_update(struct qcom_battmgr *battmgr,
 	if (ret)
 		goto out_unlock;
 
-	if (qcom_battmgr_oplus_charge_held(battmgr) &&
-	    battmgr->oplus.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
-	    (battmgr->oplus.input_suspended || qcom_battmgr_oplus_source_online(battmgr)))
+	if (qcom_battmgr_policy_charge_held(battmgr) &&
+	    battmgr->policy.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
+	    (battmgr->policy.input_suspended || qcom_battmgr_policy_source_online(battmgr)))
 		status->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
-	else if (battmgr->oplus.input_suspended)
+	else if (battmgr->policy.input_suspended)
 		status->status = status->current_now > 0 ? POWER_SUPPLY_STATUS_CHARGING :
 							   POWER_SUPPLY_STATUS_DISCHARGING;
 	else if (battmgr->variant == OPLUS_BATTMGR_SM8750 &&
@@ -887,13 +893,13 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
-			val->intval = READ_ONCE(battmgr->oplus.behaviour);
+			val->intval = READ_ONCE(battmgr->policy.behaviour);
 			return 0;
 		case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
-			val->intval = READ_ONCE(battmgr->oplus.start_threshold);
+			val->intval = READ_ONCE(battmgr->policy.start_threshold);
 			return 0;
 		case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
-			val->intval = READ_ONCE(battmgr->oplus.end_threshold);
+			val->intval = READ_ONCE(battmgr->policy.end_threshold);
 			return 0;
 		default:
 			break;
@@ -1465,8 +1471,9 @@ static const enum power_supply_property oplus_sm8750_bat_props[] = {
 };
 
 static int qcom_battmgr_apply_charge_limit(struct qcom_battmgr *battmgr);
-static int qcom_battmgr_oplus_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua);
-static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr);
+static int qcom_battmgr_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua);
+static int qcom_battmgr_set_charging(struct qcom_battmgr *battmgr);
+static bool qcom_battmgr_oplus_host_charging(struct qcom_battmgr *battmgr);
 
 static int qcom_battmgr_bat_oplus_is_writeable(struct power_supply *psy,
 					       enum power_supply_property psp)
@@ -1490,14 +1497,14 @@ static int qcom_battmgr_bat_oplus_is_writeable(struct power_supply *psy,
  * CHARGE_CTRL_DELTA_SOC below the end threshold. An end threshold of 100
  * leaves the end of charge to the firmware.
  */
-static int qcom_battmgr_oplus_update_hold(struct qcom_battmgr *battmgr)
+static int qcom_battmgr_policy_update_hold(struct qcom_battmgr *battmgr)
 {
-	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	struct qcom_battmgr_policy *policy = &battmgr->policy;
 	unsigned int percent, resume;
 	int ret;
 
-	if (oplus->end_threshold >= 100) {
-		oplus->threshold_hold = false;
+	if (policy->end_threshold >= 100) {
+		policy->threshold_hold = false;
 		return 0;
 	}
 
@@ -1508,15 +1515,15 @@ static int qcom_battmgr_oplus_update_hold(struct qcom_battmgr *battmgr)
 	if (percent == (unsigned int)-1)
 		return -ENODATA;
 
-	if (oplus->start_threshold && oplus->start_threshold < oplus->end_threshold)
-		resume = oplus->start_threshold;
+	if (policy->start_threshold && policy->start_threshold < policy->end_threshold)
+		resume = policy->start_threshold;
 	else
-		resume = oplus->end_threshold - min(oplus->end_threshold, CHARGE_CTRL_DELTA_SOC);
+		resume = policy->end_threshold - min(policy->end_threshold, CHARGE_CTRL_DELTA_SOC);
 
-	if (percent >= oplus->end_threshold)
-		oplus->threshold_hold = true;
+	if (percent >= policy->end_threshold)
+		policy->threshold_hold = true;
 	else if (percent < resume)
-		oplus->threshold_hold = false;
+		policy->threshold_hold = false;
 
 	return 0;
 }
@@ -1525,16 +1532,16 @@ static int qcom_battmgr_oplus_update_hold(struct qcom_battmgr *battmgr)
  * Called with @battmgr->lock held. Tell the firmware whether to charge
  * when the host's decision changed. Returns whether it did.
  */
-static bool qcom_battmgr_oplus_follow_policy(struct qcom_battmgr *battmgr)
+static bool qcom_battmgr_policy_follow_policy(struct qcom_battmgr *battmgr)
 {
 	bool charging;
 
-	qcom_battmgr_oplus_update_hold(battmgr);
-	charging = !qcom_battmgr_oplus_charge_held(battmgr);
-	if (charging == battmgr->oplus.charging)
+	qcom_battmgr_policy_update_hold(battmgr);
+	charging = !qcom_battmgr_policy_charge_held(battmgr);
+	if (charging == battmgr->policy.charging)
 		return false;
 
-	return !qcom_battmgr_oplus_set_charging(battmgr);
+	return !qcom_battmgr_set_charging(battmgr);
 }
 
 /*
@@ -1544,9 +1551,9 @@ static bool qcom_battmgr_oplus_follow_policy(struct qcom_battmgr *battmgr)
  * kept). Forcing a discharge suspends the input as well. A direct charger
  * finds the charge held through the battery status and stops.
  */
-static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int behaviour)
+static int qcom_battmgr_policy_set_behaviour(struct qcom_battmgr *battmgr, int behaviour)
 {
-	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	struct qcom_battmgr_policy *policy = &battmgr->policy;
 	enum power_supply_charge_behaviour old;
 	bool resume = false;
 	int ret = 0;
@@ -1556,13 +1563,13 @@ static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int be
 		return -EINVAL;
 
 	mutex_lock(&battmgr->lock);
-	old = oplus->behaviour;
-	oplus->behaviour = behaviour;
+	old = policy->behaviour;
+	policy->behaviour = behaviour;
 	if (behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
 	    old != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
-		ret = qcom_battmgr_oplus_set_input_limit(battmgr, 0);
+		ret = qcom_battmgr_set_input_limit(battmgr, 0);
 		if (!ret)
-			oplus->input_suspended = true;
+			policy->input_suspended = true;
 	} else if (old == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
 		   behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 		/*
@@ -1570,29 +1577,29 @@ static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int be
 		 * vote first, as the stock kernel resumes it; the charging
 		 * worker then ramps the input.
 		 */
-		ret = qcom_battmgr_oplus_set_input_limit(battmgr, U32_MAX);
+		ret = qcom_battmgr_set_input_limit(battmgr, U32_MAX);
 		if (!ret) {
-			oplus->input_suspended = false;
+			policy->input_suspended = false;
 			resume = true;
 		}
 	}
 	if (!ret)
-		ret = qcom_battmgr_oplus_set_charging(battmgr);
+		ret = qcom_battmgr_set_charging(battmgr);
 	if (ret && !resume)
-		oplus->behaviour = old;
+		policy->behaviour = old;
 	mutex_unlock(&battmgr->lock);
 
-	if (resume)
+	if (resume && qcom_battmgr_oplus_host_charging(battmgr))
 		schedule_work(&battmgr->oplus_charging_work);
 	power_supply_changed(battmgr->bat_psy);
 
 	return ret;
 }
 
-static int qcom_battmgr_oplus_set_threshold(struct qcom_battmgr *battmgr,
+static int qcom_battmgr_policy_set_threshold(struct qcom_battmgr *battmgr,
 					    enum power_supply_property psp, int value)
 {
-	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	struct qcom_battmgr_policy *policy = &battmgr->policy;
 
 	if (value < 0 || value > 100)
 		return -EINVAL;
@@ -1601,10 +1608,10 @@ static int qcom_battmgr_oplus_set_threshold(struct qcom_battmgr *battmgr,
 
 	mutex_lock(&battmgr->lock);
 	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD)
-		WRITE_ONCE(oplus->start_threshold, value);
+		WRITE_ONCE(policy->start_threshold, value);
 	else
-		WRITE_ONCE(oplus->end_threshold, value);
-	qcom_battmgr_oplus_follow_policy(battmgr);
+		WRITE_ONCE(policy->end_threshold, value);
+	qcom_battmgr_policy_follow_policy(battmgr);
 	mutex_unlock(&battmgr->lock);
 
 	power_supply_changed(battmgr->bat_psy);
@@ -1645,10 +1652,10 @@ static int qcom_battmgr_bat_oplus_set(struct qcom_battmgr *battmgr,
 		mutex_unlock(&battmgr->lock);
 		return ret;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
-		return qcom_battmgr_oplus_set_behaviour(battmgr, pval->intval);
+		return qcom_battmgr_policy_set_behaviour(battmgr, pval->intval);
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
-		return qcom_battmgr_oplus_set_threshold(battmgr, psp, pval->intval);
+		return qcom_battmgr_policy_set_threshold(battmgr, psp, pval->intval);
 	default:
 		return -EINVAL;
 	}
@@ -1803,9 +1810,9 @@ static bool qcom_battmgr_oplus_host_charging(struct qcom_battmgr *battmgr)
 }
 
 /* Called with @battmgr->lock held. Enable charging unless the host holds it. */
-static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr)
+static int qcom_battmgr_set_charging(struct qcom_battmgr *battmgr)
 {
-	bool charging = !qcom_battmgr_oplus_charge_held(battmgr);
+	bool charging = !qcom_battmgr_policy_charge_held(battmgr);
 	int ret;
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
@@ -1815,7 +1822,7 @@ static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr)
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
 						    OPLUS_CHG_EN, charging);
 	if (!ret)
-		battmgr->oplus.charging = charging;
+		battmgr->policy.charging = charging;
 
 	return ret;
 }
@@ -1824,7 +1831,7 @@ static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr)
  * Called with @battmgr->lock held. 0 suspends the input and U32_MAX lifts the
  * vote; other limits leave a suspended input suspended.
  */
-static int qcom_battmgr_oplus_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua)
+static int qcom_battmgr_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua)
 {
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		return qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
@@ -2014,18 +2021,18 @@ static int qcom_battmgr_usb_set_property(struct power_supply *psy,
 	if (qcom_battmgr_oplus_host_charging(battmgr)) {
 		mutex_lock(&battmgr->lock);
 		/* A forced discharge keeps the input suspended until it ends. */
-		if (battmgr->oplus.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
+		if (battmgr->policy.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 			mutex_unlock(&battmgr->lock);
 			return 0;
 		}
 		ret = 0;
 		/* A limit alone keeps a suspended input suspended. */
-		if (battmgr->oplus.input_suspended && limit && limit != U32_MAX)
-			ret = qcom_battmgr_oplus_set_input_limit(battmgr, U32_MAX);
+		if (battmgr->policy.input_suspended && limit && limit != U32_MAX)
+			ret = qcom_battmgr_set_input_limit(battmgr, U32_MAX);
 		if (!ret)
-			ret = qcom_battmgr_oplus_set_input_limit(battmgr, limit);
+			ret = qcom_battmgr_set_input_limit(battmgr, limit);
 		if (!ret)
-			battmgr->oplus.input_suspended = !limit;
+			battmgr->policy.input_suspended = !limit;
 		mutex_unlock(&battmgr->lock);
 
 		if (!ret && pval->intval < 0)
@@ -2945,7 +2952,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 
 	if (qcom_battmgr_oplus_host_charging(battmgr)) {
 		/* A restarted firmware dropped the host's suspend vote. */
-		battmgr->oplus.input_suspended = false;
+		battmgr->policy.input_suspended = false;
 
 		/*
 		 * A charger plugged in before the service came up sent its
@@ -3118,7 +3125,7 @@ static bool qcom_battmgr_oplus_pd_9v(struct qcom_battmgr *battmgr)
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_VOLT_NOW, 0);
-	if (ret || battmgr->oplus.input_suspended)
+	if (ret || battmgr->policy.input_suspended)
 		goto out;
 	/* A repeated plug event finds the contract already raised. */
 	raised = battmgr->usb.voltage_now >= OPLUS_PD_9V_MIN_UV;
@@ -3129,7 +3136,7 @@ static bool qcom_battmgr_oplus_pd_9v(struct qcom_battmgr *battmgr)
 		mutex_unlock(&battmgr->lock);
 		msleep(100);
 		mutex_lock(&battmgr->lock);
-		if (battmgr->oplus.input_suspended)
+		if (battmgr->policy.input_suspended)
 			goto out;
 		if (qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
 						  USB_VOLT_NOW, 0))
@@ -3141,7 +3148,7 @@ static bool qcom_battmgr_oplus_pd_9v(struct qcom_battmgr *battmgr)
 		goto out;
 	if (raised)
 		goto out;
-	ret = qcom_battmgr_oplus_set_input_limit(battmgr, 500000);
+	ret = qcom_battmgr_set_input_limit(battmgr, 500000);
 	if (!ret)
 		ret = qcom_battmgr_oplus_set_pdo(battmgr, 9000);
 	mutex_unlock(&battmgr->lock);
@@ -3219,10 +3226,9 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	for (i = 0; i < ARRAY_SIZE(qcom_battmgr_oplus_input_steps_ma) &&
 		    (i == 0 || steps[i - 1] < limit_ma); i++) {
 		mutex_lock(&battmgr->lock);
-		if (battmgr->oplus.input_suspended)
+		if (battmgr->policy.input_suspended)
 			goto out;
-		ret = qcom_battmgr_oplus_set_input_limit(battmgr,
-							 min(steps[i], limit_ma) * 1000);
+		ret = qcom_battmgr_set_input_limit(battmgr, min(steps[i], limit_ma) * 1000);
 		mutex_unlock(&battmgr->lock);
 		if (ret)
 			return ret;
@@ -3246,8 +3252,8 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 		return 0;
 
 	mutex_lock(&battmgr->lock);
-	if (!battmgr->oplus.input_suspended)
-		ret = qcom_battmgr_oplus_set_input_limit(battmgr, steps[i - 1] * 1000);
+	if (!battmgr->policy.input_suspended)
+		ret = qcom_battmgr_set_input_limit(battmgr, steps[i - 1] * 1000);
 out:
 	mutex_unlock(&battmgr->lock);
 	return ret;
@@ -3265,13 +3271,13 @@ static void qcom_battmgr_oplus_charging_worker(struct work_struct *work)
 		return;
 	}
 
-	qcom_battmgr_oplus_update_hold(battmgr);
-	ret = qcom_battmgr_oplus_set_charging(battmgr);
-	if (!ret && battmgr->oplus.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
+	qcom_battmgr_policy_update_hold(battmgr);
+	ret = qcom_battmgr_set_charging(battmgr);
+	if (!ret && battmgr->policy.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 		/* A plug event or a restarted firmware may have resumed it. */
-		ret = qcom_battmgr_oplus_set_input_limit(battmgr, 0);
+		ret = qcom_battmgr_set_input_limit(battmgr, 0);
 		if (!ret)
-			battmgr->oplus.input_suspended = true;
+			battmgr->policy.input_suspended = true;
 		mutex_unlock(&battmgr->lock);
 		if (ret)
 			dev_err(battmgr->dev, "failed to suspend the input: %d\n", ret);
@@ -3375,7 +3381,7 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 
 	mutex_lock(&battmgr->lock);
 	/* The host keeps the charge thresholds: follow the charge level. */
-	policy_changed = qcom_battmgr_oplus_follow_policy(battmgr);
+	policy_changed = qcom_battmgr_policy_follow_policy(battmgr);
 	status = battmgr->status.status;
 	percent = battmgr->status.percent;
 	online = battmgr->usb.online;
@@ -3586,7 +3592,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		battmgr->variant = QCOM_BATTMGR_SM8350;
 
 	/* No end threshold: the firmware ends the charge. */
-	battmgr->oplus.end_threshold = 100;
+	battmgr->policy.end_threshold = 100;
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
