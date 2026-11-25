@@ -231,7 +231,8 @@
 	};
 
 	pmic-glink {
-		compatible = "qcom,kaanapali-pmic-glink",
+		compatible = "nubia,kaanapali-pmic-glink",
+			     "qcom,kaanapali-pmic-glink",
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
