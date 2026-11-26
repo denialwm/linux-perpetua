@@ -39,7 +39,11 @@ description: |+
 
 properties:
   compatible:
-    const: samsung,exynos-sysmmu
+    oneOf:
+      - const: samsung,exynos-sysmmu
+      - items:
+          - const: google,gs101-sysmmu
+          - const: samsung,exynos-sysmmu
 
   reg:
     maxItems: 1
@@ -76,9 +80,19 @@ required:
   - compatible
   - reg
   - interrupts
-  - clocks
-  - clock-names
   - "#iommu-cells"
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: google,gs101-sysmmu
+    then:
+      required:
+        - clocks
+        - clock-names
 
 additionalProperties: false
 
@@ -95,5 +109,19 @@ examples:
       clocks = <&clock CLK_SMMU_GSCL0>,
                <&clock CLK_GSCL0>;
       power-domains = <&pd_gsc>;
+      #iommu-cells = <0>;
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    /*
+     * In front of the Always-on Compute (AoC) subsystem, which clocks and
+     * powers it; the application processor has no clock for it.
+     */
+    sysmmu_aoc: iommu@1a090000 {
+      compatible = "google,gs101-sysmmu", "samsung,exynos-sysmmu";
+      reg = <0x1a090000 0x10000>;
+      interrupts = <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
       #iommu-cells = <0>;
     };
