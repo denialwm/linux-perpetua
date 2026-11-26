@@ -100,7 +100,11 @@ int exynos_drm_register_dma(struct drm_device *drm, struct device *dev,
 			 dev_name(dev));
 	}
 
-	if (!IS_ENABLED(CONFIG_EXYNOS_IOMMU))
+	/*
+	 * A SoC can have SysMMUs that are not in front of the display, so
+	 * the driver being built does not mean that this device has one.
+	 */
+	if (!IS_ENABLED(CONFIG_EXYNOS_IOMMU) || !device_iommu_mapped(dev))
 		return 0;
 
 	if (!priv->mapping) {
@@ -123,7 +127,7 @@ int exynos_drm_register_dma(struct drm_device *drm, struct device *dev,
 void exynos_drm_unregister_dma(struct drm_device *drm, struct device *dev,
 			       void **dma_priv)
 {
-	if (IS_ENABLED(CONFIG_EXYNOS_IOMMU))
+	if (IS_ENABLED(CONFIG_EXYNOS_IOMMU) && device_iommu_mapped(dev))
 		drm_iommu_detach_device(drm, dev, dma_priv);
 }
 
