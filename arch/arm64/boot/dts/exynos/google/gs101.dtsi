@@ -2161,6 +2161,13 @@
 			status = "disabled";
 		};
 
+		sysmmu_aoc: iommu@1a090000 {
+			compatible = "google,gs101-sysmmu", "samsung,exynos-sysmmu";
+			reg = <0x1a090000 0x10000>;
+			interrupts = <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH 0>;
+			#iommu-cells = <0>;
+		};
+
 		cmu_dpu: clock-controller@1c000000 {
 			compatible = "google,gs101-cmu-dpu";
 			reg = <0x1c000000 0x10000>;
