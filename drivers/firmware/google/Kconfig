@@ -86,6 +86,7 @@ config GS101_GSA
 	tristate "gs101 Google Security Anchor (GSA)"
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	depends on MAILBOX
+	depends on TRUSTY_VIRTIO_IPC
 	help
 	  The Google Security Anchor (GSA) is the gs101 security core that
 	  authenticates and starts the firmware of other subsystems, such as

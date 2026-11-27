@@ -5,10 +5,14 @@
  * application processor sends it one request at a time over a mailbox and
  * waits for the reply.
  *
- * Only the requests for the Always-on Compute (AoC) subsystem are here.
+ * Only the requests for the Always-on Compute (AoC) subsystem are here. Its
+ * images are loaded over the mailbox. Its state commands and unloading go
+ * through Trusty's hardware manager, which also sets up the AoC's secure
+ * side (its stream security, SSMT) before passing them on to the GSA.
  */
 
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware/google/gs101-gsa.h>
@@ -19,7 +23,9 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/trusty/trusty_ipc.h>
 
 /* Requests */
 #define GSA_CMD_LOAD_AOC_FW_IMG		90
@@ -49,6 +55,15 @@
 
 /* Authenticating an image takes the longest. */
 #define GSA_TIMEOUT_MS			10000
+
+/* Trusty's hardware manager for the AoC */
+#define HWMGR_AOC_PORT			"com.android.trusty.gsa.hwmgr.aoc"
+#define HWMGR_CMD_STATE_CMD		1
+#define HWMGR_CMD_UNLOAD_IMG		2
+#define HWMGR_CMD_RESP			BIT(31)
+/* Trusty IPC comes up after Trusty itself; wait for it this long. */
+#define HWMGR_ONLINE_TIMEOUT_MS		5000
+#define HWMGR_TIMEOUT_MS		5000
 
 /**
  * struct gs101_gsa - the GSA's driver data.
@@ -241,6 +256,183 @@ int gs101_gsa_aoc_cmd(struct gs101_gsa *gsa, enum gs101_gsa_aoc_cmd cmd,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(gs101_gsa_aoc_cmd);
+
+struct gs101_gsa_hwmgr_xchg {
+	struct completion connected;
+	struct completion replied;
+	u32 rsp[4];
+	size_t rsp_len;
+};
+
+static void gs101_gsa_hwmgr_event(void *arg, int event)
+{
+	struct gs101_gsa_hwmgr_xchg *x = arg;
+
+	if (event == TIPC_CHANNEL_CONNECTED)
+		complete(&x->connected);
+}
+
+static struct tipc_msg_buf *gs101_gsa_hwmgr_msg(void *arg,
+						struct tipc_msg_buf *mb)
+{
+	struct gs101_gsa_hwmgr_xchg *x = arg;
+	size_t len = min(mb_avail_data(mb), sizeof(x->rsp));
+
+	memcpy(x->rsp, mb_get_data(mb, len), len);
+	x->rsp_len = len;
+	complete(&x->replied);
+
+	return mb;
+}
+
+/* The channel's last reference is gone: no handler can run any more. */
+static void gs101_gsa_hwmgr_release(void *arg)
+{
+	kfree(arg);
+}
+
+static const struct tipc_chan_ops gs101_gsa_hwmgr_ops = {
+	.handle_event = gs101_gsa_hwmgr_event,
+	.handle_msg = gs101_gsa_hwmgr_msg,
+	.handle_release = gs101_gsa_hwmgr_release,
+};
+
+/*
+ * Send @req to Trusty's hardware manager for the AoC and return the reply's
+ * first word after its header (the state, for a state command), 0 if it
+ * has none, or an error.
+ */
+static int gs101_gsa_hwmgr(struct gs101_gsa *gsa, const u32 *req,
+			   size_t req_len)
+{
+	struct gs101_gsa_hwmgr_xchg *x;
+	unsigned long timeout = jiffies +
+				msecs_to_jiffies(HWMGR_ONLINE_TIMEOUT_MS);
+	struct tipc_msg_buf *txbuf;
+	struct tipc_chan *chan;
+	int ret;
+
+	/*
+	 * Not on the stack: after a timeout, Trusty IPC may still call the
+	 * channel's handlers with it until the channel's release frees it.
+	 */
+	x = kzalloc(sizeof(*x), GFP_KERNEL);
+	if (!x)
+		return -ENOMEM;
+	init_completion(&x->connected);
+	init_completion(&x->replied);
+
+	mutex_lock(&gsa->lock);
+
+	/* Trusty IPC has no channel to give out until it is online. */
+	for (;;) {
+		chan = tipc_create_channel(NULL, &gs101_gsa_hwmgr_ops, x);
+		if (!IS_ERR(chan) || PTR_ERR(chan) != -ENOENT ||
+		    time_after(jiffies, timeout))
+			break;
+		msleep(20);
+	}
+	if (IS_ERR(chan)) {
+		kfree(x);
+		ret = PTR_ERR(chan);
+		dev_err(gsa->dev, "no Trusty IPC channel: %d\n", ret);
+		goto out_unlock;
+	}
+
+	ret = tipc_chan_connect(chan, HWMGR_AOC_PORT);
+	if (ret)
+		goto out_destroy;
+	if (!wait_for_completion_timeout(&x->connected,
+					 msecs_to_jiffies(HWMGR_TIMEOUT_MS))) {
+		ret = -ETIMEDOUT;
+		goto out_shutdown;
+	}
+
+	txbuf = tipc_chan_get_txbuf_timeout(chan,
+					    msecs_to_jiffies(HWMGR_TIMEOUT_MS));
+	if (IS_ERR(txbuf)) {
+		ret = PTR_ERR(txbuf);
+		goto out_shutdown;
+	}
+	memcpy(mb_put_data(txbuf, req_len), req, req_len);
+	ret = tipc_chan_queue_msg(chan, txbuf);
+	if (ret) {
+		tipc_chan_put_txbuf(chan, txbuf);
+		goto out_shutdown;
+	}
+
+	if (!wait_for_completion_timeout(&x->replied,
+					 msecs_to_jiffies(HWMGR_TIMEOUT_MS))) {
+		ret = -ETIMEDOUT;
+		goto out_shutdown;
+	}
+
+	/* Reply: the request's command with HWMGR_CMD_RESP, an error, data. */
+	if (x->rsp_len < 2 * sizeof(u32) ||
+	    x->rsp[0] != (req[0] | HWMGR_CMD_RESP)) {
+		ret = -EIO;
+	} else if (x->rsp[1]) {
+		dev_err(gsa->dev, "hardware manager request %u: error %d\n",
+			req[0], (int)x->rsp[1]);
+		ret = -EIO;
+	} else {
+		ret = x->rsp_len >= 3 * sizeof(u32) ? x->rsp[2] : 0;
+	}
+
+out_shutdown:
+	tipc_chan_shutdown(chan);
+out_destroy:
+	/* May free x: nothing reads it after this. */
+	tipc_chan_destroy(chan);
+out_unlock:
+	mutex_unlock(&gsa->lock);
+	if (ret < 0)
+		dev_err(gsa->dev, "hardware manager request %u failed: %d\n",
+			req[0], ret);
+	return ret;
+}
+
+/**
+ * gs101_gsa_aoc_hwmgr_cmd() - have the GSA act on the AoC, through Trusty.
+ * @gsa:	the GSA.
+ * @cmd:	what to do.
+ * @state:	if not NULL, the AoC's state after it.
+ *
+ * Trusty's hardware manager sets up the AoC's secure side as the command
+ * needs, then passes it on to the GSA. Starting the AoC goes this way.
+ *
+ * Return: 0, or an error.
+ */
+int gs101_gsa_aoc_hwmgr_cmd(struct gs101_gsa *gsa, enum gs101_gsa_aoc_cmd cmd,
+			    u32 *state)
+{
+	u32 req[2] = { HWMGR_CMD_STATE_CMD, cmd };
+	int ret = gs101_gsa_hwmgr(gsa, req, sizeof(req));
+
+	if (ret < 0)
+		return ret;
+
+	if (state)
+		*state = ret;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(gs101_gsa_aoc_hwmgr_cmd);
+
+/**
+ * gs101_gsa_aoc_hwmgr_unload() - have the GSA drop the AoC image, through
+ * Trusty.
+ * @gsa:	the GSA.
+ *
+ * Return: 0, or an error.
+ */
+int gs101_gsa_aoc_hwmgr_unload(struct gs101_gsa *gsa)
+{
+	u32 req[1] = { HWMGR_CMD_UNLOAD_IMG };
+	int ret = gs101_gsa_hwmgr(gsa, req, sizeof(req));
+
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(gs101_gsa_aoc_hwmgr_unload);
 
 static void gs101_gsa_put_device(void *data)
 {
