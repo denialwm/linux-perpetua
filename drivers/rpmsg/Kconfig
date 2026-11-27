@@ -31,6 +31,17 @@ config RPMSG_NS
 	  channel that probes the associated RPMsg device on remote endpoint
 	  service announcement.
 
+config RPMSG_GS101_AOC
+	tristate "gs101 Always-on Compute (AoC) message queues"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on REMOTEPROC
+	select RPMSG
+	help
+	  Say y or m here to have the message queues of the Always-on Compute
+	  (AoC) subsystem of the Google Tensor gs101 SoC appear as rpmsg
+	  devices, named after the AoC's services, such as its sensor hub and
+	  its audio controls.
+
 config RPMSG_MTK_SCP
 	tristate "MediaTek SCP"
 	depends on MTK_SCP
