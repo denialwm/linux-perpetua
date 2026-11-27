@@ -38,6 +38,9 @@ int gs101_gsa_aoc_load(struct gs101_gsa *gsa, const void *header,
 int gs101_gsa_aoc_unload(struct gs101_gsa *gsa);
 int gs101_gsa_aoc_cmd(struct gs101_gsa *gsa, enum gs101_gsa_aoc_cmd cmd,
 		      u32 *reply);
+int gs101_gsa_aoc_hwmgr_cmd(struct gs101_gsa *gsa, enum gs101_gsa_aoc_cmd cmd,
+			    u32 *state);
+int gs101_gsa_aoc_hwmgr_unload(struct gs101_gsa *gsa);
 
 #else
 
@@ -61,6 +64,18 @@ static inline int gs101_gsa_aoc_unload(struct gs101_gsa *gsa)
 
 static inline int gs101_gsa_aoc_cmd(struct gs101_gsa *gsa,
 				    enum gs101_gsa_aoc_cmd cmd, u32 *reply)
+{
+	return -ENODEV;
+}
+
+static inline int gs101_gsa_aoc_hwmgr_cmd(struct gs101_gsa *gsa,
+					  enum gs101_gsa_aoc_cmd cmd,
+					  u32 *state)
+{
+	return -ENODEV;
+}
+
+static inline int gs101_gsa_aoc_hwmgr_unload(struct gs101_gsa *gsa)
 {
 	return -ENODEV;
 }
