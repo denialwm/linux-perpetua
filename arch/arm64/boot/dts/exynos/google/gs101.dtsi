@@ -2143,6 +2143,15 @@
 			#mbox-cells = <0>;
 		};
 
+		aoc_mailbox: mailbox@176a0000 {
+			compatible = "google,gs101-aoc-mbox";
+			reg = <0x176a0000 0x1000>;
+			clocks = <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_AOC_PCLK>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH 0>;
+			#mbox-cells = <1>;
+		};
+
 		pinctrl_gsactrl: pinctrl@17940000 {
 			compatible = "google,gs101-pinctrl";
 			reg = <0x17940000 0x00001000>;
