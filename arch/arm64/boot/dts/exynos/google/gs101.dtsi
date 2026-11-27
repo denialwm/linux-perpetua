@@ -627,7 +627,7 @@
 			shmem = <&apm_sram>;
 		};
 
-		gsa {
+		gsa: gsa {
 			compatible = "google,gs101-gsa";
 			mboxes = <&gsa_mailbox>;
 		};
@@ -2180,6 +2180,27 @@
 			reg = <0x17c90000 0x1000>;
 			interrupts = <GIC_SPI 447 IRQ_TYPE_LEVEL_HIGH 0>;
 			#mbox-cells = <0>;
+		};
+
+		aoc: remoteproc@19000000 {
+			compatible = "google,gs101-aoc";
+			reg = <0x19000000 0x1000000>, <0x175d0000 0x1000>;
+			reg-names = "aoc", "req";
+			interrupts = <GIC_SPI 108 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "watchdog";
+			iommus = <&sysmmu_aoc>;
+			memory-region = <&aoc_reserve>;
+			mboxes = <&aoc_mailbox 0>, <&aoc_mailbox 1>,
+				 <&aoc_mailbox 2>, <&aoc_mailbox 3>,
+				 <&aoc_mailbox 4>, <&aoc_mailbox 5>,
+				 <&aoc_mailbox 6>, <&aoc_mailbox 7>,
+				 <&aoc_mailbox 8>, <&aoc_mailbox 9>,
+				 <&aoc_mailbox 10>, <&aoc_mailbox 11>,
+				 <&aoc_mailbox 12>, <&aoc_mailbox 13>,
+				 <&aoc_mailbox 14>, <&aoc_mailbox 15>;
+			google,gsa = <&gsa>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x3ac0>;
+			status = "disabled";
 		};
 
 		sysmmu_aoc: iommu@1a090000 {
