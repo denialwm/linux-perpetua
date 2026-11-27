@@ -627,6 +627,11 @@
 			shmem = <&apm_sram>;
 		};
 
+		gsa {
+			compatible = "google,gs101-gsa";
+			mboxes = <&gsa_mailbox>;
+		};
+
 		trusty {
 			compatible = "android,trusty-smc-v1";
 
@@ -2168,6 +2173,13 @@
 			clock-names = "pclk";
 
 			status = "disabled";
+		};
+
+		gsa_mailbox: mailbox@17c90000 {
+			compatible = "google,gs101-gsa-mbox";
+			reg = <0x17c90000 0x1000>;
+			interrupts = <GIC_SPI 447 IRQ_TYPE_LEVEL_HIGH 0>;
+			#mbox-cells = <0>;
 		};
 
 		sysmmu_aoc: iommu@1a090000 {
