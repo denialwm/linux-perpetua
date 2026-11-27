@@ -138,12 +138,20 @@ allOf:
         properties:
           compatible:
             contains:
+              const: oneplus,sm8750-pmic-glink
+    then:
+      properties:
+        oneplus,fuel-gauge: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
               enum:
                 - oneplus,sm8750-pmic-glink
                 - oneplus,kaanapali-pmic-glink
     then:
       properties:
-        oneplus,fuel-gauge: false
         regulator-pen-boost: false
 
 additionalProperties: false
