@@ -32,6 +32,17 @@ config AMD_MBV_BRAM_REMOTEPROC
 
 	  If unsure, say N.
 
+config GS101_AOC_REMOTEPROC
+	tristate "gs101 Always-on Compute (AoC) remoteproc support"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on GS101_GSA
+	depends on MAILBOX
+	help
+	  Say y or m here to support the Always-on Compute (AoC) subsystem of
+	  the Google Tensor gs101 SoC, which runs the audio, microphone and
+	  sensor paths of phones such as the Pixel 6. Its firmware is
+	  authenticated and started by the Google Security Anchor (GSA).
+
 config IMX_REMOTEPROC
 	tristate "i.MX remoteproc support"
 	depends on ARCH_MXC
