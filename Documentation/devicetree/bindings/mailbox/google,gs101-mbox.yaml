@@ -22,10 +22,14 @@ description:
   as 16 doorbells in each direction. Each channel is the doorbell of its
   number, and the AoC's doorbells interrupt the application processor.
 
+  The instance to gs101's Google Security Anchor (GSA) carries a request and
+  its reply in the shared registers. The GSA side clocks it.
+
 properties:
   compatible:
     enum:
       - google,gs101-aoc-mbox
+      - google,gs101-gsa-mbox
       - google,gs101-mbox
       - samsung,exynos850-mbox
 
@@ -49,8 +53,6 @@ properties:
 required:
   - compatible
   - reg
-  - clocks
-  - clock-names
   - interrupts
   - '#mbox-cells'
 
@@ -69,6 +71,16 @@ allOf:
       properties:
         '#mbox-cells':
           const: 0
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: google,gs101-gsa-mbox
+    then:
+      required:
+        - clocks
+        - clock-names
 
 additionalProperties: false
 
@@ -106,5 +118,20 @@ examples:
             clock-names = "pclk";
             interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH 0>;
             #mbox-cells = <1>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        gsa_mailbox: mailbox@17c90000 {
+            compatible = "google,gs101-gsa-mbox";
+            reg = <0x17c90000 0x1000>;
+            interrupts = <GIC_SPI 447 IRQ_TYPE_LEVEL_HIGH 0>;
+            #mbox-cells = <0>;
         };
     };
