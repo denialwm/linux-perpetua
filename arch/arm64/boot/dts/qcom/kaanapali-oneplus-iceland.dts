@@ -226,7 +226,10 @@
 
 		/*
 		 * The stylus charger coil's boost, driven by the charger firmware
-		 * over PMIC GLINK.
+		 * over PMIC GLINK. Stock idles it at 7 V and raises it to 10 V while
+		 * a stylus is attached (the MT5806 node of the factory dtbo:
+		 * qcom,hboost_default_volt_mv = <0x1b58>, qcom,hboost_attach_volt_mv
+		 * = <0x2710>).
 		 */
 		pen_boost: regulator-pen-boost {
 			regulator-name = "pen_boost";
@@ -2274,4 +2277,185 @@
 	vdda-pll-supply = <&vreg_l4f_0p8>;
 
 	status = "okay";
+};
+
+/*
+ * MediaTek MT5806 wireless power transmitter for the stylus. The coil is fed
+ * by pen_boost, which the charger firmware drives over PMIC GLINK. Wiring is
+ * from the stock dtbo (fragment@52, qupv3_hub_i2c1).
+ */
+&i2c_hub_1 {
+	status = "okay";
+
+	pen_charger: pen-charger@2b {
+		compatible = "oneplus,wls-tx-mt5806";
+		reg = <0x2b>;
+
+		vin-supply = <&pen_boost>;
+
+		pinctrl-names = "default", "wls_charge_int_active", "wls_charge_int_sleep", "wls_charge_int_default", "wls_sleep_active", "wls_sleep_sleep", "wls_sleep_default", "wls_scan_active", "wls_scan_sleep", "wls_scan_default", "wls_off_state_active", "wls_off_state_sleep", "wls_off_state_default", "wls_sw_en_active", "wls_sw_en_sleep", "wls_sw_en_default";
+		pinctrl-0 = <&wls_charge_int_default>;
+		pinctrl-1 = <&wls_charge_int_active>;
+		pinctrl-2 = <&wls_charge_int_sleep>;
+		pinctrl-3 = <&wls_charge_int_default>;
+		pinctrl-4 = <&wls_sleep_active>;
+		pinctrl-5 = <&wls_sleep_sleep>;
+		pinctrl-6 = <&wls_sleep_default>;
+		pinctrl-7 = <&wls_scan_active>;
+		pinctrl-8 = <&wls_scan_sleep>;
+		pinctrl-9 = <&wls_scan_default>;
+		pinctrl-10 = <&wls_off_state_active>;
+		pinctrl-11 = <&wls_off_state_sleep>;
+		pinctrl-12 = <&wls_off_state_default>;
+		pinctrl-13 = <&wls_sw_en_active>;
+		pinctrl-14 = <&wls_sw_en_sleep>;
+		pinctrl-15 = <&wls_sw_en_default>;
+
+		wls-int-gpios = <&tlmm 169 GPIO_ACTIVE_HIGH>;
+		wls-sleep-gpios = <&pmih0108_e1_gpios 2 GPIO_ACTIVE_HIGH>;
+		scan-gpios = <&pmih0108_e1_gpios 7 GPIO_ACTIVE_HIGH>;
+		wls-off-state-gpios = <&pmih0108_e1_gpios 11 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&pmih0108_e1_gpios 8 GPIO_ACTIVE_HIGH>;
+
+		oneplus,project-id = <25978>;
+		oneplus,std-rx-cnt = <0x14f 0x18b>;
+		oneplus,std-rx-width = <0x41a 0x4e2>;
+		oneplus,idle-microvolt = <7000000>;
+		oneplus,charge-microvolt = <10000000>;
+		oneplus,soc-restart-threshold = <80>;
+	};
+};
+
+/*
+ * Stylus charger pin states, as the stock dtbo declares them
+ * (fragment@54 for the IRQ pin, the PMIH0108 block for the rest).
+ */
+&tlmm {
+	wls_charge_int_active: wls-charge-int-active-state {
+		pins = "gpio169";
+		function = "gpio";
+		bias-pull-up;
+		input-enable;
+		drive-strength = <2>;
+	};
+
+	wls_charge_int_sleep: wls-charge-int-sleep-state {
+		pins = "gpio169";
+		function = "gpio";
+		bias-pull-down;
+		input-enable;
+		drive-strength = <2>;
+	};
+
+	wls_charge_int_default: wls-charge-int-default-state {
+		pins = "gpio169";
+		function = "gpio";
+		bias-pull-down;
+		input-enable;
+		drive-strength = <2>;
+	};
+};
+
+&pmih0108_e1_gpios {
+	wls_sleep_active: wls-sleep-active-state {
+		pins = "gpio2";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-high;
+	};
+
+	wls_sleep_sleep: wls-sleep-sleep-state {
+		pins = "gpio2";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-low;
+	};
+
+	wls_sleep_default: wls-sleep-default-state {
+		pins = "gpio2";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-high;
+	};
+
+	wls_scan_active: wls-scan-active-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-high;
+	};
+
+	wls_scan_sleep: wls-scan-sleep-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-low;
+	};
+
+	wls_scan_default: wls-scan-default-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <1>;
+		output-high;
+	};
+
+	wls_off_state_active: wls-off-state-active-state {
+		pins = "gpio11";
+		function = "normal";
+		bias-disable;
+		output-high;
+	};
+
+	wls_off_state_sleep: wls-off-state-sleep-state {
+		pins = "gpio11";
+		function = "normal";
+		bias-disable;
+		output-low;
+	};
+
+	wls_off_state_default: wls-off-state-default-state {
+		pins = "gpio11";
+		function = "normal";
+		bias-disable;
+		output-high;
+	};
+
+	wls_sw_en_active: wls-sw-en-active-state {
+		pins = "gpio8";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <2>;
+		output-high;
+	};
+
+	wls_sw_en_sleep: wls-sw-en-sleep-state {
+		pins = "gpio8";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <2>;
+		output-low;
+	};
+
+	wls_sw_en_default: wls-sw-en-default-state {
+		pins = "gpio8";
+		function = "normal";
+		bias-disable;
+		drive-strength = <3>;
+		power-source = <2>;
+		output-low;
+	};
 };
