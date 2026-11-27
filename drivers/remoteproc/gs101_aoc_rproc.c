@@ -26,6 +26,7 @@
 #include <linux/platform_device.h>
 #include <linux/random.h>
 #include <linux/remoteproc.h>
+#include <linux/rpmsg/gs101_aoc.h>
 #include <linux/slab.h>
 #include <linux/regmap.h>
 #include <linux/soc/samsung/exynos-pmu.h>
@@ -83,8 +84,7 @@ enum aoc_param {
 #define AOC_PLAYBACK_HEAP_SIZE		SZ_16K
 #define AOC_CAPTURE_HEAP_SIZE		SZ_64K
 
-/* The control block the firmware publishes once it is up */
-#define AOC_CONTROL_MAGIC		0xa0c00a0c
+/* Once up, the firmware publishes its control block. */
 #define AOC_ONLINE_TIMEOUT_US		(5 * USEC_PER_SEC)
 
 #define AOC_NUM_DOORBELLS		16
@@ -144,20 +144,6 @@ struct aoc_superbin_header {
 	u8 version_string[64];
 } __packed;
 
-struct aoc_control_block {
-	u32 magic;
-	u32 fw_version;
-	u32 hw_version;
-	u32 status;
-	u64 supported_features;
-	u32 services;
-	u32 service_size;
-	u32 services_offset;
-	u8 fw_version_name[48];
-	u8 hw_version_name[48];
-	u64 system_clock_offset;
-} __packed __aligned(4);
-
 struct aoc_iommu_region {
 	u64 va;
 	phys_addr_t pa;
@@ -188,6 +174,7 @@ struct aoc_iommu_region {
  * @cl:			the doorbells' clients.
  * @chans:		the doorbells.
  * @doorbells:		how many doorbells the AoC rang.
+ * @services:		its services, as rpmsg devices.
  * @wdt_irq:		the AoC's watchdog interrupt, enabled while it runs.
  * @wdt_armed:		the watchdog interrupt is enabled.
  */
@@ -213,6 +200,7 @@ struct gs101_aoc {
 	struct mbox_client cl[AOC_NUM_DOORBELLS];
 	struct mbox_chan *chans[AOC_NUM_DOORBELLS];
 	atomic_t doorbells;
+	struct rproc_subdev *services;
 	int wdt_irq;
 	atomic_t wdt_armed;
 };
@@ -264,7 +252,8 @@ static int gs101_aoc_sanity_check(struct rproc *rproc,
 	image_size = le32_to_cpu(sb->image_size);
 	if (le32_to_cpu(sb->magic) != AOC_SUPERBIN_MAGIC ||
 	    fw->size - AOC_AUTH_HEADER_SIZE > image_size ||
-	    image_size + sizeof(struct aoc_control_block) > aoc->carveout_size) {
+	    image_size + sizeof(struct gs101_aoc_control_block) >
+	    aoc->carveout_size) {
 		dev_err(aoc->dev, "bad image\n");
 		return -EINVAL;
 	}
@@ -512,7 +501,7 @@ static int gs101_aoc_shutdown(struct gs101_aoc *aoc)
 static int gs101_aoc_start(struct rproc *rproc)
 {
 	struct gs101_aoc *aoc = rproc->priv;
-	struct aoc_control_block *cb = aoc->carveout + aoc->ipc_offset;
+	struct gs101_aoc_control_block *cb = aoc->carveout + aoc->ipc_offset;
 	u32 state, magic;
 	int ret;
 
@@ -538,7 +527,7 @@ static int gs101_aoc_start(struct rproc *rproc)
 	}
 	dev_info(aoc->dev, "started, state %u\n", state);
 
-	ret = read_poll_timeout(READ_ONCE, magic, magic == AOC_CONTROL_MAGIC,
+	ret = read_poll_timeout(READ_ONCE, magic, magic == GS101_AOC_CONTROL_MAGIC,
 				10000, AOC_ONLINE_TIMEOUT_US, false, cb->magic);
 	if (ret) {
 		dev_err(aoc->dev, "no control block (magic %#x, %d doorbells)\n",
@@ -604,6 +593,40 @@ static void gs101_aoc_doorbell(struct mbox_client *cl, void *msg)
 	struct gs101_aoc *aoc = dev_get_drvdata(cl->dev);
 
 	atomic_inc(&aoc->doorbells);
+	gs101_aoc_rpmsg_doorbell(aoc->services, cl - aoc->cl);
+}
+
+static void *gs101_aoc_ipc(struct device *dev, size_t *size)
+{
+	struct gs101_aoc *aoc = dev_get_drvdata(dev);
+
+	*size = aoc->carveout_size - aoc->ipc_offset;
+	return aoc->carveout + aoc->ipc_offset;
+}
+
+static int gs101_aoc_ring(struct device *dev, unsigned int doorbell)
+{
+	struct gs101_aoc *aoc = dev_get_drvdata(dev);
+	int ret;
+
+	if (doorbell >= AOC_NUM_DOORBELLS)
+		return -EINVAL;
+
+	ret = mbox_send_message(aoc->chans[doorbell], NULL);
+	return ret < 0 ? ret : 0;
+}
+
+static const struct gs101_aoc_rpmsg_ops gs101_aoc_rpmsg_ops = {
+	.ipc = gs101_aoc_ipc,
+	.ring = gs101_aoc_ring,
+};
+
+static void gs101_aoc_remove_services(void *data)
+{
+	struct gs101_aoc *aoc = data;
+
+	rproc_remove_subdev(aoc->rproc, aoc->services);
+	gs101_aoc_rpmsg_destroy_subdev(aoc->services);
 }
 
 static void gs101_aoc_free_doorbells(void *data)
@@ -713,6 +736,14 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	aoc->gsa = devm_gs101_gsa_get_by_phandle(dev, "google,gsa");
 	if (IS_ERR(aoc->gsa))
 		return dev_err_probe(dev, PTR_ERR(aoc->gsa), "no GSA\n");
+
+	aoc->services = gs101_aoc_rpmsg_create_subdev(dev, &gs101_aoc_rpmsg_ops);
+	if (IS_ERR(aoc->services))
+		return PTR_ERR(aoc->services);
+	rproc_add_subdev(rproc, aoc->services);
+	ret = devm_add_action_or_reset(dev, gs101_aoc_remove_services, aoc);
+	if (ret)
+		return ret;
 
 	ret = gs101_aoc_request_doorbells(aoc);
 	if (ret)
