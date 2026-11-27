@@ -37,6 +37,7 @@ config GS101_AOC_REMOTEPROC
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	depends on GS101_GSA
 	depends on MAILBOX
+	depends on RPMSG_GS101_AOC
 	help
 	  Say y or m here to support the Always-on Compute (AoC) subsystem of
 	  the Google Tensor gs101 SoC, which runs the audio, microphone and
