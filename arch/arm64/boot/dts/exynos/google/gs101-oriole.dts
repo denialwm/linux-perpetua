@@ -136,6 +136,13 @@
 	};
 };
 
+&aoc {
+	/* The firmware's audio and sensor configuration of the Pixel 6 ("o6") */
+	google,board-id = <0x20302>;
+	google,board-rev = <0x10000>;
+	status = "okay";
+};
+
 &cont_splash_mem {
 	reg = <0x0 0xfac00000 (1080 * 2400 * 4)>;
 
