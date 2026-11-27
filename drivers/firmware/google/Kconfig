@@ -82,4 +82,17 @@ config GOOGLE_VPD
 	  This option enables the kernel to expose the content of Google VPD
 	  under /sys/firmware/vpd.
 
+config GS101_GSA
+	tristate "gs101 Google Security Anchor (GSA)"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on MAILBOX
+	help
+	  The Google Security Anchor (GSA) is the gs101 security core that
+	  authenticates and starts the firmware of other subsystems, such as
+	  the Always-on Compute (AoC). This driver sends it their requests
+	  over its mailbox and waits for the replies.
+
+	  Say M or Y here if the kernel runs on a Google Tensor gs101 SoC,
+	  such as the Pixel 6's.
+
 endif # GOOGLE_FIRMWARE
