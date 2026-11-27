@@ -583,6 +583,21 @@ config CHARGER_CPS8601
 	  To compile this driver as a module, choose M here: the module will
 	  be called cps8601-pen-charger.
 
+config CHARGER_MT5806
+	tristate "MT5806 stylus wireless charger"
+	depends on I2C
+	depends on OF
+	select FW_LOADER
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the MediaTek MT5806 wireless power
+	  transmitter that charges the stylus of the OnePlus Pad 4. The coil
+	  is fed by a boost converter driven over PMIC GLINK, and the stylus'
+	  charge state is reported as a power supply.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called mt5806-pen-charger.
+
 config CHARGER_CPCAP
 	tristate "CPCAP PMIC Charger Driver"
 	depends on MFD_CPCAP && IIO
