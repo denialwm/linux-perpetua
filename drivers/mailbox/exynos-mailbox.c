@@ -18,12 +18,15 @@
 #include <linux/slab.h>
 
 #define EXYNOS_MBOX_INTGR0		0x20	/* Interrupt Generation Register 0 */
-#define EXYNOS_MBOX_INTSR0		0x2c	/* Interrupt Status Register 0 */
+#define EXYNOS_MBOX_INTCR0		0x24	/* Interrupt Clear Register 0 */
 #define EXYNOS_MBOX_INTMR0		0x28	/* Interrupt Mask Register 0 */
+#define EXYNOS_MBOX_INTSR0		0x2c	/* Interrupt Status Register 0 */
+#define EXYNOS_MBOX_INTMSR0		0x30	/* Interrupt Masked Status Register 0 */
 #define EXYNOS_MBOX_INTGR1		0x40	/* Interrupt Generation Register 1 */
 #define EXYNOS_MBOX_INTCR1		0x44	/* Interrupt Clear Register 1 */
 #define EXYNOS_MBOX_INTMR1		0x48	/* Interrupt Mask Register 1 */
 #define EXYNOS_MBOX_INTMSR1		0x50	/* Interrupt Masked Status Register 1 */
+#define EXYNOS_MBOX_SR(n)		(0x80 + 4 * (n)) /* Shared Register n */
 
 #define EXYNOS_MBOX_INTMR0_MASK		GENMASK(15, 0)
 #define EXYNOS_MBOX_INTGR1_MASK		GENMASK(15, 0)
@@ -45,10 +48,14 @@
  * @EXYNOS_MBOX_DOORBELL:	each channel is the doorbell of its number, in
  *				both directions: the remote's doorbells
  *				interrupt us.
+ * @EXYNOS_MBOX_MESSAGE:	as doorbells, carrying a message in the shared
+ *				registers each way; the client acknowledges
+ *				that a message was sent once it has the reply.
  */
 enum exynos_mbox_mode {
 	EXYNOS_MBOX_VIRTUAL,
 	EXYNOS_MBOX_DOORBELL,
+	EXYNOS_MBOX_MESSAGE,
 };
 
 /**
@@ -68,6 +75,8 @@ enum exynos_mbox_mode {
  * @intcr:		offset to the clear register of our interrupts.
  * @intmsr:		offset to the masked status register of our
  *			interrupts.
+ * @pclk_optional:	the application processor may have no clock for the
+ *			mailbox.
  */
 struct exynos_mbox_driver_data {
 	u32 intgr;
@@ -79,6 +88,7 @@ struct exynos_mbox_driver_data {
 	u32 intsr_remote;
 	u32 intcr;
 	u32 intmsr;
+	bool pclk_optional;
 };
 
 /**
@@ -87,12 +97,14 @@ struct exynos_mbox_driver_data {
  * @mbox:	pointer to the mailbox controller.
  * @data:	pointer to driver platform-specific data.
  * @lock:	serializes the read-modify-write of the mask register.
+ * @rx:		the shared registers of a received message.
  */
 struct exynos_mbox {
 	void __iomem *regs;
 	struct mbox_controller *mbox;
 	const struct exynos_mbox_driver_data *data;
 	spinlock_t lock; /* protects the mask register */
+	u32 rx[EXYNOS_MBOX_MSG_WORDS];
 };
 
 static const struct exynos_mbox_driver_data exynos850_mbox_data = {
@@ -125,6 +137,22 @@ static const struct exynos_mbox_driver_data exynos_gs101_aoc_mbox_data = {
 	.intsr_remote = EXYNOS_MBOX_INTSR0,
 	.intcr = EXYNOS_MBOX_INTCR1,
 	.intmsr = EXYNOS_MBOX_INTMSR1,
+};
+
+/*
+ * The mailbox to gs101's Google Security Anchor (GSA): one channel, a request
+ * and its reply in the shared registers. The GSA side clocks it.
+ */
+static const struct exynos_mbox_driver_data exynos_gs101_gsa_mbox_data = {
+	.intgr = EXYNOS_MBOX_INTGR1,
+	.intgr_shift = 0,
+	.intmr = EXYNOS_MBOX_INTMR0,
+	.intmr_mask = GENMASK(15, 0),
+	.num_chans = 1,
+	.mode = EXYNOS_MBOX_MESSAGE,
+	.intcr = EXYNOS_MBOX_INTCR0,
+	.intmsr = EXYNOS_MBOX_INTMSR0,
+	.pclk_optional = true,
 };
 
 static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
@@ -214,10 +242,36 @@ static const struct mbox_chan_ops exynos_mbox_doorbell_ops = {
 	.last_tx_done = exynos_mbox_doorbell_last_tx_done,
 };
 
+static int exynos_mbox_message_send(struct mbox_chan *chan, void *data)
+{
+	struct exynos_mbox *exynos_mbox = dev_get_drvdata(chan->mbox->dev);
+	const struct exynos_mbox_data_msg *msg = data;
+	unsigned int i;
+
+	if (!msg || msg->count > EXYNOS_MBOX_MSG_WORDS)
+		return -EINVAL;
+
+	for (i = 0; i < msg->count; i++)
+		writel(msg->words[i], exynos_mbox->regs + EXYNOS_MBOX_SR(i));
+
+	/* Drop a stale reply, so that only this request's can complete. */
+	writel(BIT(exynos_mbox_chan_index(chan)),
+	       exynos_mbox->regs + exynos_mbox->data->intcr);
+
+	return exynos_mbox_doorbell_send(chan, NULL);
+}
+
+static const struct mbox_chan_ops exynos_mbox_message_ops = {
+	.send_data = exynos_mbox_message_send,
+	.startup = exynos_mbox_doorbell_startup,
+	.shutdown = exynos_mbox_doorbell_shutdown,
+};
+
 static irqreturn_t exynos_mbox_doorbell_irq(int irq, void *dev_id)
 {
 	struct exynos_mbox *exynos_mbox = dev_id;
 	const struct exynos_mbox_driver_data *d = exynos_mbox->data;
+	void *msg = NULL;
 	unsigned long status;
 	unsigned int i;
 
@@ -225,10 +279,17 @@ static irqreturn_t exynos_mbox_doorbell_irq(int irq, void *dev_id)
 	if (!status)
 		return IRQ_NONE;
 
+	if (d->mode == EXYNOS_MBOX_MESSAGE) {
+		for (i = 0; i < EXYNOS_MBOX_MSG_WORDS; i++)
+			exynos_mbox->rx[i] = readl(exynos_mbox->regs +
+						   EXYNOS_MBOX_SR(i));
+		msg = exynos_mbox->rx;
+	}
+
 	writel(status, exynos_mbox->regs + d->intcr);
 
 	for_each_set_bit(i, &status, exynos_mbox->mbox->num_chans)
-		mbox_chan_received_data(&exynos_mbox->mbox->chans[i], NULL);
+		mbox_chan_received_data(&exynos_mbox->mbox->chans[i], msg);
 
 	return IRQ_HANDLED;
 }
@@ -257,6 +318,10 @@ static const struct of_device_id exynos_mbox_match[] = {
 	{
 		.compatible = "google,gs101-aoc-mbox",
 		.data = &exynos_gs101_aoc_mbox_data
+	},
+	{
+		.compatible = "google,gs101-gsa-mbox",
+		.data = &exynos_gs101_gsa_mbox_data
 	},
 	{
 		.compatible = "google,gs101-mbox",
@@ -299,7 +364,10 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	if (IS_ERR(exynos_mbox->regs))
 		return PTR_ERR(exynos_mbox->regs);
 
-	pclk = devm_clk_get_enabled(dev, "pclk");
+	if (data->pclk_optional)
+		pclk = devm_clk_get_optional_enabled(dev, "pclk");
+	else
+		pclk = devm_clk_get_enabled(dev, "pclk");
 	if (IS_ERR(pclk))
 		return dev_err_probe(dev, PTR_ERR(pclk),
 				     "Failed to enable clock.\n");
@@ -317,13 +385,19 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	/* Mask out all interrupts; doorbell channels unmask theirs. */
 	writel(data->intmr_mask, exynos_mbox->regs + data->intmr);
 
-	if (data->mode == EXYNOS_MBOX_DOORBELL) {
+	if (data->mode != EXYNOS_MBOX_VIRTUAL) {
 		int irq, ret;
 
-		/* Taken doorbells clear the remote's status bit. */
-		mbox->ops = &exynos_mbox_doorbell_ops;
-		mbox->txdone_poll = true;
-		mbox->txpoll_period = 1;
+		if (data->mode == EXYNOS_MBOX_DOORBELL) {
+			/* Taken doorbells clear the remote's status bit. */
+			mbox->ops = &exynos_mbox_doorbell_ops;
+			mbox->txdone_poll = true;
+			mbox->txpoll_period = 1;
+		} else {
+			/* One channel, which the client asks for by phandle. */
+			mbox->ops = &exynos_mbox_message_ops;
+			mbox->of_xlate = exynos_mbox_of_xlate;
+		}
 
 		irq = platform_get_irq(pdev, 0);
 		if (irq < 0)
