@@ -29,6 +29,7 @@
 #include <linux/rpmsg/gs101_aoc.h>
 #include <linux/slab.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/sys_soc.h>
 #include <linux/unaligned.h>
@@ -104,6 +105,13 @@ enum aoc_param {
 #define AOC_PMU_RUNNING			BIT(4)
 #define AOC_RESET_TIMEOUT_US		USEC_PER_SEC
 
+/* The sensors behind the AoC stay unpowered this long between runs. */
+#define AOC_SENSORS_OFF_MS		150
+
+static const char * const gs101_aoc_sensor_supplies[] = {
+	"sensors-1v8", "sensors-3v3",
+};
+
 /* gs101's product ID, as the chip ID block reports it */
 #define GS101_PRODUCT_ID		0x09845000
 
@@ -159,6 +167,7 @@ struct aoc_iommu_region {
  * @pmu:		the PMU, which reports the AoC's reset.
  * @pmu_offset:		where, in the PMU.
  * @gsa:		the GSA that authenticates and starts its firmware.
+ * @sensors:		the supplies of the sensors attached to the AoC.
  * @carveout_pa:	where the carveout is.
  * @carveout_size:	how large.
  * @carveout:		the carveout, mapped.
@@ -186,6 +195,7 @@ struct gs101_aoc {
 	struct regmap *pmu;
 	u32 pmu_offset;
 	struct gs101_gsa *gsa;
+	struct regulator_bulk_data sensors[ARRAY_SIZE(gs101_aoc_sensor_supplies)];
 	phys_addr_t carveout_pa;
 	size_t carveout_size;
 	void *carveout;
@@ -428,12 +438,20 @@ static int gs101_aoc_prepare(struct rproc *rproc)
 	u32 ack;
 	int ret;
 
+	/* The firmware looks for its sensors as it comes up. */
+	ret = regulator_bulk_enable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
+	if (ret) {
+		dev_err(aoc->dev, "the sensors did not power on: %d\n", ret);
+		return ret;
+	}
+
 	writel(1, aoc->req + AOC_REQ);
 	ret = readl_poll_timeout(aoc->req + AOC_REQ_ACK, ack, ack, 1000,
 				 AOC_REQ_TIMEOUT_US);
 	if (ret) {
 		dev_err(aoc->dev, "the subsystem did not power on\n");
 		writel(0, aoc->req + AOC_REQ);
+		regulator_bulk_disable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
 	}
 
 	return ret;
@@ -444,6 +462,10 @@ static int gs101_aoc_unprepare(struct rproc *rproc)
 	struct gs101_aoc *aoc = rproc->priv;
 
 	writel(0, aoc->req + AOC_REQ);
+
+	/* Power-cycle the sensors between runs, as Google's driver does. */
+	regulator_bulk_disable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
+	msleep(AOC_SENSORS_OFF_MS);
 	return 0;
 }
 
@@ -675,6 +697,7 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	struct device_node *np;
 	struct gs101_aoc *aoc;
 	struct rproc *rproc;
+	unsigned int i;
 	int irq, ret;
 
 	of_property_read_string(dev->of_node, "firmware-name", &fw_name);
@@ -703,6 +726,13 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	    of_property_read_u32(dev->of_node, "google,board-rev",
 				 &aoc->board_rev))
 		return dev_err_probe(dev, -EINVAL, "no board identity\n");
+
+	for (i = 0; i < ARRAY_SIZE(aoc->sensors); i++)
+		aoc->sensors[i].supply = gs101_aoc_sensor_supplies[i];
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(aoc->sensors),
+				      aoc->sensors);
+	if (ret)
+		return dev_err_probe(dev, ret, "no sensor supplies\n");
 
 	aoc->req = devm_platform_ioremap_resource_byname(pdev, "req");
 	if (IS_ERR(aoc->req))
