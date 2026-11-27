@@ -570,14 +570,14 @@
 
 			/* ldo3s & ldo5s are unused, ldo4s is board specific */
 
-			ldo6s {
+			s2mpg11_ldo6s: ldo6s {
 				/* sensors */
 				regulator-name = "vdd_prox";
 				regulator-min-microvolt = <2500000>;
 				regulator-max-microvolt = <3300000>;
 			};
 
-			ldo7s {
+			s2mpg11_ldo7s: ldo7s {
 				/* sensors */
 				regulator-name = "vdd_sensors";
 				regulator-min-microvolt = <1600000>;

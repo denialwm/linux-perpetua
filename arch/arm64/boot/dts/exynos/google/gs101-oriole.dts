@@ -140,6 +140,8 @@
 	/* The firmware's audio and sensor configuration of the Pixel 6 ("o6") */
 	google,board-id = <0x20302>;
 	google,board-rev = <0x10000>;
+	sensors-1v8-supply = <&s2mpg11_ldo7s>;
+	sensors-3v3-supply = <&s2mpg11_ldo6s>;
 	status = "okay";
 };
 
