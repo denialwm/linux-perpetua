@@ -35,7 +35,7 @@
 		 * The display, interconnect and regulator votes of the
 		 * bootloader stay until their drivers take them over.
 		 */
-		bootargs = "console=tty0 loglevel=7 swiotlb=2048 clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
+		bootargs = "console=tty0 loglevel=7 ignore_loglevel swiotlb=2048 clk_ignore_unused pd_ignore_unused regulator_ignore_unused plymouth.ignore-serial-consoles plymouth.prefer-fbcon";
 
 		/*
 		 * The bootloader boots the device tree of vendor_boot, whose root
