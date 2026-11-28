@@ -701,14 +701,15 @@ static const struct adreno_info a6xx_gpus[] = {
 		/*
 		 * There are (at least) three SoCs implementing A610: SM6125
 		 * (trinket), SM6115 (bengal) and SM6225 (khaje). Trinket does
-		 * not have speedbinning, as only a single SKU exists and we
-		 * don't support khaje upstream yet.  Hence, this matching
-		 * table is only valid for bengal.
+		 * not have speedbinning, as only a single SKU exists. Fuses
+		 * 235 and 216 are khaje's, the others bengal's.
 		 */
 		.speedbins = ADRENO_SPEEDBINS(
 			{ 0,   0 },
 			{ 206, 1 },
+			{ 235, 1 },
 			{ 200, 2 },
+			{ 216, 2 },
 			{ 157, 3 },
 			{ 127, 4 },
 		),
