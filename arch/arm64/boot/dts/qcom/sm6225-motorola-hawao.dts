@@ -266,7 +266,7 @@
 		 */
 		constant-charge-voltage-max-microvolt = <4450000>;
 		constant-charge-current-max-microamp = <1000000>;
-		/* For the charger */
+		/* For the charger. 243 mA are full for the policy, see below */
 		charge-term-current-microamp = <120000>;
 		precharge-current-microamp = <180000>;
 	};
@@ -641,9 +641,26 @@
 		interrupts-extended = <&tlmm 96 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&charger_int>;
 		pinctrl-names = "default";
-		input-current-limit-microamp = <500000>;
+		/* Stock "sgm,chg-en-gpio", which it keeps low */
+		ce-gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
+		/* The most the policy asks for: a 3 A Type-C source */
+		input-current-limit-microamp = <3000000>;
+		power-supplies = <&typec>;
 		input-voltage-limit-microvolt = <4600000>;
 		monitored-battery = <&battery>;
+
+		/*
+		 * Stock values. Up to so many degrees C: charge up to so many
+		 * mV (0: the maximum) with so many mA, above that with so many.
+		 */
+		motorola,mmi-temp-zones = <0 4200 1000 0>,
+					  <10 4250 2500 1000>,
+					  <15 0 2500 2500>,
+					  <45 0 4000 4000>,
+					  <60 4200 4000 0>;
+		motorola,max-fv-mv = <4450>;
+		motorola,max-fcc-ma = <4000>;
+		motorola,chrg-iterm-ma = <243>;
 	};
 };
 
@@ -904,6 +921,8 @@
  * peripheral mode for USB networking / adb-style debugging.
  */
 &usb {
+	/* The charger tells when USB may start: after the adapter detection */
+	extcon = <&charger>;
 	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
