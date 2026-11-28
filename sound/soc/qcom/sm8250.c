@@ -5,6 +5,7 @@
 #include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -23,6 +24,16 @@
 
 struct sm8250_snd_data {
 	bool is_barbet;
+	/*
+	 * Moto G42: two AW88261 amps on the primary MI2S, which run 24-bit
+	 * samples in 32-bit slots (64fs bit clock) as on stock.
+	 */
+	bool is_hawao;
+	/* Optional primary MI2S pin states, selected per stream */
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *mi2s_active;
+	struct pinctrl_state *mi2s_sleep;
+	unsigned int pri_mi2s_users;
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
 	struct snd_soc_jack jack;
@@ -105,6 +116,9 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 */
 	if (data->is_barbet && cpu_dai && cpu_dai->id == QUINARY_TDM_RX_0)
 		format = SNDRV_PCM_FORMAT_S24_LE;
+	if (data->is_hawao && cpu_dai && (cpu_dai->id == PRIMARY_MI2S_RX ||
+					  cpu_dai->id == PRIMARY_MI2S_TX))
+		format = SNDRV_PCM_FORMAT_S24_LE;
 
 	rate->min = rate->max = 48000;
 	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
@@ -116,7 +130,7 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet)
+	if (data->is_barbet || data->is_hawao)
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -133,11 +147,24 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
 	switch (cpu_dai->id) {
+	case PRIMARY_MI2S_TX:
+		/* The amps' feedback shares the RX clocks */
+		if (!data->is_hawao)
+			break;
+		fallthrough;
 	case PRIMARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		/*
+		 * The data pads are TLMM eGPIOs that are handed back to the
+		 * TLMM after boot; select the LPASS state on every stream
+		 * start, as the downstream machine driver does.
+		 */
+		if (data->mi2s_active && !data->pri_mi2s_users++)
+			pinctrl_select_state(data->pinctrl, data->mi2s_active);
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT,
-			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+			data->is_hawao ? 2 * MI2S_BCLK_RATE : MI2S_BCLK_RATE,
+			SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
@@ -307,9 +334,23 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_hw_free(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+	if ((cpu_dai->id == PRIMARY_MI2S_RX ||
+	     (cpu_dai->id == PRIMARY_MI2S_TX && data->is_hawao)) &&
+	    data->mi2s_active && !--data->pri_mi2s_users)
+		pinctrl_select_state(data->pinctrl, data->mi2s_sleep);
+
+	qcom_snd_sdw_shutdown(substream);
+}
+
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
@@ -355,6 +396,14 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 		} else if (data->is_barbet && !link->ops) {
 			link->ops = &sm8250_fe_ops;
 		}
+		/*
+		 * Power a hawao playback path down as soon as its front end
+		 * closes, as downstream does: the SoundWire stream stops in
+		 * hw_free, and with the default 5 s delay the WCD937x
+		 * headphone amp stays on without data and pops going off.
+		 */
+		if (data->is_hawao && link->dynamic)
+			link->ignore_pmdown_time = 1;
 	}
 }
 
@@ -438,6 +487,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 	data->is_barbet = of_device_is_compatible(dev->of_node,
 						"google,barbet-sndcard");
+	data->is_hawao = of_device_is_compatible(dev->of_node,
+					       "motorola,hawao-sndcard");
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
@@ -454,6 +505,16 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	ret = qcom_snd_parse_of(card);
 	if (ret)
 		return ret;
+
+	data->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(data->pinctrl)) {
+		data->mi2s_active = pinctrl_lookup_state(data->pinctrl,
+							 "mi2s-active");
+		data->mi2s_sleep = pinctrl_lookup_state(data->pinctrl,
+							"mi2s-sleep");
+		if (IS_ERR(data->mi2s_active) || IS_ERR(data->mi2s_sleep))
+			data->mi2s_active = data->mi2s_sleep = NULL;
+	}
 
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);
