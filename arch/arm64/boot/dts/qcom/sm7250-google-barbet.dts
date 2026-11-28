@@ -36,7 +36,7 @@
 
 / {
 	model = "Google Pixel 5a";
-	compatible = "google,barbet", "qcom,sm7250", "qcom,lito";
+	compatible = "google,barbet", "qcom,sm7250";
 	chassis-type = "handset";
 	qcom,msm-id = <0x190 0x10000 0x1b8 0x10000>;
 	qcom,board-id = <0 0>;
