@@ -173,6 +173,7 @@ struct qca_data {
 	struct mutex clk_vote_lock;
 	bool uart_clk_off;
 	struct timer_list tx_idle_timer;
+	bool no_host_sleep;
 	u32 tx_idle_delay;
 	struct timer_list wake_retrans_timer;
 	u32 wake_retrans;
@@ -259,6 +260,7 @@ struct qca_serdev {
 	u32 oper_speed;
 	bool bdaddr_property_broken;
 	bool no_ibs;
+	bool no_host_sleep;
 	bool support_hfp_hw_offload;
 	const char *firmware_name[2];
 };
@@ -580,6 +582,13 @@ static void hci_ibs_tx_idle_timeout(struct timer_list *t)
 
 	switch (qca->tx_ibs_state) {
 	case HCI_IBS_TX_AWAKE:
+		/*
+		 * Some boards' controllers don't wake on HCI_IBS_WAKE_IND once
+		 * the host put them to sleep: keep the host side awake there.
+		 */
+		if (qca->no_host_sleep)
+			break;
+
 		/* TX_IDLE, go to SLEEP */
 		if (send_hci_ibs_cmd(HCI_IBS_SLEEP_IND, hu) < 0) {
 			BT_ERR("Failed to send SLEEP to device");
@@ -740,6 +749,8 @@ static int qca_open(struct hci_uart *hu)
 
 		if (qcadev->oper_speed)
 			hu->oper_speed = qcadev->oper_speed;
+
+		qca->no_host_sleep = qcadev->no_host_sleep;
 	}
 
 	timer_setup(&qca->wake_retrans_timer, hci_ibs_wake_retrans_timeout, 0);
@@ -2764,6 +2775,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	qcadev->bdaddr_property_broken = device_property_read_bool(&serdev->dev,
 			"qcom,local-bd-address-broken");
 	qcadev->no_ibs = device_property_read_bool(&serdev->dev, "qcom,no-inband-sleep");
+	qcadev->no_host_sleep = device_property_read_bool(&serdev->dev,
+							  "qcom,no-host-sleep");
 
 	/*
 	 * The controller stays awake with IBS disabled and keeps its wake
@@ -3070,6 +3083,10 @@ static int __maybe_unused qca_suspend(struct device *dev)
 		fallthrough;
 	case HCI_IBS_TX_AWAKE:
 		timer_delete(&qca->tx_idle_timer);
+
+		/* It would not wake up again: see hci_ibs_tx_idle_timeout() */
+		if (qca->no_host_sleep)
+			break;
 
 		serdev_device_write_flush(hu->serdev);
 		cmd = HCI_IBS_SLEEP_IND;
