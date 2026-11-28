@@ -1145,6 +1145,7 @@
 		vddch0-supply = <&pm6125_l23>;
 		swctrl-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
+		qcom,no-host-sleep;
 	};
 };
 
