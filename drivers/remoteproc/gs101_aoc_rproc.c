@@ -714,8 +714,6 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 
 	rproc->has_iommu = true;
 	rproc->auto_boot = false;
-	/* A crash leaves the AoC down until it is started again. */
-	rproc->recovery_disabled = true;
 
 	ret = devm_add_action_or_reset(dev, gs101_aoc_free_header, aoc);
 	if (ret)
