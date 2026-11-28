@@ -29,4 +29,12 @@ properties:
       vendor NVM configures it. The host leaves the NVM's in-band sleep bit
       as shipped and does not use the sleep protocol on the UART.
 
+  qcom,no-host-sleep:
+    type: boolean
+    description:
+      The controller does not answer the host's wake indication once the
+      host has signalled sleep. The host keeps its own side of the in-band
+      sleep protocol awake; the controller still sleeps and wakes the host
+      as usual.
+
 additionalProperties: true
