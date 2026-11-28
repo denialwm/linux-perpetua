@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/google,gs101-aoc-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google gs101 Always-on Compute (AoC) audio
+
+maintainers:
+  - Noswad <64293615+TheNoswad@users.noreply.github.com>
+
+description:
+  The audio of the gs101 Always-on Compute (AoC) subsystem. Its firmware
+  mixes the streams the application processor plays into its entry points
+  and drives the SoC's audio interfaces to the codecs, and records the
+  built-in microphones. The application processor controls it through the
+  AoC message queue that the node names. The DAIs, which the cell selects,
+  are listed in include/dt-bindings/sound/google,gs101-aoc.h.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: google,gs101-aoc-audio
+
+  google,aoc-service:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: the AoC message queue that controls the audio
+    const: audio_output_control
+
+  '#sound-dai-cells':
+    const: 1
+
+required:
+  - compatible
+  - google,aoc-service
+  - '#sound-dai-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    audio {
+        compatible = "google,gs101-aoc-audio";
+        google,aoc-service = "audio_output_control";
+        #sound-dai-cells = <1>;
+    };
