@@ -85,6 +85,9 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: the board's revision, as the firmware knows it
 
+  audio:
+    $ref: /schemas/sound/google,gs101-aoc-audio.yaml#
+
 required:
   - compatible
   - reg
@@ -124,4 +127,10 @@ examples:
         samsung,pmu-syscon = <&pmu_system_controller 0x3ac0>;
         google,board-id = <0x20302>;
         google,board-rev = <0x10000>;
+
+        audio {
+            compatible = "google,gs101-aoc-audio";
+            google,aoc-service = "audio_output_control";
+            #sound-dai-cells = <1>;
+        };
     };
