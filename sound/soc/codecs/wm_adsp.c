@@ -1155,6 +1155,22 @@ int wm_adsp2_component_probe(struct wm_adsp *dsp, struct snd_soc_component *comp
 
 	dsp->component = component;
 
+	/*
+	 * The controls of firmware the DSP loaded before went with the card
+	 * the component was last on; the firmware keeps them, so add them
+	 * to this one.
+	 */
+	scoped_guard(mutex, &dsp->cs_dsp.pwr_lock) {
+		struct cs_dsp_coeff_ctl *cs_ctl;
+
+		list_for_each_entry(cs_ctl, &dsp->cs_dsp.ctl_list, list) {
+			struct wm_coeff_ctl *ctl = cs_ctl->priv;
+
+			if (ctl)
+				schedule_work(&ctl->work);
+		}
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(wm_adsp2_component_probe);
@@ -1166,6 +1182,18 @@ int wm_adsp2_component_remove(struct wm_adsp *dsp, struct snd_soc_component *com
 
 	if (!dsp->component)
 		return 0;
+
+	/* Controls still to be added would go to no component. */
+	scoped_guard(mutex, &dsp->cs_dsp.pwr_lock) {
+		struct cs_dsp_coeff_ctl *cs_ctl;
+
+		list_for_each_entry(cs_ctl, &dsp->cs_dsp.ctl_list, list) {
+			struct wm_coeff_ctl *ctl = cs_ctl->priv;
+
+			if (ctl)
+				cancel_work_sync(&ctl->work);
+		}
+	}
 
 	cs_dsp_cleanup_debugfs(&dsp->cs_dsp);
 	dsp->component = NULL;
