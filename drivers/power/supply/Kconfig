@@ -327,6 +327,15 @@ config BATTERY_WM97XX
 	help
 	  Say Y to enable support for battery measured by WM97xx aux port.
 
+config BATTERY_SM5602
+	tristate "Silicon Mitus SM5602 fuel gauge"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Driver for the Silicon Mitus SM5602 fuel gauge, which is used in
+	  Motorola phones such as the Moto G42. It reads the gauge out, and
+	  loads the Moto G42's battery model into one that lost it.
+
 config BATTERY_SBS
 	tristate "SBS Compliant gas gauge"
 	depends on I2C
