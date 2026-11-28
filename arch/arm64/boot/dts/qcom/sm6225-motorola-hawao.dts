@@ -629,9 +629,8 @@
 		wakeup-source;
 	};
 
-	/* The SGM41542 is described as the BQ25601 it is compatible with. */
 	charger: charger@3b {
-		compatible = "ti,bq25601";
+		compatible = "sgmicro,sgm41542", "ti,bq25601";
 		reg = <0x3b>;
 		interrupts-extended = <&tlmm 96 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&charger_int>;
@@ -639,9 +638,24 @@
 		/* Stock "sgm,chg-en-gpio", which it keeps low */
 		ce-gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
 		wakeup-source;
+		/* Initial limit; the driver then sets it by adapter type */
 		input-current-limit-microamp = <500000>;
+		power-supplies = <&typec>;
 		input-voltage-limit-microvolt = <4600000>;
 		monitored-battery = <&battery>;
+
+		/*
+		 * Stock values. Up to so many degrees C: charge up to so many
+		 * mV (0: the maximum) with so many mA, above that with so many.
+		 */
+		mmi,mmi-temp-zones = <0 4200 1000 0>,
+				     <10 4250 2500 1000>,
+				     <15 0 2500 2500>,
+				     <45 0 4000 4000>,
+				     <60 4200 4000 0>;
+		mmi,max-fv-mv = <4450>;
+		mmi,max-fcc-ma = <4000>;
+		mmi,chrg-iterm-ma = <243>;
 	};
 };
 
@@ -902,6 +916,8 @@
  * peripheral mode for USB networking / adb-style debugging.
  */
 &usb {
+	/* The charger tells when USB may start: after the adapter detection */
+	extcon = <&charger>;
 	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
