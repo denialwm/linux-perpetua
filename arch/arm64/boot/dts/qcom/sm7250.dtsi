@@ -1783,6 +1783,8 @@
 		aggre1_noc: interconnect@16e0000 {
 			compatible = "qcom,sm7250-aggre1-noc";
 			reg = <0x0 0x016e0000 0x0 0x15080>;
+			clocks = <&gcc GCC_AGGRE_UFS_PHY_AXI_CLK>,
+				 <&gcc GCC_AGGRE_USB3_PRIM_AXI_CLK>;
 			#interconnect-cells = <2>;
 			qcom,bcm-voters = <&apps_bcm_voter>;
 		};
