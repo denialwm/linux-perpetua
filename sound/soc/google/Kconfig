@@ -18,4 +18,16 @@ config SND_SOC_GS101_AOC
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-soc-gs101-aoc.
 
+config SND_SOC_GS101
+	tristate "Google gs101 sound card"
+	depends on SND_SOC_GS101_AOC
+	help
+	  The sound card of phones on Google's gs101 SoC, such as the
+	  Pixel 6, whose audio goes through the Always-on Compute (AoC).
+	  It links the AoC's entry points and interfaces to the codecs as
+	  the device tree describes them.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-gs101.
+
 endmenu
