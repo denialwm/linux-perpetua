@@ -990,7 +990,7 @@
 	status = "okay";
 
 	zap-shader {
-		firmware-name = "qcom/sm6225/motorola/hawao/a610_zap.mbn";
+		firmware-name = "qcom/sm6225/motorola/hawao/a610_zap.mdt";
 	};
 };
 
@@ -1107,18 +1107,18 @@
 };
 
 &remoteproc_adsp {
-	firmware-name = "qcom/sm6225/motorola/hawao/adsp.mbn";
+	firmware-name = "qcom/sm6225/motorola/hawao/adsp.mdt";
 	status = "okay";
 };
 
 /* Unused so far, but the RPM only shuts XO down once every master slept */
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm6225/motorola/hawao/cdsp.mbn";
+	firmware-name = "qcom/sm6225/motorola/hawao/cdsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_mpss {
-	firmware-name = "qcom/sm6225/motorola/hawao/modem.mbn";
+	firmware-name = "qcom/sm6225/motorola/hawao/modem.mdt";
 	status = "okay";
 };
 
@@ -1168,7 +1168,7 @@
  * time after the modem boots, then a watchdog reset).
  */
 &ipa {
-	firmware-name = "qcom/sm6225/motorola/hawao/ipa_fws.mbn";
+	firmware-name = "qcom/sm6225/motorola/hawao/ipa_fws.mdt";
 	status = "okay";
 };
 
