@@ -82,7 +82,9 @@ devices/boot holds one tool per boot chain that writes the images:
                 with no init_boot partition (launched with Android 12)
                 gets the ramdisk in boot, after the kernel (--ramdisk),
                 and --lz4 writes the kernel as legacy LZ4 for a
-                bootloader that wants it so.
+                bootloader that wants it so. A device launched with
+                Android 12 and a version 3 boot image, which keeps its
+                ramdisks in vendor_boot, gets only the kernel in boot.
 
 
   android-legacy  Android header version 1: a gzip kernel followed by the
