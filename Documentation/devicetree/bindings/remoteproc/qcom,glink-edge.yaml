@@ -35,6 +35,20 @@ properties:
     description:
       Qualcomm GPR (Generic Packet Router)
 
+  ipcrtr:
+    type: object
+    additionalProperties: false
+    properties:
+      qcom,glink-channels:
+        $ref: /schemas/types.yaml#/definitions/string-array
+        items:
+          - const: IPCRTR
+        maxItems: 1
+    required:
+      - qcom,glink-channels
+    description:
+      Qualcomm IPC Router (QRTR) channel
+
   interrupts:
     maxItems: 1
 
