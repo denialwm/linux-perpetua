@@ -10,6 +10,7 @@
 
 #include <dt-bindings/clock/samsung,s2mps11.h>
 #include <dt-bindings/regulator/samsung,s2mpg10-regulator.h>
+#include <dt-bindings/sound/google,gs101-aoc.h>
 #include "gs101-pixel-common.dtsi"
 
 / {
@@ -60,6 +61,13 @@
 		};
 	};
 
+	/* The PDM microphones, which the AoC takes in */
+	mics: dmic-codec {
+		compatible = "dmic-codec";
+		#sound-dai-cells = <0>;
+		num-channels = <2>;
+	};
+
 	/*
 	 * The Goodix G6 under the display. Trusty drives it through USI0's
 	 * SPI controller; Linux keeps that controller's clocks and the
@@ -93,6 +101,67 @@
 		startup-delay-us = <200000>;
 		pinctrl-0 = <&wlan_en_pin>;
 		pinctrl-names = "default";
+	};
+
+	/* The battery's rail, which the speaker amplifiers boost from */
+	vsys: regulator-vsys {
+		compatible = "regulator-fixed";
+		regulator-name = "vsys";
+		regulator-always-on;
+	};
+
+	sound {
+		compatible = "google,gs101-sound";
+		model = "Pixel 6";
+
+		dai-link-media {
+			link-name = "Media Playback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP6_RX>;
+			};
+		};
+
+		dai-link-low-latency {
+			link-name = "Low Latency Playback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP2_RX>;
+			};
+		};
+
+		dai-link-record {
+			link-name = "Mic Capture";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP1_TX>;
+			};
+		};
+
+		/* Both amplifiers: the bottom speaker and the earpiece */
+		dai-link-tdm-0-rx {
+			link-name = "TDM_0_RX";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_TDM_0_RX>;
+			};
+
+			codec {
+				sound-dai = <&amp_top 0>, <&amp_bottom 0>;
+			};
+		};
+
+		dai-link-internal-mic-tx {
+			link-name = "INTERNAL_MIC_TX";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_INTERNAL_MIC_TX>;
+			};
+
+			codec {
+				sound-dai = <&mics>;
+			};
+		};
 	};
 };
 
@@ -246,6 +315,12 @@
 };
 
 &pinctrl_far_alive {
+	amp_top_irq: amp-top-irq-pins {
+		samsung,pins = "gpa6-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
 	bt_host_wake: bt-host-wake-pins {
 		samsung,pins = "gpa6-6";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
@@ -263,6 +338,12 @@
 };
 
 &pinctrl_gpio_alive {
+	amp_bottom_irq: amp-bottom-irq-pins {
+		samsung,pins = "gpa9-6";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
 	ts_irq: ts-irq-pins {
 		samsung,pins = "gpa9-0";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
@@ -271,6 +352,13 @@
 };
 
 &pinctrl_peric0 {
+	amp_top_reset: amp-top-reset-pins {
+		samsung,pins = "gpp16-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
 	bt_dev_wake: bt-dev-wake-pins {
 		samsung,pins = "gpp14-3";
 		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
@@ -300,6 +388,13 @@
 };
 
 &pinctrl_peric1 {
+	amp_bottom_reset: amp-bottom-reset-pins {
+		samsung,pins = "gpp23-7";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
 	haptics_reset: haptics-reset-pins {
 		samsung,pins = "gpp24-0";
 		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
@@ -359,7 +454,74 @@
 	};
 };
 
+&spi_13 {
+	cs-gpios = <&gpp25 3 GPIO_ACTIVE_LOW>, <&gpp1 0 GPIO_ACTIVE_LOW>;
+
+	status = "okay";
+
+	/* The top amplifier drives the earpiece */
+	amp_top: amplifier@0 {
+		compatible = "cirrus,cs35l41";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&amp_top_irq>, <&amp_top_reset>;
+		pinctrl-names = "default";
+		reset-gpios = <&gpp16 3 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&s2mpg11_bucka>;
+		VP-supply = <&vsys>;
+		cirrus,boost-type = <0>;
+		/* Stock's for music; its calls take 3.5 A */
+		cirrus,boost-peak-milliamp = <1700>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <30>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "oriole";
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
+
+	/* The bottom amplifier drives the loudspeaker */
+	amp_bottom: amplifier@1 {
+		compatible = "cirrus,cs35l41";
+		reg = <1>;
+		spi-max-frequency = <25000000>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa9 6 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&amp_bottom_irq>, <&amp_bottom_reset>;
+		pinctrl-names = "default";
+		reset-gpios = <&gpp23 7 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&s2mpg11_bucka>;
+		VP-supply = <&vsys>;
+		cirrus,boost-type = <0>;
+		/* Stock's for music; its calls take 3.5 A */
+		cirrus,boost-peak-milliamp = <1900>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <30>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "oriole";
+		sound-name-prefix = "R";
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
+};
+
 &usi11 {
+	samsung,mode = <USI_MODE_SPI>;
+
+	status = "okay";
+};
+
+&usi13 {
 	samsung,mode = <USI_MODE_SPI>;
 
 	status = "okay";
