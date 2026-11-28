@@ -6,4 +6,16 @@ config SND_SOC_CHV3_I2S
 	help
 	  Enable support for the Google Chameleon v3 I2S device.
 
+config SND_SOC_GS101_AOC
+	tristate "Google gs101 Always-on Compute audio"
+	depends on RPMSG_GS101_AOC
+	help
+	  The audio of the Always-on Compute (AoC) subsystem of Google's
+	  gs101 SoC, as in the Pixel 6: its playback entry points, its
+	  microphones' record stream and the routing between them and its
+	  interfaces to the speaker amplifiers and the microphones.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-gs101-aoc.
+
 endmenu
