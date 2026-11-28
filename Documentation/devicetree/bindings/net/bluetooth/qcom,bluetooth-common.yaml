@@ -36,4 +36,12 @@ properties:
       has slept for a while it no longer answers the host's in-band wake.
       The host clears the NVM's deep sleep enable instead of setting it.
 
+  qcom,no-host-sleep:
+    type: boolean
+    description:
+      The controller does not answer the host's wake indication once the
+      host has signalled sleep. The host keeps its own side of the in-band
+      sleep protocol awake; the controller still sleeps and wakes the host
+      as usual.
+
 additionalProperties: true
