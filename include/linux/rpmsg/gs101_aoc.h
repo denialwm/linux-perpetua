@@ -6,10 +6,18 @@
 #ifndef __LINUX_RPMSG_GS101_AOC_H
 #define __LINUX_RPMSG_GS101_AOC_H
 
+#include <linux/err.h>
+#include <linux/rpmsg.h>
 #include <linux/types.h>
 
 struct device;
+struct iov_iter;
 struct rproc_subdev;
+struct gs101_aoc_ring;
+
+/* A ring's buffers: the AoC writes the one up, reads the one down. */
+#define GS101_AOC_RING_UP		0
+#define GS101_AOC_RING_DOWN		1
 
 /* The control block the firmware publishes once it is up */
 #define GS101_AOC_CONTROL_MAGIC		0xa0c00a0c
@@ -48,6 +56,22 @@ void gs101_aoc_rpmsg_destroy_subdev(struct rproc_subdev *subdev);
 void gs101_aoc_rpmsg_doorbell(struct rproc_subdev *subdev,
 			      unsigned int doorbell);
 
+struct rpmsg_endpoint *gs101_aoc_queue_open(struct rpmsg_device *rpdev,
+					    const char *name,
+					    rpmsg_rx_cb_t cb, void *priv);
+void gs101_aoc_queue_close(struct rpmsg_endpoint *ept);
+
+struct gs101_aoc_ring *gs101_aoc_ring_get(struct rpmsg_device *rpdev,
+					  const char *name);
+size_t gs101_aoc_ring_size(struct gs101_aoc_ring *ring, unsigned int dir);
+u32 gs101_aoc_ring_written(struct gs101_aoc_ring *ring, unsigned int dir);
+u32 gs101_aoc_ring_taken(struct gs101_aoc_ring *ring, unsigned int dir);
+ssize_t gs101_aoc_ring_write(struct gs101_aoc_ring *ring,
+			     struct iov_iter *from, size_t len);
+ssize_t gs101_aoc_ring_read(struct gs101_aoc_ring *ring, struct iov_iter *to,
+			    size_t len);
+void gs101_aoc_ring_discard(struct gs101_aoc_ring *ring);
+
 #else
 
 static inline struct rproc_subdev *
@@ -64,6 +88,12 @@ static inline void gs101_aoc_rpmsg_destroy_subdev(struct rproc_subdev *subdev)
 static inline void gs101_aoc_rpmsg_doorbell(struct rproc_subdev *subdev,
 					    unsigned int doorbell)
 {
+}
+
+static inline struct gs101_aoc_ring *
+gs101_aoc_ring_get(struct rpmsg_device *rpdev, const char *name)
+{
+	return ERR_PTR(-ENODEV);
 }
 
 #endif
