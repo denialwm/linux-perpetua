@@ -12,15 +12,23 @@
  * direction.
  *
  * Each queue service becomes an rpmsg device named after it, whose address
- * is the service's index.
+ * is the service's index. A child of the AoC's node whose google,aoc-service
+ * names the service describes its device.
+ *
+ * A ring service carries a byte stream instead, such as audio: one region,
+ * a single buffer the writer fills at its offset (wp) and the reader empties
+ * at its own (rp), and the counters (tx, rx) count bytes. The drivers of the
+ * queue devices reach the rings with gs101_aoc_ring_get().
  */
 
 #include <linux/bitmap.h>
+#include <linux/uio.h>
 #include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/kref.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/poll.h>
 #include <linux/remoteproc.h>
 #include <linux/seq_file.h>
@@ -35,6 +43,7 @@
 #define AOC_SERVICE_NAME_LEN		32
 #define AOC_SERVICE_TYPE(f)		(((f) >> 16) & 0x7)
 #define AOC_SERVICE_TYPE_QUEUE		0
+#define AOC_SERVICE_TYPE_RING		1
 #define AOC_SERVICE_DOORBELL(f)		(((f) >> 19) & 0x1f)
 #define AOC_NUM_DOORBELLS		16
 
@@ -83,6 +92,7 @@ struct aoc_queue {
  * @q:		its queues' geometry, by direction.
  * @index:	its index, which is its rpmsg address.
  * @doorbell:	its doorbell.
+ * @rpdev:	its rpmsg device, while registered.
  * @ept:	its endpoint, if one is open.
  * @tx_lock:	one sender at a time.
  * @registered:	its rpmsg device is registered.
@@ -94,6 +104,7 @@ struct aoc_service {
 	struct aoc_queue q[2];
 	unsigned int index;
 	unsigned int doorbell;
+	struct rpmsg_device *rpdev;
 	struct rpmsg_endpoint *ept;
 	struct mutex tx_lock; /* one sender at a time */
 	bool registered;
@@ -108,6 +119,8 @@ struct aoc_service {
  * @ipc_size:	its size.
  * @services:	the queue services.
  * @num_services: how many.
+ * @rings:	the ring services.
+ * @num_rings:	how many.
  * @up:		the services may be used.
  * @epts_lock:	protects the services' endpoints.
  * @pending:	the doorbells rung since the work last ran.
@@ -125,6 +138,8 @@ struct gs101_aoc_edge {
 	size_t ipc_size;
 	struct aoc_service *services;
 	unsigned int num_services;
+	struct gs101_aoc_ring *rings;
+	unsigned int num_rings;
 	bool up;
 	struct mutex epts_lock; /* protects the services' endpoints */
 	DECLARE_BITMAP(pending, AOC_NUM_DOORBELLS);
@@ -133,6 +148,20 @@ struct gs101_aoc_edge {
 	wait_queue_head_t tx_wq;
 	atomic_t rung[AOC_NUM_DOORBELLS];
 	struct dentry *debugfs;
+};
+
+/**
+ * struct gs101_aoc_ring - a ring service.
+ * @edge:	its edge.
+ * @hdr:	its header in the control block, for the counters.
+ * @name:	its name.
+ * @q:		its buffers' geometry, by direction; size 0 where it has none.
+ */
+struct gs101_aoc_ring {
+	struct gs101_aoc_edge *edge;
+	struct aoc_service_hdr *hdr;
+	char name[AOC_SERVICE_NAME_LEN];
+	struct aoc_queue q[2];
 };
 
 struct aoc_rpmsg_device {
@@ -469,7 +498,34 @@ static const struct rpmsg_device_ops aoc_rpdev_ops = {
 
 static void aoc_rpdev_release(struct device *dev)
 {
+	of_node_put(dev->of_node);
 	kfree(to_aoc_rpdev(to_rpmsg_device(dev)));
+}
+
+/* The child of the AoC's node that describes a service, if any. */
+static struct device_node *aoc_service_node(struct gs101_aoc_edge *edge,
+					    const char *name)
+{
+	const char *service;
+
+	for_each_available_child_of_node_scoped(edge->dev->of_node, child) {
+		if (of_property_read_string(child, "google,aoc-service",
+					    &service))
+			continue;
+		if (!strcmp(service, name))
+			return of_node_get(child);
+	}
+
+	return NULL;
+}
+
+static bool aoc_service_described(struct gs101_aoc_edge *edge,
+				  struct aoc_service *svc)
+{
+	struct device_node *np = aoc_service_node(edge, svc->name);
+
+	of_node_put(np);
+	return np;
 }
 
 /* Take a queue's geometry from its region, if it is sound. */
@@ -487,6 +543,276 @@ static bool aoc_queue_take(struct gs101_aoc_edge *edge,
 	       q->slots <= SZ_64K &&
 	       (u64)q->offset + (u64)q->size * q->slots <= edge->ipc_size;
 }
+
+/* Take a ring's buffer from its region, if it is sound. */
+static bool aoc_ring_take(struct gs101_aoc_edge *edge,
+			  const struct aoc_region *r, struct aoc_queue *q)
+{
+	q->offset = READ_ONCE(r->offset);
+	q->size = READ_ONCE(r->size);
+	q->slots = READ_ONCE(r->slots);
+
+	if (!q->size)
+		return true;
+
+	return q->slots == 1 &&
+	       (u64)q->offset + q->size <= edge->ipc_size;
+}
+
+/**
+ * gs101_aoc_ring_get() - look up one of the AoC's ring services.
+ * @rpdev:	one of the AoC's queue devices.
+ * @name:	the ring service's name.
+ *
+ * The ring is valid while @rpdev's driver is bound to it: the AoC's rings
+ * go away with its queue devices.
+ *
+ * Return: the ring, or an error pointer.
+ */
+struct gs101_aoc_ring *gs101_aoc_ring_get(struct rpmsg_device *rpdev,
+					  const char *name)
+{
+	struct gs101_aoc_edge *edge;
+	unsigned int i;
+
+	if (rpdev->ops != &aoc_rpdev_ops)
+		return ERR_PTR(-EINVAL);
+
+	edge = to_aoc_rpdev(rpdev)->service->edge;
+	for (i = 0; i < edge->num_rings; i++)
+		if (!strcmp(edge->rings[i].name, name))
+			return &edge->rings[i];
+
+	return ERR_PTR(-ENOENT);
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_get);
+
+/**
+ * gs101_aoc_ring_size() - the size of a ring's buffer.
+ * @ring:	the ring.
+ * @dir:	%GS101_AOC_RING_UP (from the AoC) or %GS101_AOC_RING_DOWN.
+ *
+ * Return: its size in bytes, 0 where the ring has no buffer that way.
+ */
+size_t gs101_aoc_ring_size(struct gs101_aoc_ring *ring, unsigned int dir)
+{
+	return dir <= AOC_DOWN ? ring->q[dir].size : 0;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_size);
+
+/**
+ * gs101_aoc_ring_written() - the bytes ever written into a ring.
+ * @ring:	the ring.
+ * @dir:	which of its buffers.
+ *
+ * Return: the writer's counter, which wraps at 2^32.
+ */
+u32 gs101_aoc_ring_written(struct gs101_aoc_ring *ring, unsigned int dir)
+{
+	return dir <= AOC_DOWN ? READ_ONCE(ring->hdr->regions[dir].tx) : 0;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_written);
+
+/**
+ * gs101_aoc_ring_taken() - the bytes ever taken out of a ring.
+ * @ring:	the ring.
+ * @dir:	which of its buffers.
+ *
+ * Return: the reader's counter, which wraps at 2^32.
+ */
+u32 gs101_aoc_ring_taken(struct gs101_aoc_ring *ring, unsigned int dir)
+{
+	return dir <= AOC_DOWN ? READ_ONCE(ring->hdr->regions[dir].rx) : 0;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_taken);
+
+/* What the writer has written and the reader not taken yet. */
+static u32 aoc_ring_used(struct gs101_aoc_ring *ring, unsigned int dir)
+{
+	struct aoc_region *r = &ring->hdr->regions[dir];
+
+	return min(READ_ONCE(r->tx) - READ_ONCE(r->rx), ring->q[dir].size);
+}
+
+/**
+ * gs101_aoc_ring_write() - write into the ring the AoC reads.
+ * @ring:	the ring.
+ * @from:	what to write.
+ * @len:	how much, at most.
+ *
+ * Writes what fits into the ring's free space.
+ *
+ * Return: the bytes written, or a negative error.
+ */
+ssize_t gs101_aoc_ring_write(struct gs101_aoc_ring *ring,
+			     struct iov_iter *from, size_t len)
+{
+	struct aoc_region *r = &ring->hdr->regions[AOC_DOWN];
+	const struct aoc_queue *q = &ring->q[AOC_DOWN];
+	void *buf = ring->edge->ipc + q->offset;
+	u32 wp, first;
+	size_t n;
+
+	if (!q->size)
+		return -EOPNOTSUPP;
+	if (!READ_ONCE(ring->edge->up))
+		return -ENODEV;
+
+	len = min_t(size_t, len, q->size - aoc_ring_used(ring, AOC_DOWN));
+	wp = READ_ONCE(r->wp);
+	if (wp >= q->size)
+		return -EIO;
+
+	first = min_t(size_t, len, q->size - wp);
+	n = copy_from_iter(buf + wp, first, from);
+	if (n == first && len > first)
+		n += copy_from_iter(buf, len - first, from);
+	if (!n)
+		return len ? -EFAULT : 0;
+
+	/* The bytes are in place before the AoC can see them. */
+	wmb();
+	WRITE_ONCE(r->wp, (wp + n) % q->size);
+	WRITE_ONCE(r->tx, READ_ONCE(r->tx) + n);
+
+	return n;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_write);
+
+/**
+ * gs101_aoc_ring_read() - read from the ring the AoC writes.
+ * @ring:	the ring.
+ * @to:		where to.
+ * @len:	how much, at most.
+ *
+ * Return: the bytes read, or a negative error.
+ */
+ssize_t gs101_aoc_ring_read(struct gs101_aoc_ring *ring, struct iov_iter *to,
+			    size_t len)
+{
+	struct aoc_region *r = &ring->hdr->regions[AOC_UP];
+	const struct aoc_queue *q = &ring->q[AOC_UP];
+	void *buf = ring->edge->ipc + q->offset;
+	u32 rp, first;
+	size_t n;
+
+	if (!q->size)
+		return -EOPNOTSUPP;
+	if (!READ_ONCE(ring->edge->up))
+		return -ENODEV;
+
+	len = min_t(size_t, len, aoc_ring_used(ring, AOC_UP));
+	rp = READ_ONCE(r->rp);
+	if (rp >= q->size)
+		return -EIO;
+
+	/* Read the bytes only after seeing they were written. */
+	rmb();
+	first = min_t(size_t, len, q->size - rp);
+	n = copy_to_iter(buf + rp, first, to);
+	if (n == first && len > first)
+		n += copy_to_iter(buf, len - first, to);
+	if (!n)
+		return len ? -EFAULT : 0;
+
+	/* The bytes are copied before the AoC may write over them. */
+	mb();
+	WRITE_ONCE(r->rp, (rp + n) % q->size);
+	WRITE_ONCE(r->rx, READ_ONCE(r->rx) + n);
+
+	return n;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_read);
+
+/**
+ * gs101_aoc_ring_discard() - drop what the AoC wrote and nobody read.
+ * @ring:	the ring.
+ */
+void gs101_aoc_ring_discard(struct gs101_aoc_ring *ring)
+{
+	struct aoc_region *r = &ring->hdr->regions[AOC_UP];
+	const struct aoc_queue *q = &ring->q[AOC_UP];
+	u32 n;
+
+	if (!q->size || !READ_ONCE(ring->edge->up))
+		return;
+
+	n = aoc_ring_used(ring, AOC_UP);
+	WRITE_ONCE(r->rp, (READ_ONCE(r->rp) + n) % q->size);
+	WRITE_ONCE(r->rx, READ_ONCE(r->rx) + n);
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_discard);
+
+/**
+ * gs101_aoc_queue_open() - open an endpoint on another of the AoC's queues.
+ * @rpdev:	one of the AoC's queue devices, whose driver is bound.
+ * @name:	the other queue service's name.
+ * @cb:		called with each message from the AoC.
+ * @priv:	passed to @cb.
+ *
+ * For a driver that speaks to the AoC on more than its own queue. The
+ * endpoint must be closed with gs101_aoc_queue_close() before @rpdev's
+ * driver unbinds.
+ *
+ * Return: the endpoint, or an error pointer: -EPROBE_DEFER while the
+ * firmware's service has no device yet, -ENOENT when it offers none.
+ */
+struct rpmsg_endpoint *gs101_aoc_queue_open(struct rpmsg_device *rpdev,
+					    const char *name,
+					    rpmsg_rx_cb_t cb, void *priv)
+{
+	struct rpmsg_channel_info chinfo = {
+		.src = RPMSG_ADDR_ANY,
+		.dst = RPMSG_ADDR_ANY,
+	};
+	struct gs101_aoc_edge *edge;
+	struct rpmsg_endpoint *ept;
+	struct rpmsg_device *other = NULL;
+	bool offered = false;
+	unsigned int i;
+
+	if (rpdev->ops != &aoc_rpdev_ops)
+		return ERR_PTR(-EINVAL);
+
+	edge = to_aoc_rpdev(rpdev)->service->edge;
+	for (i = 0; i < edge->num_services; i++) {
+		struct aoc_service *svc = &edge->services[i];
+
+		if (strcmp(svc->name, name))
+			continue;
+		offered = true;
+		if (svc->registered) {
+			other = svc->rpdev;
+			break;
+		}
+	}
+	if (!other)
+		return ERR_PTR(offered ? -EPROBE_DEFER : -ENOENT);
+
+	get_device(&other->dev);
+	strscpy(chinfo.name, name, sizeof(chinfo.name));
+	ept = rpmsg_create_ept(other, cb, priv, chinfo);
+	if (!ept) {
+		put_device(&other->dev);
+		return ERR_PTR(-EBUSY);
+	}
+
+	return ept;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_queue_open);
+
+/**
+ * gs101_aoc_queue_close() - close an endpoint from gs101_aoc_queue_open().
+ * @ept:	the endpoint.
+ */
+void gs101_aoc_queue_close(struct rpmsg_endpoint *ept)
+{
+	struct rpmsg_device *other = ept->rpdev;
+
+	rpmsg_destroy_ept(ept);
+	put_device(&other->dev);
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_queue_close);
 
 static int aoc_register_service(struct gs101_aoc_edge *edge,
 				struct aoc_service *svc)
@@ -507,33 +833,38 @@ static int aoc_register_service(struct gs101_aoc_edge *edge,
 	rpdev->little_endian = true;
 	strscpy(rpdev->id.name, svc->name, RPMSG_NAME_SIZE);
 	rpdev->dev.parent = edge->dev;
+	rpdev->dev.of_node = aoc_service_node(edge, svc->name);
 	rpdev->dev.release = aoc_rpdev_release;
 
 	ret = rpmsg_register_device(rpdev);
 	if (ret)
 		return ret;
 
+	svc->rpdev = rpdev;
 	svc->registered = true;
 	return 0;
 }
 
+/* In the reverse of their registration's order: the described ones first. */
 static void aoc_unregister_services(struct gs101_aoc_edge *edge)
 {
-	unsigned int i;
+	unsigned int i, pass;
 
-	for (i = 0; i < edge->num_services; i++) {
-		struct aoc_service *svc = &edge->services[i];
-		struct rpmsg_channel_info chinfo = {
-			.src = svc->index,
-			.dst = svc->index,
-		};
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < edge->num_services; i++) {
+			struct aoc_service *svc = &edge->services[i];
+			struct rpmsg_channel_info chinfo = {
+				.src = svc->index,
+				.dst = svc->index,
+			};
 
-		if (!svc->registered)
-			continue;
-		strscpy(chinfo.name, svc->name, sizeof(chinfo.name));
-		rpmsg_unregister_device(edge->dev, &chinfo);
-		svc->registered = false;
-	}
+			if (!svc->registered || !!svc->rpdev->dev.of_node == pass)
+				continue;
+			strscpy(chinfo.name, svc->name, sizeof(chinfo.name));
+			rpmsg_unregister_device(edge->dev, &chinfo);
+			svc->rpdev = NULL;
+			svc->registered = false;
+		}
 }
 
 static int aoc_services_show(struct seq_file *s, void *unused)
@@ -558,6 +889,18 @@ static int aoc_services_show(struct seq_file *s, void *unused)
 			   svc->q[AOC_DOWN].slots, svc->ept ? " open" : "");
 	}
 
+	for (i = 0; i < edge->num_rings; i++) {
+		struct gs101_aoc_ring *ring = &edge->rings[i];
+		struct aoc_region *up = &ring->hdr->regions[AOC_UP];
+		struct aoc_region *down = &ring->hdr->regions[AOC_DOWN];
+
+		seq_printf(s, "ring %-32s up %u/%u of %u down %u/%u of %u\n",
+			   ring->name,
+			   READ_ONCE(up->tx), READ_ONCE(up->rx), ring->q[AOC_UP].size,
+			   READ_ONCE(down->tx), READ_ONCE(down->rx),
+			   ring->q[AOC_DOWN].size);
+	}
+
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(aoc_services);
@@ -568,7 +911,7 @@ static int aoc_subdev_start(struct rproc_subdev *subdev)
 	struct gs101_aoc_control_block *cb;
 	u32 services, service_size, services_offset;
 	size_t max_msg = 0;
-	unsigned int i, n = 0;
+	unsigned int i, n = 0, pass;
 
 	edge->ipc = edge->ops->ipc(edge->dev, &edge->ipc_size);
 	cb = edge->ipc;
@@ -590,14 +933,39 @@ static int aoc_subdev_start(struct rproc_subdev *subdev)
 
 	edge->services = kcalloc(services, sizeof(*edge->services),
 				 GFP_KERNEL);
-	if (!edge->services)
+	edge->rings = kcalloc(services, sizeof(*edge->rings), GFP_KERNEL);
+	if (!edge->services || !edge->rings) {
+		kfree(edge->services);
+		kfree(edge->rings);
+		edge->services = NULL;
+		edge->rings = NULL;
 		return -ENOMEM;
+	}
 
 	for (i = 0; i < services; i++) {
 		struct aoc_service_hdr *hdr = edge->ipc + services_offset +
 					      i * service_size;
 		struct aoc_service *svc = &edge->services[n];
 		u32 flags = READ_ONCE(hdr->flags);
+
+		if (AOC_SERVICE_TYPE(flags) == AOC_SERVICE_TYPE_RING) {
+			struct gs101_aoc_ring *ring = &edge->rings[edge->num_rings];
+
+			if (!aoc_ring_take(edge, &hdr->regions[AOC_UP],
+					   &ring->q[AOC_UP]) ||
+			    !aoc_ring_take(edge, &hdr->regions[AOC_DOWN],
+					   &ring->q[AOC_DOWN])) {
+				dev_warn(edge->dev, "skipping ring %u: bad header\n",
+					 i);
+				continue;
+			}
+			ring->edge = edge;
+			ring->hdr = hdr;
+			memcpy(ring->name, hdr->name, sizeof(ring->name));
+			ring->name[sizeof(ring->name) - 1] = '\0';
+			edge->num_rings++;
+			continue;
+		}
 
 		if (AOC_SERVICE_TYPE(flags) != AOC_SERVICE_TYPE_QUEUE)
 			continue;
@@ -629,6 +997,9 @@ static int aoc_subdev_start(struct rproc_subdev *subdev)
 	if (!edge->rx_buf) {
 		kfree(edge->services);
 		edge->services = NULL;
+		kfree(edge->rings);
+		edge->rings = NULL;
+		edge->num_rings = 0;
 		return -ENOMEM;
 	}
 
@@ -638,12 +1009,23 @@ static int aoc_subdev_start(struct rproc_subdev *subdev)
 	edge->debugfs = debugfs_create_file("gs101-aoc-services", 0400, NULL,
 					    edge, &aoc_services_fops);
 
-	for (i = 0; i < edge->num_services; i++)
-		if (aoc_register_service(edge, &edge->services[i]))
-			dev_warn(edge->dev, "no device for %s\n",
-				 edge->services[i].name);
+	/*
+	 * A service the device tree describes may have a driver that opens
+	 * other services' queues as it probes: register those last.
+	 */
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < edge->num_services; i++) {
+			struct aoc_service *svc = &edge->services[i];
 
-	dev_info(edge->dev, "%u message queues\n", edge->num_services);
+			if (aoc_service_described(edge, svc) != pass)
+				continue;
+			if (aoc_register_service(edge, svc))
+				dev_warn(edge->dev, "no device for %s\n",
+					 svc->name);
+		}
+
+	dev_info(edge->dev, "%u message queues, %u rings\n",
+		 edge->num_services, edge->num_rings);
 	return 0;
 }
 
@@ -666,6 +1048,9 @@ static void aoc_subdev_stop(struct rproc_subdev *subdev, bool crashed)
 	kfree(edge->services);
 	edge->services = NULL;
 	edge->num_services = 0;
+	kfree(edge->rings);
+	edge->rings = NULL;
+	edge->num_rings = 0;
 	edge->ipc = NULL;
 }
 
@@ -711,5 +1096,5 @@ void gs101_aoc_rpmsg_destroy_subdev(struct rproc_subdev *subdev)
 }
 EXPORT_SYMBOL_GPL(gs101_aoc_rpmsg_destroy_subdev);
 
-MODULE_DESCRIPTION("gs101 Always-on Compute (AoC) message queues as rpmsg devices");
+MODULE_DESCRIPTION("gs101 Always-on Compute (AoC) message queues as rpmsg devices, and its rings");
 MODULE_LICENSE("GPL");
