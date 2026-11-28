@@ -1063,6 +1063,18 @@ properties:
 
       - items:
           - enum:
+              - motorola,hawao
+          - const: qcom,sm6225
+
+      - description: Motorola Moto G42 tree for its bootloader, which boots
+          only a tree for the downstream name of the SM6225 and hands over
+          to the kernel's own
+        items:
+          - const: motorola,hawao
+          - const: qcom,khaje
+
+      - items:
+          - enum:
               - sony,pdx213
           - const: qcom,sm6350
 
@@ -1349,6 +1361,7 @@ allOf:
               - qcom,apq8026
               - qcom,apq8094
               - qcom,apq8096
+              - qcom,khaje
               - qcom,msm8917
               - qcom,msm8937
               - qcom,msm8939
