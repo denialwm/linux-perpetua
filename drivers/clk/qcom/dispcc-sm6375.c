@@ -7,6 +7,7 @@
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm6375-dispcc.h>
@@ -567,7 +568,15 @@ static const struct qcom_cc_desc disp_cc_sm6375_desc = {
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm6375_gdscs),
 };
 
+/*
+ * On SM6225 the sleep and XO branches have to be switched on by software
+ * before the controller is used, as the downstream khaje driver does.
+ */
+#define DISP_CC_SM6225_ENABLE_SLEEP_XO	BIT(0)
+
 static const struct of_device_id disp_cc_sm6375_match_table[] = {
+	{ .compatible = "qcom,sm6225-dispcc",
+	  .data = (void *)DISP_CC_SM6225_ENABLE_SLEEP_XO },
 	{ .compatible = "qcom,sm6375-dispcc" },
 	{ }
 };
@@ -582,6 +591,12 @@ static int disp_cc_sm6375_probe(struct platform_device *pdev)
 		return PTR_ERR(regmap);
 
 	clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
+
+	if ((uintptr_t)device_get_match_data(&pdev->dev) &
+	    DISP_CC_SM6225_ENABLE_SLEEP_XO) {
+		regmap_update_bits(regmap, 0x5004, BIT(0), BIT(0));
+		regmap_update_bits(regmap, 0x5008, BIT(0), BIT(0));
+	}
 
 	return qcom_cc_really_probe(&pdev->dev, &disp_cc_sm6375_desc, regmap);
 }
