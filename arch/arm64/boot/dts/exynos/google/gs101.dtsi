@@ -2201,6 +2201,12 @@
 			google,gsa = <&gsa>;
 			samsung,pmu-syscon = <&pmu_system_controller 0x3ac0>;
 			status = "disabled";
+
+			aoc_audio: audio {
+				compatible = "google,gs101-aoc-audio";
+				google,aoc-service = "audio_output_control";
+				#sound-dai-cells = <1>;
+			};
 		};
 
 		sysmmu_aoc: iommu@1a090000 {
