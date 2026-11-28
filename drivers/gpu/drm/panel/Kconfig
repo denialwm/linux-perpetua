@@ -1509,6 +1509,16 @@ config DRM_PANEL_VISIONOX_RM692E5
 	  display panels, such as the one found in the Nothing Phone (1)
 	  smartphone.
 
+config DRM_PANEL_VISIONOX_VTDR6110
+	tristate "Visionox VTDR6110C"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the Visionox
+	  VTDR6110C 1080x2400 AMOLED video mode DSI panel, used in the
+	  Motorola Moto G42.
+
 config DRM_PANEL_VISIONOX_VTDR6130
 	tristate "Visionox VTDR6130"
 	depends on OF
