@@ -694,6 +694,11 @@ static const struct adreno_info a6xx_gpus[] = {
 		 * khaje: the CPUs' cluster power collapse wakes in 1.6-2.1 ms.
 		 */
 		.cpu_latency_us = 422,
+		/*
+		 * The downstream driver samples every 10 ms. At 50 ms the
+		 * clock stays low for the first frames of an animation.
+		 */
+		.devfreq_polling_ms = 10,
 		.funcs = &a6xx_gmuwrapper_funcs,
 		.zapfw = "a610_zap.mdt",
 		.a6xx = &(const struct a6xx_info) {
