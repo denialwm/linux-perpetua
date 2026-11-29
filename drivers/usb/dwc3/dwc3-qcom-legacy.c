@@ -199,6 +199,18 @@ static int dwc3_qcom_register_extcon(struct dwc3_qcom *qcom)
 		return ret;
 	}
 
+	/*
+	 * Without a host mode to choose, there is no need to default to device
+	 * mode: pulling up D+ disturbs the charger detection.
+	 */
+	if (qcom->mode == USB_DR_MODE_PERIPHERAL) {
+		guard(spinlock_irqsave)(&qcom->vbus_lock);
+
+		qcom->vbus_override = extcon_get_state(qcom->edev, EXTCON_USB) > 0;
+		dwc3_qcom_write_vbus_override(qcom);
+		return 0;
+	}
+
 	/* Update initial VBUS override based on extcon state */
 	if (extcon_get_state(qcom->edev, EXTCON_USB) ||
 	    !extcon_get_state(host_edev, EXTCON_USB_HOST))
