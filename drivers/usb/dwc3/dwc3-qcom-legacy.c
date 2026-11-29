@@ -20,6 +20,7 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
+#include <linux/spinlock.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include "core.h"
@@ -87,6 +88,7 @@ struct dwc3_qcom {
 
 	enum usb_dr_mode	mode;
 	bool			select_utmi_clk;
+	spinlock_t		vbus_lock;	/* for the two below */
 	bool			vbus_override;
 	bool			is_suspended;
 	bool			pm_suspended;
@@ -118,11 +120,9 @@ static inline void dwc3_qcom_clrbits(void __iomem *base, u32 offset, u32 val)
 	readl(base + offset);
 }
 
-static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
+static void dwc3_qcom_write_vbus_override(struct dwc3_qcom *qcom)
 {
-	qcom->vbus_override = enable;
-
-	if (enable) {
+	if (qcom->vbus_override) {
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
@@ -133,6 +133,20 @@ static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
 	}
+}
+
+/*
+ * The cable may be reported while the controller has no clocks: early on
+ * resume, if it was connected during sleep. Accessing the registers then
+ * hangs the system, so leave them to dwc3_qcom_resume().
+ */
+static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
+{
+	guard(spinlock_irqsave)(&qcom->vbus_lock);
+
+	qcom->vbus_override = enable;
+	if (!qcom->is_suspended)
+		dwc3_qcom_write_vbus_override(qcom);
 }
 
 static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
@@ -453,6 +467,9 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 			dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
 	}
 
+	scoped_guard(spinlock_irqsave, &qcom->vbus_lock)
+		qcom->is_suspended = true;
+
 	for (i = qcom->num_clocks - 1; i >= 0; i--)
 		clk_disable_unprepare(qcom->clks[i]);
 
@@ -469,8 +486,6 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 			qcom->ports[i].usb2_speed = dwc3_qcom_read_usb2_speed(qcom, i);
 		dwc3_qcom_enable_interrupts(qcom);
 	}
-
-	qcom->is_suspended = true;
 
 	return 0;
 }
@@ -508,7 +523,10 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	 */
 	if (qcom->select_utmi_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
-	dwc3_qcom_vbus_override_enable(qcom, qcom->vbus_override);
+	scoped_guard(spinlock_irqsave, &qcom->vbus_lock) {
+		dwc3_qcom_write_vbus_override(qcom);
+		qcom->is_suspended = false;
+	}
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
@@ -516,8 +534,6 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 				  pwr_evnt_irq_stat_reg[i],
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
-
-	qcom->is_suspended = false;
 
 	return 0;
 }
@@ -772,6 +788,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, qcom);
 	qcom->dev = &pdev->dev;
+	spin_lock_init(&qcom->vbus_lock);
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
