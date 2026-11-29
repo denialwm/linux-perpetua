@@ -336,6 +336,38 @@
 };
 
 &tlmm {
+	/* Stock cci0_active and cci0_suspend (bengal-pinctrl.dtsi) */
+	cci0_default: cci0-default-state {
+		pins = "gpio22", "gpio23";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci0_sleep: cci0-sleep-state {
+		pins = "gpio22", "gpio23";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* Stock cam_sensor_mclk0_active and cam_sensor_rear0_reset_active */
+	cam_main_default: cam-main-default-state {
+		mclk-pins {
+			pins = "gpio20";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio18";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	/* Stock cam_pmic_en_default; the driver holds the pin low */
 	cam_pmic_en_default: cam-pmic-en-default-state {
 		pins = "gpio26";
@@ -686,6 +718,98 @@
 		touchscreen-size-y = <2400>;
 	};
 };
+/* Stock: the main camera on CSIPHY0, PHY supplies L4A and L18A */
+&camss {
+	vdd-csiphy-0p9-supply = <&pm6125_l4>;
+	vdd-csiphy-1p2-supply = <&pm6125_l18>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			camss_main_in: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_main_out>;
+			};
+		};
+	};
+};
+
+/*
+ * Camera control bus. Master 0 carries the main camera, its EEPROM and
+ * its autofocus (stock cci-master 0). Master 1 (front and wide cameras,
+ * flash LED) stays on the bit-banged flash_i2c for now.
+ */
+&cci {
+	pinctrl-0 = <&cci0_default>;
+	pinctrl-1 = <&cci0_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/*
+	 * The bus's pull-ups are on the cameras' VIO: SDA and SCL read low
+	 * while LDO7 is off, and the master hung on its next transfer after
+	 * that (1 in 3 times). The controller keeps it on while in use.
+	 */
+	vbus-supply = <&vreg_cam_ldo7>;
+
+	/*
+	 * Main camera, Samsung S5KJN1 (Qtech module). The vendor's module data
+	 * (com.qti.sensormodule.mot_hawao_s5kjn1_qtech.bin): address 0xac
+	 * (8-bit), 16-bit registers, id 0x38e1 at 0x0000, I2C fast mode plus.
+	 * Rails from khaje-camera-sensor-mot-hawao-overlay.dtsi sensor@0. The
+	 * CAMSS top GDSC is the stock sensor's "cam_clk" supply, on with the
+	 * MCLK. Stock lists cam_vaf for the sensor without a supply; the
+	 * autofocus switches LDO5, so there's no afvdd here.
+	 */
+	cam_main: camera@56 {
+		compatible = "samsung,s5kjn1";
+		reg = <0x56>;
+
+		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+		power-domains = <&gcc GCC_CAMSS_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_main_default>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&vreg_cam_ldo7>;
+		vdda-supply = <&vreg_cam_ldo4>;
+		vddd-supply = <&vreg_cam_ldo2>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_main_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&camss_main_in>;
+			};
+		};
+	};
+
+	/*
+	 * The main camera's calibration EEPROM (stock eeprom_main, cam_vio
+	 * only). Module data: 0xa0 (8-bit), 16-bit addresses. Read-only:
+	 * this holds the factory calibration.
+	 */
+	eeprom@50 {
+		compatible = "giantec,gt24p128e", "atmel,24c128";
+		reg = <0x50>;
+		vcc-supply = <&vreg_cam_ldo7>;
+		read-only;
+	};
+};
+
+&cci_i2c1 {
+	/* Its pins are flash_i2c's for now */
+	status = "disabled";
+};
+
 
 &rpm_requests {
 	regulators-0 {
