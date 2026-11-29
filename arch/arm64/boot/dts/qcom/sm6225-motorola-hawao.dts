@@ -333,6 +333,18 @@
 			wakeup-source;
 		};
 	};
+
+	/*
+	 * What Motorola's bootloader passes for this unit and its kernel puts
+	 * in SMEM for the modem: without it the modem brings up no RF.
+	 */
+	mmi-unit-info {
+		compatible = "motorola,mmi-unit-info";
+		motorola,device = "hawao";
+		motorola,carrier = "reteu";
+		motorola,radio = "EUAPEM";
+		motorola,hwrev = <0xc000>;
+	};
 };
 
 &tlmm {
