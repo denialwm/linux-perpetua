@@ -7,20 +7,25 @@
 
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/cpufreq.h>
 #include <linux/device/devres.h>
 #include <linux/err.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
 #include <linux/units.h>
+#include <linux/workqueue.h>
 
 #include "../thermal_hwmon.h"
 
@@ -60,7 +65,28 @@ enum {
 	REG_INTPEND_COUNT,
 };
 
+/*
+ * A hard limit holds a cluster at its lowest frequency from @hot until the
+ * temperature is below @clear (millicelsius). It acts on the threshold
+ * interrupt, where the zone's governor would act only at its next poll: the
+ * X1 cores heat by tens of degrees in a fraction of a second.
+ *
+ * At their lowest frequency the X1 cores' sensors read 15 °C less within a
+ * few milliseconds, so the limit holds for at least
+ * ACPM_TMU_HARD_LIMIT_HOLD_MS, as long as stock's polls, before it lets go:
+ * shorter, schedutil can miss the limit altogether and keep the cluster at
+ * the lowest frequency after it.
+ */
+#define ACPM_TMU_HARD_LIMIT_HOLD_MS	50
+
+struct acpm_tmu_hard_limit {
+	int cpu;
+	int hot;
+	int clear;
+};
+
 struct acpm_tmu_sensor_group {
+	const struct acpm_tmu_hard_limit *hard_limit;
 	u16 mask;
 	u8 id;
 };
@@ -71,6 +97,19 @@ struct acpm_tmu_sensor {
 	struct acpm_tmu_priv *priv;
 	struct mutex lock; /* protects sensor state */
 	bool enabled;
+	/* the window the thermal core asked for, before the hard limit */
+	int low;
+	int high;
+	/* protects the hard limit state and its frequency request */
+	struct mutex limit_lock;
+	struct freq_qos_request qos;
+	struct cpufreq_policy *policy;
+	unsigned int min_freq;
+	ktime_t limited_since;
+	struct delayed_work release_work;
+	bool limited;
+	/* the zone is switched off: no hard limit */
+	bool zone_disabled;
 };
 
 struct acpm_tmu_priv {
@@ -81,6 +120,7 @@ struct acpm_tmu_priv {
 	unsigned int mbox_chan_id;
 	unsigned int num_sensors;
 	bool secondary;
+	struct notifier_block policy_nb;
 	int irq;
 	struct acpm_tmu_sensor sensors[] __counted_by(num_sensors);
 };
@@ -98,20 +138,32 @@ struct acpm_tmu_driver_data {
 	const char *primary;
 };
 
-#define ACPM_TMU_SENSOR_GROUP(_mask, _id)		\
-	{					\
-		.mask	= _mask,		\
-		.id	= _id,			\
+#define ACPM_TMU_SENSOR_GROUP(_mask, _id, _hard_limit)	\
+	{						\
+		.hard_limit	= _hard_limit,		\
+		.mask		= _mask,		\
+		.id		= _id,			\
 	}
 
+/* The stock Pixel 6 hard limits, of the X1 and A76 clusters. */
+static const struct acpm_tmu_hard_limit gs101_cpucl2_hard_limit = {
+	.cpu = 6, .hot = 103000, .clear = 98000,
+};
+
+static const struct acpm_tmu_hard_limit gs101_cpucl1_hard_limit = {
+	.cpu = 4, .hot = 98000, .clear = 93000,
+};
+
 static const struct acpm_tmu_sensor_group gs101_sensor_groups[] = {
-	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL2_SENSOR_MASK, 0),
-	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL1_SENSOR_MASK, 1),
-	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL0_SENSOR_MASK, 2),
+	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL2_SENSOR_MASK, 0,
+			      &gs101_cpucl2_hard_limit),
+	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL1_SENSOR_MASK, 1,
+			      &gs101_cpucl1_hard_limit),
+	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL0_SENSOR_MASK, 2, NULL),
 };
 
 static const struct acpm_tmu_sensor_group gs101_sub_sensor_groups[] = {
-	ACPM_TMU_SENSOR_GROUP(GS101_G3D_SENSOR_MASK, 3),
+	ACPM_TMU_SENSOR_GROUP(GS101_G3D_SENSOR_MASK, 3, NULL),
 };
 
 static const struct reg_field gs101_reg_fields[REG_INTPEND_COUNT] = {
@@ -229,6 +281,238 @@ static int acpm_tmu_control(struct acpm_tmu_priv *priv, bool on, bool rollback)
 	return err;
 }
 
+static int acpm_tmu_program_window(struct acpm_tmu_sensor *sensor, int low,
+				   int high);
+
+/* Called with sensor->limit_lock held. */
+static void acpm_tmu_hard_limit_set(struct acpm_tmu_sensor *sensor,
+				    bool limited, int temp)
+{
+	const struct acpm_tmu_hard_limit *limit = sensor->group->hard_limit;
+	struct device *dev = sensor->priv->dev;
+	int ret;
+
+	sensor->limited = limited;
+
+	if (sensor->policy) {
+		ret = freq_qos_update_request(&sensor->qos, limited ?
+					      sensor->min_freq :
+					      FREQ_QOS_MAX_DEFAULT_VALUE);
+		if (ret < 0)
+			dev_err(dev, "CPU%d: failed to update the hard limit: %d\n",
+				limit->cpu, ret);
+	}
+
+	dev_dbg(dev, "CPU%d: hard limit %s at %d mC\n", limit->cpu,
+		limited ? "on" : "off", temp);
+
+	/* Move the interrupt to the other edge of the hard limit. */
+	if (sensor->tzd) {
+		ret = acpm_tmu_program_window(sensor, sensor->low, sensor->high);
+		if (ret)
+			dev_err(dev, "CPU%d: failed to move the threshold: %d\n",
+				limit->cpu, ret);
+	}
+}
+
+static void acpm_tmu_hard_limit_check(struct acpm_tmu_sensor *sensor, int temp)
+{
+	const struct acpm_tmu_hard_limit *limit = sensor->group->hard_limit;
+	bool limited;
+
+	if (!limit)
+		return;
+
+	guard(mutex)(&sensor->limit_lock);
+
+	if (sensor->zone_disabled)
+		return;
+
+	if (sensor->limited)
+		limited = temp >= limit->clear;
+	else
+		limited = temp >= limit->hot;
+
+	if (limited == sensor->limited)
+		return;
+
+	if (!limited) {
+		s64 left = ACPM_TMU_HARD_LIMIT_HOLD_MS -
+			   ktime_ms_delta(ktime_get(), sensor->limited_since);
+
+		/* Too soon: look again once the hold is over. */
+		if (left > 0) {
+			if (sensor->tzd)
+				mod_delayed_work(system_dfl_wq, &sensor->release_work,
+						 msecs_to_jiffies(left) + 1);
+			return;
+		}
+	} else {
+		sensor->limited_since = ktime_get();
+	}
+
+	acpm_tmu_hard_limit_set(sensor, limited, temp);
+}
+
+static void acpm_tmu_release_work(struct work_struct *work)
+{
+	struct acpm_tmu_sensor *sensor =
+		container_of(to_delayed_work(work), struct acpm_tmu_sensor,
+			     release_work);
+
+	/* Reads the temperature, which lets the hard limit go if it may. */
+	thermal_zone_device_update(sensor->tzd, THERMAL_EVENT_UNSPECIFIED);
+}
+
+static void acpm_tmu_cancel_release_work(void *data)
+{
+	struct acpm_tmu_sensor *sensor = data;
+
+	cancel_delayed_work_sync(&sensor->release_work);
+}
+
+static const struct acpm_tmu_hard_limit *
+acpm_tmu_hard_limit(struct acpm_tmu_sensor *sensor)
+{
+	/* A sensor without a zone in DT has nothing to limit. */
+	return sensor->tzd ? sensor->group->hard_limit : NULL;
+}
+
+/* Called with sensor->limit_lock held. */
+static void acpm_tmu_hard_limit_attach(struct acpm_tmu_sensor *sensor,
+				       struct cpufreq_policy *policy)
+{
+	struct device *dev = sensor->priv->dev;
+	int ret;
+
+	if (sensor->policy)
+		return;
+
+	sensor->min_freq = policy->cpuinfo.min_freq;
+	ret = freq_qos_add_request(&policy->constraints, &sensor->qos,
+				   FREQ_QOS_MAX, sensor->limited ?
+				   sensor->min_freq :
+				   FREQ_QOS_MAX_DEFAULT_VALUE);
+	if (ret < 0) {
+		dev_err(dev, "CPU%d: failed to add the hard limit: %d\n",
+			sensor->group->hard_limit->cpu, ret);
+		return;
+	}
+
+	sensor->policy = policy;
+}
+
+/* Called with sensor->limit_lock held. */
+static void acpm_tmu_hard_limit_detach(struct acpm_tmu_sensor *sensor,
+				       struct cpufreq_policy *policy)
+{
+	if (!sensor->policy || sensor->policy != policy)
+		return;
+
+	freq_qos_remove_request(&sensor->qos);
+	sensor->policy = NULL;
+}
+
+static int acpm_tmu_policy_notifier(struct notifier_block *nb,
+				    unsigned long event, void *data)
+{
+	struct acpm_tmu_priv *priv = container_of(nb, struct acpm_tmu_priv,
+						  policy_nb);
+	struct cpufreq_policy *policy = data;
+	int i;
+
+	for (i = 0; i < priv->num_sensors; i++) {
+		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
+		const struct acpm_tmu_hard_limit *limit = acpm_tmu_hard_limit(sensor);
+
+		if (!limit || !cpumask_test_cpu(limit->cpu, policy->related_cpus))
+			continue;
+
+		guard(mutex)(&sensor->limit_lock);
+
+		if (event == CPUFREQ_CREATE_POLICY)
+			acpm_tmu_hard_limit_attach(sensor, policy);
+		else if (event == CPUFREQ_REMOVE_POLICY)
+			acpm_tmu_hard_limit_detach(sensor, policy);
+	}
+
+	return NOTIFY_OK;
+}
+
+static void acpm_tmu_hard_limits_exit(void *data)
+{
+	struct acpm_tmu_priv *priv = data;
+	int i;
+
+	/*
+	 * Drop the requests while the notifier is still registered: a policy
+	 * on its way out is no longer found here, and its remove event then
+	 * drops the request instead.
+	 */
+	for (i = 0; i < priv->num_sensors; i++) {
+		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
+		const struct acpm_tmu_hard_limit *limit = acpm_tmu_hard_limit(sensor);
+		struct cpufreq_policy *policy;
+
+		if (!limit)
+			continue;
+
+		policy = cpufreq_cpu_get(limit->cpu);
+		if (!policy)
+			continue;
+
+		scoped_guard(mutex, &sensor->limit_lock)
+			acpm_tmu_hard_limit_detach(sensor, policy);
+
+		cpufreq_cpu_put(policy);
+	}
+
+	cpufreq_unregister_notifier(&priv->policy_nb, CPUFREQ_POLICY_NOTIFIER);
+}
+
+/*
+ * The frequency requests follow the cpufreq policies, which may come and go
+ * after this driver: attach to those that exist, and through the notifier to
+ * those created later.
+ */
+static int acpm_tmu_hard_limits_init(struct acpm_tmu_priv *priv)
+{
+	struct device *dev = priv->dev;
+	bool any = false;
+	int i, ret;
+
+	for (i = 0; i < priv->num_sensors; i++)
+		any |= !!acpm_tmu_hard_limit(&priv->sensors[i]);
+	if (!any)
+		return 0;
+
+	priv->policy_nb.notifier_call = acpm_tmu_policy_notifier;
+	ret = cpufreq_register_notifier(&priv->policy_nb,
+					CPUFREQ_POLICY_NOTIFIER);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < priv->num_sensors; i++) {
+		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
+		const struct acpm_tmu_hard_limit *limit = acpm_tmu_hard_limit(sensor);
+		struct cpufreq_policy *policy;
+
+		if (!limit)
+			continue;
+
+		policy = cpufreq_cpu_get(limit->cpu);
+		if (!policy)
+			continue;
+
+		scoped_guard(mutex, &sensor->limit_lock)
+			acpm_tmu_hard_limit_attach(sensor, policy);
+
+		cpufreq_cpu_put(policy);
+	}
+
+	return devm_add_action_or_reset(dev, acpm_tmu_hard_limits_exit, priv);
+}
+
 static int acpm_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
@@ -266,6 +550,8 @@ static int acpm_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
 		return ret;
 
 	*temp = acpm_temp * MILLIDEGREE_PER_DEGREE;
+
+	acpm_tmu_hard_limit_check(sensor, *temp);
 
 	return 0;
 }
@@ -319,14 +605,26 @@ static int acpm_tmu_update_thresholds(struct acpm_tmu_sensor *sensor,
 	return ret;
 }
 
-static int acpm_tmu_set_trips(struct thermal_zone_device *tz, int low, int high)
+static int acpm_tmu_program_window(struct acpm_tmu_sensor *sensor, int low,
+				   int high)
 {
-	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
+	const struct acpm_tmu_hard_limit *limit = sensor->group->hard_limit;
 	struct acpm_tmu_priv *priv = sensor->priv;
 	struct device *dev = priv->dev;
 	u8 thresholds[2] = {};
 	u8 inten = 0;
 	int ret;
+
+	/*
+	 * Interrupt at the hard limit's edges too: on the way up at its hot
+	 * temperature, and once it holds, on the way down at its clear one.
+	 */
+	if (limit) {
+		if (sensor->limited)
+			low = max(low, limit->clear);
+		else
+			high = min(high, limit->hot);
+	}
 
 	/* If a valid lower bound exists, set the threshold and enable its interrupt */
 	if (low > -INT_MAX) {
@@ -351,7 +649,35 @@ static int acpm_tmu_set_trips(struct thermal_zone_device *tz, int low, int high)
 	return ret;
 }
 
+static int acpm_tmu_set_trips(struct thermal_zone_device *tz, int low, int high)
+{
+	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
+
+	guard(mutex)(&sensor->limit_lock);
+
+	sensor->low = low;
+	sensor->high = high;
+
+	return acpm_tmu_program_window(sensor, low, high);
+}
+
+/* A zone switched off lets go of its hard limit, and takes none. */
+static int acpm_tmu_change_mode(struct thermal_zone_device *tz,
+				enum thermal_device_mode mode)
+{
+	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
+
+	guard(mutex)(&sensor->limit_lock);
+
+	sensor->zone_disabled = mode == THERMAL_DEVICE_DISABLED;
+	if (sensor->zone_disabled && sensor->limited)
+		acpm_tmu_hard_limit_set(sensor, false, 0);
+
+	return 0;
+}
+
 static const struct thermal_zone_device_ops acpm_tmu_sensor_ops = {
+	.change_mode = acpm_tmu_change_mode,
 	.get_temp = acpm_tmu_get_temp,
 	.set_trips = acpm_tmu_set_trips,
 };
@@ -546,8 +872,12 @@ static int acpm_tmu_probe(struct platform_device *pdev)
 		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
 
 		mutex_init(&sensor->lock);
+		mutex_init(&sensor->limit_lock);
 		sensor->group = &data->sensor_groups[i];
 		sensor->priv = priv;
+		sensor->low = -INT_MAX;
+		sensor->high = INT_MAX;
+		INIT_DELAYED_WORK(&sensor->release_work, acpm_tmu_release_work);
 
 		sensor->tzd = devm_thermal_of_zone_register(dev, i, sensor,
 							    &acpm_tmu_sensor_ops);
@@ -563,6 +893,12 @@ static int acpm_tmu_probe(struct platform_device *pdev)
 			goto err_rollback;
 		}
 
+		/* Before the zone goes away: the work updates it. */
+		ret = devm_add_action_or_reset(dev, acpm_tmu_cancel_release_work,
+					       sensor);
+		if (ret)
+			goto err_rollback;
+
 		mutex_lock(&sensor->lock);
 		ret = acpm_tmu_op_tz_control(sensor, true);
 		mutex_unlock(&sensor->lock);
@@ -577,6 +913,12 @@ static int acpm_tmu_probe(struct platform_device *pdev)
 		ret = devm_thermal_add_hwmon_sysfs(dev, sensor->tzd);
 		if (ret)
 			dev_warn(dev, "Failed to add hwmon sysfs!\n");
+	}
+
+	ret = acpm_tmu_hard_limits_init(priv);
+	if (ret) {
+		ret = dev_err_probe(dev, ret, "Failed to set up the hard limits\n");
+		goto err_rollback;
 	}
 
 	ret = devm_request_threaded_irq(dev, priv->irq, NULL,
