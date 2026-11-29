@@ -229,6 +229,17 @@ config QCOM_OPLUS_PROJECT
 	  that OnePlus bootloaders leave in SMEM, for the modem's storage
 	  service.
 
+config QCOM_MOTOROLA_MMI_UNIT_INFO
+	tristate "Motorola unit info for the modem"
+	depends on QCOM_SMEM && OF
+	help
+	  Motorola modem firmware shared by several phones reads which phone
+	  it runs on (device, radio variant, hardware revision) from SMEM
+	  item 134, which Motorola's kernel fills from what the bootloader
+	  passes. Without it the modem brings up no RF hardware. Say Y or M
+	  on Motorola Qualcomm phones such as the Moto G42; it must be set
+	  before the modem is started.
+
 config QCOM_SOCINFO
 	tristate "Qualcomm socinfo driver"
 	depends on QCOM_SMEM
