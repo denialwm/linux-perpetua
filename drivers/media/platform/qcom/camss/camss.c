@@ -1241,6 +1241,203 @@ static const struct resources_icc icc_res_2290[] = {
 	},
 };
 
+/*
+ * SM6225 (khaje): the QCM2290 blocks plus a third CSIPHY, CSID and TFE. Clock
+ * levels and PHY supplies are the downstream ones (khaje-camera.dtsi): PHY
+ * 256/384 MHz with a 300 MHz timer on L4A (0.88-1.05 V) and L18A
+ * (1.2-1.3 V), CSID 266.6/426.4/466.5 MHz, TFE 300/460.8/576 MHz. The loads
+ * are the ones downstream applies: it reads the first three values of
+ * "rgltr-load-current = <0 0 15900 9000>" for its three supplies (GDSC,
+ * L4A, L18A).
+ * The CSIDs also set the downstream CPAS rates, which nothing else here
+ * sets: top AHB 80 MHz, and camnoc AXI 150 MHz, downstream's floor while a
+ * camera runs ("camnoc-axi-min-ib-bw" 3 GB/s over the 32-byte camnoc rounds
+ * up to its 150 MHz level). Left at 19.2 MHz, the camnoc can't take a
+ * full-speed sensor and the TFE reports CCIF violations.
+ */
+static const struct camss_subdev_resources csiphy_res_6225[] = {
+	/* CSIPHY0 */
+	{
+		.regulators = {
+			{ .supply = "vdd-csiphy-0p9" },
+			{ .supply = "vdd-csiphy-1p2", .init_load_uA = 15900 }
+		},
+		.clock = { "top_ahb", "ahb", "csiphy0", "csiphy0_timer" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 256000000, 384000000 },
+				{ 300000000 } },
+		.reg = { "csiphy0" },
+		.interrupt = { "csiphy0" },
+		.csiphy = {
+			.id = 0,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+
+	/* CSIPHY1 */
+	{
+		.regulators = {
+			{ .supply = "vdd-csiphy-0p9" },
+			{ .supply = "vdd-csiphy-1p2", .init_load_uA = 15900 }
+		},
+		.clock = { "top_ahb", "ahb", "csiphy1", "csiphy1_timer" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 256000000, 384000000 },
+				{ 300000000 } },
+		.reg = { "csiphy1" },
+		.interrupt = { "csiphy1" },
+		.csiphy = {
+			.id = 1,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+
+	/* CSIPHY2 */
+	{
+		.regulators = {
+			{ .supply = "vdd-csiphy-0p9" },
+			{ .supply = "vdd-csiphy-1p2", .init_load_uA = 15900 }
+		},
+		.clock = { "top_ahb", "ahb", "csiphy2", "csiphy2_timer" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 256000000, 384000000 },
+				{ 300000000 } },
+		.reg = { "csiphy2" },
+		.interrupt = { "csiphy2" },
+		.csiphy = {
+			.id = 2,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	}
+};
+
+static const struct camss_subdev_resources csid_res_6225[] = {
+	/* CSID0 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "csi0", "vfe0_cphy_rx", "vfe0" },
+		.clock_rate = { { 80000000 },
+				{ 0 },
+				{ 150000000 },
+				{ 266571429, 426400000, 466500000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "csid0" },
+		.interrupt = { "csid0" },
+		.csid = {
+			.hw_ops = &csid_ops_340,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+
+	/* CSID1 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "csi1", "vfe1_cphy_rx", "vfe1" },
+		.clock_rate = { { 80000000 },
+				{ 0 },
+				{ 150000000 },
+				{ 266571429, 426400000, 466500000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "csid1" },
+		.interrupt = { "csid1" },
+		.csid = {
+			.hw_ops = &csid_ops_340,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+
+	/* CSID2 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "csi2", "vfe2_cphy_rx", "vfe2" },
+		.clock_rate = { { 80000000 },
+				{ 0 },
+				{ 150000000 },
+				{ 266571429, 426400000, 466500000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "csid2" },
+		.interrupt = { "csid2" },
+		.csid = {
+			.hw_ops = &csid_ops_340,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	}
+};
+
+static const struct camss_subdev_resources vfe_res_6225[] = {
+	/* VFE0 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "vfe0", "camnoc_rt_axi", "camnoc_nrt_axi" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 0 },
+				{ 300000000, 460800000, 576000000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "vfe0" },
+		.interrupt = { "vfe0" },
+		.vfe = {
+			.line_num = 4,
+			.hw_ops = &vfe_ops_340,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+
+	/* VFE1 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "vfe1", "camnoc_rt_axi", "camnoc_nrt_axi" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 0 },
+				{ 300000000, 460800000, 576000000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "vfe1" },
+		.interrupt = { "vfe1" },
+		.vfe = {
+			.line_num = 4,
+			.hw_ops = &vfe_ops_340,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+
+	/* VFE2 */
+	{
+		.regulators = {},
+		.clock = { "top_ahb", "ahb", "axi", "vfe2", "camnoc_rt_axi", "camnoc_nrt_axi" },
+		.clock_rate = { { 0 },
+				{ 0 },
+				{ 0 },
+				{ 300000000, 460800000, 576000000 },
+				{ 0 },
+				{ 0 } },
+		.reg = { "vfe2" },
+		.interrupt = { "vfe2" },
+		.vfe = {
+			.line_num = 4,
+			.hw_ops = &vfe_ops_340,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	}
+};
+
 static const struct camss_subdev_resources csiphy_res_660[] = {
 	/* CSIPHY0 */
 	{
@@ -6254,6 +6451,18 @@ static const struct camss_resources qcm2290_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_2290),
 };
 
+static const struct camss_resources sm6225_resources = {
+	.version = CAMSS_6225,
+	.csiphy_res = csiphy_res_6225,
+	.csid_res = csid_res_6225,
+	.vfe_res = vfe_res_6225,
+	.icc_res = icc_res_2290,
+	.icc_path_num = ARRAY_SIZE(icc_res_2290),
+	.csiphy_num = ARRAY_SIZE(csiphy_res_6225),
+	.csid_num = ARRAY_SIZE(csid_res_6225),
+	.vfe_num = ARRAY_SIZE(vfe_res_6225),
+};
+
 static const struct camss_resources qcs8300_resources = {
 	.version = CAMSS_8300,
 	.pd_name = "top",
@@ -6459,6 +6668,7 @@ static const struct of_device_id camss_dt_match[] = {
 	{ .compatible = "qcom,sdm670-camss", .data = &sdm670_resources },
 	{ .compatible = "qcom,sdm845-camss", .data = &sdm845_resources },
 	{ .compatible = "qcom,sm6150-camss", .data = &sm6150_resources },
+	{ .compatible = "qcom,sm6225-camss", .data = &sm6225_resources },
 	{ .compatible = "qcom,sm6350-camss", .data = &sm6350_resources },
 	{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },
 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
