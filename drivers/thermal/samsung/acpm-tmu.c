@@ -579,9 +579,13 @@ static int acpm_tmu_update_thresholds(struct acpm_tmu_sensor *sensor,
 	}
 
 	/*
-	 * The firmware takes 8 rising levels and throttles the cluster at
-	 * once if an unused one is left at 0 C: park those above any
-	 * reachable temperature.
+	 * The firmware takes 8 rising levels; only the first two are used.
+	 * Park the others above any reachable temperature: on gs101, the
+	 * last level of a CPU sensor written at or below the current
+	 * temperature makes the firmware hold every CPU at about 190 MHz
+	 * until it is written again, and with that level's interrupt enabled
+	 * the SoC resets within seconds. Levels 2-6 written that low did
+	 * neither.
 	 */
 	memset(levels, U8_MAX, sizeof(levels));
 	memcpy(levels, thresholds, 2);
