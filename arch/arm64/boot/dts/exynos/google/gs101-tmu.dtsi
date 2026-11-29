@@ -14,12 +14,11 @@
  * control temperature by the power allocator, polled every 50 ms, with
  * stock's sustainable power for each. The X1 cores heat by tens of degrees
  * in a tenth of a second at their top clock, so a slower loop lets them
- * overshoot. Stock also limits the clusters in the TMU and ACPM (hardware
- * throttling and hard limits from 98-103 °C, the X1 and A76 cores paused
- * at 108 °C) and powers off only past 115 °C. None of those limits is
- * here yet, so the critical trips stay at 105 °C; they move to stock's
- * 115 °C together with those limits. The GPU has no power model, so its
- * zone steps its clock instead, down to the lowest at stock's hard limit.
+ * overshoot. Behind that, the TMU driver holds the X1 cores at their lowest
+ * clock from 103 °C and the A76 cores from 98 °C, as stock does, acting on
+ * the threshold interrupt itself. The GPU has no power model, so its zone
+ * steps its clock instead, down to the lowest at stock's hard limit. The
+ * critical trips are a last resort at 115 °C, stock's hot trips.
  */
 / {
 	thermal-zones {
@@ -54,7 +53,7 @@
 				};
 
 				little-critical {
-					temperature = <105000>;
+					temperature = <115000>;
 					hysteresis = <3000>;
 					type = "critical";
 				};
@@ -90,7 +89,7 @@
 				};
 
 				mid-critical {
-					temperature = <105000>;
+					temperature = <115000>;
 					hysteresis = <3000>;
 					type = "critical";
 				};
@@ -126,7 +125,7 @@
 				};
 
 				big-critical {
-					temperature = <105000>;
+					temperature = <115000>;
 					hysteresis = <3000>;
 					type = "critical";
 				};
@@ -164,7 +163,7 @@
 				};
 
 				gpu-critical {
-					temperature = <105000>;
+					temperature = <115000>;
 					hysteresis = <3000>;
 					type = "critical";
 				};
