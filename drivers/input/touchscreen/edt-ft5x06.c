@@ -16,6 +16,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
@@ -146,11 +147,117 @@ struct edt_ft5x06_ts_data {
 	enum edt_ver version;
 	unsigned int crc_errors;
 	unsigned int header_errors;
+
+	/* FocalTech FTS-style frame handling, see edt_fts_report() */
+	bool fts_report;
+	unsigned long fts_down;		/* slots currently down */
+	struct mutex report_lock;
+	struct delayed_work release_work;
 };
 
 struct edt_i2c_chip_data {
 	int  max_support_points;
+	bool fts_report;
 };
+
+/*
+ * FocalTech FT35xx (FTS) controllers: the vendor driver validates each frame
+ * against the point count in byte 2, drops invalid frames, releases contacts
+ * that vanish from a valid frame, and releases everything if no interrupt
+ * arrives for 200 ms (the controller does not always send a final UP event).
+ */
+#define FTS_TOUCH_POINT_NUM	2
+#define FTS_MAX_ID		0x0a
+#define FTS_RELEASE_TIMEOUT_MS	200
+
+static void edt_fts_release_all(struct edt_ft5x06_ts_data *tsdata)
+{
+	int i;
+
+	for (i = 0; i < tsdata->max_support_points; i++) {
+		input_mt_slot(tsdata->input, i);
+		input_mt_report_slot_inactive(tsdata->input);
+	}
+	tsdata->fts_down = 0;
+	input_mt_report_pointer_emulation(tsdata->input, true);
+	input_sync(tsdata->input);
+}
+
+static void edt_fts_release_work(struct work_struct *work)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(work, struct edt_ft5x06_ts_data, release_work.work);
+	u8 rdbuf[63];
+
+	/*
+	 * With an edge-triggered INT, a missed edge leaves the line low until
+	 * the report is read, and touch stays dead. Drain the report (the data
+	 * itself is stale and discarded) so the next frame raises a new edge.
+	 */
+	regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
+			 tsdata->tdata_len);
+
+	mutex_lock(&tsdata->report_lock);
+	edt_fts_release_all(tsdata);
+	mutex_unlock(&tsdata->report_lock);
+}
+
+static void edt_fts_report(struct edt_ft5x06_ts_data *tsdata, u8 *rdbuf)
+{
+	int point_num = rdbuf[FTS_TOUCH_POINT_NUM] & 0x0f;
+	unsigned long down = 0, gone;
+	int i, n, type, id, x, y;
+
+	if (point_num > tsdata->max_support_points)
+		return;
+
+	/* Validate the whole frame before reporting any of it */
+	for (n = 0; n < tsdata->max_support_points; n++) {
+		u8 *buf = &rdbuf[n * tsdata->point_len + tsdata->tdata_offset];
+
+		id = buf[2] >> 4;
+		if (id >= FTS_MAX_ID)
+			break;
+		if (id >= tsdata->max_support_points)
+			return;
+		type = buf[0] >> 6;
+		if (type != TOUCH_EVENT_UP && point_num == 0)
+			return;
+	}
+	if (n == 0)
+		return;
+
+	mutex_lock(&tsdata->report_lock);
+	for (i = 0; i < n; i++) {
+		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
+
+		type = buf[0] >> 6;
+		id = buf[2] >> 4;
+		x = get_unaligned_be16(buf) & 0x0fff;
+		y = get_unaligned_be16(buf + 2) & 0x0fff;
+
+		input_mt_slot(tsdata->input, id);
+		if (type == TOUCH_EVENT_DOWN || type == TOUCH_EVENT_ON) {
+			input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, true);
+			touchscreen_report_pos(tsdata->input, &tsdata->prop, x, y, true);
+			down |= BIT(id);
+		} else {
+			input_mt_report_slot_inactive(tsdata->input);
+		}
+	}
+
+	/* Contacts that were down and are missing from this frame */
+	gone = tsdata->fts_down & ~down;
+	for_each_set_bit(id, &gone, tsdata->max_support_points) {
+		input_mt_slot(tsdata->input, id);
+		input_mt_report_slot_inactive(tsdata->input);
+	}
+	tsdata->fts_down = down;
+
+	input_mt_report_pointer_emulation(tsdata->input, true);
+	input_sync(tsdata->input);
+	mutex_unlock(&tsdata->report_lock);
+}
 
 static const struct regmap_config edt_ft5x06_i2c_regmap_config = {
 	.reg_bits = 8,
@@ -303,12 +410,21 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	int i, type, x, y, id;
 	int error;
 
+	if (tsdata->fts_report)
+		mod_delayed_work(system_wq, &tsdata->release_work,
+				 msecs_to_jiffies(FTS_RELEASE_TIMEOUT_MS));
+
 	memset(rdbuf, 0, sizeof(rdbuf));
 	error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
 				 tsdata->tdata_len);
 	if (error) {
 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
 				    error);
+		goto out;
+	}
+
+	if (tsdata->fts_report) {
+		edt_fts_report(tsdata, rdbuf);
 		goto out;
 	}
 
@@ -1157,6 +1273,15 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	}
 
 	tsdata->max_support_points = chip_data->max_support_points;
+	tsdata->fts_report = chip_data->fts_report;
+	if (tsdata->fts_report) {
+		mutex_init(&tsdata->report_lock);
+		error = devm_delayed_work_autocancel(&client->dev,
+						     &tsdata->release_work,
+						     edt_fts_release_work);
+		if (error)
+			return error;
+	}
 
 	tsdata->vcc = devm_regulator_get(&client->dev, "vcc");
 	if (IS_ERR(tsdata->vcc))
@@ -1350,6 +1475,13 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 	struct gpio_desc *reset_gpio = tsdata->reset_gpio;
 	int ret;
 
+	if (tsdata->fts_report) {
+		cancel_delayed_work_sync(&tsdata->release_work);
+		mutex_lock(&tsdata->report_lock);
+		edt_fts_release_all(tsdata);
+		mutex_unlock(&tsdata->report_lock);
+	}
+
 	if (device_may_wakeup(dev))
 		return 0;
 
@@ -1457,6 +1589,7 @@ static const struct edt_i2c_chip_data edt_ft5x06_data = {
 
 static const struct edt_i2c_chip_data edt_ft3518_data = {
 	.max_support_points = 10,
+	.fts_report = true,
 };
 
 static const struct edt_i2c_chip_data edt_ft5452_data = {
