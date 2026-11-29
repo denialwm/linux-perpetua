@@ -1206,6 +1206,14 @@
 			 <&vamacro>;
 		clock-names = "mclk", "npl", "dcodec", "fsgen";
 		clock-output-names = "mclk";
+
+		/*
+		 * Stock va_swr_clk_data_pinctrl: qcom,chip-wakeup-reg =
+		 * <0x3ca04c>, maskbit 0, set while the TX SoundWire clock
+		 * (swr0) is off. Without it, headphone plugs are missed while
+		 * swr0 is clock-stopped.
+		 */
+		qcom,swr-wakeup-tcsr = <&tcsr_regs 0xa04c 0>;
 		status = "okay";
 	};
 
