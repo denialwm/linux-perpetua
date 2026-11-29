@@ -119,6 +119,24 @@ enum qcom_battmgr_variant {
 #define CHARGE_CTRL_END_THR_MAX		100
 #define CHARGE_CTRL_DELTA_SOC		5
 
+/*
+ * A held charge carries the system only while the source covers the load:
+ * a game on a weak charger still drains the battery. Below the floor a hold
+ * charges again, and it holds again once the level is this far above it,
+ * so that a level moving around the floor does not make the charge flap.
+ */
+#define CHARGE_HOLD_FLOOR_MARGIN	5
+
+/* How often the hold work sends a held or limited charge again; see there. */
+#define CHARGE_LIMIT_RESEND		(5 * HZ)
+/* The other limit it sends before a hold of 0. */
+#define CHARGE_LIMIT_OTHER_UA		100000
+
+static unsigned int charge_hold_floor = 15;
+module_param(charge_hold_floor, uint, 0444);
+MODULE_PARM_DESC(charge_hold_floor,
+		 "Charge level in percent below which a held charge charges again");
+
 
 #define NOTIF_OPLUS_OTG_ENABLE				0x50
 #define NOTIF_OPLUS_OTG_DISABLE				0x51
@@ -450,8 +468,14 @@ struct qcom_battmgr {
 	 * Applied as a charge current limit of 0.
 	 */
 	bool charge_inhibited;
+	/*
+	 * The battery fell below charge_hold_floor and has not yet climbed
+	 * CHARGE_HOLD_FLOOR_MARGIN above it: a held charge charges again.
+	 */
+	bool hold_floor_low;
 
 	struct work_struct enable_work;
+	struct delayed_work hold_work;
 	struct work_struct oplus_otg_work;
 	struct work_struct oplus_charging_work;
 	struct delayed_work oplus_poll_work;
@@ -759,14 +783,59 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
 				 BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE))
 
 /*
+ * Called with @battmgr->lock held. Follows the battery level against
+ * charge_hold_floor; returns whether that changed what a hold does.
+ */
+static bool qcom_battmgr_hold_floor_follow(struct qcom_battmgr *battmgr,
+					   unsigned int percent)
+{
+	unsigned int floor = READ_ONCE(charge_hold_floor);
+	bool low = battmgr->hold_floor_low;
+
+	if (percent == (unsigned int)-1)
+		return false;
+	if (percent < floor)
+		low = true;
+	else if (percent >= floor + CHARGE_HOLD_FLOOR_MARGIN)
+		low = false;
+	if (low == battmgr->hold_floor_low)
+		return false;
+
+	WRITE_ONCE(battmgr->hold_floor_low, low);
+	if (low)
+		dev_warn(battmgr->dev, "battery at %u%%, below %u%%: a held charge charges\n",
+			 percent, floor);
+	else
+		dev_info(battmgr->dev, "battery at %u%%: a held charge holds again\n", percent);
+	return true;
+}
+
+/*
+ * Called with @battmgr->lock held. Whether the charge is held now: asked
+ * for, and the battery not below the floor.
+ */
+static bool qcom_battmgr_charge_held(struct qcom_battmgr *battmgr)
+{
+	return battmgr->charge_inhibited && !battmgr->hold_floor_low;
+}
+
+/*
  * Called with @battmgr->lock held. Whether the host holds charging: by the
  * charge behaviour, or by the charge level thresholds in automatic mode.
  * Only the OnePlus SM8750 battery offers either, so the others never hold.
+ * A held charge charges below the floor; a forced discharge was asked for
+ * as such and stays.
  */
 static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
 {
-	return battmgr->oplus.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
-	       battmgr->oplus.threshold_hold;
+	switch (battmgr->oplus.behaviour) {
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+		return battmgr->oplus.threshold_hold;
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+		return !battmgr->hold_floor_low || battmgr->oplus.threshold_hold;
+	default:
+		return true;
+	}
 }
 
 /* Called with @battmgr->lock held. Whether a source is attached now. */
@@ -939,6 +1008,7 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->status.status;
 		/* The firmware still counts a held charge as charging. */
 		if (READ_ONCE(battmgr->charge_inhibited) &&
+		    !READ_ONCE(battmgr->hold_floor_low) &&
 		    val->intval == POWER_SUPPLY_STATUS_CHARGING)
 			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		break;
@@ -1196,6 +1266,10 @@ static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int b
 	}
 
 	mutex_lock(&battmgr->lock);
+	/* The hold work follows the level only while a hold is asked for. */
+	if (inhibited && battmgr->service_up &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0))
+		qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
 	was = battmgr->charge_inhibited;
 	WRITE_ONCE(battmgr->charge_inhibited, inhibited);
 	ret = qcom_battmgr_apply_charge_limit(battmgr);
@@ -1203,8 +1277,12 @@ static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int b
 		WRITE_ONCE(battmgr->charge_inhibited, was);
 	mutex_unlock(&battmgr->lock);
 
-	if (!ret)
+	if (!ret) {
+		/* While a source is attached, the hold work keeps it. */
+		if (inhibited && battmgr->variant == QCOM_BATTMGR_SM8550)
+			mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 		power_supply_changed(battmgr->bat_psy);
+	}
 
 	return ret;
 }
@@ -1493,13 +1571,14 @@ static int qcom_battmgr_bat_oplus_is_writeable(struct power_supply *psy,
 static int qcom_battmgr_oplus_update_hold(struct qcom_battmgr *battmgr)
 {
 	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	bool inhibit = oplus->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
 	unsigned int percent, resume;
 	int ret;
 
-	if (oplus->end_threshold >= 100) {
+	if (oplus->end_threshold >= 100)
 		oplus->threshold_hold = false;
+	if (oplus->end_threshold >= 100 && !inhibit)
 		return 0;
-	}
 
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0);
 	if (ret)
@@ -1507,6 +1586,11 @@ static int qcom_battmgr_oplus_update_hold(struct qcom_battmgr *battmgr)
 	percent = battmgr->status.percent;
 	if (percent == (unsigned int)-1)
 		return -ENODATA;
+
+	if (inhibit)
+		qcom_battmgr_hold_floor_follow(battmgr, percent);
+	if (oplus->end_threshold >= 100)
+		return 0;
 
 	if (oplus->start_threshold && oplus->start_threshold < oplus->end_threshold)
 		resume = oplus->start_threshold;
@@ -2298,6 +2382,22 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		}
 	}
 
+	/* Only Qualcomm's own firmware holds the charge by its current limit. */
+	if (battmgr->variant == QCOM_BATTMGR_SM8550 && battmgr->bat_psy) {
+		switch (notification) {
+		case NOTIF_BAT_STATUS:
+		case NOTIF_BAT_PROPERTY:
+		case NOTIF_BAT_CHARGING_STATE:
+			if (!READ_ONCE(battmgr->charge_inhibited))
+				break;
+			fallthrough;
+		case NOTIF_USB_PROPERTY:
+		case NOTIF_WLS_PROPERTY:
+			mod_delayed_work(system_wq, &battmgr->hold_work, 0);
+			break;
+		}
+	}
+
 	switch (notification) {
 	case NOTIF_BAT_INFO:
 		battmgr->info.valid = false;
@@ -2782,7 +2882,7 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 static int qcom_battmgr_apply_charge_limit(struct qcom_battmgr *battmgr)
 {
 	struct qcom_battmgr_charge_limit *limit = &battmgr->charge_limit;
-	bool held = battmgr->charge_inhibited;
+	bool held = qcom_battmgr_charge_held(battmgr);
 	u32 limit_ua;
 	int ret;
 
@@ -2834,6 +2934,65 @@ apply:
 	return 0;
 }
 
+/*
+ * Qualcomm's firmware stops applying the charge current limit when a source
+ * is plugged in, once it has identified the source: a held charge then
+ * charges while the host still reports it held. That happens after the
+ * notifications of the plug, and nothing tells of it. The firmware still
+ * holds the old limit and ignores the same limit sent again; a different
+ * one makes it apply the limit. So while a source is attached and the host
+ * holds the charge or limits its current, this work sends another limit and
+ * then its own every CHARGE_LIMIT_RESEND: 0 before a limit, a small current
+ * before a hold, for the fraction of a millisecond between the two. It runs
+ * on each USB and wireless notification, on the battery's while a hold is
+ * asked for, and when the hold or the limit changes; while a hold is asked
+ * for it also follows the level against the floor. Without a source, or with
+ * nothing to keep, it does not run again by itself.
+ */
+
+static void qcom_battmgr_hold_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(to_delayed_work(work),
+						    struct qcom_battmgr, hold_work);
+	struct qcom_battmgr_charge_limit *limit = &battmgr->charge_limit;
+	bool online, keep = false, changed = false;
+
+	mutex_lock(&battmgr->lock);
+	/* The enable worker sends the limits when the service is back. */
+	if (!battmgr->service_up)
+		goto out_unlock;
+
+	/* A failed read keeps the state read before. */
+	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
+	if (battmgr->wls_psy)
+		qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET, WLS_ONLINE, 0);
+	online = battmgr->usb.online || (battmgr->wls_psy && battmgr->wireless.online);
+
+	if (battmgr->charge_inhibited &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0))
+		changed = qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
+
+	keep = online && (battmgr->charge_inhibited || limit->state || limit->host_ua);
+	if (keep) {
+		u32 other = qcom_battmgr_charge_held(battmgr) ? CHARGE_LIMIT_OTHER_UA : 0;
+
+		qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+					      BATT_CHG_CTRL_LIM, other);
+		limit->applied_ua = 0;
+		limit->held = false;
+	}
+	if ((keep || changed) && qcom_battmgr_apply_charge_limit(battmgr))
+		dev_err(battmgr->dev, "failed to send the charge limit again\n");
+
+out_unlock:
+	mutex_unlock(&battmgr->lock);
+
+	if (keep)
+		mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
+	if (changed)
+		power_supply_changed(battmgr->bat_psy);
+}
+
 static int qcom_battmgr_charge_get_max_state(struct thermal_cooling_device *cdev,
 					     unsigned long *state)
 {
@@ -2867,6 +3026,8 @@ static int qcom_battmgr_charge_set_cur_state(struct thermal_cooling_device *cdev
 	battmgr->charge_limit.state = state;
 	ret = qcom_battmgr_apply_charge_limit(battmgr);
 	mutex_unlock(&battmgr->lock);
+	if (!ret && state && battmgr->variant == QCOM_BATTMGR_SM8550)
+		mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 
 	return ret;
 }
@@ -3667,6 +3828,10 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	ret = devm_work_autocancel(dev, &battmgr->enable_work,
 				   qcom_battmgr_enable_worker);
+	if (ret)
+		return ret;
+
+	ret = devm_delayed_work_autocancel(dev, &battmgr->hold_work, qcom_battmgr_hold_worker);
 	if (ret)
 		return ret;
 
