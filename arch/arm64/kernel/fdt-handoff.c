@@ -529,6 +529,9 @@ static int __init fdt_handoff_write_memory(void *output, const void *stock,
 	return 0;
 }
 
+/* The boot arguments of the built-in tree with the words kept from STOCK. */
+static char fdt_handoff_bootargs[COMMAND_LINE_SIZE] __initdata;
+
 /*
  * Copies what keep-chosen of HANDOFF lists from the bootloader's /chosen to
  * /chosen of OUTPUT: "node" takes a child node with its properties (not its
@@ -585,8 +588,59 @@ static int __init fdt_handoff_keep_chosen(void *output, const void *stock,
 }
 
 /*
- * Fills /chosen of OUTPUT and carries the board addresses over, as the
- * description HANDOFF in the built-in tree MAINLINE says.
+ * Appends the words of the bootloader's boot arguments that keep-bootargs
+ * names by their start, such as the slot an A/B bootloader booted, to the
+ * built-in tree's own. A word the bootloader did not pass is left out.
+ */
+static int __init fdt_handoff_keep_bootargs(void *output, const void *stock,
+					    const void *mainline, int handoff)
+{
+	int chosen = fdt_path_offset(output, "/chosen");
+	const char *own, *key, *at, *stock_bootargs;
+	size_t length, used;
+	int i, count;
+
+	count = fdt_stringlist_count(mainline, handoff, "keep-bootargs");
+	if (count == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (count < 0)
+		return count;
+	if (chosen < 0)
+		return chosen;
+	stock_bootargs = fdt_handoff_string(stock,
+					    fdt_path_offset(stock, "/chosen"),
+					    "bootargs");
+	own = fdt_handoff_string(output, chosen, "bootargs");
+	used = own ? strlen(own) : 0;
+	if (used >= sizeof(fdt_handoff_bootargs))
+		return -FDT_ERR_NOSPACE;
+	memcpy(fdt_handoff_bootargs, own ?: "", used + 1);
+
+	for (i = 0; i < count; i++) {
+		key = fdt_stringlist_get(mainline, handoff, "keep-bootargs", i,
+					 NULL);
+		if (!key || !*key)
+			return -FDT_ERR_BADVALUE;
+		at = stock_bootargs ? fdt_handoff_word(stock_bootargs, key) : NULL;
+		if (!at)
+			continue;
+		length = strcspn(at, " \n");
+		if (used + 1 + length >= sizeof(fdt_handoff_bootargs))
+			return -FDT_ERR_NOSPACE;
+		if (used)
+			fdt_handoff_bootargs[used++] = ' ';
+		memcpy(fdt_handoff_bootargs + used, at, length);
+		used += length;
+		fdt_handoff_bootargs[used] = '\0';
+	}
+	return fdt_setprop_string(output, chosen, "bootargs",
+				  fdt_handoff_bootargs);
+}
+
+/*
+ * Fills /chosen of OUTPUT and carries the board addresses, the kept /chosen
+ * entries and the kept boot arguments over, as the description HANDOFF in the
+ * built-in tree MAINLINE says.
  */
 static int __init fdt_handoff_write_chosen(void *output, const void *stock,
 					   const void *mainline, int handoff,
@@ -618,7 +672,10 @@ static int __init fdt_handoff_write_chosen(void *output, const void *stock,
 	}
 	if (import != -FDT_ERR_NOTFOUND)
 		return import;
-	return fdt_handoff_keep_chosen(output, stock, mainline, handoff);
+	ret = fdt_handoff_keep_chosen(output, stock, mainline, handoff);
+	if (ret)
+		return ret;
+	return fdt_handoff_keep_bootargs(output, stock, mainline, handoff);
 }
 
 /* Bootloaders write the initramfs bounds with one or two cells. */
