@@ -60,6 +60,18 @@ properties:
     description: dmic sample rate
     $ref: /schemas/types.yaml#/definitions/uint32
 
+  qcom,swr-wakeup-tcsr:
+    description:
+      TCSR register and bit that must be set while the SoundWire clock is
+      off, so that a slave's wake request reaches the SoundWire master's
+      wake interrupt.
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle to the TCSR syscon
+          - description: register offset
+          - description: bit number
+
 required:
   - compatible
   - reg
