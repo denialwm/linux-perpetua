@@ -43,6 +43,8 @@
 			stock-compatible = "qcom,khaje";
 			stock-bootargs = "androidboot.device=hawao";
 			keep-initrd;
+			/* The slot it booted, for whatever updates boot images */
+			keep-bootargs = "androidboot.slot_suffix=";
 
 			bluetooth-address {
 				stock-path = "/chosen";
