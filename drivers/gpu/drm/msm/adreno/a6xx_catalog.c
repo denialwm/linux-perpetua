@@ -689,6 +689,11 @@ static const struct adreno_info a6xx_gpus[] = {
 		.gmem = (SZ_128K + SZ_4K),
 		.quirks = ADRENO_QUIRK_4GB_VA,
 		.inactive_period = DRM_MSM_INACTIVE_PERIOD,
+		/*
+		 * The downstream qcom,pm-qos-active-latency of bengal and
+		 * khaje: the CPUs' cluster power collapse wakes in 1.6-2.1 ms.
+		 */
+		.cpu_latency_us = 422,
 		.funcs = &a6xx_gmuwrapper_funcs,
 		.zapfw = "a610_zap.mdt",
 		.a6xx = &(const struct a6xx_info) {
