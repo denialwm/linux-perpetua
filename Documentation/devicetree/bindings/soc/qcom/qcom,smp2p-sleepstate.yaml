@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,smp2p-sleepstate.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SMP2P sleep state
+
+maintainers:
+  - Pol Hernandez <kaulfield@protonmail.com>
+
+description:
+  The sensor core (SSC) on the ADSP of some Qualcomm SoCs, such as SM6225,
+  needs to know whether the application processor is suspended. The
+  application processor reports it in an outbound SMP2P entry; the SSC
+  signals on an inbound entry, which wakes the application processor
+  briefly to take its data. Without the outbound entry the SSC keeps
+  signalling and the ADSP never sleeps.
+
+properties:
+  compatible:
+    const: qcom,smp2p-sleepstate
+
+  qcom,smem-states:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+    description: The outbound SMP2P entry that reports the sleep state.
+
+  interrupts:
+    maxItems: 1
+    description: The inbound SMP2P entry the sensor core signals on.
+
+required:
+  - compatible
+  - qcom,smem-states
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    smp2p-sleepstate {
+        compatible = "qcom,smp2p-sleepstate";
+        qcom,smem-states = <&adsp_sleepstate_out 0>;
+        interrupts-extended = <&adsp_sleepstate_in 0 IRQ_TYPE_EDGE_RISING>;
+    };
