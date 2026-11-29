@@ -18,6 +18,7 @@
 #include <linux/of_platform.h>
 #include <linux/rpmsg.h>
 #include <linux/scatterlist.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <uapi/misc/fastrpc.h>
@@ -273,6 +274,8 @@ struct fastrpc_invoke_ctx {
 	bool is_work_done;
 	/* process updates poll memory instead of glink response */
 	bool is_polled;
+	/* its caller was interrupted and may come back for it */
+	bool interrupted;
 	struct kref refcount;
 	struct list_head node; /* list of ctxs */
 	struct completion work;
@@ -1378,6 +1381,32 @@ static int fastrpc_wait_for_completion(struct fastrpc_invoke_ctx *ctx,
 	return fastrpc_wait_for_response(ctx, kernel);
 }
 
+/*
+ * A call that was interrupted, by a signal or to freeze the thread, is made
+ * again by the same thread. The DSP is still working on it, or has answered
+ * since: go on with that one, as Qualcomm's driver does. Sent a second time,
+ * it crashes the ADSP's sensor process for instance.
+ */
+static struct fastrpc_invoke_ctx *
+fastrpc_context_restore_interrupted(struct fastrpc_user *fl, u32 handle, u32 sc,
+				    struct fastrpc_invoke_args *args)
+{
+	struct fastrpc_invoke_ctx *ctx;
+
+	guard(spinlock)(&fl->lock);
+
+	list_for_each_entry(ctx, &fl->pending, node) {
+		if (ctx->interrupted && ctx->pid == current->pid &&
+		    ctx->sc == sc && ctx->msg.handle == handle) {
+			ctx->interrupted = false;
+			ctx->args = args;
+			return ctx;
+		}
+	}
+
+	return NULL;
+}
+
 static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 				   u32 handle, u32 sc,
 				   struct fastrpc_invoke_args *args)
@@ -1394,6 +1423,12 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle == FASTRPC_INIT_HANDLE && !kernel) {
 		dev_warn_ratelimited(fl->sctx->dev, "user app trying to send a kernel RPC message (%d)\n",  handle);
 		return -EPERM;
+	}
+
+	if (!kernel) {
+		ctx = fastrpc_context_restore_interrupted(fl, handle, sc, args);
+		if (ctx)
+			goto wait;
 	}
 
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
@@ -1418,10 +1453,23 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle > FASTRPC_MAX_STATIC_HANDLE && fl->pd == USER_PD && fl->poll_mode)
 		ctx->is_polled = true;
 
+wait:
 	err = fastrpc_wait_for_completion(ctx, kernel);
 	/* Only an outstanding send owns both the pending and response refs. */
-	if (err == -ERESTARTSYS || err == -ETIMEDOUT)
+	if (err == -ERESTARTSYS || err == -ETIMEDOUT) {
+		/*
+		 * A thread that is not being killed makes the call again: it
+		 * goes on with this one. The caller's copy of the arguments
+		 * goes away now.
+		 */
+		if (err == -ERESTARTSYS && !fatal_signal_pending(current)) {
+			spin_lock(&fl->lock);
+			ctx->args = NULL;
+			ctx->interrupted = true;
+			spin_unlock(&fl->lock);
+		}
 		return err;
+	}
 	if (err)
 		goto bail;
 
