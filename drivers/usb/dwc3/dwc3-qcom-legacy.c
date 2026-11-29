@@ -86,6 +86,8 @@ struct dwc3_qcom {
 	struct notifier_block	host_nb;
 
 	enum usb_dr_mode	mode;
+	bool			select_utmi_clk;
+	bool			vbus_override;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -118,6 +120,8 @@ static inline void dwc3_qcom_clrbits(void __iomem *base, u32 offset, u32 val)
 
 static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 {
+	qcom->vbus_override = enable;
+
 	if (enable) {
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
@@ -459,6 +463,8 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 	return 0;
 }
 
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
 	int ret;
@@ -482,6 +488,15 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	ret = dwc3_qcom_interconnect_enable(qcom);
 	if (ret)
 		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
+
+	/*
+	 * The QSCRATCH settings are lost if the GDSC was powered off during
+	 * system suspend: without the PIPE clock selection the core can't
+	 * run any endpoint command.
+	 */
+	if (qcom->select_utmi_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
+	dwc3_qcom_vbus_override_enable(qcom, qcom->vbus_override);
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
@@ -790,8 +805,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 */
 	ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
-	if (ignore_pipe_clk)
+	if (ignore_pipe_clk) {
+		qcom->select_utmi_clk = true;
 		dwc3_qcom_select_utmi_clk(qcom);
+	}
 
 	ret = dwc3_qcom_of_register_core(pdev);
 	if (ret) {
