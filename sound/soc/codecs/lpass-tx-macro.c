@@ -7,6 +7,7 @@
 #include <linux/init.h>
 #include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/mfd/syscon.h>
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
@@ -283,6 +284,10 @@ struct tx_macro {
 	struct clk *dcodec;
 	struct clk *fsgen;
 	struct clk_hw hw;
+	/* qcom,swr-wakeup-tcsr: lets the codec wake the stopped SoundWire bus */
+	struct regmap *swr_wake;
+	unsigned int swr_wake_reg;
+	unsigned int swr_wake_mask;
 	bool dec_active[NUM_DECIMATORS];
 	struct mutex mute_lock; /* Compose user, stream and startup gates with routes. */
 	unsigned long capture_mute;
@@ -2262,19 +2267,40 @@ static int tx_macro_component_probe(struct snd_soc_component *comp)
 	return 0;
 }
 
+/*
+ * As the downstream kernel (bolero tx-macro.c/va-macro.c calling
+ * msm_cdc_pinctrl_set_wakeup_capable() for the SoundWire pins): while the
+ * SoundWire clock is off, a TCSR bit lets the codec's wake request on the
+ * data line reach the master's wake interrupt. Without it, the codec's
+ * interrupts (headphone jack) are lost while the bus is clock-stopped.
+ */
+static void tx_macro_swr_wake(struct tx_macro *tx, bool enable)
+{
+	if (!tx->swr_wake)
+		return;
+
+	regmap_assign_bits(tx->swr_wake, tx->swr_wake_reg, tx->swr_wake_mask,
+			   enable);
+}
+
 static int swclk_gate_enable(struct clk_hw *hw)
 {
 	struct tx_macro *tx = to_tx_macro(hw);
 	struct regmap *regmap = tx->regmap;
 	int ret;
 
+	tx_macro_swr_wake(tx, false);
+
 	ret = pm_runtime_resume_and_get(tx->dev);
-	if (ret < 0)
+	if (ret < 0) {
+		tx_macro_swr_wake(tx, true);
 		return ret;
+	}
 
 	ret = tx_macro_mclk_enable(tx, true);
 	if (ret) {
 		pm_runtime_put_autosuspend(tx->dev);
+		tx_macro_swr_wake(tx, true);
 		return ret;
 	}
 
@@ -2295,6 +2321,8 @@ static void swclk_gate_disable(struct clk_hw *hw)
 
 	tx_macro_mclk_enable(tx, false);
 	pm_runtime_put_autosuspend(tx->dev);
+
+	tx_macro_swr_wake(tx, true);
 }
 
 static int swclk_gate_is_enabled(struct clk_hw *hw)
@@ -2367,6 +2395,7 @@ static int tx_macro_probe(struct platform_device *pdev)
 	struct device_node *np = dev->of_node;
 	struct tx_macro *tx;
 	void __iomem *base;
+	unsigned int args[2];
 	int ret, reg;
 
 	tx = devm_kzalloc(dev, sizeof(*tx), GFP_KERNEL);
@@ -2430,6 +2459,22 @@ static int tx_macro_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, tx);
 
 	tx->dev = dev;
+
+	tx->swr_wake = syscon_regmap_lookup_by_phandle_args(np,
+				"qcom,swr-wakeup-tcsr", 2, args);
+	if (IS_ERR(tx->swr_wake)) {
+		ret = PTR_ERR(tx->swr_wake);
+		tx->swr_wake = NULL;
+		if (ret != -ENOENT) {
+			dev_err_probe(dev, ret, "can't get qcom,swr-wakeup-tcsr\n");
+			goto err;
+		}
+	} else {
+		tx->swr_wake_reg = args[0];
+		tx->swr_wake_mask = BIT(args[1]);
+		/* downstream: qcom,chip-wakeup-default-val = <1> */
+		tx_macro_swr_wake(tx, true);
+	}
 
 	/* Set active_decimator default value */
 	tx->active_decimator[TX_MACRO_AIF1_CAP] = -1;
