@@ -515,6 +515,23 @@ Description:
 			force-discharge:      Force discharge while AC is attached
 			===================== ========================================
 
+What:		/sys/class/power_supply/<supply_name>/charge_hold_floor
+Date:		November 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Reports the charge level below which the battery ignores a
+		charge_behaviour of inhibit-charge and force-discharge, and
+		charges, so that a hold left behind cannot drain it while a
+		charger is attached. Holds apply again a few percent above it.
+		The file exists only on a battery that does this: its absence
+		tells that holds are not limited. The level is set when the
+		driver loads, by its charge_hold_floor parameter, and does not
+		change while it runs.
+
+		Access: Read
+
+		Valid values: Represented in percent
+
 What:		/sys/class/power_supply/<supply_name>/technology
 Date:		May 2007
 Contact:	linux-pm@vger.kernel.org

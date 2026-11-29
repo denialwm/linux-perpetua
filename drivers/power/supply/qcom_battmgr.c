@@ -35,6 +35,7 @@ enum qcom_battmgr_variant {
 	OPLUS_BATTMGR_KAANAPALI,
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
+	ZTE_BATTMGR_KAANAPALI,
 };
 
 #define BATTMGR_BAT_STATUS		0x1
@@ -87,6 +88,14 @@ enum qcom_battmgr_variant {
 /* The OnePlus SM8750 firmware numbers its own properties from slot 24. */
 #define BATT_OPLUS_CHG_EN		24
 #define BATT_OPLUS_SET_PDO		25
+/*
+ * The ZTE (Nubia) firmware's own property 31 disables the charging of the
+ * battery while the buck keeps its input and powers the system: 0 disables
+ * it and -1 leaves it to the firmware, as the stock battery_charging_enabled
+ * does. The stock kernel suspends the input with a 49 mA input limit.
+ */
+#define BATT_ZTE_CHG_EN			31
+#define ZTE_INPUT_SUSPEND_UA		49000
 
 #define BATTMGR_USB_PROPERTY_GET	0x32
 #define BATTMGR_USB_PROPERTY_SET	0x33
@@ -376,7 +385,9 @@ struct qcom_battmgr_oplus {
  * does in qcom_battmgr_set_charging() and qcom_battmgr_set_input_limit().
  * @threshold_hold is set once the level reached the end threshold and until
  * it falls below the start one; @charging is what the host last told the
- * firmware; @input_suspended is whether the host suspended the input.
+ * firmware; @input_suspended is whether the host suspended the input;
+ * @low_release is set while the charge level is below the hold floor, when
+ * no hold or forced discharge applies.
  */
 struct qcom_battmgr_policy {
 	enum power_supply_charge_behaviour behaviour;
@@ -385,6 +396,7 @@ struct qcom_battmgr_policy {
 	bool threshold_hold;
 	bool charging;
 	bool input_suspended;
+	bool low_release;
 };
 
 /*
@@ -461,8 +473,9 @@ struct qcom_battmgr {
 	struct work_struct oplus_otg_work;
 	struct work_struct oplus_charging_work;
 	struct delayed_work oplus_poll_work;
+	struct delayed_work policy_work;
 
-	/* What the last poll of the OnePlus SM8750 firmware saw. */
+	/* What the last poll of the OnePlus SM8750 or ZTE firmware saw. */
 	int poll_status;
 	int poll_percent;
 	bool poll_online;
@@ -760,9 +773,58 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
 	return ret;
 }
 
-#define OPLUS_SM8750_BEHAVIOURS	(BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |		\
+#define QCOM_BATTMGR_POLICY_BEHAVIOURS	(BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |		\
 				 BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) |	\
 				 BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE))
+
+/*
+ * A hold that userspace left behind, or whose service died, must not drain
+ * the battery: a variant with the hold floor charges whatever the host asked
+ * while the level is below it, and honours holds and forced discharges again
+ * CHARGE_HOLD_FLOOR_MARGIN points above it.
+ */
+#define CHARGE_HOLD_FLOOR_MARGIN	5
+
+/*
+ * Read only once loaded: a level written at run time, such as 0, could
+ * disable the floor that protects against a hold left behind. It can still be
+ * chosen at boot, as qcom_battmgr.charge_hold_floor on the command line.
+ */
+static unsigned int charge_hold_floor = 15;
+module_param(charge_hold_floor, uint, 0444);
+MODULE_PARM_DESC(charge_hold_floor,
+		 "Charge level in percent below which a charge hold or a forced discharge is ignored");
+
+/* Whether the variant ignores the host's holds below the hold floor. */
+static bool qcom_battmgr_policy_has_floor(struct qcom_battmgr *battmgr)
+{
+	return battmgr->variant == ZTE_BATTMGR_KAANAPALI;
+}
+
+/*
+ * The hold floor of the battery, which a battery without it does not have:
+ * this file is there only when the variant ignores holds below it, so that
+ * a charging service can tell a battery it may hold from one it may not.
+ */
+static ssize_t charge_hold_floor_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(charge_hold_floor));
+}
+static DEVICE_ATTR_RO(charge_hold_floor);
+
+static struct attribute *qcom_battmgr_floor_attrs[] = {
+	&dev_attr_charge_hold_floor.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(qcom_battmgr_floor);
+
+/* Whether the host keeps the charge policy, which the firmware does not. */
+static bool qcom_battmgr_policy_host(struct qcom_battmgr *battmgr)
+{
+	return battmgr->variant == OPLUS_BATTMGR_SM8750 ||
+	       battmgr->variant == ZTE_BATTMGR_KAANAPALI;
+}
 
 /*
  * Called with @battmgr->lock held. Whether the host holds charging: by the
@@ -771,8 +833,9 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
  */
 static bool qcom_battmgr_policy_charge_held(struct qcom_battmgr *battmgr)
 {
-	return battmgr->policy.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
-	       battmgr->policy.threshold_hold;
+	return !battmgr->policy.low_release &&
+	       (battmgr->policy.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
+		battmgr->policy.threshold_hold);
 }
 
 /* Called with @battmgr->lock held. Whether a source is attached now. */
@@ -843,6 +906,42 @@ out_unlock:
 	return ret;
 }
 
+/*
+ * The ZTE firmware knows nothing of the host's hold: while the host holds
+ * charging with a source attached, the battery is not charging whatever the
+ * firmware says. A suspended input is told by the direction of the current.
+ */
+static int qcom_battmgr_bat_zte_update(struct qcom_battmgr *battmgr,
+				       enum power_supply_property psp)
+{
+	struct qcom_battmgr_status *status = &battmgr->status;
+	int ret;
+
+	if (psp != POWER_SUPPLY_PROP_STATUS)
+		return qcom_battmgr_bat_sm8350_update(battmgr, psp);
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CURR_NOW, 0);
+	if (ret)
+		goto out_unlock;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_STATUS, 0);
+	if (ret)
+		goto out_unlock;
+
+	if (qcom_battmgr_policy_charge_held(battmgr) &&
+	    battmgr->policy.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
+	    (battmgr->policy.input_suspended || qcom_battmgr_policy_source_online(battmgr)))
+		status->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	else if (battmgr->policy.input_suspended)
+		status->status = status->current_now > 0 ? POWER_SUPPLY_STATUS_CHARGING :
+							   POWER_SUPPLY_STATUS_DISCHARGING;
+
+out_unlock:
+	mutex_unlock(&battmgr->lock);
+	return ret;
+}
+
 static int qcom_battmgr_bat_sc8280xp_update(struct qcom_battmgr *battmgr,
 					    enum power_supply_property psp)
 {
@@ -890,7 +989,7 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	int ret;
 
 	/* The host's charge policy, which needs no firmware to read. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+	if (qcom_battmgr_policy_host(battmgr)) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 			val->intval = READ_ONCE(battmgr->policy.behaviour);
@@ -935,6 +1034,8 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 		 battmgr->variant == OPLUS_BATTMGR_SM8750)
 		ret = qcom_battmgr_bat_oplus_update(battmgr, psp);
+	else if (battmgr->variant == ZTE_BATTMGR_KAANAPALI)
+		ret = qcom_battmgr_bat_zte_update(battmgr, psp);
 	else
 		ret = qcom_battmgr_bat_sm8350_update(battmgr, psp);
 	if (ret < 0)
@@ -1491,6 +1592,44 @@ static int qcom_battmgr_bat_oplus_is_writeable(struct power_supply *psy,
 }
 
 /*
+ * Called with @battmgr->lock held. Follow the charge level with the hold
+ * floor. A failed read keeps the state read before.
+ */
+static void qcom_battmgr_policy_update_floor(struct qcom_battmgr *battmgr)
+{
+	struct qcom_battmgr_policy *policy = &battmgr->policy;
+	unsigned int floor = READ_ONCE(charge_hold_floor);
+	unsigned int percent;
+	bool low;
+
+	if (!qcom_battmgr_policy_has_floor(battmgr))
+		return;
+
+	if (qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0))
+		return;
+	percent = battmgr->status.percent;
+	if (percent == (unsigned int)-1)
+		return;
+
+	if (percent < floor)
+		low = true;
+	else if (percent >= floor + CHARGE_HOLD_FLOOR_MARGIN)
+		low = false;
+	else
+		low = policy->low_release;
+
+	if (low == policy->low_release)
+		return;
+
+	policy->low_release = low;
+	if (low)
+		dev_warn(battmgr->dev, "battery at %u%%, below %u%%: charge holds are ignored\n",
+			 percent, floor);
+	else
+		dev_info(battmgr->dev, "battery at %u%%: charge holds apply again\n", percent);
+}
+
+/*
  * Called with @battmgr->lock held. Follow the charge level with the
  * threshold hold: set at the end threshold, cleared below the start one.
  * A start threshold of 0, or at or above the end one, resumes charging
@@ -1502,6 +1641,8 @@ static int qcom_battmgr_policy_update_hold(struct qcom_battmgr *battmgr)
 	struct qcom_battmgr_policy *policy = &battmgr->policy;
 	unsigned int percent, resume;
 	int ret;
+
+	qcom_battmgr_policy_update_floor(battmgr);
 
 	if (policy->end_threshold >= 100) {
 		policy->threshold_hold = false;
@@ -1559,12 +1700,13 @@ static int qcom_battmgr_policy_set_behaviour(struct qcom_battmgr *battmgr, int b
 	int ret = 0;
 
 	if (behaviour < 0 || behaviour >= BITS_PER_TYPE(u8) ||
-	    !(OPLUS_SM8750_BEHAVIOURS & BIT(behaviour)))
+	    !(QCOM_BATTMGR_POLICY_BEHAVIOURS & BIT(behaviour)))
 		return -EINVAL;
 
 	mutex_lock(&battmgr->lock);
 	old = policy->behaviour;
 	policy->behaviour = behaviour;
+	qcom_battmgr_policy_update_floor(battmgr);
 	if (behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
 	    old != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 		ret = qcom_battmgr_set_input_limit(battmgr, 0);
@@ -1676,7 +1818,78 @@ static const struct power_supply_desc oplus_sm8750_bat_psy_desc = {
 	.get_property = qcom_battmgr_bat_get_property,
 	.set_property = qcom_battmgr_bat_oplus_set_property,
 	.property_is_writeable = qcom_battmgr_bat_oplus_is_writeable,
-	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
+	.charge_behaviours = QCOM_BATTMGR_POLICY_BEHAVIOURS,
+};
+
+static const enum power_supply_property zte_kaanapali_bat_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
+	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
+	POWER_SUPPLY_PROP_INTERNAL_RESISTANCE,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
+	POWER_SUPPLY_PROP_POWER_NOW,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int qcom_battmgr_bat_zte_is_writeable(struct power_supply *psy,
+					     enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int qcom_battmgr_bat_zte_set_property(struct power_supply *psy,
+					     enum power_supply_property psp,
+					     const union power_supply_propval *pval)
+{
+	struct qcom_battmgr *battmgr = power_supply_get_drvdata(psy);
+
+	if (!qcom_battmgr_service_wait(battmgr))
+		return -EAGAIN;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return qcom_battmgr_policy_set_behaviour(battmgr, pval->intval);
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return qcom_battmgr_policy_set_threshold(battmgr, psp, pval->intval);
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct power_supply_desc zte_kaanapali_bat_psy_desc = {
+	.name = "qcom-battmgr-bat",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = zte_kaanapali_bat_props,
+	.num_properties = ARRAY_SIZE(zte_kaanapali_bat_props),
+	.get_property = qcom_battmgr_bat_get_property,
+	.set_property = qcom_battmgr_bat_zte_set_property,
+	.property_is_writeable = qcom_battmgr_bat_zte_is_writeable,
+	.charge_behaviours = QCOM_BATTMGR_POLICY_BEHAVIOURS,
 };
 
 /*
@@ -1720,7 +1933,7 @@ static int qcom_battmgr_gauge_ext_is_writeable(struct power_supply *psy,
 
 static const struct power_supply_ext oplus_sm8750_gauge_ext = {
 	.name = "qcom-battmgr",
-	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
+	.charge_behaviours = QCOM_BATTMGR_POLICY_BEHAVIOURS,
 	.properties = oplus_sm8750_gauge_ext_props,
 	.num_properties = ARRAY_SIZE(oplus_sm8750_gauge_ext_props),
 	.get_property = qcom_battmgr_gauge_ext_get,
@@ -1815,7 +2028,10 @@ static int qcom_battmgr_set_charging(struct qcom_battmgr *battmgr)
 	bool charging = !qcom_battmgr_policy_charge_held(battmgr);
 	int ret;
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+	if (battmgr->variant == ZTE_BATTMGR_KAANAPALI)
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+						    BATT_ZTE_CHG_EN, charging ? U32_MAX : 0);
+	else if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
 						    BATT_OPLUS_CHG_EN, charging);
 	else
@@ -1833,6 +2049,12 @@ static int qcom_battmgr_set_charging(struct qcom_battmgr *battmgr)
  */
 static int qcom_battmgr_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua)
 {
+	/* The ZTE firmware suspends the input at 49 mA, as the stock kernel does. */
+	if (battmgr->variant == ZTE_BATTMGR_KAANAPALI)
+		return qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						     USB_INPUT_CURR_LIMIT,
+						     limit_ua ? limit_ua : ZTE_INPUT_SUSPEND_UA);
+
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		return qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 						     USB_INPUT_CURR_LIMIT, limit_ua);
@@ -1988,7 +2210,8 @@ static int qcom_battmgr_usb_is_writeable(struct power_supply *psy,
 	return (battmgr->variant == QCOM_BATTMGR_SM8550 ||
 		battmgr->variant == OPLUS_BATTMGR_SM8550 ||
 		battmgr->variant == OPLUS_BATTMGR_SM8750 ||
-		battmgr->variant == OPLUS_BATTMGR_KAANAPALI) &&
+		battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+		battmgr->variant == ZTE_BATTMGR_KAANAPALI) &&
 	       psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
 }
 
@@ -2313,9 +2536,14 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_BAT_PROPERTY:
 	case NOTIF_BAT_CHARGING_STATE:
 		power_supply_changed(battmgr->bat_psy);
+		/* A source may have reset the firmware's charge enable. */
+		if (battmgr->variant == ZTE_BATTMGR_KAANAPALI && READ_ONCE(battmgr->service_up))
+			mod_delayed_work(system_percpu_wq, &battmgr->policy_work, 0);
 		break;
 	case NOTIF_USB_PROPERTY:
 		power_supply_changed(battmgr->usb_psy);
+		if (battmgr->variant == ZTE_BATTMGR_KAANAPALI && READ_ONCE(battmgr->service_up))
+			mod_delayed_work(system_percpu_wq, &battmgr->policy_work, 0);
 		break;
 	case NOTIF_WLS_PROPERTY:
 		power_supply_changed(battmgr->wls_psy);
@@ -2961,6 +3189,12 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		schedule_work(&battmgr->oplus_charging_work);
 	}
 
+	if (battmgr->variant == ZTE_BATTMGR_KAANAPALI) {
+		/* A restarted firmware dropped the host's holds and charges again. */
+		battmgr->policy.input_suspended = false;
+		battmgr->policy.charging = true;
+	}
+
 	if (battmgr->charge_limit.num_levels || battmgr->charge_limit.host_ua ||
 	    battmgr->charge_inhibited) {
 		/* A restarted firmware holds its defaults again. */
@@ -2977,6 +3211,8 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		mod_delayed_work(system_wq, &battmgr->oplus_poll_work, 0);
+	else if (battmgr->variant == ZTE_BATTMGR_KAANAPALI)
+		mod_delayed_work(system_percpu_wq, &battmgr->policy_work, 0);
 
 	/*
 	 * Until now every property read failed with -EAGAIN. Tell userspace
@@ -3411,6 +3647,63 @@ out:
 						     OPLUS_SM8750_POLL_OFFLINE);
 }
 
+#define ZTE_POLICY_POLL_ONLINE		(5 * HZ)
+
+/*
+ * The ZTE firmware keeps no charge policy: follow the charge level and keep
+ * the host's holds. The firmware notifies every change of the level and of
+ * the source, and each notification runs this work. Without a source there is
+ * nothing to keep, and the work waits for the notification of one. With a
+ * source it also polls, so that the floor and a lost hold are caught even if
+ * a notification is missed, at no cost to a battery that the source powers.
+ * Plugging a source resets the firmware's charge enable, and may lift the
+ * input suspend of a forced discharge: the work tells the firmware again
+ * while the charge is held. The enable is sent as it is, so the request is
+ * harmless when it was kept.
+ */
+static void qcom_battmgr_zte_policy_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(to_delayed_work(work),
+						    struct qcom_battmgr, policy_work);
+	bool changed, online;
+	int ret;
+
+	/* The enable worker runs this again when the service is back. */
+	if (!battmgr->service_up)
+		return;
+
+	mutex_lock(&battmgr->lock);
+	online = qcom_battmgr_policy_source_online(battmgr);
+	if (online && !battmgr->poll_online)
+		battmgr->policy.input_suspended = false;
+	changed = qcom_battmgr_policy_follow_policy(battmgr);
+	if (!changed && online && qcom_battmgr_policy_charge_held(battmgr))
+		qcom_battmgr_set_charging(battmgr);
+
+	if (battmgr->policy.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
+		/* The input stays suspended, but not below the hold floor. */
+		bool suspend = !battmgr->policy.low_release;
+
+		if (suspend != battmgr->policy.input_suspended) {
+			ret = qcom_battmgr_set_input_limit(battmgr, suspend ? 0 : U32_MAX);
+			if (!ret)
+				battmgr->policy.input_suspended = suspend;
+			else
+				dev_err(battmgr->dev, "failed to set the input: %d\n", ret);
+			changed = true;
+		}
+	}
+	changed |= online != battmgr->poll_online;
+	battmgr->poll_online = online;
+	mutex_unlock(&battmgr->lock);
+
+	if (changed)
+		power_supply_changed(battmgr->bat_psy);
+
+	if (online)
+		schedule_delayed_work(&battmgr->policy_work, ZTE_POLICY_POLL_ONLINE);
+}
+
 static void qcom_battmgr_pdr_notify(void *priv, int state)
 {
 	struct qcom_battmgr *battmgr = priv;
@@ -3445,6 +3738,7 @@ static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "qcom,sm8550-pmic-glink", .data = (void *)QCOM_BATTMGR_SM8550 },
 	{ .compatible = "qcom,x1e80100-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
 	{ .compatible = "oneplus,kaanapali-pmic-glink", .data = (void *)OPLUS_BATTMGR_KAANAPALI },
+	{ .compatible = "nubia,kaanapali-pmic-glink", .data = (void *)ZTE_BATTMGR_KAANAPALI },
 	/* Unmatched devices falls back to QCOM_BATTMGR_SM8350 */
 	{}
 };
@@ -3639,6 +3933,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = NULL;
 		else if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 			psy_desc = &oplus_sm8750_bat_psy_desc;
+		else if (battmgr->variant == ZTE_BATTMGR_KAANAPALI)
+			psy_desc = &zte_kaanapali_bat_psy_desc;
 		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
 			psy_desc = &qcom_sm8550_bat_psy_desc;
 		else if (battmgr->variant == OPLUS_BATTMGR_SM8550 ||
@@ -3648,6 +3944,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = &sm8350_bat_psy_desc;
 
 		if (psy_desc) {
+			if (qcom_battmgr_policy_has_floor(battmgr))
+				psy_cfg.attr_grp = qcom_battmgr_floor_groups;
 			battmgr->bat_psy = devm_power_supply_register(dev, psy_desc, &psy_cfg);
 			if (IS_ERR(battmgr->bat_psy))
 				return dev_err_probe(dev, PTR_ERR(battmgr->bat_psy),
@@ -3688,6 +3986,11 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	ret = devm_delayed_work_autocancel(dev, &battmgr->oplus_poll_work,
 					   qcom_battmgr_oplus_poll_worker);
+	if (ret)
+		return ret;
+
+	ret = devm_delayed_work_autocancel(dev, &battmgr->policy_work,
+					   qcom_battmgr_zte_policy_worker);
 	if (ret)
 		return ret;
 
