@@ -473,6 +473,11 @@ struct qcom_battmgr {
 	 * CHARGE_HOLD_FLOOR_MARGIN above it: a held charge charges again.
 	 */
 	bool hold_floor_low;
+	/*
+	 * The battery reached the end threshold and has not yet fallen below
+	 * the start one: the host holds the charge, as for one asked for.
+	 */
+	bool threshold_hold;
 
 	struct work_struct enable_work;
 	struct delayed_work hold_work;
@@ -811,12 +816,66 @@ static bool qcom_battmgr_hold_floor_follow(struct qcom_battmgr *battmgr,
 }
 
 /*
+ * Whether the host keeps the charge level thresholds: an end threshold
+ * below 100. Some firmware takes the thresholds and ignores them, the
+ * RedMagic 11 Pro's among them, so on Qualcomm's own firmware the host
+ * holds the charge at the end threshold itself, as it holds a charge asked
+ * for. Where the firmware keeps them too, both stop at the same level.
+ */
+static bool qcom_battmgr_thresholds_kept(struct qcom_battmgr *battmgr)
+{
+	unsigned int end = READ_ONCE(battmgr->info.charge_ctrl_end);
+
+	return end && end < 100;
+}
+
+/*
+ * Called with @battmgr->lock held. Follows the battery level against the
+ * thresholds: held from the end threshold, charging again below the start
+ * one, or CHARGE_CTRL_DELTA_SOC below the end one without a start threshold
+ * under it. Returns whether that changed what a hold does.
+ */
+static bool qcom_battmgr_threshold_follow(struct qcom_battmgr *battmgr,
+					  unsigned int percent)
+{
+	unsigned int start = battmgr->info.charge_ctrl_start;
+	unsigned int end = battmgr->info.charge_ctrl_end;
+	bool hold = battmgr->threshold_hold;
+	unsigned int resume;
+
+	if (!qcom_battmgr_thresholds_kept(battmgr)) {
+		hold = false;
+	} else if (percent != (unsigned int)-1) {
+		if (start && start < end)
+			resume = start;
+		else
+			resume = end - min(end, CHARGE_CTRL_DELTA_SOC);
+		if (percent >= end)
+			hold = true;
+		else if (percent < resume)
+			hold = false;
+	}
+	if (hold == battmgr->threshold_hold)
+		return false;
+
+	WRITE_ONCE(battmgr->threshold_hold, hold);
+	if (hold)
+		dev_info(battmgr->dev, "battery at %u%%, the end threshold: the charge holds\n",
+			 percent);
+	else
+		dev_info(battmgr->dev, "battery at %u%%: charging past the threshold hold\n",
+			 percent);
+	return true;
+}
+
+/*
  * Called with @battmgr->lock held. Whether the charge is held now: asked
- * for, and the battery not below the floor.
+ * for with the battery not below the floor, or at the end threshold.
  */
 static bool qcom_battmgr_charge_held(struct qcom_battmgr *battmgr)
 {
-	return battmgr->charge_inhibited && !battmgr->hold_floor_low;
+	return (battmgr->charge_inhibited && !battmgr->hold_floor_low) ||
+	       battmgr->threshold_hold;
 }
 
 /*
@@ -1007,8 +1066,9 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = battmgr->status.status;
 		/* The firmware still counts a held charge as charging. */
-		if (READ_ONCE(battmgr->charge_inhibited) &&
-		    !READ_ONCE(battmgr->hold_floor_low) &&
+		if (((READ_ONCE(battmgr->charge_inhibited) &&
+		      !READ_ONCE(battmgr->hold_floor_low)) ||
+		     READ_ONCE(battmgr->threshold_hold)) &&
 		    val->intval == POWER_SUPPLY_STATUS_CHARGING)
 			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		break;
@@ -1188,11 +1248,13 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, target_soc, delta_soc);
-	mutex_unlock(&battmgr->lock);
 	if (!ret) {
 		battmgr->info.charge_ctrl_start = start_soc;
-		battmgr->info.charge_ctrl_end = target_soc;
+		WRITE_ONCE(battmgr->info.charge_ctrl_end, target_soc);
 	}
+	mutex_unlock(&battmgr->lock);
+	if (!ret && battmgr->variant == QCOM_BATTMGR_SM8550)
+		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
 
 	return 0;
 }
@@ -1209,11 +1271,13 @@ static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, i
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, end_soc, delta_soc);
-	mutex_unlock(&battmgr->lock);
 	if (!ret) {
 		battmgr->info.charge_ctrl_start = end_soc - delta_soc;
-		battmgr->info.charge_ctrl_end = end_soc;
+		WRITE_ONCE(battmgr->info.charge_ctrl_end, end_soc);
 	}
+	mutex_unlock(&battmgr->lock);
+	if (!ret && battmgr->variant == QCOM_BATTMGR_SM8550)
+		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
 
 	return 0;
 }
@@ -2388,7 +2452,9 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		case NOTIF_BAT_STATUS:
 		case NOTIF_BAT_PROPERTY:
 		case NOTIF_BAT_CHARGING_STATE:
-			if (!READ_ONCE(battmgr->charge_inhibited))
+			if (!READ_ONCE(battmgr->charge_inhibited) &&
+			    !READ_ONCE(battmgr->threshold_hold) &&
+			    !qcom_battmgr_thresholds_kept(battmgr))
 				break;
 			fallthrough;
 		case NOTIF_USB_PROPERTY:
@@ -2945,8 +3011,9 @@ apply:
  * then its own every CHARGE_LIMIT_RESEND: 0 before a limit, a small current
  * before a hold, for the fraction of a millisecond between the two. It runs
  * on each USB and wireless notification, on the battery's while a hold is
- * asked for, and when the hold or the limit changes; while a hold is asked
- * for it also follows the level against the floor. Without a source, or with
+ * asked for or the thresholds are kept, and when the hold, the thresholds or
+ * the limit change; it also follows the level against the floor while a hold
+ * is asked for, and against the thresholds. Without a source, or with
  * nothing to keep, it does not run again by itself.
  */
 
@@ -2968,11 +3035,17 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 		qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET, WLS_ONLINE, 0);
 	online = battmgr->usb.online || (battmgr->wls_psy && battmgr->wireless.online);
 
-	if (battmgr->charge_inhibited &&
-	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0))
-		changed = qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
+	if ((battmgr->charge_inhibited || battmgr->threshold_hold ||
+	     qcom_battmgr_thresholds_kept(battmgr)) &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0)) {
+		if (battmgr->charge_inhibited)
+			changed = qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
+		if (qcom_battmgr_threshold_follow(battmgr, battmgr->status.percent))
+			changed = true;
+	}
 
-	keep = online && (battmgr->charge_inhibited || limit->state || limit->host_ua);
+	keep = online && (battmgr->charge_inhibited || battmgr->threshold_hold ||
+			  limit->state || limit->host_ua);
 	if (keep) {
 		u32 other = qcom_battmgr_charge_held(battmgr) ? CHARGE_LIMIT_OTHER_UA : 0;
 
