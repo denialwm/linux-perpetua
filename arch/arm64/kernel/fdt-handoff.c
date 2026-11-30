@@ -530,6 +530,61 @@ static int __init fdt_handoff_write_memory(void *output, const void *stock,
 }
 
 /*
+ * Copies what keep-chosen of HANDOFF lists from the bootloader's /chosen to
+ * /chosen of OUTPUT: "node" takes a child node with its properties (not its
+ * own children), "node/property" one property of it. What the bootloader
+ * does not have is left out.
+ */
+static int __init fdt_handoff_keep_chosen(void *output, const void *stock,
+					  const void *mainline, int handoff)
+{
+	int count = fdt_stringlist_count(mainline, handoff, "keep-chosen");
+	int stock_chosen = fdt_path_offset(stock, "/chosen");
+	int i, ret;
+
+	if (count == -FDT_ERR_NOTFOUND || stock_chosen < 0)
+		return 0;
+	if (count < 0)
+		return count;
+
+	for (i = 0; i < count; i++) {
+		const char *entry, *slash, *name;
+		int len, src, dst, prop, chosen;
+		const void *value;
+
+		entry = fdt_stringlist_get(mainline, handoff, "keep-chosen", i, NULL);
+		if (!entry)
+			return -FDT_ERR_BADVALUE;
+		slash = strchr(entry, '/');
+		len = slash ? (int)(slash - entry) : (int)strlen(entry);
+
+		src = fdt_subnode_offset_namelen(stock, stock_chosen, entry, len);
+		if (src < 0)
+			continue;
+		chosen = fdt_path_offset(output, "/chosen");
+		if (chosen < 0)
+			return chosen;
+		dst = fdt_subnode_offset_namelen(output, chosen, entry, len);
+		if (dst == -FDT_ERR_NOTFOUND)
+			dst = fdt_add_subnode_namelen(output, chosen, entry, len);
+		if (dst < 0)
+			return dst;
+
+		fdt_for_each_property_offset(prop, stock, src) {
+			value = fdt_getprop_by_offset(stock, prop, &name, &len);
+			if (!value)
+				return len;
+			if (slash && strcmp(name, slash + 1))
+				continue;
+			ret = fdt_setprop(output, dst, name, value, len);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
+/*
  * Fills /chosen of OUTPUT and carries the board addresses over, as the
  * description HANDOFF in the built-in tree MAINLINE says.
  */
@@ -561,7 +616,9 @@ static int __init fdt_handoff_write_chosen(void *output, const void *stock,
 		if (ret)
 			return ret;
 	}
-	return import == -FDT_ERR_NOTFOUND ? 0 : import;
+	if (import != -FDT_ERR_NOTFOUND)
+		return import;
+	return fdt_handoff_keep_chosen(output, stock, mainline, handoff);
 }
 
 /* Bootloaders write the initramfs bounds with one or two cells. */
