@@ -142,6 +142,16 @@
 						   RPMH_REGULATOR_MODE_AUTO>;
 		};
 
+		vreg_l3d_0p8: ldo3 {
+			regulator-name = "vreg_l3d_0p8";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_AUTO>;
+		};
+
 		vreg_l4d_1p2: ldo4 {
 			regulator-name = "vreg_l4d_1p2";
 			regulator-min-microvolt = <1200000>;
@@ -280,7 +290,7 @@
 };
 
 &mdss_dsi0_phy {
-	vdds-supply = <&L3D_E0>;
+	vdds-supply = <&vreg_l3d_0p8>;
 
 	status = "okay";
 };
