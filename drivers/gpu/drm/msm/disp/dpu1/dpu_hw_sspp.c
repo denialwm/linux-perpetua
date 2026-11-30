@@ -693,6 +693,14 @@ int _dpu_hw_sspp_init_debugfs(struct dpu_hw_sspp *hw_pipe, struct dpu_kms *kms,
 				sblk->scaler_blk.len,
 				kms);
 
+	/* QSEED3LITE's separable LUTs: Y/RGB at 0x100, UV at 0x300. */
+	if (sblk->scaler_blk.len && sblk->scaler_blk.version >= 0x2004)
+		dpu_debugfs_create_regset32("scaler_lut", 0400,
+				debugfs_root,
+				sblk->scaler_blk.base + cfg->base + 0x100,
+				0x200 + 33 * 4,
+				kms);
+
 	if (cfg->features & BIT(DPU_SSPP_CSC) ||
 			cfg->features & BIT(DPU_SSPP_CSC_10BIT))
 		dpu_debugfs_create_regset32("csc_blk", 0400,

@@ -66,6 +66,7 @@ struct dpu_hw_blk {
  * @ thr_high:      low threshold
  * @ thr_high:      high threshold
  * @ prec_shift:    precision shift
+ * @ blend:         blend of the enhanced and the scaled pixels
  * @ adjust_a:      A-coefficients for mapping curve
  * @ adjust_b:      B-coefficients for mapping curve
  * @ adjust_c:      C-coefficients for mapping curve
@@ -81,6 +82,7 @@ struct dpu_hw_scaler3_de_cfg {
 	uint16_t thr_low;
 	uint16_t thr_high;
 	uint16_t prec_shift;
+	uint16_t blend;
 	int16_t adjust_a[DPU_MAX_DE_CURVES];
 	int16_t adjust_b[DPU_MAX_DE_CURVES];
 	int16_t adjust_c[DPU_MAX_DE_CURVES];

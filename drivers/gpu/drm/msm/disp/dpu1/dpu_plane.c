@@ -440,6 +440,7 @@ static struct {
 	struct debugfs_blob_wrapper sep_lut_blob;
 	u32 de_enable, de_sharpen1, de_sharpen2, de_clip, de_limit;
 	u32 de_thr_quiet, de_thr_dieout, de_thr_low, de_thr_high, de_prec_shift;
+	u32 de_blend;
 	u32 de_adjust_a[DPU_MAX_DE_CURVES];
 	u32 de_adjust_b[DPU_MAX_DE_CURVES];
 	u32 de_adjust_c[DPU_MAX_DE_CURVES];
@@ -478,6 +479,7 @@ static void _dpu_plane_tune_scaler3(struct dpu_hw_scaler3_cfg *cfg)
 	de->thr_low = dpu_scaler_tune.de_thr_low;
 	de->thr_high = dpu_scaler_tune.de_thr_high;
 	de->prec_shift = dpu_scaler_tune.de_prec_shift;
+	de->blend = dpu_scaler_tune.de_blend;
 	for (i = 0; i < DPU_MAX_DE_CURVES; i++) {
 		de->adjust_a[i] = dpu_scaler_tune.de_adjust_a[i];
 		de->adjust_b[i] = dpu_scaler_tune.de_adjust_b[i];
@@ -510,6 +512,7 @@ void dpu_plane_scaler_debugfs_init(struct dentry *parent)
 	debugfs_create_u32("de_thr_low", 0600, dir, &dpu_scaler_tune.de_thr_low);
 	debugfs_create_u32("de_thr_high", 0600, dir, &dpu_scaler_tune.de_thr_high);
 	debugfs_create_u32("de_prec_shift", 0600, dir, &dpu_scaler_tune.de_prec_shift);
+	debugfs_create_u32("de_blend", 0600, dir, &dpu_scaler_tune.de_blend);
 	for (i = 0; i < DPU_MAX_DE_CURVES; i++) {
 		snprintf(name, sizeof(name), "de_adjust_a%d", i);
 		debugfs_create_u32(name, 0600, dir, &dpu_scaler_tune.de_adjust_a[i]);
