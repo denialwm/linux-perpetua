@@ -28,6 +28,7 @@
 #include <media/v4l2-fwnode.h>
 
 #include "camss.h"
+#include "camss-cdm.h"
 
 #define CAMSS_CLOCK_MARGIN_NUMERATOR 105
 #define CAMSS_CLOCK_MARGIN_DENOMINATOR 100
@@ -6061,6 +6062,11 @@ static int camss_probe(struct platform_device *pdev)
 	if (!camss->vfe)
 		return -ENOMEM;
 
+	camss->cdm = camss_cdm_get(dev);
+	if (IS_ERR(camss->cdm))
+		return PTR_ERR(camss->cdm);
+
+
 	ret = camss_icc_get(camss);
 	if (ret < 0)
 		return ret;
@@ -6075,7 +6081,8 @@ static int camss_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_genpd_cleanup;
 
-	ret = dma_set_mask_and_coherent(dev, 0xffffffff);
+	/* VFE 1.7 image address registers are 31-bit on this family. */
+	ret = dma_set_mask_and_coherent(dev, 0x7fffffff);
 	if (ret)
 		goto err_genpd_cleanup;
 
@@ -6344,6 +6351,199 @@ static const struct camss_resources sm6350_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_sm6350),
 };
 
+static const struct camss_subdev_resources csiphy_res_sm7250[] = {
+	/* CSIPHY0 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "mipi-csi-vdd", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy0", "csiphy0_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy0" },
+		.interrupt = { "csiphy0" },
+		.csiphy = {
+			.id = 0,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY1 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "mipi-csi-vdd", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy1", "csiphy1_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy1" },
+		.interrupt = { "csiphy1" },
+		.csiphy = {
+			.id = 1,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY2 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "mipi-csi-vdd", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy2", "csiphy2_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy2" },
+		.interrupt = { "csiphy2" },
+		.csiphy = {
+			.id = 2,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY3 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "mipi-csi-vdd", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy3", "csiphy3_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy3" },
+		.interrupt = { "csiphy3" },
+		.csiphy = {
+			.id = 3,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+};
+
+static const struct camss_subdev_resources csid_res_sm7250[] = {
+	/* CSID0 */
+	{
+		.regulators = {},
+		.clock = { "vfe0_csid", "vfe0_cphy_rx", "vfe0" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid0" },
+		.interrupt = { "csid0" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+	/* CSID1 */
+	{
+		.regulators = {},
+		.clock = { "vfe1_csid", "vfe1_cphy_rx", "vfe1" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid1" },
+		.interrupt = { "csid1" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+	/* CSID lite */
+	{
+		.regulators = {},
+		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx", "vfe_lite" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid_lite" },
+		.interrupt = { "csid_lite" },
+		.csid = {
+			.is_lite = true,
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	}
+};
+
+static const struct camss_subdev_resources vfe_res_sm7250[] = {
+	/* VFE0 */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe0",
+			   "vfe0_axi", "vfe0_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 380000000, 510000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe0" },
+		.interrupt = { "vfe0" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife0",
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+	/* VFE1 */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe1",
+			   "vfe1_axi", "vfe1_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 380000000, 510000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe1" },
+		.interrupt = { "vfe1" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife1",
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+	/* VFE lite */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe_lite", "vfe_lite_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 },
+				{ 0 } },
+		.reg = { "vfe_lite" },
+		.interrupt = { "vfe_lite" },
+		.vfe = {
+			.is_lite = true,
+			.line_num = 4,
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+};
+
+static const struct camss_resources sm7250_resources = {
+	/*
+	 * Lito is VFE 1.7.5 / CSID 1.7.5 with separate CSID register blocks,
+	 * not the Titan 480 layout (CAMSS_8250) where CSID lives inside VFE.
+	 */
+	.version = CAMSS_6350,
+	.csiphy_version = CAMSS_7250,
+	.pd_name = "top",
+	.csiphy_res = csiphy_res_sm7250,
+	.csid_res = csid_res_sm7250,
+	.vfe_res = vfe_res_sm7250,
+	.icc_res = NULL,
+	.icc_path_num = 0,
+	.csiphy_num = ARRAY_SIZE(csiphy_res_sm7250),
+	.csid_num = ARRAY_SIZE(csid_res_sm7250),
+	.vfe_num = ARRAY_SIZE(vfe_res_sm7250),
+};
+
 static const struct camss_resources sm8250_resources = {
 	.version = CAMSS_8250,
 	.pd_name = "top",
@@ -6460,6 +6660,7 @@ static const struct of_device_id camss_dt_match[] = {
 	{ .compatible = "qcom,sdm845-camss", .data = &sdm845_resources },
 	{ .compatible = "qcom,sm6150-camss", .data = &sm6150_resources },
 	{ .compatible = "qcom,sm6350-camss", .data = &sm6350_resources },
+	{ .compatible = "qcom,sm7250-camss", .data = &sm7250_resources },
 	{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },
 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
 	{ .compatible = "qcom,sm8650-camss", .data = &sm8650_resources },
