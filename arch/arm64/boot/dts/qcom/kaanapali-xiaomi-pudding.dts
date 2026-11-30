@@ -50,7 +50,7 @@
 		 * own directory. The GPU is a DRM device of its own, apart from
 		 * the display.
 		 */
-		bootargs = "rdinit=/pudding-rescue/load console=tty0 panic=60 softlockup_panic=1 loglevel=7 log_buf_len=2M bootconfig clk_ignore_unused pd_ignore_unused msm.separate_gpu_kms=1";
+		bootargs = "rdinit=/pudding-rescue/load console=tty0 panic=60 softlockup_panic=1 loglevel=7 log_buf_len=2M bootconfig clk_ignore_unused pd_ignore_unused";
 
 		/*
 		 * The ABL boots vendor_boot's Canoe tree with the dtbo overlay
