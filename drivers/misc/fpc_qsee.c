@@ -45,6 +45,7 @@ MODULE_PARM_DESC(fpc_info, "after starting the app, ask it for its build info");
 
 static struct platform_device *pdev;
 static u32 started_app;
+static bool started_by_us;
 
 /* <name>.mdt + .b00..bNN -> one buffer; returns its size, *mdt_len the .mdt part */
 static ssize_t read_image(const char *name, void **out, size_t *mdt_len)
@@ -99,6 +100,33 @@ static ssize_t read_image(const char *name, void **out, size_t *mdt_len)
 		name, phnum, *mdt_len, total);
 	*out = buf;
 	return total;
+}
+
+/* A whole image (.mbn) is passed as is, with an .mdt length of zero. */
+static ssize_t read_whole(const char *name, void **out)
+{
+	const struct firmware *fw;
+	char path[128];
+	void *buf;
+	int ret;
+
+	snprintf(path, sizeof(path), "%s/%s.mbn", fwdir, name);
+	ret = request_firmware(&fw, path, &pdev->dev);
+	if (ret) {
+		pr_debug("fpc_qsee: no %s (%d)\n", path, ret);
+		return ret;
+	}
+	buf = vmalloc(fw->size);
+	if (!buf) {
+		release_firmware(fw);
+		return -ENOMEM;
+	}
+	memcpy(buf, fw->data, fw->size);
+	pr_info("fpc_qsee: %s: whole image %zu bytes\n", path, fw->size);
+	ret = fw->size;
+	release_firmware(fw);
+	*out = buf;
+	return ret;
 }
 
 /*
@@ -299,7 +327,17 @@ static int __init fpc_qsee_init(void)
 		goto started;
 	}
 
-	size = read_image(app, &image, &mdt_len);
+	/*
+	 * Prefer the whole image: the split .mdt files on this phone carry
+	 * the ELF header and hash segments as well, and QSEE rejected the
+	 * assembled split form while accepting the .mbn as is.
+	 */
+	size = read_whole(app, &image);
+	if (size == -ENOENT) {
+		size = read_image(app, &image, &mdt_len);
+	} else {
+		mdt_len = 0;
+	}
 	if (size < 0) {
 		ret = size;
 		goto err;
@@ -310,6 +348,7 @@ static int __init fpc_qsee_init(void)
 		goto err;
 	}
 	started_app = id;
+	started_by_us = true;
 	pr_info("fpc_qsee: %s started, app id %u\n", app, id);
 
 started:
@@ -327,6 +366,8 @@ err:
 
 static void __exit fpc_qsee_exit(void)
 {
+	if (started_by_us && started_app)
+		qcom_scm_qseecom_app_shutdown(started_app);
 	debugfs_remove_recursive(dbg_dir);
 	platform_device_unregister(pdev);
 }
