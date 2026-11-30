@@ -59,6 +59,14 @@ properties:
       Boot the initramfs that the bootloader loaded, as its
       /chosen/linux,initrd-start and linux,initrd-end describe it.
 
+  keep-chosen:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      What to carry over from the bootloader's /chosen to /chosen, for
+      drivers that need what only the bootloader knows. "node" takes a child
+      node with its properties, "node/property" one property of it. What the
+      bootloader does not have is left out.
+
 patternProperties:
   "-address$":
     type: object
