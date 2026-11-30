@@ -16,6 +16,7 @@
 #include <linux/iopoll.h>
 #include <linux/mod_devicetable.h>
 #include <linux/of.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
 #include <linux/pci-pwrctrl.h>
 #include <linux/phy/phy.h>
@@ -363,7 +364,36 @@ static void gs101_pcie_host_deinit(struct dw_pcie_rp *pp)
 	clk_bulk_disable_unprepare(pcie->num_clks, pcie->clks);
 }
 
+/*
+ * A board can give the MSI target a reserved page of its own
+ * (memory-region). The Pixel modem's boot loader sends its MSIs to the
+ * address in its MSI capability, but its main firmware to a fixed page of
+ * host memory: the receiver has to decode that page.
+ */
+static int gs101_pcie_msi_init(struct dw_pcie_rp *pp)
+{
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct resource res;
+	int ret;
+
+	/*
+	 * Having this op turns the core's own MSI receiver off; it is still
+	 * the one in use.
+	 */
+	pp->use_imsi_rx = true;
+	ret = dw_pcie_msi_host_init(pp);
+	if (ret)
+		return ret;
+
+	if (!of_reserved_mem_region_to_resource(pci->dev->of_node, 0, &res)) {
+		pp->msi_data = res.start;
+		dev_dbg(pci->dev, "MSI target %pa\n", &pp->msi_data);
+	}
+	return 0;
+}
+
 static const struct dw_pcie_host_ops gs101_pcie_host_ops = {
+	.msi_init = gs101_pcie_msi_init,
 	.init = gs101_pcie_host_init,
 	.deinit = gs101_pcie_host_deinit,
 };
