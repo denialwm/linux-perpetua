@@ -2263,10 +2263,13 @@ static int qcom_scm_qseecom_load_image(u32 cmd, const void *img, size_t mdt_len,
 		return -EINVAL;
 
 	/*
-	 * The TZ takes a 32-bit address for the image and rejects anything
-	 * above 4 GiB; the tzmem pool is the memory the SCM can hand over.
+	 * QSEE wants the image at a 4 MiB-aligned address (the qseecom heap
+	 * it normally comes from is 4 MiB aligned) and the TZ takes only a
+	 * 32-bit address. The tzmem pool is memory the SCM can hand over,
+	 * and its coherent allocations are aligned to their size, so ask
+	 * for a 4 MiB block.
 	 */
-	buf = qcom_tzmem_alloc(__scm->mempool, img_len, GFP_KERNEL);
+	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
@@ -2980,8 +2983,8 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	memset(&pool_config, 0, sizeof(pool_config));
 	pool_config.initial_size = 0;
 	pool_config.policy = QCOM_TZMEM_POLICY_ON_DEMAND;
-	/* QSEECOM loads images of several hundred KiB (trusted apps). */
-	pool_config.max_size = SZ_2M;
+	/* QSEECOM loads images of several hundred KiB, 4 MiB aligned. */
+	pool_config.max_size = SZ_8M;
 
 	scm->mempool = devm_qcom_tzmem_pool_new(scm->dev, &pool_config);
 	if (IS_ERR(scm->mempool)) {
