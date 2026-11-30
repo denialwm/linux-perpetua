@@ -478,6 +478,13 @@ struct qcom_battmgr {
 	 * the start one: the host holds the charge, as for one asked for.
 	 */
 	bool threshold_hold;
+	/*
+	 * The hold work sends the limit every CHARGE_LIMIT_RESEND: a source is
+	 * attached and there is something to keep. The firmware answers each
+	 * limit sent with battery notifications, which then must not run the
+	 * work again.
+	 */
+	bool hold_resending;
 
 	struct work_struct enable_work;
 	struct delayed_work hold_work;
@@ -2452,9 +2459,10 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		case NOTIF_BAT_STATUS:
 		case NOTIF_BAT_PROPERTY:
 		case NOTIF_BAT_CHARGING_STATE:
-			if (!READ_ONCE(battmgr->charge_inhibited) &&
-			    !READ_ONCE(battmgr->threshold_hold) &&
-			    !qcom_battmgr_thresholds_kept(battmgr))
+			if (READ_ONCE(battmgr->hold_resending) ||
+			    (!READ_ONCE(battmgr->charge_inhibited) &&
+			     !READ_ONCE(battmgr->threshold_hold) &&
+			     !qcom_battmgr_thresholds_kept(battmgr)))
 				break;
 			fallthrough;
 		case NOTIF_USB_PROPERTY:
@@ -3011,7 +3019,9 @@ apply:
  * then its own every CHARGE_LIMIT_RESEND: 0 before a limit, a small current
  * before a hold, for the fraction of a millisecond between the two. It runs
  * on each USB and wireless notification, on the battery's while a hold is
- * asked for or the thresholds are kept, and when the hold, the thresholds or
+ * asked for or the thresholds are kept and it is not sending the limit every
+ * CHARGE_LIMIT_RESEND already (each limit sent brings battery notifications,
+ * which would run it again at once), and when the hold, the thresholds or
  * the limit change; it also follows the level against the floor while a hold
  * is asked for, and against the thresholds. Without a source, or with
  * nothing to keep, it does not run again by itself.
@@ -3026,8 +3036,10 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 
 	mutex_lock(&battmgr->lock);
 	/* The enable worker sends the limits when the service is back. */
-	if (!battmgr->service_up)
+	if (!battmgr->service_up) {
+		WRITE_ONCE(battmgr->hold_resending, false);
 		goto out_unlock;
+	}
 
 	/* A failed read keeps the state read before. */
 	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
@@ -3046,6 +3058,7 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 
 	keep = online && (battmgr->charge_inhibited || battmgr->threshold_hold ||
 			  limit->state || limit->host_ua);
+	WRITE_ONCE(battmgr->hold_resending, keep);
 	if (keep) {
 		u32 other = qcom_battmgr_charge_held(battmgr) ? CHARGE_LIMIT_OTHER_UA : 0;
 
