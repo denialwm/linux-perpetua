@@ -134,6 +134,19 @@ config MTK_CCCI
 	  To compile this driver as a module, choose M here: the module will be
 	  called mtk_ccci.
 
+config SHANNON_WWAN
+	tristate "Samsung Shannon PCIe modem"
+	depends on PCI && SPI && GPIOLIB && OF
+	select NET_DEVLINK
+	help
+	  Enables the Samsung Shannon modems that sit on PCIe and boot their
+	  first stage over SPI, like the s5123 of the Google Pixel 6.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called shannon.
+
+	  If unsure, say N.
+
 endif # WWAN
 
 endmenu
