@@ -422,9 +422,14 @@ static void _dpu_plane_set_qos_remap(struct drm_plane *plane,
 }
 
 /*
- * Upscale filter tuning, to judge filters on a device: debugfs
- * debug/scaler/ of the primary DRM node. Applies to every scaling pipe
- * from its next commit. The defaults keep the bilinear filter.
+ * Upscale filter tuning: debugfs debug/scaler/ of the primary DRM node.
+ * Applies to every scaling pipe from its next commit.
+ *
+ * The defaults: the bilinear filter, and on upscales the detail enhancer.
+ * Its thresholds and curves are the hardware's reset values (SM8850); its
+ * sharpening was chosen by eye against stock Android's scaling of the same
+ * game (Arknights: Endfield, 2386x1080 onto 2688x1216, RedMagic 11 Pro).
+ * Downscales stay unsharpened: never judged, and sharpening aliases there.
  *
  * y_rgb_filter, uv_filter: 0 edge directed, 1 circular, 2 separable,
  * 3 bilinear. dir_en: direction detection. dir_weight: QSEED3LITE's
@@ -447,9 +452,18 @@ static struct {
 } dpu_scaler_tune = {
 	.y_rgb_filter = DPU_SCALE_BIL,
 	.uv_filter = DPU_SCALE_BIL,
+	.de_enable = 1,
+	.de_sharpen1 = 5,
+	.de_sharpen2 = 6,
+	.de_limit = 5,
+	.de_thr_dieout = 1000,
+	.de_thr_low = 40,
+	.de_thr_high = 500,
+	.de_adjust_a = { 102, 0, 264 },
+	.de_adjust_b = { 0, 16, 32 },
 };
 
-static void _dpu_plane_tune_scaler3(struct dpu_hw_scaler3_cfg *cfg)
+static void _dpu_plane_tune_scaler3(struct dpu_hw_scaler3_cfg *cfg, bool upscale)
 {
 	struct dpu_hw_scaler3_de_cfg *de = &cfg->de;
 	int i;
@@ -469,7 +483,7 @@ static void _dpu_plane_tune_scaler3(struct dpu_hw_scaler3_cfg *cfg)
 		cfg->lut_flag = BIT(4);
 	}
 
-	de->enable = !!dpu_scaler_tune.de_enable;
+	de->enable = upscale && dpu_scaler_tune.de_enable;
 	de->sharpen_level1 = dpu_scaler_tune.de_sharpen1;
 	de->sharpen_level2 = dpu_scaler_tune.de_sharpen2;
 	de->clip = dpu_scaler_tune.de_clip;
@@ -591,7 +605,9 @@ static void _dpu_plane_setup_scaler3(struct dpu_hw_sspp *pipe_hw,
 	scale_cfg->lut_flag = 0;
 	scale_cfg->blend_cfg = 1;
 	scale_cfg->enable = 1;
-	_dpu_plane_tune_scaler3(scale_cfg);
+	/* YUV passes the scaler at 1:1 too: sharpen only what it enlarges. */
+	_dpu_plane_tune_scaler3(scale_cfg, src_w <= dst_w && src_h <= dst_h &&
+				(src_w < dst_w || src_h < dst_h));
 }
 
 static void _dpu_plane_setup_pixel_ext(struct dpu_hw_scaler3_cfg *scale_cfg,
