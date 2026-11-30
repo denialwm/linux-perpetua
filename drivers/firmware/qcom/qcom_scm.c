@@ -2262,10 +2262,19 @@ static int qcom_scm_qseecom_load_image(u32 cmd, const void *img, size_t mdt_len,
 	if (!img_len || mdt_len > img_len)
 		return -EINVAL;
 
-	buf = dma_alloc_coherent(__scm->dev, img_len, &phys, GFP_KERNEL);
+	/*
+	 * The TZ takes a 32-bit address for the image and rejects anything
+	 * above 4 GiB; the tzmem pool is the memory the SCM can hand over.
+	 */
+	buf = qcom_tzmem_alloc(__scm->mempool, img_len, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
+	phys = qcom_tzmem_to_phys(buf);
+	if (phys > U32_MAX) {
+		qcom_tzmem_free(buf);
+		return -EINVAL;
+	}
 
 	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
 	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
@@ -2276,7 +2285,7 @@ static int qcom_scm_qseecom_load_image(u32 cmd, const void *img, size_t mdt_len,
 	desc.args[2] = phys;
 
 	ret = qcom_scm_qseecom_call(&desc, res);
-	dma_free_coherent(__scm->dev, img_len, buf, phys);
+	qcom_tzmem_free(buf);
 	return ret;
 }
 
