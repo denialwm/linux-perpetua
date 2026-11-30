@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/mod_devicetable.h>
 #include <linux/of.h>
 #include <linux/pci.h>
@@ -31,8 +32,13 @@
 #define   PCIE_IRQ2_MSI			BIT(17)
 #define PCIE_APP_LTSSM_ENABLE		0x054
 #define   PCIE_LTSSM_ENABLE		BIT(0)
+#define PCIE_DEVICE_TYPE		0x080
+#define   PCIE_DEVICE_TYPE_RC		0x4
 #define PCIE_ELBI_LTSSM_STATE		0x2c8
 #define   PCIE_LTSSM_STATE		GENMASK(5, 0)
+#define PCIE_SOFT_RESET			0x3a4
+#define   PCIE_SOFT_PWR_RESET		BIT(1)
+#define   PCIE_SOFT_NON_STICKY_RESET	BIT(3)
 #define PCIE_APP_REQ_EXIT_L1		0x3bc
 #define   PCIE_APP_REQ_EXIT_L1_MODE	BIT(0)
 #define   PCIE_L1_REQ_NAK_CONTROL	BIT(4)
@@ -40,6 +46,16 @@
 #define PCIE_PHY_CMN_RST_N		0x1400
 #define PCIE_PHY_INIT_RST_N		0x1404
 #define PCIE_PHY_PORT_RST_N		0x1408
+
+/*
+ * A Root Port reset retrains from a fresh PERST# a few times, waiting briefly
+ * each time: a try that misses does not train however long it waits, and
+ * the modem gives up about a second after it raised its wakeup line.
+ */
+#define GS101_RETRAIN_TRIES		10
+#define GS101_RETRAIN_PERST_US		20000
+#define GS101_RETRAIN_WAIT_US		50000
+#define GS101_RETRAIN_POLL_US		1000
 
 /* LTSSM states in which the data link is up */
 #define LTSSM_RCVRY_LOCK		0x0d
@@ -189,11 +205,119 @@ static irqreturn_t gs101_pcie_irq_handler(int irq, void *arg)
 	return IRQ_HANDLED;
 }
 
+/* Reset the controller's power domain and its non-sticky registers */
+static void gs101_pcie_soft_reset(struct gs101_pcie *pcie)
+{
+	u32 val;
+
+	val = gs101_pcie_readl(pcie, PCIE_SOFT_RESET);
+	gs101_pcie_writel(pcie, val & ~PCIE_SOFT_PWR_RESET, PCIE_SOFT_RESET);
+	usleep_range(1000, 1100);
+	gs101_pcie_writel(pcie, val | PCIE_SOFT_PWR_RESET, PCIE_SOFT_RESET);
+
+	gs101_pcie_writel(pcie, PCIE_DEVICE_TYPE_RC, PCIE_DEVICE_TYPE);
+
+	val = gs101_pcie_readl(pcie, PCIE_SOFT_RESET);
+	gs101_pcie_writel(pcie, val & ~PCIE_SOFT_NON_STICKY_RESET, PCIE_SOFT_RESET);
+	usleep_range(1000, 1100);
+	gs101_pcie_writel(pcie, val | PCIE_SOFT_NON_STICKY_RESET, PCIE_SOFT_RESET);
+}
+
+/*
+ * Take the link out of reset: PHY on, optionally the controller reset,
+ * PERST# released, MSIs through IRQ2.
+ */
+static int gs101_pcie_link_on(struct gs101_pcie *pcie, bool soft_reset,
+			      unsigned int perst_us)
+{
+	u32 val;
+	int ret;
+
+	ret = gs101_pcie_phy_on(pcie);
+	if (ret)
+		return ret;
+
+	if (soft_reset)
+		gs101_pcie_soft_reset(pcie);
+
+	gpiod_set_value_cansleep(pcie->perst, 0);
+	fsleep(perst_us);
+
+	val = gs101_pcie_readl(pcie, PCIE_APP_REQ_EXIT_L1);
+	val |= PCIE_APP_REQ_EXIT_L1_MODE | PCIE_L1_REQ_NAK_CONTROL;
+	gs101_pcie_writel(pcie, val, PCIE_APP_REQ_EXIT_L1);
+
+	val = gs101_pcie_readl(pcie, PCIE_IRQ2_EN);
+	gs101_pcie_writel(pcie, val | PCIE_IRQ2_MSI, PCIE_IRQ2_EN);
+
+	WRITE_ONCE(pcie->irq_ready, true);
+
+	return 0;
+}
+
+static void gs101_pcie_link_off(struct gs101_pcie *pcie)
+{
+	gs101_pcie_writel(pcie, 0, PCIE_IRQ2_EN);
+	WRITE_ONCE(pcie->irq_ready, false);
+	synchronize_irq(pcie->irq);
+	gpiod_set_value_cansleep(pcie->perst, 1);
+	gs101_pcie_phy_off(pcie);
+}
+
+/*
+ * A device that comes up after the host, like the modem, which brings its
+ * endpoint up only once it is booted, finds the LTSSM stuck in
+ * Polling.Compliance. Train the link again from a PHY and controller reset
+ * and a fresh PERST#, as the vendor driver does each time it powers the
+ * link on.
+ */
+static int gs101_pcie_reset_root_port(struct pci_host_bridge *bridge,
+				      struct pci_dev *pdev)
+{
+	struct dw_pcie_rp *pp = bridge->bus->sysdata;
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct gs101_pcie *pcie = to_gs101_pcie(pci);
+	u32 ltssm;
+	bool up;
+	int i, ret;
+
+	for (i = 0; i < GS101_RETRAIN_TRIES; i++) {
+		dw_pcie_stop_link(pci);
+		gs101_pcie_link_off(pcie);
+
+		ret = gs101_pcie_link_on(pcie, true, GS101_RETRAIN_PERST_US);
+		if (ret)
+			return ret;
+
+		ret = dw_pcie_setup_rc(pp);
+		if (ret)
+			return ret;
+
+		ret = dw_pcie_start_link(pci);
+		if (ret)
+			return ret;
+
+		ret = read_poll_timeout(gs101_pcie_link_up, up, up,
+					GS101_RETRAIN_POLL_US,
+					GS101_RETRAIN_WAIT_US, false, pci);
+		if (!ret) {
+			dev_dbg(pci->dev, "link trained (try %d)\n", i + 1);
+			/* reports the speed and width */
+			return dw_pcie_wait_for_link(pci);
+		}
+		ltssm = FIELD_GET(PCIE_LTSSM_STATE,
+				  gs101_pcie_readl(pcie, PCIE_ELBI_LTSSM_STATE));
+		dev_dbg(pci->dev, "no link, LTSSM 0x%x (try %d)\n", ltssm, i + 1);
+	}
+
+	dev_err(pci->dev, "no link after %d tries\n", GS101_RETRAIN_TRIES);
+	return -ETIMEDOUT;
+}
+
 static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	struct gs101_pcie *pcie = to_gs101_pcie(pci);
-	u32 val;
 	int ret;
 
 	gpiod_set_value_cansleep(pcie->perst, 1);
@@ -210,21 +334,11 @@ static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
 	if (ret)
 		goto err_pwrctrl_destroy;
 
-	ret = gs101_pcie_phy_on(pcie);
+	ret = gs101_pcie_link_on(pcie, false, PCIE_T_PVPERL_MS * USEC_PER_MSEC);
 	if (ret)
 		goto err_pwrctrl_off;
 
-	gpiod_set_value_cansleep(pcie->perst, 0);
-	msleep(PCIE_T_PVPERL_MS);
-
-	val = gs101_pcie_readl(pcie, PCIE_APP_REQ_EXIT_L1);
-	val |= PCIE_APP_REQ_EXIT_L1_MODE | PCIE_L1_REQ_NAK_CONTROL;
-	gs101_pcie_writel(pcie, val, PCIE_APP_REQ_EXIT_L1);
-
-	val = gs101_pcie_readl(pcie, PCIE_IRQ2_EN);
-	gs101_pcie_writel(pcie, val | PCIE_IRQ2_MSI, PCIE_IRQ2_EN);
-
-	WRITE_ONCE(pcie->irq_ready, true);
+	pp->bridge->reset_root_port = gs101_pcie_reset_root_port;
 
 	return 0;
 
@@ -243,11 +357,7 @@ static void gs101_pcie_host_deinit(struct dw_pcie_rp *pp)
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
 	struct gs101_pcie *pcie = to_gs101_pcie(pci);
 
-	gs101_pcie_writel(pcie, 0, PCIE_IRQ2_EN);
-	WRITE_ONCE(pcie->irq_ready, false);
-	synchronize_irq(pcie->irq);
-	gpiod_set_value_cansleep(pcie->perst, 1);
-	gs101_pcie_phy_off(pcie);
+	gs101_pcie_link_off(pcie);
 	pci_pwrctrl_power_off_devices(pci->dev);
 	pci_pwrctrl_destroy_devices(pci->dev);
 	clk_bulk_disable_unprepare(pcie->num_clks, pcie->clks);
