@@ -584,9 +584,22 @@ static int pudding_p3_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
+/*
+ * The refresh rate the panel offers, 120 or 60 Hz. The vendor reaches rates
+ * below 120 Hz by stretching the vertical front porch at the same pixel
+ * clock (its 90 Hz timing does exactly that); 60 Hz here doubles the vertical
+ * total the same way. The connector reads it at its next probe, so a
+ * compositor that restarts after a write gets the new mode.
+ */
+static unsigned int refresh = 120;
+module_param(refresh, uint, 0644);
+MODULE_PARM_DESC(refresh, "Refresh rate in Hz: 120 (default) or 60");
+
+#define PUDDING_P3_VTOTAL_120 (2656 + 53 + 2 + 25)
+
 /* The vendor's first timing: 120 Hz, DC dimming. */
 static const struct drm_display_mode pudding_p3_mode = {
-	.clock = (1220 + 62 + 16 + 80) * (2656 + 53 + 2 + 25) * 120 / 1000,
+	.clock = (1220 + 62 + 16 + 80) * PUDDING_P3_VTOTAL_120 * 120 / 1000,
 	.hdisplay = 1220,
 	.hsync_start = 1220 + 62,
 	.hsync_end = 1220 + 62 + 16,
@@ -594,7 +607,23 @@ static const struct drm_display_mode pudding_p3_mode = {
 	.vdisplay = 2656,
 	.vsync_start = 2656 + 53,
 	.vsync_end = 2656 + 53 + 2,
-	.vtotal = 2656 + 53 + 2 + 25,
+	.vtotal = PUDDING_P3_VTOTAL_120,
+	.width_mm = 67,
+	.height_mm = 147,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+/* The same timing at 60 Hz: twice the lines, the extra ones in the porch. */
+static const struct drm_display_mode pudding_p3_mode_60 = {
+	.clock = (1220 + 62 + 16 + 80) * PUDDING_P3_VTOTAL_120 * 120 / 1000,
+	.hdisplay = 1220,
+	.hsync_start = 1220 + 62,
+	.hsync_end = 1220 + 62 + 16,
+	.htotal = 1220 + 62 + 16 + 80,
+	.vdisplay = 2656,
+	.vsync_start = 2 * PUDDING_P3_VTOTAL_120 - 2 - 25,
+	.vsync_end = 2 * PUDDING_P3_VTOTAL_120 - 25,
+	.vtotal = 2 * PUDDING_P3_VTOTAL_120,
 	.width_mm = 67,
 	.height_mm = 147,
 	.type = DRM_MODE_TYPE_DRIVER,
@@ -603,7 +632,8 @@ static const struct drm_display_mode pudding_p3_mode = {
 static int pudding_p3_get_modes(struct drm_panel *panel,
 				struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &pudding_p3_mode);
+	return drm_connector_helper_get_modes_fixed(connector,
+		refresh == 60 ? &pudding_p3_mode_60 : &pudding_p3_mode);
 }
 
 /*
