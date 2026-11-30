@@ -209,20 +209,27 @@ static void rm692h5_reset(struct rm692h5 *ctx)
 
 /*
  * Refresh rates of the downstream timings. In command mode the panel paces
- * itself: the porches only size the DSI link, and each rate has its own
- * register set (the downstream timing switch commands).
+ * itself and each rate has its own register set (the downstream timing
+ * switch commands). As downstream, every rate shares one link timing, the
+ * 144 Hz one, so a frame always goes out within the fastest refresh and a
+ * rate changes between two frames with nothing on the link but those
+ * registers. The vertical blank alone sizes each rate.
  */
-#define RM692H5_MODE(_fps, _hfp, _hbp) {				\
-	.clock = (1216 + (_hfp) + 8 + (_hbp)) * (2688 + 56 + 8 + 8) *	\
-		 (_fps) / 1000,						\
+#define RM692H5_HTOTAL	(1216 + 8 + 8 + 12)
+#define RM692H5_CLOCK	(RM692H5_HTOTAL * (2688 + 56 + 8 + 8) * 144 / 1000)
+#define RM692H5_VTOTAL(_fps)						\
+	((RM692H5_CLOCK * 1000 + RM692H5_HTOTAL * (_fps) / 2) /	\
+	 (RM692H5_HTOTAL * (_fps)))
+#define RM692H5_MODE(_fps) {						\
+	.clock = RM692H5_CLOCK,						\
 	.hdisplay = 1216,						\
-	.hsync_start = 1216 + (_hfp),					\
-	.hsync_end = 1216 + (_hfp) + 8,					\
-	.htotal = 1216 + (_hfp) + 8 + (_hbp),				\
+	.hsync_start = 1216 + 8,					\
+	.hsync_end = 1216 + 8 + 8,					\
+	.htotal = RM692H5_HTOTAL,					\
 	.vdisplay = 2688,						\
-	.vsync_start = 2688 + 56,					\
-	.vsync_end = 2688 + 56 + 8,					\
-	.vtotal = 2688 + 56 + 8 + 8,					\
+	.vsync_start = RM692H5_VTOTAL(_fps) - 16,			\
+	.vsync_end = RM692H5_VTOTAL(_fps) - 8,				\
+	.vtotal = RM692H5_VTOTAL(_fps),					\
 	.width_mm = 72,							\
 	.height_mm = 158,						\
 	.type = DRM_MODE_TYPE_DRIVER,					\
@@ -356,18 +363,18 @@ struct rm692h5_rate {
 	unsigned int num_regs;
 };
 
-#define RM692H5_RATE(_fps, _hfp, _hbp) {				\
-	.mode = RM692H5_MODE(_fps, _hfp, _hbp),				\
+#define RM692H5_RATE(_fps) {					\
+	.mode = RM692H5_MODE(_fps),					\
 	.regs = rm692h5_##_fps##hz,					\
 	.num_regs = ARRAY_SIZE(rm692h5_##_fps##hz),			\
 }
 
 /* The first one is the preferred mode */
 static const struct rm692h5_rate rm692h5_rates[] = {
-	RM692H5_RATE(60, 248, 272),
-	RM692H5_RATE(90, 108, 128),
-	RM692H5_RATE(120, 32, 60),
-	RM692H5_RATE(144, 8, 12),
+	RM692H5_RATE(60),
+	RM692H5_RATE(90),
+	RM692H5_RATE(120),
+	RM692H5_RATE(144),
 };
 
 static const struct rm692h5_rate *rm692h5_get_rate(struct rm692h5 *ctx)
@@ -806,12 +813,43 @@ static int rm692h5_get_modes(struct drm_panel *panel,
 	return ARRAY_SIZE(rm692h5_rates);
 }
 
+/*
+ * A new rate while lit: its register set alone, between two frames. A
+ * panel that is off, dark or in idle mode takes it with its next start
+ * from the host's mode, as after a modeset.
+ */
+static int rm692h5_set_refresh(struct drm_panel *panel,
+			       const struct drm_display_mode *mode)
+{
+	struct rm692h5 *ctx = to_rm692h5(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	const struct rm692h5_rate *rate = NULL;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(rm692h5_rates); i++)
+		if (drm_mode_match(mode, &rm692h5_rates[i].mode,
+				   DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_CLOCK))
+			rate = &rm692h5_rates[i];
+	if (!rate)
+		return -EINVAL;
+	if (rate == ctx->rate || !ctx->enabled || ctx->idle || ctx->dark)
+		return 0;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	rm692h5_send_rate(&dsi_ctx, rate);
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
+	ctx->rate = rate;
+	return 0;
+}
+
 static const struct drm_panel_funcs rm692h5_panel_funcs = {
 	.prepare = rm692h5_prepare,
 	.enable = rm692h5_enable,
 	.disable = rm692h5_disable,
 	.unprepare = rm692h5_unprepare,
 	.get_modes = rm692h5_get_modes,
+	.set_refresh = rm692h5_set_refresh,
 };
 
 static int rm692h5_bl_update_status(struct backlight_device *bl)

@@ -139,6 +139,17 @@ struct drm_panel_funcs {
 			   struct display_timing *timings);
 
 	/**
+	 * @set_refresh:
+	 *
+	 * Switch a running panel to @mode, one of its own modes that differs
+	 * from the running one only in its vertical blank and refresh rate.
+	 * The host calls it between two frames, without a modeset; the panel
+	 * keeps its picture and link. Optional.
+	 */
+	int (*set_refresh)(struct drm_panel *panel,
+			   const struct drm_display_mode *mode);
+
+	/**
 	 * @debugfs_init:
 	 *
 	 * Allows panels to create panels-specific debugfs files.

@@ -13,6 +13,7 @@
 #include <linux/seq_file.h>
 
 #include <drm/drm_atomic.h>
+#include <drm/drm_bridge.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_file.h>
 #include <drm/drm_probe_helper.h>
@@ -754,6 +755,60 @@ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_co
 	}
 
 	return false;
+}
+
+/**
+ * dpu_encoder_can_set_refresh - whether the encoder's display changes
+ * refresh rate without a modeset
+ * @drm_enc: the encoder
+ *
+ * A command mode DSI panel on one link whose panel driver switches rates
+ * while lit does: the panel paces the frames, and the link timing stays.
+ */
+bool dpu_encoder_can_set_refresh(struct drm_encoder *drm_enc)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	if (dpu_enc->disp_info.intf_type != INTF_DSI ||
+	    !dpu_enc->disp_info.is_cmd_mode || dpu_enc->num_phys_encs != 1)
+		return false;
+
+	drm_for_each_bridge_in_chain(drm_enc, bridge)
+		if (drm_bridge_is_panel(bridge))
+			return drm_panel_bridge_can_set_refresh(bridge);
+
+	return false;
+}
+
+/**
+ * dpu_encoder_set_refresh - switch the encoder's display to the refresh
+ * rate of @mode between two frames, without a modeset
+ * @drm_enc: an encoder for which dpu_encoder_can_set_refresh() holds
+ * @mode: the new adjusted mode, differing in vertical blank only
+ */
+void dpu_encoder_set_refresh(struct drm_encoder *drm_enc,
+			     const struct drm_display_mode *mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	unsigned int i;
+	int ret = -ENODEV;
+
+	drm_for_each_bridge_in_chain(drm_enc, bridge) {
+		if (drm_bridge_is_panel(bridge)) {
+			ret = drm_panel_bridge_set_refresh(bridge, mode);
+			break;
+		}
+	}
+	if (ret)
+		DPU_ERROR_ENC(dpu_enc, "panel kept its refresh rate: %d\n", ret);
+
+	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+
+		drm_mode_copy(&phys->cached_mode, mode);
+		if (phys->ops.set_refresh)
+			phys->ops.set_refresh(phys);
+	}
 }
 
 static void _dpu_encoder_update_vsync_source(struct dpu_encoder_virt *dpu_enc,

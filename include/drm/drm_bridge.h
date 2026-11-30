@@ -1489,6 +1489,9 @@ struct drm_bridge *devm_drm_panel_bridge_add_typed(struct device *dev,
 struct drm_bridge *drmm_panel_bridge_add(struct drm_device *drm,
 					     struct drm_panel *panel);
 struct drm_connector *drm_panel_bridge_connector(struct drm_bridge *bridge);
+bool drm_panel_bridge_can_set_refresh(struct drm_bridge *bridge);
+int drm_panel_bridge_set_refresh(struct drm_bridge *bridge,
+				 const struct drm_display_mode *mode);
 #else
 static inline bool drm_bridge_is_panel(const struct drm_bridge *bridge)
 {
@@ -1499,6 +1502,17 @@ static inline int drm_panel_bridge_set_orientation(struct drm_connector *connect
 						   struct drm_bridge *bridge)
 {
 	return -EINVAL;
+}
+
+static inline bool drm_panel_bridge_can_set_refresh(struct drm_bridge *bridge)
+{
+	return false;
+}
+
+static inline int drm_panel_bridge_set_refresh(struct drm_bridge *bridge,
+					       const struct drm_display_mode *mode)
+{
+	return -EOPNOTSUPP;
 }
 #endif
 

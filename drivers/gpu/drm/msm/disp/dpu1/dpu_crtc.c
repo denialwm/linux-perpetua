@@ -912,6 +912,19 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
 
 	DRM_DEBUG_ATOMIC("crtc%d\n", crtc->base.id);
 
+	/*
+	 * The last frame is out (msm waits for it before this commit), so a
+	 * new refresh rate goes to the panel and the tear check between two
+	 * frames. Vblank timestamps and the legacy mode follow it, as after a
+	 * modeset.
+	 */
+	if (cstate->refresh_changed) {
+		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
+			dpu_encoder_set_refresh(encoder, &crtc->state->adjusted_mode);
+		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
+		drm_mode_copy(&crtc->mode, &crtc->state->mode);
+	}
+
 	_dpu_crtc_check_and_setup_lm_bounds(crtc, crtc->state);
 
 	/* encoder will trigger pending mask now */
@@ -1169,6 +1182,7 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
+	cstate->refresh_changed = false;
 
 	return &cstate->base;
 }
@@ -1561,6 +1575,40 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	return 0;
 }
 
+/*
+ * Whether a mode change is a refresh rate change alone, which the display
+ * makes between two frames: the same display, on and staying on, the same
+ * mode but for its vertical blank, and a panel that switches rates while
+ * lit.
+ */
+static bool dpu_crtc_refresh_only(struct drm_crtc *crtc,
+				  struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
+	struct drm_crtc_state *new = drm_atomic_get_new_crtc_state(state, crtc);
+	const struct drm_display_mode *a = &old->mode, *b = &new->mode;
+	struct drm_encoder *encoder;
+
+	if (!old->enable || !old->active || !new->enable || !new->active ||
+	    new->active_changed || new->connectors_changed ||
+	    new->color_mgmt_changed || old->encoder_mask != new->encoder_mask ||
+	    drm_crtc_in_clone_mode(old) || drm_crtc_in_clone_mode(new))
+		return false;
+
+	if (a->clock != b->clock || a->hdisplay != b->hdisplay ||
+	    a->hsync_start != b->hsync_start || a->hsync_end != b->hsync_end ||
+	    a->htotal != b->htotal || a->hskew != b->hskew ||
+	    a->vdisplay != b->vdisplay || a->vscan != b->vscan ||
+	    a->flags != b->flags || a->vtotal == b->vtotal)
+		return false;
+
+	drm_for_each_encoder_mask(encoder, crtc->dev, new->encoder_mask)
+		if (!dpu_encoder_can_set_refresh(encoder))
+			return false;
+
+	return true;
+}
+
 /**
  * dpu_crtc_check_mode_changed: check if full modeset is required
  * @old_crtc_state:	Previous CRTC state
@@ -1605,6 +1653,15 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	int rc = 0;
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+
+	/*
+	 * A new refresh rate alone needs no modeset: the resources stay, and
+	 * atomic_begin switches the rate between two frames.
+	 */
+	if (crtc_state->mode_changed && dpu_crtc_refresh_only(crtc, state)) {
+		crtc_state->mode_changed = false;
+		cstate->refresh_changed = true;
+	}
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
 	if (crtc_state->mode_changed || crtc_state->connectors_changed ||

@@ -234,6 +234,36 @@ bool drm_bridge_is_panel(const struct drm_bridge *bridge)
 EXPORT_SYMBOL(drm_bridge_is_panel);
 
 /**
+ * drm_panel_bridge_can_set_refresh - whether a panel bridge's panel changes
+ * refresh rate without a modeset
+ * @bridge: a panel bridge
+ */
+bool drm_panel_bridge_can_set_refresh(struct drm_bridge *bridge)
+{
+	return drm_bridge_is_panel(bridge) &&
+	       drm_bridge_to_panel_bridge(bridge)->panel->funcs->set_refresh;
+}
+EXPORT_SYMBOL(drm_panel_bridge_can_set_refresh);
+
+/**
+ * drm_panel_bridge_set_refresh - switch a panel bridge's panel to the
+ * refresh rate of @mode without a modeset
+ * @bridge: a panel bridge whose panel can, see drm_panel_bridge_can_set_refresh()
+ * @mode: the panel's mode to switch to
+ */
+int drm_panel_bridge_set_refresh(struct drm_bridge *bridge,
+				 const struct drm_display_mode *mode)
+{
+	struct drm_panel *panel;
+
+	if (!drm_panel_bridge_can_set_refresh(bridge))
+		return -EOPNOTSUPP;
+	panel = drm_bridge_to_panel_bridge(bridge)->panel;
+	return panel->funcs->set_refresh(panel, mode);
+}
+EXPORT_SYMBOL(drm_panel_bridge_set_refresh);
+
+/**
  * drm_panel_bridge_add - Creates a &drm_bridge and &drm_connector that
  * just calls the appropriate functions from &drm_panel.
  *
