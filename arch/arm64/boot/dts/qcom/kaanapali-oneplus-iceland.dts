@@ -2135,11 +2135,11 @@
 
 &usb {
 	/*
-	 * Role changes from the Type-C port are not wired up yet, and the
-	 * SuperSpeed lanes may carry DisplayPort: stay a high-speed peripheral.
+	 * The Type-C role switch is not wired up, so the port stays in
+	 * peripheral mode. The SuperSpeed lanes are shared with DisplayPort,
+	 * which the QMP combo phy drives as a separate function.
 	 */
 	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
 	/delete-property/ usb-role-switch;
 
 	status = "okay";
