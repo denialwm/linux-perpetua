@@ -70,6 +70,12 @@ properties:
   max-link-speed:
     maximum: 4
 
+  memory-region:
+    description:
+      A reserved page to take MSIs at, for an endpoint whose firmware sends
+      them to a fixed address of host memory rather than the one it is given.
+    maxItems: 1
+
 patternProperties:
   "^pcie@":
     type: object
