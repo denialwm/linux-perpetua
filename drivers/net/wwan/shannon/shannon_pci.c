@@ -33,197 +33,7 @@
 #include <linux/workqueue.h>
 
 #include "shannon.h"
-
-#define SHANNON_DB_OFFSET	0x60000
-/* the doorbell value: the interrupt number, with bit 16 set */
-#define SHANNON_DB_VALID	BIT(16)
-
-/* the ipc region */
-#define SHM_MAGIC		0x000
-#define SHM_ACCESS		0x004
-#define SHM_FMT_PTR		0x008	/* TX head, TX tail, RX head, RX tail */
-#define SHM_RAW_PTR		0x018
-#define SHM_SRINFO_OFF		0x064
-#define SHM_CAP_OFF		0x070
-#define SHM_AP2CP_MSG		0x800
-#define SHM_CP2AP_MSG		0x804
-#define SHM_AP2CP_STATUS	0x808
-#define SHM_CP2AP_STATUS	0x80c
-#define SHM_FMT_BUF		0x1000
-#define SHM_FMT_TXQ		0x1000
-#define SHM_FMT_RXQ		0x1000
-#define SHM_RAW_BUF		0x3000
-#define SHM_RAW_TXQ		0x1fd000
-#define SHM_RAW_RXQ		0x200000
-#define SHM_HANDOVER		0x82c
-#define SHM_SRINFO		0x300
-#define SHM_CAP			0x0a0
-#define SHM_CAP_LEN		0x10	/* two parts, AP and CP word each */
-
-#define SHM_BOOT_MAGIC		0xbdbd
-#define SHM_IPC_MAGIC		0xaa
-
-/* ap2cp_msg / cp2ap_msg: a valid word, either ring bits or a command */
-#define MSG_VALID		BIT(7)
-#define MSG_CMD			BIT(6)
-#define MSG_CMD_FIELD		GENMASK(5, 0)
-#define CMD_INIT_START		0x01
-#define CMD_INIT_END		0x02
-#define CMD_CRASH_RESET		0x07
-#define CMD_PHONE_START		0x08
-#define CMD_CRASH_EXIT		0x09
-#define CMD_PIF_INIT_DONE	0x0d
-#define cmd2msg(c)		(MSG_VALID | MSG_CMD | (c))
-
-/* ap2cp_status: dual SIM detect */
-#define SHM_STATUS_DS_DET	GENMASK(15, 14)
-
-/* SIT frame header */
-#define SIT_SYNC		0xabcd
-#define SIT_HDR_LEN		12
-#define SIT_CFG_SINGLE		0xc000
-#define SIT_CH_BOOT		0xf1
-
-#define SHANNON_NUM_MSI		4
-
-struct shannon_ring {
-	void __iomem *ptr;	/* head, tail */
-	void __iomem *buf;
-	u32 size;
-};
-
-struct shannon_pci {
-	struct pci_dev *pdev;
-	void __iomem *bar0;
-	void __iomem *shm;
-	resource_size_t shm_size;
-	struct shannon_ring raw_tx, raw_rx;
-	struct work_struct cmd_work;
-	u32 last_msg;
-	bool online;
-	struct completion online_done;
-	u16 tx_seq;
-	u8 tx_ch_seq[256];
-	atomic_t msi_count[SHANNON_NUM_MSI];
-	wait_queue_head_t rx_wait;
-};
-
-static u32 ring_head(struct shannon_ring *r)
-{
-	return readl(r->ptr);
-}
-
-static u32 ring_tail(struct shannon_ring *r)
-{
-	return readl(r->ptr + 4);
-}
-
-/* Copy into a ring at pos, wrapping; returns the position after it */
-static u32 ring_put(struct shannon_ring *r, u32 pos, const void *data, u32 len)
-{
-	u32 first = min(len, r->size - pos);
-
-	if (data) {
-		memcpy_toio(r->buf + pos, data, first);
-		memcpy_toio(r->buf, data + first, len - first);
-	} else {
-		memset_io(r->buf + pos, 0, first);
-		memset_io(r->buf, 0, len - first);
-	}
-	return (pos + len) % r->size;
-}
-
-/*
- * Put one SIT frame on a TX ring: the header, then two pieces of data
- * (either may be empty), then padding to 8 bytes.
- */
-static int ring_write_frame(struct shannon_pci *sp, struct shannon_ring *r, u8 ch,
-			    const void *d1, u32 len1, const void *d2, u32 len2)
-{
-	u32 len = SIT_HDR_LEN + len1 + len2, total = ALIGN(len, 8);
-	u32 in = ring_head(r), out = ring_tail(r), space;
-	u8 hdr[SIT_HDR_LEN];
-
-	if (len > U16_MAX)
-		return -EMSGSIZE;
-	if (in >= r->size || out >= r->size)
-		return -EIO;
-	space = in < out ? out - in - 1 : r->size + out - in - 1;
-	if (space < total)
-		return -ENOSPC;
-
-	put_unaligned_le16(SIT_SYNC, hdr);
-	put_unaligned_le16(++sp->tx_seq, hdr + 2);
-	put_unaligned_le16(SIT_CFG_SINGLE, hdr + 4);
-	put_unaligned_le16(len, hdr + 6);
-	hdr[8] = ch;
-	hdr[9] = ++sp->tx_ch_seq[ch];
-	hdr[10] = 0;
-	hdr[11] = 0;
-
-	in = ring_put(r, in, hdr, SIT_HDR_LEN);
-	in = ring_put(r, in, d1, len1);
-	in = ring_put(r, in, d2, len2);
-	in = ring_put(r, in, NULL, total - len);
-	/* the frame before the head that publishes it */
-	wmb();
-	writel(in, r->ptr);
-	return 0;
-}
-
-static void ring_read(struct shannon_ring *r, u32 pos, void *data, u32 len)
-{
-	u32 first = min(len, r->size - pos);
-
-	memcpy_fromio(data, r->buf + pos, first);
-	memcpy_fromio(data + first, r->buf, len - first);
-}
-
-/* Take one SIT frame off a RX ring; returns its payload length */
-static int ring_read_frame(struct shannon_pci *sp, struct shannon_ring *r,
-			   u8 *ch, void *data, u32 max)
-{
-	struct device *dev = &sp->pdev->dev;
-	u32 in = ring_head(r), out = ring_tail(r), used, len, total;
-	u8 hdr[SIT_HDR_LEN];
-
-	if (in >= r->size || out >= r->size)
-		return -EIO;
-	used = in >= out ? in - out : r->size - out + in;
-	if (!used)
-		return 0;
-	if (used < SIT_HDR_LEN)
-		return -EIO;
-
-	/* the head before the data it publishes */
-	rmb();
-	ring_read(r, out, hdr, SIT_HDR_LEN);
-	if (get_unaligned_le16(hdr) != SIT_SYNC) {
-		dev_err(dev, "RX frame at %u: %*ph\n", out, SIT_HDR_LEN, hdr);
-		return -EIO;
-	}
-	len = get_unaligned_le16(hdr + 6);
-	total = ALIGN(len, 8);
-	if (len < SIT_HDR_LEN || total > used) {
-		dev_err(dev, "RX frame at %u: len %u, %u in the ring\n", out, len, used);
-		return -EIO;
-	}
-	*ch = hdr[8];
-	len -= SIT_HDR_LEN;
-	if (len > max)
-		return -EMSGSIZE;
-	ring_read(r, (out + SIT_HDR_LEN) % r->size, data, len);
-	writel((out + total) % r->size, r->ptr + 4);
-	return len;
-}
-
-static void shannon_ring_init(struct shannon_ring *r, void __iomem *shm,
-			      u32 ptr, u32 buf, u32 size)
-{
-	r->ptr = shm + ptr;
-	r->buf = shm + buf;
-	r->size = size;
-}
+#include "shannon_pci.h"
 
 /*
  * Lay the shared memory out for the boot loader. This happens before the
@@ -259,14 +69,23 @@ void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb)
 	writel(SHM_BOOT_MAGIC, shm + SHM_MAGIC);
 }
 
-/* Send a command to the CP: the word in ap2cp_msg, then the doorbell */
-static void shannon_send_cmd(struct shannon_pci *sp, u32 cmd)
+/* Ring the CP: the word in ap2cp_msg, then the doorbell */
+void shannon_send_msg(struct shannon_pci *sp, u32 msg)
 {
-	writel(cmd2msg(cmd), sp->shm + SHM_AP2CP_MSG);
-	/* the command in memory before the doorbell that announces it */
+	unsigned long flags;
+
+	spin_lock_irqsave(&sp->msg_lock, flags);
+	writel(msg, sp->shm + SHM_AP2CP_MSG);
+	/* the word in memory before the doorbell that announces it */
 	wmb();
 	writel(SHANNON_DB_VALID, sp->bar0 + SHANNON_DB_OFFSET);
 	readl(sp->bar0 + SHANNON_DB_OFFSET);
+	spin_unlock_irqrestore(&sp->msg_lock, flags);
+}
+
+static void shannon_send_cmd(struct shannon_pci *sp, u32 cmd)
+{
+	shannon_send_msg(sp, cmd2msg(cmd));
 }
 
 /* The rings for IPC, once the CP has started */
@@ -281,6 +100,7 @@ static void shannon_shm_ipc_init(struct shannon_pci *sp)
 		writel(0, shm + SHM_FMT_PTR + 4 * i);
 		writel(0, shm + SHM_RAW_PTR + 4 * i);
 	}
+	shannon_ipc_init(sp);
 	writel(SHM_IPC_MAGIC, shm + SHM_MAGIC);
 	writel(1, shm + SHM_ACCESS);
 }
@@ -290,6 +110,9 @@ static void shannon_cmd_work(struct work_struct *work)
 	struct shannon_pci *sp = container_of(work, struct shannon_pci, cmd_work);
 	u32 msg = readl(sp->shm + SHM_CP2AP_MSG);
 	u32 cmd = FIELD_GET(MSG_CMD_FIELD, msg);
+
+	/* the rings, whatever the word: a command may hide a ring message */
+	shannon_ipc_rx(sp, msg);
 
 	if (!(msg & MSG_VALID) || !(msg & MSG_CMD))
 		return;
@@ -322,6 +145,9 @@ static void shannon_cmd_work(struct work_struct *work)
 		if (sp->last_msg != msg)
 			pci_err(sp->pdev, "CP crash (cmd %#x)\n", cmd);
 		sp->online = false;
+		mutex_lock(&sp->ipc_lock);
+		sp->ipc_up = false;
+		mutex_unlock(&sp->ipc_lock);
 		break;
 	default:
 		if (sp->last_msg != msg)
@@ -345,13 +171,15 @@ static irqreturn_t shannon_msi(int irq, void *data)
 
 static void shannon_dump_state(struct shannon_pci *sp, const char *where)
 {
+	struct shannon_link *raw = &sp->link[SHANNON_RAW];
+
 	pci_dbg(sp->pdev,
 		"%s: magic %#x FMT TX %u/%u RX %u/%u RAW TX %u/%u RX %u/%u cp2ap_msg %#x cp2ap_status %#x msi %d %d %d %d\n",
 		where, readl(sp->shm + SHM_MAGIC),
 		readl(sp->shm + SHM_FMT_PTR), readl(sp->shm + SHM_FMT_PTR + 4),
 		readl(sp->shm + SHM_FMT_PTR + 8), readl(sp->shm + SHM_FMT_PTR + 12),
-		ring_head(&sp->raw_tx), ring_tail(&sp->raw_tx),
-		ring_head(&sp->raw_rx), ring_tail(&sp->raw_rx),
+		shannon_ring_head(&raw->tx), shannon_ring_tail(&raw->tx),
+		shannon_ring_head(&raw->rx), shannon_ring_tail(&raw->rx),
 		readl(sp->shm + SHM_CP2AP_MSG), readl(sp->shm + SHM_CP2AP_STATUS),
 		atomic_read(&sp->msi_count[0]), atomic_read(&sp->msi_count[1]),
 		atomic_read(&sp->msi_count[2]), atomic_read(&sp->msi_count[3]));
@@ -405,11 +233,13 @@ static int shannon_udl_xfer(struct shannon_pci *sp, const void *req, u32 len,
 			    const void *data, u32 data_len, u32 exp)
 {
 	unsigned long timeout = jiffies + msecs_to_jiffies(UDL_TIMEOUT_MS);
+	struct shannon_link *raw = &sp->link[SHANNON_RAW];
 	u32 resp;
 	u8 ch;
 	int ret;
 
-	while ((ret = ring_write_frame(sp, &sp->raw_tx, SIT_CH_BOOT, req, len,
+	while ((ret = shannon_ring_write_frame(sp, &raw->tx, SIT_CH_BOOT,
+					       SIT_CFG_SINGLE, req, len,
 				       data, data_len)) == -ENOSPC) {
 		if (time_after(jiffies, timeout))
 			return -ETIMEDOUT;
@@ -419,10 +249,10 @@ static int shannon_udl_xfer(struct shannon_pci *sp, const void *req, u32 len,
 		return ret;
 
 	if (!wait_event_timeout(sp->rx_wait,
-				ring_head(&sp->raw_rx) != ring_tail(&sp->raw_rx),
+				shannon_ring_head(&raw->rx) != shannon_ring_tail(&raw->rx),
 				msecs_to_jiffies(UDL_TIMEOUT_MS)))
 		return -ETIMEDOUT;
-	ret = ring_read_frame(sp, &sp->raw_rx, &ch, &resp, sizeof(resp));
+	ret = shannon_ring_read_frame(sp, &raw->rx, &ch, &resp, sizeof(resp));
 	if (ret != sizeof(resp))
 		return ret < 0 ? ret : -EPROTO;
 	if (ch != SIT_CH_BOOT || resp != exp) {
@@ -621,7 +451,7 @@ int shannon_pci_boot(struct pci_dev *pdev, const char *fw_name)
 		pci_err(pdev, "the CP did not come online\n");
 		return -ETIMEDOUT;
 	}
-	return 0;
+	return shannon_ipc_start(sp);
 }
 
 static int shannon_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -641,6 +471,9 @@ static int shannon_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	sp->pdev = pdev;
 	init_waitqueue_head(&sp->rx_wait);
 	init_completion(&sp->online_done);
+	spin_lock_init(&sp->msg_lock);
+	mutex_init(&sp->ipc_lock);
+	shannon_ipc_setup(sp);
 
 	ret = of_reserved_mem_region_to_resource_byname(dev->of_node, "ipc", &res);
 	if (ret)
@@ -649,8 +482,13 @@ static int shannon_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	sp->shm = devm_ioremap_wc(dev, res.start, sp->shm_size);
 	if (!sp->shm)
 		return -ENOMEM;
-	shannon_ring_init(&sp->raw_tx, sp->shm, SHM_RAW_PTR, SHM_RAW_BUF, SHM_RAW_TXQ);
-	shannon_ring_init(&sp->raw_rx, sp->shm, SHM_RAW_PTR + 8,
+	shannon_ring_init(&sp->link[SHANNON_FMT].tx, sp->shm, SHM_FMT_PTR,
+			  SHM_FMT_BUF, SHM_FMT_TXQ);
+	shannon_ring_init(&sp->link[SHANNON_FMT].rx, sp->shm, SHM_FMT_PTR + 8,
+			  SHM_FMT_BUF + SHM_FMT_TXQ, SHM_FMT_RXQ);
+	shannon_ring_init(&sp->link[SHANNON_RAW].tx, sp->shm, SHM_RAW_PTR,
+			  SHM_RAW_BUF, SHM_RAW_TXQ);
+	shannon_ring_init(&sp->link[SHANNON_RAW].rx, sp->shm, SHM_RAW_PTR + 8,
 			  SHM_RAW_BUF + SHM_RAW_TXQ, SHM_RAW_RXQ);
 
 	ret = pcim_enable_device(pdev);
