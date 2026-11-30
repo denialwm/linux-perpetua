@@ -3459,6 +3459,22 @@ DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_VENDOR_ID_TI, 0xb800,
 			      PCI_CLASS_NOT_DEFINED, 8, fixup_ti816x_class);
 
 /*
+ * The PCIe endpoint of the Samsung S5123 modem (Google Pixel 6) reports no
+ * class code, so its BARs would never be assigned. Samsung's root ports share
+ * its device ID but report a bridge class, which keeps them out of this.
+ */
+static void fixup_samsung_s5123_class(struct pci_dev *dev)
+{
+	u32 class = dev->class;
+
+	dev->class = PCI_CLASS_COMMUNICATION_OTHER << 8;
+	pci_info(dev, "PCI class overridden (%#08x -> %#08x)\n",
+		 class, dev->class);
+}
+DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_VENDOR_ID_SAMSUNG, 0xa5a5,
+			      PCI_CLASS_NOT_DEFINED, 8, fixup_samsung_s5123_class);
+
+/*
  * Some PCIe devices do not work reliably with the claimed maximum
  * payload size supported.
  */
