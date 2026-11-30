@@ -17,6 +17,7 @@ properties:
               - google,gs101-apm-sysreg
               - google,gs101-dpu-sysreg
               - google,gs101-hsi0-sysreg
+              - google,gs101-hsi1-sysreg
               - google,gs101-hsi2-sysreg
               - google,gs101-misc-sysreg
               - google,gs101-peric0-sysreg
@@ -96,6 +97,7 @@ allOf:
             enum:
               - google,gs101-dpu-sysreg
               - google,gs101-hsi0-sysreg
+              - google,gs101-hsi1-sysreg
               - google,gs101-hsi2-sysreg
               - google,gs101-misc-sysreg
               - google,gs101-peric0-sysreg
