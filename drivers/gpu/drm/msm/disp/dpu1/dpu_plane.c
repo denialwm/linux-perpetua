@@ -421,6 +421,106 @@ static void _dpu_plane_set_qos_remap(struct drm_plane *plane,
 					       false, &forced_on);
 }
 
+/*
+ * Upscale filter tuning, to judge filters on a device: debugfs
+ * debug/scaler/ of the primary DRM node. Applies to every scaling pipe
+ * from its next commit. The defaults keep the bilinear filter.
+ *
+ * y_rgb_filter, uv_filter: 0 edge directed, 1 circular, 2 separable,
+ * 3 bilinear. dir_en: direction detection. dir_weight: QSEED3LITE's
+ * directional filter weight. sep_lut: QSEED3LITE's ten 33-word separable
+ * LUTs; lut_load writes LUT 0 to Y/RGB and LUT 1 to UV and swaps them in.
+ * de_*: the detail enhancer, as struct dpu_hw_scaler3_de_cfg.
+ */
+#define DPU_SCALER_TUNE_LUT_WORDS (33 * 10)
+
+static struct {
+	u32 y_rgb_filter, uv_filter, dir_en, dir_weight, lut_load;
+	u32 sep_lut[DPU_SCALER_TUNE_LUT_WORDS];
+	struct debugfs_blob_wrapper sep_lut_blob;
+	u32 de_enable, de_sharpen1, de_sharpen2, de_clip, de_limit;
+	u32 de_thr_quiet, de_thr_dieout, de_thr_low, de_thr_high, de_prec_shift;
+	u32 de_adjust_a[DPU_MAX_DE_CURVES];
+	u32 de_adjust_b[DPU_MAX_DE_CURVES];
+	u32 de_adjust_c[DPU_MAX_DE_CURVES];
+} dpu_scaler_tune = {
+	.y_rgb_filter = DPU_SCALE_BIL,
+	.uv_filter = DPU_SCALE_BIL,
+};
+
+static void _dpu_plane_tune_scaler3(struct dpu_hw_scaler3_cfg *cfg)
+{
+	struct dpu_hw_scaler3_de_cfg *de = &cfg->de;
+	int i;
+
+	cfg->y_rgb_filter_cfg = dpu_scaler_tune.y_rgb_filter & 0x3;
+	cfg->uv_filter_cfg = dpu_scaler_tune.uv_filter & 0x3;
+	cfg->dir_en = !!dpu_scaler_tune.dir_en;
+	cfg->dir_weight = dpu_scaler_tune.dir_weight;
+	if (dpu_scaler_tune.lut_load) {
+		cfg->lut_flag = BIT(0) | BIT(4) | BIT(5);
+		cfg->sep_lut = dpu_scaler_tune.sep_lut;
+		cfg->sep_len = sizeof(dpu_scaler_tune.sep_lut);
+		cfg->y_rgb_sep_lut_idx = 0;
+		cfg->uv_sep_lut_idx = 1;
+	} else if (cfg->dir_weight) {
+		/* The LUT path writes the weight; it loads no LUT without one. */
+		cfg->lut_flag = BIT(4);
+	}
+
+	de->enable = !!dpu_scaler_tune.de_enable;
+	de->sharpen_level1 = dpu_scaler_tune.de_sharpen1;
+	de->sharpen_level2 = dpu_scaler_tune.de_sharpen2;
+	de->clip = dpu_scaler_tune.de_clip;
+	de->limit = dpu_scaler_tune.de_limit;
+	de->thr_quiet = dpu_scaler_tune.de_thr_quiet;
+	de->thr_dieout = dpu_scaler_tune.de_thr_dieout;
+	de->thr_low = dpu_scaler_tune.de_thr_low;
+	de->thr_high = dpu_scaler_tune.de_thr_high;
+	de->prec_shift = dpu_scaler_tune.de_prec_shift;
+	for (i = 0; i < DPU_MAX_DE_CURVES; i++) {
+		de->adjust_a[i] = dpu_scaler_tune.de_adjust_a[i];
+		de->adjust_b[i] = dpu_scaler_tune.de_adjust_b[i];
+		de->adjust_c[i] = dpu_scaler_tune.de_adjust_c[i];
+	}
+}
+
+#ifdef CONFIG_DEBUG_FS
+void dpu_plane_scaler_debugfs_init(struct dentry *parent)
+{
+	struct dentry *dir = debugfs_create_dir("scaler", parent);
+	char name[16];
+	int i;
+
+	debugfs_create_u32("y_rgb_filter", 0600, dir, &dpu_scaler_tune.y_rgb_filter);
+	debugfs_create_u32("uv_filter", 0600, dir, &dpu_scaler_tune.uv_filter);
+	debugfs_create_u32("dir_en", 0600, dir, &dpu_scaler_tune.dir_en);
+	debugfs_create_x32("dir_weight", 0600, dir, &dpu_scaler_tune.dir_weight);
+	debugfs_create_u32("lut_load", 0600, dir, &dpu_scaler_tune.lut_load);
+	dpu_scaler_tune.sep_lut_blob.data = dpu_scaler_tune.sep_lut;
+	dpu_scaler_tune.sep_lut_blob.size = sizeof(dpu_scaler_tune.sep_lut);
+	debugfs_create_blob("sep_lut", 0600, dir, &dpu_scaler_tune.sep_lut_blob);
+	debugfs_create_u32("de_enable", 0600, dir, &dpu_scaler_tune.de_enable);
+	debugfs_create_u32("de_sharpen1", 0600, dir, &dpu_scaler_tune.de_sharpen1);
+	debugfs_create_u32("de_sharpen2", 0600, dir, &dpu_scaler_tune.de_sharpen2);
+	debugfs_create_u32("de_clip", 0600, dir, &dpu_scaler_tune.de_clip);
+	debugfs_create_u32("de_limit", 0600, dir, &dpu_scaler_tune.de_limit);
+	debugfs_create_u32("de_thr_quiet", 0600, dir, &dpu_scaler_tune.de_thr_quiet);
+	debugfs_create_u32("de_thr_dieout", 0600, dir, &dpu_scaler_tune.de_thr_dieout);
+	debugfs_create_u32("de_thr_low", 0600, dir, &dpu_scaler_tune.de_thr_low);
+	debugfs_create_u32("de_thr_high", 0600, dir, &dpu_scaler_tune.de_thr_high);
+	debugfs_create_u32("de_prec_shift", 0600, dir, &dpu_scaler_tune.de_prec_shift);
+	for (i = 0; i < DPU_MAX_DE_CURVES; i++) {
+		snprintf(name, sizeof(name), "de_adjust_a%d", i);
+		debugfs_create_u32(name, 0600, dir, &dpu_scaler_tune.de_adjust_a[i]);
+		snprintf(name, sizeof(name), "de_adjust_b%d", i);
+		debugfs_create_u32(name, 0600, dir, &dpu_scaler_tune.de_adjust_b[i]);
+		snprintf(name, sizeof(name), "de_adjust_c%d", i);
+		debugfs_create_u32(name, 0600, dir, &dpu_scaler_tune.de_adjust_c[i]);
+	}
+}
+#endif
+
 static void _dpu_plane_setup_scaler3(struct dpu_hw_sspp *pipe_hw,
 		uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
 		struct dpu_hw_scaler3_cfg *scale_cfg,
@@ -488,6 +588,7 @@ static void _dpu_plane_setup_scaler3(struct dpu_hw_sspp *pipe_hw,
 	scale_cfg->lut_flag = 0;
 	scale_cfg->blend_cfg = 1;
 	scale_cfg->enable = 1;
+	_dpu_plane_tune_scaler3(scale_cfg);
 }
 
 static void _dpu_plane_setup_pixel_ext(struct dpu_hw_scaler3_cfg *scale_cfg,

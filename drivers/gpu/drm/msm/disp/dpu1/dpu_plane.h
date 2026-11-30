@@ -75,4 +75,9 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
 			       struct drm_plane_state **states,
 			       unsigned int num_planes);
 
+#ifdef CONFIG_DEBUG_FS
+struct dentry;
+void dpu_plane_scaler_debugfs_init(struct dentry *parent);
+#endif
+
 #endif /* _DPU_PLANE_H_ */
