@@ -28,8 +28,11 @@
 #define CALCULATE_WD_LOAD_VALUE(fps) \
 	((uint32_t)((MS_TICKS_IN_SEC * XO_CLK_RATE)/(MDP_TICK_COUNT * fps)))
 
-extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_601L;
-extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_601L;
+enum drm_color_encoding;
+enum drm_color_range;
+
+const struct dpu_csc_cfg *dpu_csc_yuv2rgb(enum drm_color_encoding encoding,
+					  enum drm_color_range range, bool csc10);
 extern const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l;
 
 /*

@@ -5,6 +5,8 @@
  */
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
+#include <drm/drm_color_mgmt.h>
+
 #include "msm_drv.h"
 #include "dpu_kms.h"
 #include "dpu_hw_mdss.h"
@@ -578,35 +580,95 @@ bool dpu_hw_clk_force_ctrl(struct dpu_hw_blk_reg_map *c,
 
 #define TO_S15D16(_x_)((_x_) << 7)
 
-const struct dpu_csc_cfg dpu_csc_YUV2RGB_601L = {
+/*
+ * YCbCr to RGB, rows R, G, B and columns Y, Cb, Cr, in S15.16 rounded to the
+ * S4.9 the hardware takes. Limited range scales Y by 255/219 and chroma by
+ * 255/224 and takes the black level off first; full range only centres chroma.
+ */
+#define YUV2RGB_MATRIX(y, rv, gu, gv, bu) \
+	.csc_mv = { (y), 0, (rv), (y), (gu), (gv), (y), (bu), 0 }
+
+#define YUV2RGB_LIMITED(rv, gu, gv, bu) \
+	YUV2RGB_MATRIX(0x00012A00, rv, gu, gv, bu)
+
+#define YUV2RGB_FULL(rv, gu, gv, bu) \
+	YUV2RGB_MATRIX(0x00010000, rv, gu, gv, bu)
+
+#define CSC8_LIMITED \
+	.csc_pre_bv = { 0xfff0, 0xff80, 0xff80 }, \
+	.csc_pre_lv = { 0x10, 0xeb, 0x10, 0xf0, 0x10, 0xf0 }, \
+	.csc_post_lv = { 0x00, 0xff, 0x00, 0xff, 0x00, 0xff }
+
+#define CSC8_FULL \
+	.csc_pre_bv = { 0x0, 0xff80, 0xff80 }, \
+	.csc_pre_lv = { 0x00, 0xff, 0x00, 0xff, 0x00, 0xff }, \
+	.csc_post_lv = { 0x00, 0xff, 0x00, 0xff, 0x00, 0xff }
+
+#define CSC10_LIMITED \
+	.csc_pre_bv = { 0xffc0, 0xfe00, 0xfe00 }, \
+	.csc_pre_lv = { 0x40, 0x3ac, 0x40, 0x3c0, 0x40, 0x3c0 }, \
+	.csc_post_lv = { 0x00, 0x3ff, 0x00, 0x3ff, 0x00, 0x3ff }
+
+#define CSC10_FULL \
+	.csc_pre_bv = { 0x0, 0xfe00, 0xfe00 }, \
+	.csc_pre_lv = { 0x00, 0x3ff, 0x00, 0x3ff, 0x00, 0x3ff }, \
+	.csc_post_lv = { 0x00, 0x3ff, 0x00, 0x3ff, 0x00, 0x3ff }
+
+#define CSC_601L YUV2RGB_LIMITED(0x00019880, 0xFFFF9B80, 0xFFFF3000, 0x00020480)
+#define CSC_601F YUV2RGB_FULL(0x00016700, 0xFFFFA800, 0xFFFF4900, 0x0001C580)
+#define CSC_709L YUV2RGB_LIMITED(0x0001CB00, 0xFFFFC980, 0xFFFF7780, 0x00021D00)
+#define CSC_709F YUV2RGB_FULL(0x00019300, 0xFFFFD000, 0xFFFF8800, 0x0001DB00)
+#define CSC_2020L YUV2RGB_LIMITED(0x0001AD80, 0xFFFFD000, 0xFFFF5980, 0x00022480)
+#define CSC_2020F YUV2RGB_FULL(0x00017980, 0xFFFFD600, 0xFFFF6D80, 0x0001E180)
+
+static const struct dpu_csc_cfg
+dpu_csc_yuv2rgb_cfg[2][DRM_COLOR_ENCODING_MAX][DRM_COLOR_RANGE_MAX] = {
 	{
-		/* S15.16 format */
-		0x00012A00, 0x00000000, 0x00019880,
-		0x00012A00, 0xFFFF9B80, 0xFFFF3000,
-		0x00012A00, 0x00020480, 0x00000000,
+		[DRM_COLOR_YCBCR_BT601] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_601L, CSC8_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_601F, CSC8_FULL },
+		},
+		[DRM_COLOR_YCBCR_BT709] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_709L, CSC8_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_709F, CSC8_FULL },
+		},
+		[DRM_COLOR_YCBCR_BT2020] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_2020L, CSC8_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_2020F, CSC8_FULL },
+		},
 	},
-	/* signed bias */
-	{ 0xfff0, 0xff80, 0xff80,},
-	{ 0x0, 0x0, 0x0,},
-	/* unsigned clamp */
-	{ 0x10, 0xeb, 0x10, 0xf0, 0x10, 0xf0,},
-	{ 0x00, 0xff, 0x00, 0xff, 0x00, 0xff,},
+	{
+		[DRM_COLOR_YCBCR_BT601] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_601L, CSC10_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_601F, CSC10_FULL },
+		},
+		[DRM_COLOR_YCBCR_BT709] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_709L, CSC10_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_709F, CSC10_FULL },
+		},
+		[DRM_COLOR_YCBCR_BT2020] = {
+			[DRM_COLOR_YCBCR_LIMITED_RANGE] = { CSC_2020L, CSC10_LIMITED },
+			[DRM_COLOR_YCBCR_FULL_RANGE] = { CSC_2020F, CSC10_FULL },
+		},
+	},
 };
 
-const struct dpu_csc_cfg dpu_csc10_YUV2RGB_601L = {
-	{
-		/* S15.16 format */
-		0x00012A00, 0x00000000, 0x00019880,
-		0x00012A00, 0xFFFF9B80, 0xFFFF3000,
-		0x00012A00, 0x00020480, 0x00000000,
-	},
-	/* signed bias */
-	{ 0xffc0, 0xfe00, 0xfe00,},
-	{ 0x0, 0x0, 0x0,},
-	/* unsigned clamp */
-	{ 0x40, 0x3ac, 0x40, 0x3c0, 0x40, 0x3c0,},
-	{ 0x00, 0x3ff, 0x00, 0x3ff, 0x00, 0x3ff,},
-};
+/**
+ * dpu_csc_yuv2rgb - YCbCr to RGB conversion for a plane's encoding and range
+ * @encoding: the plane's COLOR_ENCODING
+ * @range: the plane's COLOR_RANGE
+ * @csc10: the pipe has the 10-bit CSC block
+ */
+const struct dpu_csc_cfg *dpu_csc_yuv2rgb(enum drm_color_encoding encoding,
+					  enum drm_color_range range, bool csc10)
+{
+	if (encoding >= DRM_COLOR_ENCODING_MAX)
+		encoding = DRM_COLOR_YCBCR_BT601;
+	if (range >= DRM_COLOR_RANGE_MAX)
+		range = DRM_COLOR_YCBCR_LIMITED_RANGE;
+
+	return &dpu_csc_yuv2rgb_cfg[csc10][encoding][range];
+}
 
 const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l = {
 	{
