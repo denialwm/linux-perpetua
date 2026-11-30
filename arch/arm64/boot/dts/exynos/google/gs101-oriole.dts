@@ -43,6 +43,8 @@
 			stock-compatible = "google,GS101 Oriole";
 			stock-model = "Oriole DVT";
 			keep-initrd;
+			/* the board and the IMEIs, for the modem's handover block */
+			keep-chosen = "plat", "config/imei1", "config/imei2";
 
 			wifi-address {
 				stock-path = "/chosen/config";
@@ -161,6 +163,30 @@
 			codec {
 				sound-dai = <&mics>;
 			};
+		};
+	};
+
+	/* Host memory of the modem, at the addresses its firmware uses */
+	reserved-memory {
+		modem_pktproc_dl: modem-pktproc-dl@e8000000 {
+			reg = <0x0 0xe8000000 0x1c00000>;
+			no-map;
+		};
+
+		modem_pktproc_ul: modem-pktproc-ul@ee000000 {
+			reg = <0x0 0xee000000 0x400000>;
+			no-map;
+		};
+
+		modem_ipc: modem-ipc@f0000000 {
+			reg = <0x0 0xf0000000 0x800000>;
+			no-map;
+		};
+
+		/* where the modem's main firmware sends its MSIs */
+		modem_msi: modem-msi@f6200000 {
+			reg = <0x0 0xf6200000 0x1000>;
+			no-map;
 		};
 	};
 };
@@ -294,6 +320,7 @@
 
 &pcie_0 {
 	/* The modem (Samsung s5123), on two lanes */
+	memory-region = <&modem_msi>;
 	status = "okay";
 };
 
@@ -302,6 +329,16 @@
 	vdd18-supply = <&s2mpg10_ldo18m>;
 
 	status = "okay";
+};
+
+&pcie_0_rp {
+	modem_pci: modem@0 {
+		compatible = "pci144d,a5a5";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+		memory-region = <&modem_ipc>, <&modem_pktproc_dl>,
+				<&modem_pktproc_ul>;
+		memory-region-names = "ipc", "pktproc-dl", "pktproc-ul";
+	};
 };
 
 &pcie_1 {
@@ -353,6 +390,19 @@
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 	};
+
+	modem_cp2ap_wakeup: modem-cp2ap-wakeup-pins {
+		samsung,pins = "gpa8-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	modem_phone_active: modem-phone-active-pins {
+		samsung,pins = "gpa8-5";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+	};
 };
 
 &pinctrl_gpio_alive {
@@ -362,10 +412,25 @@
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 	};
 
+	modem_ps_hold: modem-ps-hold-pins {
+		samsung,pins = "gpa9-5";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
 	ts_irq: ts-irq-pins {
 		samsung,pins = "gpa9-0";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_hsi1 {
+	modem_ap2cp: modem-ap2cp-pins {
+		samsung,pins = "gph0-2", "gph0-3", "gph1-0", "gph1-1", "gph1-3";
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
 	};
 };
 
@@ -533,6 +598,31 @@
 	};
 };
 
+&spi_9 {
+	pinctrl-0 = <&spi9_bus>, <&spi9_cs_func>;
+
+	status = "okay";
+
+	modem@0 {
+		compatible = "samsung,s5123";
+		reg = <0>;
+		spi-max-frequency = <2150000>;
+		pinctrl-0 = <&modem_ap2cp>, <&modem_phone_active>,
+			    <&modem_cp2ap_wakeup>, <&modem_ps_hold>;
+		pinctrl-names = "default";
+		enable-gpios = <&gph1 0 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gph1 3 GPIO_ACTIVE_LOW>;
+		pda-active-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		ap2cp-wakeup-gpios = <&gph0 2 GPIO_ACTIVE_HIGH>;
+		dump-noti-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+		phone-active-gpios = <&gpa8 5 GPIO_ACTIVE_HIGH>;
+		cp2ap-wakeup-gpios = <&gpa8 4 GPIO_ACTIVE_HIGH>;
+		ps-hold-gpios = <&gpa9 5 GPIO_ACTIVE_HIGH>;
+		firmware-name = "google/gs101-modem/modem.bin";
+		samsung,pcie-device = <&modem_pci>;
+	};
+};
+
 &usi11 {
 	samsung,mode = <USI_MODE_SPI>;
 
@@ -540,6 +630,12 @@
 };
 
 &usi13 {
+	samsung,mode = <USI_MODE_SPI>;
+
+	status = "okay";
+};
+
+&usi9 {
 	samsung,mode = <USI_MODE_SPI>;
 
 	status = "okay";
