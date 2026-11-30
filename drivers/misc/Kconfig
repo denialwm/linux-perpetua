@@ -104,6 +104,15 @@ config TI_FPC202
 	  This driver can also be built as a module. If so, the module will be
 	  called fpc202.
 
+config FPC_QSEE
+	tristate "FPC fingerprint TEE application loader (QSEECOM)"
+	depends on QCOM_SCM && QCOM_QSEECOM
+	help
+	  Loads the signed FPC fingerprint trusted application from the
+	  phone's firmware images and exposes its command interface. The
+	  trusted application drives the sensor; this only starts it and
+	  passes commands through.
+
 config TIFM_CORE
 	tristate "TI Flash Media interface support"
 	depends on PCI
