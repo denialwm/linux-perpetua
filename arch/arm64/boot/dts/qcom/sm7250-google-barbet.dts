@@ -145,9 +145,9 @@
 		};
 
 		/*
-		 * The QSEECOM heap (ION heap 27). TZ validates the address
-		 * of a trusted-application image against this region, so
-		 * it is handed to the SCM as its DMA pool.
+		 * The QSEECOM heap (ION heap 27). The SCM hands trusted-
+		 * application images to QSEE from here: they must be below
+		 * 4 GiB and 4 MiB aligned.
 		 */
 		qseecom_mem: qseecom@9e000000 {
 			compatible = "shared-dma-pool";
