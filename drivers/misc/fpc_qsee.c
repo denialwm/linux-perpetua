@@ -369,6 +369,17 @@ static void __exit fpc_qsee_exit(void)
 	if (started_by_us && started_app)
 		qcom_scm_qseecom_app_shutdown(started_app);
 	debugfs_remove_recursive(dbg_dir);
+	/* The devres pool must be empty before the device is unregistered. */
+	if (dbg_sh)
+		qcom_tzmem_free(dbg_sh);
+	if (dbg_rsp)
+		qcom_tzmem_free(dbg_rsp);
+	if (dbg_req)
+		qcom_tzmem_free(dbg_req);
+	if (raw_rsp)
+		qcom_tzmem_free(raw_rsp);
+	if (raw_req)
+		qcom_tzmem_free(raw_req);
 	platform_device_unregister(pdev);
 }
 
