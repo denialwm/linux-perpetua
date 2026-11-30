@@ -646,6 +646,21 @@
 	/* Secure-world peripherals: do not read their pin configuration. */
 	gpio-reserved-ranges = <0 4>, <59 4>;
 
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_reset_sleep: cam-front-reset-sleep-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-low;
+	};
+
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
 			pins = "gpio38";
@@ -987,6 +1002,33 @@
 				remote-endpoint = <&imx363_ep>;
 			};
 		};
+
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx481_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx355_ep>;
+				/*
+				 * This unit's front module does not respond on
+				 * CCI1. Keep the port inactive so CAMSS can
+				 * complete the media graph for the other
+				 * cameras; enable it once the module is fixed.
+				 */
+				status = "disabled";
+			};
+		};
 	};
 };
 
@@ -1018,6 +1060,73 @@
 				link-frequencies = /bits/ 64 <636000000>;
 				data-lanes = <1 2 3 4>;
 				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	camera@1a {
+		compatible = "sony,imx481";
+		reg = <0x1a>;
+
+		/* CAM_RESET1 on TLMM 25, active low. */
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "xclk";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk1_default>;
+		pinctrl-1 = <&cam_mclk1_sleep>;
+
+		vana-supply = <&slg51000_ldo1>;
+		vdig-supply = <&slg51000_ldo6>;
+		vio-supply = <&slg51000_ldo7>;
+
+		port {
+			imx481_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <654000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+
+		/* CAM_RESET2 on TLMM 21, active low. */
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk2_default>, <&cam_front_reset_default>;
+		pinctrl-1 = <&cam_mclk2_sleep>, <&cam_front_reset_sleep>;
+
+		avdd-supply = <&slg51000_ldo2>;
+		dvdd-supply = <&slg51000_ldo5>;
+		dovdd-supply = <&slg51000_ldo7>;
+
+		port {
+			imx355_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <360000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy2_ep>;
 			};
 		};
 	};
@@ -1063,6 +1172,18 @@
 				regulator-name = "ldo3";
 				regulator-min-microvolt = <2850000>;
 				regulator-max-microvolt = <2850000>;
+			};
+
+			slg51000_ldo2: ldo2 {
+				regulator-name = "ldo2";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			slg51000_ldo5: ldo5 {
+				regulator-name = "ldo5";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
 			};
 
 			slg51000_ldo6: ldo6 {
