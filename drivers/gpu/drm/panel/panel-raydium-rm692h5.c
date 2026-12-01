@@ -88,6 +88,8 @@ struct rm692h5 {
 	struct regulator_bulk_data supplies[ARRAY_SIZE(rm692h5_supply_names)];
 	/* The refresh rate the panel runs; it outlives a retained blank. */
 	const struct rm692h5_rate *rate;
+	/* The rate the host's mode asks, sent as soon as the panel is lit. */
+	const struct rm692h5_rate *want;
 	bool retained, shutting_down;
 	/* Lit (between enable and disable), and in DCS idle mode. */
 	bool enabled, idle;
@@ -147,6 +149,9 @@ static void rm692h5_idle_off(struct mipi_dsi_multi_context *dsi_ctx,
 	mipi_dsi_msleep(dsi_ctx, idle_exit_ms);
 }
 
+static bool rm692h5_follow_rate(struct rm692h5 *ctx,
+				struct mipi_dsi_multi_context *dsi_ctx);
+
 static int rm692h5_set_ambient(const char *val, const struct kernel_param *kp)
 {
 	struct rm692h5 *ctx = READ_ONCE(rm692h5_panel);
@@ -166,7 +171,8 @@ static int rm692h5_set_ambient(const char *val, const struct kernel_param *kp)
 	if (dsi_ctx.accum_err)
 		return dsi_ctx.accum_err;
 	ctx->idle = false;
-	dev_info(&ctx->dsi->dev, "idle mode off on the lit panel\n");
+	dev_info(&ctx->dsi->dev, "idle mode off on the lit panel%s\n",
+		 rm692h5_follow_rate(ctx, &dsi_ctx) ? ", with the waiting refresh rate" : "");
 	return 0;
 }
 
@@ -402,6 +408,24 @@ static void rm692h5_send_rate(struct mipi_dsi_multi_context *dsi_ctx,
 
 	for (i = 0; i < rate->num_regs; i++)
 		mipi_dsi_dcs_write_buffer_multi(dsi_ctx, rate->regs[i], 2);
+}
+
+/*
+ * A lit panel in normal mode runs the rate the host's mode asks. One asked
+ * while the panel was dark or in idle mode waited for this.
+ */
+static bool rm692h5_follow_rate(struct rm692h5 *ctx,
+				struct mipi_dsi_multi_context *dsi_ctx)
+{
+	if (!ctx->want || ctx->want == ctx->rate || !ctx->enabled || ctx->idle || ctx->dark)
+		return false;
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	rm692h5_send_rate(dsi_ctx, ctx->want);
+	if (dsi_ctx->accum_err)
+		return false;
+	ctx->rate = ctx->want;
+	return true;
 }
 
 static void rm692h5_on(struct mipi_dsi_multi_context *dsi_ctx,
@@ -653,6 +677,7 @@ static int rm692h5_prepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
 	ctx->wake = ktime_get();
+	ctx->want = rate;
 	if (ctx->splash) {
 		struct drm_dsc_picture_parameter_set pps;
 		int ret = rm692h5_power_on(ctx);
@@ -723,6 +748,8 @@ static int rm692h5_enable(struct drm_panel *panel)
 	}
 
 	ctx->enabled = !ret;
+	if (!ret && rm692h5_follow_rate(ctx, &dsi_ctx))
+		dev_info(&ctx->dsi->dev, "wake with the waiting refresh rate\n");
 	if (!ret && ctx->dark)
 		schedule_delayed_work(&ctx->light, msecs_to_jiffies(RM692H5_FIRST_FRAME_MS));
 	dev_info(&ctx->dsi->dev, "wake retained=%d took %lld us result=%d\n",
@@ -815,8 +842,8 @@ static int rm692h5_get_modes(struct drm_panel *panel,
 
 /*
  * A new rate while lit: its register set alone, between two frames. A
- * panel that is off, dark or in idle mode takes it with its next start
- * from the host's mode, as after a modeset.
+ * panel that is dark or in idle mode takes it once it is lit in normal
+ * mode; one that is off, with its next start from the host's mode.
  */
 static int rm692h5_set_refresh(struct drm_panel *panel,
 			       const struct drm_display_mode *mode)
@@ -832,15 +859,9 @@ static int rm692h5_set_refresh(struct drm_panel *panel,
 			rate = &rm692h5_rates[i];
 	if (!rate)
 		return -EINVAL;
-	if (rate == ctx->rate || !ctx->enabled || ctx->idle || ctx->dark)
-		return 0;
-
-	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	rm692h5_send_rate(&dsi_ctx, rate);
-	if (dsi_ctx.accum_err)
-		return dsi_ctx.accum_err;
-	ctx->rate = rate;
-	return 0;
+	ctx->want = rate;
+	rm692h5_follow_rate(ctx, &dsi_ctx);
+	return dsi_ctx.accum_err;
 }
 
 static const struct drm_panel_funcs rm692h5_panel_funcs = {
@@ -891,6 +912,7 @@ static void rm692h5_light(struct work_struct *work)
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	ctx->dark = false;
+	rm692h5_follow_rate(ctx, &dsi_ctx);
 	backlight_update_status(ctx->panel.backlight);
 }
 
