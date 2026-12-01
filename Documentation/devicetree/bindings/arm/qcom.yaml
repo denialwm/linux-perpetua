@@ -173,6 +173,7 @@ properties:
       - items:
           - enum:
               - nubia,nx809j
+              - oneplus,infiniti
               - oneplus,iceland
               - qcom,kaanapali-mtp
               - qcom,kaanapali-qrd
