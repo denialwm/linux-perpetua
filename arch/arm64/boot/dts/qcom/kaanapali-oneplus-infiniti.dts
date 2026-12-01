@@ -5,6 +5,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include "kaanapali.dtsi"
 #include "pmh0101.dtsi"
@@ -17,6 +18,31 @@
 	model = "OnePlus 15 (CPH2747)";
 	compatible = "oneplus,infiniti", "qcom,kaanapali";
 	chassis-type = "handset";
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_vol_down_default>, <&key_plus_default>;
+		pinctrl-names = "default";
+
+		key-plus {
+			label = "Plus Key";
+			linux,code = <KEY_PROG1>;
+			gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
+			debounce-interval = <32>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pmh0101_gpios 6 GPIO_ACTIVE_LOW>;
+			debounce-interval = <32>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
 
 	panel_vddr: regulator-panel-vddr {
 		compatible = "regulator-fixed";
@@ -580,5 +606,30 @@
 		drive-strength = <4>;
 		bias-pull-down;
 		output-low;
+	};
+};
+
+&pmh0101_gpios {
+	key_vol_down_default: key-vol-down-default-state {
+		pins = "gpio6";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <1>;
+	};
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEUP>;
+
+	status = "okay";
+};
+
+&tlmm {
+	key_plus_default: key-plus-default-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
 	};
 };
