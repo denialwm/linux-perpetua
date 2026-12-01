@@ -1914,8 +1914,14 @@ static int a6xx_gmu_rpmh_dep_votes_init(struct device *dev, u32 *votes,
 			return -EINVAL;
 		}
 
-		/* Construct the vote */
-		votes[i] = (0x3fff << 14) | (index << 8) | (0xff);
+		/*
+		 * Construct the vote: bits 31:14 all set as Qualcomm's gen8 driver
+		 * sets them (no dependency on the rails voted there), the MX index
+		 * in 13:8, no CX dependency in 7:0. 0x3fff left bits 31:28 at zero.
+		 */
+		votes[i] = FIELD_PREP(GENMASK(31, 14), 0x3ffff) |
+			   FIELD_PREP(GENMASK(13, 8), index) |
+			   FIELD_PREP(GENMASK(7, 0), 0xff);
 	}
 
 	return 0;
