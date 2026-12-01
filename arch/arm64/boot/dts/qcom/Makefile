@@ -46,6 +46,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= ipq9650-rdp488.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-mtp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-nubia-nx809j.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-iceland.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-infiniti.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-qrd.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-xiaomi-pudding.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= lemans-evk.dtb
