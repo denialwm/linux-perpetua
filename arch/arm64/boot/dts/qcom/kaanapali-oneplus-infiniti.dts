@@ -1469,6 +1469,17 @@
 	};
 };
 
+&pmk8850_rtc {
+	nvmem-cells = <&rtc_offset>;
+	nvmem-cell-names = "offset";
+};
+
+&pmk8850_sdam_2 {
+	rtc_offset: rtc-offset@7c {
+		reg = <0x7c 0x4>;
+	};
+};
+
 &pon_resin {
 	linux,code = <KEY_VOLUMEUP>;
 
