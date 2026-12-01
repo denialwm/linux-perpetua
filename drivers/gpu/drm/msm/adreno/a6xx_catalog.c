@@ -2710,6 +2710,37 @@ static const struct adreno_reglist_pipe a840_dyn_pwrup_reglist_regs[] = {
 };
 DECLARE_ADRENO_REGLIST_PIPE_LIST(a840_dyn_pwrup_reglist);
 
+static const struct a6xx_hfi_clx_table_v2_cmd a840_clx_table = {
+	.version = (2 << 16) | 1,
+	.domain = {
+		{	/* GFX */
+			.data = CLX_DATA(60, 5, 1, 1),
+			.urg_mode = 1,
+			.curr_budget = 100,
+		}, {	/* MxG */
+			.data = CLX_DATA(60, 1, 1, 1),
+			.urg_mode = 1,
+			.curr_budget = 50,
+		},
+	},
+};
+
+static const struct a6xx_hfi_limits_mit a840_limits_mit[] = {
+	{
+		.feature_id = HFI_MIT_IFF, .domain = HFI_MIT_DOMAIN_GX,
+		.enable = 1, .sid_val = 0xc, .mit_time = 5, .curr_limit = 6000,
+	}, {
+		.feature_id = HFI_MIT_IFF, .domain = HFI_MIT_DOMAIN_MX,
+		.enable = 1, .sid_val = 0x12, .mit_time = 2000, .curr_limit = 6000,
+	}, {
+		.feature_id = HFI_MIT_PCLX, .domain = HFI_MIT_DOMAIN_GX,
+		.enable = 1, .sid_val = 7, .mit_time = 3, .curr_limit = 30000,
+	}, {
+		.feature_id = HFI_MIT_PCLX, .domain = HFI_MIT_DOMAIN_MX,
+		.enable = 0, .sid_val = 7, .mit_time = 3, .curr_limit = 6000,
+	},
+};
+
 static const struct adreno_info a8xx_gpus[] = {
 	{
 		.chip_ids = ADRENO_CHIP_IDS(0x44050001),
@@ -2821,6 +2852,10 @@ static const struct adreno_info a8xx_gpus[] = {
 			.gbif_cx = a840_gbif,
 			.max_slices = 3,
 			.gmu_chipid = 0x8020100,
+			.clx_table = &a840_clx_table,
+			.limits_mit = a840_limits_mit,
+			.nr_limits_mit = ARRAY_SIZE(a840_limits_mit),
+			.bcl_data = 1,
 			.bcms = (const struct a6xx_bcm[]) {
 				{ .name = "SH0", .buswidth = 16 },
 				{ .name = "MC0", .buswidth = 4 },

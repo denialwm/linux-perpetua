@@ -56,6 +56,10 @@ struct a6xx_info {
 	u32 gmu_cgc_mode;
 	u32 prim_fifo_threshold;
 	const struct a6xx_bcm *bcms;
+	const struct a6xx_hfi_clx_table_v2_cmd *clx_table;
+	const struct a6xx_hfi_limits_mit *limits_mit;
+	u32 nr_limits_mit;
+	u32 bcl_data;
 };
 
 struct a6xx_gpu {

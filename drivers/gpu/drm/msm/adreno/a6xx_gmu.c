@@ -1275,8 +1275,15 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
 			goto done;
 		}
 
+		/*
+		 * Stock's first GPU boot on A840 asks for the BCL and CLX
+		 * registers too; the GMU's BCL and CLX need them.
+		 */
 		ret = qcom_scm_gpu_init_regs(QCOM_SCM_GPU_ALWAYS_EN_REQ |
-					     QCOM_SCM_GPU_TSENSE_EN_REQ);
+					     QCOM_SCM_GPU_TSENSE_EN_REQ |
+					     (adreno_gpu->info->a6xx->clx_table ?
+					      QCOM_SCM_GPU_BCL_EN_REQ |
+					      QCOM_SCM_GPU_CLX_EN_REQ : 0));
 		if (ret) {
 			dev_warn_once(gpu->dev->dev,
 				"SCM call failed\n");

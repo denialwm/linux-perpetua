@@ -20,6 +20,9 @@ static const char * const a6xx_hfi_msg_id[] = {
 	HFI_MSG_ID(HFI_H2F_MSG_BW_TABLE),
 	HFI_MSG_ID(HFI_H2F_MSG_PERF_TABLE),
 	HFI_MSG_ID(HFI_H2F_MSG_TEST),
+	HFI_MSG_ID(HFI_H2F_MSG_ACD),
+	HFI_MSG_ID(HFI_H2F_MSG_CLX_TBL),
+	HFI_MSG_ID(HFI_H2F_MSG_SET_VALUE),
 	HFI_MSG_ID(HFI_H2F_MSG_START),
 	HFI_MSG_ID(HFI_H2F_FEATURE_CTRL),
 	HFI_MSG_ID(HFI_H2F_MSG_CORE_FW_START),
@@ -922,6 +925,92 @@ static int a6xx_hfi_enable_acd(struct a6xx_gmu *gmu)
 	return 0;
 }
 
+static int a6xx_hfi_send_limits_mit(struct a6xx_gmu *gmu)
+{
+	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+	const struct a6xx_info *info = a6xx_gpu->base.info->a6xx;
+	struct a6xx_hfi_table_entry *entry;
+	struct a6xx_hfi_table *tbl;
+	u32 size;
+	int ret;
+
+	if (!info->nr_limits_mit)
+		return 0;
+
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_IFF_PCLX, 1, 0);
+	if (ret) {
+		DRM_DEV_ERROR(gmu->dev, "Unable to enable IFF/PCLX (%d)\n", ret);
+		return ret;
+	}
+
+	size = sizeof(*tbl) + sizeof(*entry) +
+		info->nr_limits_mit * sizeof(info->limits_mit[0]);
+	tbl = kzalloc(size, GFP_KERNEL);
+	if (!tbl)
+		return -ENOMEM;
+
+	tbl->type = HFI_TABLE_LIMITS_MIT;
+	entry = &tbl->entry[0];
+	entry->count = info->nr_limits_mit;
+	entry->stride = sizeof(info->limits_mit[0]) / sizeof(u32);
+	memcpy(entry->data, info->limits_mit,
+	       info->nr_limits_mit * sizeof(info->limits_mit[0]));
+
+	ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_TABLE, tbl, size, NULL, 0);
+	if (ret)
+		DRM_DEV_ERROR(gmu->dev, "Unable to send the limits table (%d)\n", ret);
+
+	kfree(tbl);
+	return ret;
+}
+
+/*
+ * What stock sends on A840 after the ACD table, in its order: ACD's
+ * throttle event log, BCL, CLX and the IFF/PCLX limits.
+ */
+static int a6xx_hfi_enable_limits(struct a6xx_gmu *gmu)
+{
+	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+	const struct a6xx_info *info = a6xx_gpu->base.info->a6xx;
+	struct a6xx_hfi_clx_table_v2_cmd cmd;
+	int ret;
+
+	if (!info->clx_table)
+		return 0;
+
+	if (gmu->acd_table.enable_by_level) {
+		struct a6xx_hfi_set_value msg = {
+			.type = HFI_VALUE_LOG_EVENT_ON,
+			.subtype = HFI_EVENT_PWR_ACD_THROTTLE_PROF,
+		};
+
+		ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_SET_VALUE, &msg, sizeof(msg), NULL, 0);
+		if (ret)
+			DRM_DEV_ERROR(gmu->dev, "Unable to log ACD throttling (%d)\n", ret);
+	}
+
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_BCL, 1, info->bcl_data);
+	if (ret) {
+		DRM_DEV_ERROR(gmu->dev, "Unable to enable BCL (%d)\n", ret);
+		return ret;
+	}
+
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_CLX, 1, 0);
+	if (ret) {
+		DRM_DEV_ERROR(gmu->dev, "Unable to enable CLX (%d)\n", ret);
+		return ret;
+	}
+
+	cmd = *info->clx_table;
+	ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_CLX_TBL, &cmd, sizeof(cmd), NULL, 0);
+	if (ret) {
+		DRM_DEV_ERROR(gmu->dev, "Unable to send the CLX table (%d)\n", ret);
+		return ret;
+	}
+
+	return a6xx_hfi_send_limits_mit(gmu);
+}
+
 static int a6xx_hfi_send_test(struct a6xx_gmu *gmu)
 {
 	struct a6xx_hfi_msg_test msg = { 0 };
@@ -1020,6 +1109,10 @@ int a6xx_hfi_start(struct a6xx_gmu *gmu, int boot_state)
 		return ret;
 
 	ret = a6xx_hfi_enable_acd(gmu);
+	if (ret)
+		return ret;
+
+	ret = a6xx_hfi_enable_limits(gmu);
 	if (ret)
 		return ret;
 

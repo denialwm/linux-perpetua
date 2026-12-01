@@ -201,6 +201,18 @@ struct a6xx_hfi_clx_table_v2_cmd {
 	struct a6xx_hfi_clx_domain_v2 domain[MAX_CLX_DOMAINS];
 } __packed;
 
+#define HFI_H2F_MSG_SET_VALUE 13
+
+struct a6xx_hfi_set_value {
+	u32 header;
+	u32 type;
+	u32 subtype;
+	u32 data;
+} __packed;
+
+#define HFI_VALUE_LOG_EVENT_ON		112
+#define HFI_EVENT_PWR_ACD_THROTTLE_PROF	44
+
 #define HFI_H2F_MSG_START 10
 
 struct a6xx_hfi_msg_start {
@@ -282,6 +294,28 @@ struct a6xx_hfi_table {
 #define HFI_TABLE_GMU_DCVS	9
 #define HFI_TABLE_LIMITS_MIT	10
 	struct a6xx_hfi_table_entry entry[];
+} __packed;
+
+/* HFI_TABLE_LIMITS_MIT entries */
+#define HFI_MIT_IFF		0
+#define HFI_MIT_PCLX		1
+#define HFI_MIT_DOMAIN_GX	0
+#define HFI_MIT_DOMAIN_MX	1
+
+struct a6xx_hfi_limits_mit {
+	u8 feature_id;
+	u8 domain;
+	u16 feature_rev;
+	u32 enable;
+	u32 msg_path;
+	u32 lkgen;
+	u32 mode;
+	/* SID value for static throttle */
+	u32 sid_val;
+	/* microseconds */
+	u32 mit_time;
+	/* mA */
+	u32 curr_limit;
 } __packed;
 
 #define HFI_H2F_MSG_GX_BW_PERF_VOTE 30
