@@ -1286,6 +1286,7 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct drm_encoder *encoder;
 	bool request_bandwidth = false;
+	bool command_mode = false;
 	struct drm_crtc_state *old_crtc_state;
 
 	old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
@@ -1295,12 +1296,16 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
 	DRM_DEBUG_KMS("crtc%d\n", crtc->base.id);
 
 	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask) {
+		enum dpu_intf_mode mode = dpu_encoder_get_intf_mode(encoder);
+
 		/* in video mode, we hold an extra bandwidth reference
 		 * as we cannot drop bandwidth at frame-done if any
 		 * crtc is being used in video mode.
 		 */
-		if (dpu_encoder_get_intf_mode(encoder) == INTF_MODE_VIDEO)
+		if (mode == INTF_MODE_VIDEO)
 			request_bandwidth = true;
+		else if (mode == INTF_MODE_CMD)
+			command_mode = true;
 	}
 
 	if (request_bandwidth)
@@ -1314,8 +1319,22 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
 			dpu_encoder_assign_crtc(encoder, crtc);
 	}
 
-	/* Enable/restore vblank irq handling */
-	drm_crtc_vblank_on(crtc);
+	/*
+	 * Command mode counts read-pointer interrupts. If DRM stops
+	 * accounting between two commits, the encoder can still count a TE
+	 * while DRM misses its timestamp. Re-enabling from the commit thread
+	 * then pairs that count with an off-edge scanout-position sample.
+	 * Keep accounting until the normal encoder idle interval has passed.
+	 */
+	if (command_mode) {
+		const struct drm_vblank_crtc_config config = {
+			.offdelay_ms = IDLE_TIMEOUT,
+		};
+
+		drm_crtc_vblank_on_config(crtc, &config);
+	} else {
+		drm_crtc_vblank_on(crtc);
+	}
 }
 
 static bool dpu_crtc_needs_dirtyfb(struct drm_crtc_state *cstate)
