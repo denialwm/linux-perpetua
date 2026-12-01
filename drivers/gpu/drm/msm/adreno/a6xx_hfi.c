@@ -111,6 +111,41 @@ static int a6xx_hfi_queue_write(struct a6xx_gmu *gmu,
 	return 0;
 }
 
+static bool a6xx_hfi_debug_pending(struct a6xx_gmu *gmu)
+{
+	struct a6xx_hfi_queue_header *header = gmu->queues[HFI_DEBUG_QUEUE].header;
+
+	return header && READ_ONCE(header->read_index) != READ_ONCE(header->write_index);
+}
+
+/*
+ * Newer GMU firmware (A840's gen80200) posts its errors on the debug queue
+ * and then stops answering: code, line and the name of the function that
+ * failed. Log them and mark the GMU hung, so it is forced off.
+ */
+static bool a6xx_hfi_read_debug_queue(struct a6xx_gmu *gmu)
+{
+	u32 msg[256];
+	bool error = false;
+	int dwords;
+
+	while ((dwords = a6xx_hfi_queue_read(gmu, &gmu->queues[HFI_DEBUG_QUEUE],
+					     msg, ARRAY_SIZE(msg))) > 0) {
+		if (HFI_HEADER_ID(msg[0]) != HFI_F2H_MSG_ERROR || dwords < 2)
+			continue;
+
+		DRM_DEV_ERROR(gmu->dev, "GMU error %u at line %u in %.*s\n",
+			      msg[1] >> 16, msg[1] & 0xffff,
+			      (int)min_t(int, (dwords - 2) * 4, 64), (char *)&msg[2]);
+		error = true;
+	}
+
+	if (error)
+		gmu->hung = true;
+
+	return error;
+}
+
 static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seqnum)
 {
 	int ret;
@@ -118,9 +153,19 @@ static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seq
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 
 	do {
-		/* Wait for a response */
+		/* Wait for a response, or for an error from the GMU */
 		ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO, val,
-			val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ, 100, 1000000);
+			(val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ) ||
+			a6xx_hfi_debug_pending(gmu), 100, 1000000);
+
+		if (!ret && !(val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ)) {
+			if (a6xx_hfi_read_debug_queue(gmu)) {
+				DRM_DEV_ERROR(gmu->dev, "Message %s id %d failed in the GMU\n",
+					      a6xx_hfi_msg_id[id], seqnum);
+				return -EIO;
+			}
+			continue;
+		}
 
 		if (!ret)
 			break;

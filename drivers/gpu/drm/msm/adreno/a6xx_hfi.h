@@ -54,6 +54,9 @@ struct a6xx_hfi_queue {
 /* THis is the incoming response queue from the GMU */
 #define HFI_RESPONSE_QUEUE 1
 
+/* Newer GMU firmware reports its own errors on this one */
+#define HFI_DEBUG_QUEUE 2
+
 #define HFI_HEADER_ID(msg) ((msg) & 0xff)
 #define HFI_HEADER_SIZE(msg) (((msg) >> 8) & 0xff)
 #define HFI_HEADER_SEQNUM(msg) (((msg) >> 20) & 0xfff)
