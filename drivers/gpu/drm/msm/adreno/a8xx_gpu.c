@@ -628,6 +628,10 @@ static int hw_init(struct msm_gpu *gpu)
 	u64 gmem_range_min;
 	int ret;
 
+	/* The GMU failed while coming up: nothing below can work */
+	if (gmu->hung)
+		return -EAGAIN;
+
 	ret = a6xx_gmu_set_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
 	if (ret)
 		return ret;

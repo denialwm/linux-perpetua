@@ -2155,6 +2155,18 @@ static int a6xx_gmu_pm_resume(struct msm_gpu *gpu)
 
 	mutex_lock(&a6xx_gpu->gmu.lock);
 	ret = a6xx_gmu_resume(a6xx_gpu);
+	if (!ret && a6xx_gpu->gmu.hung) {
+		/*
+		 * A840's GMU fails the DCVS calibration of the first GPU level
+		 * it is asked for when msm's first open brings it up, and then
+		 * stops answering. Booting it again in the same open fails the
+		 * same way, however long the GPU is powered down in between;
+		 * the next open succeeds. Leave the GMU hung so that hw_init
+		 * gives up at once and the next open loads the GPU.
+		 */
+		dev_warn(a6xx_gpu->gmu.dev,
+			 "GMU failed while coming up; the GPU comes up on the next open\n");
+	}
 	mutex_unlock(&a6xx_gpu->gmu.lock);
 	if (ret)
 		return ret;

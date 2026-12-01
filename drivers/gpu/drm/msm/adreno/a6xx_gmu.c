@@ -2071,7 +2071,15 @@ static int a6xx_gmu_pwrlevels_probe(struct a6xx_gmu *gmu)
 	gmu->nr_gpu_freqs = a6xx_gmu_build_freq_table(&gpu->pdev->dev,
 		gmu->gpu_freqs, ARRAY_SIZE(gmu->gpu_freqs));
 
-	gmu->current_perf_index = gmu->nr_gpu_freqs - 1;
+	/*
+	 * A840's GMU fails to calibrate the first level it is asked for after
+	 * power-on (see a6xx_gmu_pm_resume()). Ask for the lowest, which has
+	 * no ACD, so that failure costs nothing.
+	 */
+	if (info->clx_table && gmu->nr_gpu_freqs > 1)
+		gmu->current_perf_index = 1;
+	else
+		gmu->current_perf_index = gmu->nr_gpu_freqs - 1;
 
 	/*
 	 * The GMU also handles GPU Interconnect Votes so build a list
