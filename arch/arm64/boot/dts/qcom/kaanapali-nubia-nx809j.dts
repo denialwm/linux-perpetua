@@ -1457,6 +1457,85 @@
 	status = "okay";
 };
 
+/*
+ * Nubia's GPU table, as stock Android sends it to the GMU on this phone:
+ * levels at 539 and 967 MHz, none at 1000 or 1300, and ACD only from
+ * 461 MHz up, with its own values. The SoC table's values halved the
+ * clock under ACD at 282 MHz and from 646 MHz up.
+ */
+&gpu_opp_table {
+	/delete-node/ opp-1000000000;
+	/delete-node/ opp-1300000000;
+
+	opp-282000000 {
+		/delete-property/ qcom,opp-acd-level;
+	};
+
+	opp-342000000 {
+		/delete-property/ qcom,opp-acd-level;
+	};
+
+	opp-382000000 {
+		/delete-property/ qcom,opp-acd-level;
+	};
+
+	opp-422000000 {
+		/delete-property/ qcom,opp-acd-level;
+	};
+
+	opp-461000000 {
+		qcom,opp-acd-level = <0xe82e5ffd>;
+	};
+
+	opp-500000000 {
+		qcom,opp-acd-level = <0xe82e5ffd>;
+	};
+
+	opp-539000000 {
+		opp-hz = /bits/ 64 <539000000>;
+		opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L2>;
+		opp-peak-kBps = <6074218>;
+		opp-supported-hw = <0x0f>;
+		qcom,opp-acd-level = <0xc82b5ffd>;
+	};
+
+	opp-578000000 {
+		qcom,opp-acd-level = <0xe8295ffd>;
+	};
+
+	opp-646000000 {
+		qcom,opp-acd-level = <0xc02c5ffd>;
+	};
+
+	opp-726000000 {
+		qcom,opp-acd-level = <0xe0295ffd>;
+	};
+
+	opp-826000000 {
+		qcom,opp-acd-level = <0xa82e5ffd>;
+	};
+
+	opp-902000000 {
+		qcom,opp-acd-level = <0xa82b5ffd>;
+	};
+
+	opp-967000000 {
+		opp-hz = /bits/ 64 <967000000>;
+		opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+		opp-peak-kBps = <12449218>;
+		opp-supported-hw = <0x0f>;
+		qcom,opp-acd-level = <0x882b5ffd>;
+	};
+
+	opp-1050000000 {
+		qcom,opp-acd-level = <0xa8295ffd>;
+	};
+
+	opp-1200000000 {
+		qcom,opp-acd-level = <0x802f5ffd>;
+	};
+};
+
 &gpu_zap_shader {
 	firmware-name = "qcom/kaanapali/nubia/nx809j-vendor/gen80200_zap.mbn";
 };
