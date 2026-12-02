@@ -4,14 +4,14 @@
 $id: http://devicetree.org/schemas/input/oneplus,erhai-pogo-keyboard.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: OnePlus Pad 3 pogo-pin keyboard
+title: OnePlus Pad 3 and Pad 4 pogo-pin keyboards
 
 maintainers:
   - Travis Geisinger <travis@geisinger.dev>
 
 description:
-  The keyboard covers of the OnePlus Pad 3 attach through pogo pins that
-  carry their supply and one data line. The tablet drives the line from a
+  The keyboard covers of the OnePlus Pad 3 and Pad 4 attach through pogo pins
+  that carry their supply and one data line. The tablet drives the line from a
   UART through a line driver it enables while transmitting; an attached
   keyboard pulls the line low, which a GPIO senses.
 
@@ -20,7 +20,9 @@ allOf:
 
 properties:
   compatible:
-    const: oneplus,erhai-pogo-keyboard
+    enum:
+      - oneplus,erhai-pogo-keyboard
+      - oneplus,iceland-pogo-keyboard
 
   vcc-supply:
     description: Supply of the keyboard on the pogo pins.
