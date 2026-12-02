@@ -171,6 +171,13 @@ struct msm_gpu_devfreq {
 	bool active_sample;
 	/** @was_light: previous active sample requested a lower clock (devfreq lock) */
 	bool was_light;
+
+	/** @calm: active windows in a row the GPU kept its clock below the keep band */
+	unsigned int calm;
+	/** @probe_wait: calm windows before the next one-OPP step down */
+	unsigned int probe_wait;
+	/** @probe_age: windows since that step down, 0 when none is pending */
+	unsigned int probe_age;
 };
 
 struct msm_gpu {

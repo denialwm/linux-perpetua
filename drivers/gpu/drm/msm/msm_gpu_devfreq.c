@@ -108,6 +108,22 @@ static unsigned long msm_devfreq_downstep(struct devfreq *devfreq,
  */
 #define MSM_DEVFREQ_SATURATED	95
 
+/*
+ * simple_ondemand sets the clock that would bring the load to (upthreshold
+ * - downdifferential / 2) if busy time fell with the clock, and the OPP table
+ * rounds it up. With OPPs 10-12 % apart, a GPU 69-80 % busy keeps any OPP it
+ * reaches: Endfield held 72 % busy at 670 MHz under one CPU scheduler and at
+ * 750 MHz under another, for the same frames: its busy time does not fall
+ * with the clock there, and the extra clock buys nothing. So a GPU that
+ * stays below the keep band for MSM_DEVFREQ_PROBE_MIN windows tries the OPP
+ * below. If the load then crosses upthreshold within
+ * MSM_DEVFREQ_PROBE_SETTLE windows, the rise takes it back, and the next try
+ * waits twice as long, up to MSM_DEVFREQ_PROBE_MAX windows (3.2 s at 50 ms).
+ */
+#define MSM_DEVFREQ_PROBE_MIN		4
+#define MSM_DEVFREQ_PROBE_MAX		64
+#define MSM_DEVFREQ_PROBE_SETTLE	3
+
 static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 		u32 flags)
 {
@@ -121,6 +137,7 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 		     !(flags & DEVFREQ_FLAG_LEAST_UPPER_BOUND);
 	unsigned long cap, boost;
 	struct dev_pm_opp *opp;
+	bool probed = false;
 
 	if (now && *freq > now && window->total_time &&
 	    window->busy_time * 100 < window->total_time * MSM_DEVFREQ_SATURATED) {
@@ -134,9 +151,48 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 					DEV_PM_QOS_MIN_FREQUENCY) * HZ_PER_KHZ;
 			*freq = min(*freq, max(cap, boost));
 		}
-	} else if (light && !df->was_light) {
-		/* Give the next frame one window before a multi-OPP drop. */
-		*freq = msm_devfreq_downstep(df->devfreq, now, *freq);
+		df->calm = 0;
+	} else {
+		unsigned long held;
+
+		if (light && !df->was_light) {
+			/* Give the next frame one window before a multi-OPP drop. */
+			*freq = msm_devfreq_downstep(df->devfreq, now, *freq);
+		}
+
+		/* The governor's rate is exact; the OPP table rounds it up. */
+		held = *freq;
+		opp = dev_pm_opp_find_freq_ceil(dev, &held);
+		if (IS_ERR(opp))
+			held = now;
+		else
+			dev_pm_opp_put(opp);
+
+		if (df->active_sample && now && held == now && window->total_time &&
+		    (u64)window->busy_time * 100 < (u64)window->total_time *
+		    (tuning->upthreshold - tuning->downdifferential)) {
+			if (++df->calm >= max(df->probe_wait, MSM_DEVFREQ_PROBE_MIN)) {
+				*freq = msm_devfreq_downstep(df->devfreq, now, 0);
+				df->calm = 0;
+				if (*freq < now)
+					probed = true;
+			}
+		} else {
+			df->calm = 0;
+		}
+	}
+
+	if (probed) {
+		df->probe_age = 1;
+	} else if (df->probe_age) {
+		if (*freq > now) {
+			df->probe_wait = min(max(df->probe_wait, MSM_DEVFREQ_PROBE_MIN) * 2,
+					     MSM_DEVFREQ_PROBE_MAX);
+			df->probe_age = 0;
+		} else if (++df->probe_age > MSM_DEVFREQ_PROBE_SETTLE) {
+			df->probe_wait = MSM_DEVFREQ_PROBE_MIN;
+			df->probe_age = 0;
+		}
 	}
 	df->was_light = light;
 	df->active_sample = false;
