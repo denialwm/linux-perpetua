@@ -236,10 +236,18 @@ void a6xx_gmu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
 		return;
 
 	if (!gmu->legacy) {
-		a6xx_hfi_set_freq(gmu, perf_index, bw_index);
-		/* With Bandwidth voting, we now vote for all resources, so skip OPP set */
+		ret = a6xx_hfi_set_freq(gmu, perf_index, bw_index);
+		/*
+		 * With bandwidth voting the GMU votes for every resource, the
+		 * bus included. Once it holds a vote, drop the host's own:
+		 * a6xx_gmu_set_initial_bw() made it at resume for the level
+		 * the GPU woke at, and nothing else lowers it before the GPU
+		 * suspends, so it would hold DDR at that level's bandwidth.
+		 */
 		if (!bw_index)
 			dev_pm_opp_set_opp(&gpu->pdev->dev, opp);
+		else if (!ret)
+			dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
 		return;
 	}
 
