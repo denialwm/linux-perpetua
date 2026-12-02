@@ -111,6 +111,8 @@ struct ftouch {
 	bool active;
 };
 
+#define NVT_PEN_UPLINK_MAX	76
+
 struct nvt_ts_data {
 	struct spi_device *client;
 	struct input_dev *input_dev;
@@ -155,6 +157,23 @@ struct nvt_ts_data {
 	uint8_t y_gang_num;
 	struct input_dev *pen_input_dev;
 	bool pen_input_dev_enable;
+	/* The deferred proximity-out, nvt_pen_out_work(). */
+	struct delayed_work pen_out_work;
+	bool pen_in_prox;
+	bool pen_out_pending;
+	/* OPP stylus (novatek,pen-opp): the handshake userspace brokers. */
+	bool pen_opp;
+	struct mutex pen_uplink_lock;
+	bool pen_uplink_fresh;		/* an uplink frame since the last enable */
+	bool pen_press;			/* the pressure state the firmware was told */
+	uint8_t pen_uplink_type;
+	uint8_t pen_uplink_len;
+	uint8_t pen_uplink_data[NVT_PEN_UPLINK_MAX];
+	uint32_t pen_uplink_seq;
+	/* Pressure and stylus buttons from the pen's Bluetooth link. */
+	bool pen_inject_valid;
+	uint16_t pen_inject_pressure;
+	bool pen_inject_btn[2];
 	int8_t pen_phys[32];
 	int result_type;
 	int panel_index;

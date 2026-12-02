@@ -57,6 +57,23 @@ static uint8_t bTouchIsAwake = 0;
 #define NVT_CMD_EXT		0x7F
 #define NVT_GESTURE_DOUBLE_TAP	15
 
+/*
+ * OPP stylus handshake (novatek,pen-opp), after the stock driver and John
+ * Stockdale's port for the OnePlus Pad 4. Such a pen transmits only once it
+ * knows the panel's scan timing. The enable, extended command 0x10, carries
+ * a third byte naming the uplink timing (1 with the screen on); the firmware
+ * then emits an "uplink" frame, input id 30 in the first slot, function page
+ * 6, then type, length and payload, which userspace writes to the pen over
+ * Bluetooth. The pen's answers come back as "downlink" commands, extended
+ * command 0x40 with a value in bits 7..5 and an opcode in bits 4..0. As on
+ * stock, downlinks wait for a fresh uplink frame after the last enable.
+ */
+#define NVT_PEN_UPLINK_AWAKE	1
+#define NVT_PEN_PROTO_ID	30
+#define NVT_PEN_PAGE_TIMING	6
+#define NVT_EXT_OPP		0x40
+#define NVT_PEN_OUT_HOLD_MS	80	/* see nvt_pen_out_work() */
+
 /*******************************************************
 Description:
 	Novatek touchscreen irq enable/disable function.
@@ -310,20 +327,27 @@ void nvt_fw_crc_enable(void)
 }
 
 /*
- * Send a host command, with its argument byte for the extended ones (len 2),
- * and wait until the firmware has taken it.
+ * Send a host command with its argument bytes (the extended ones take up to
+ * eight) and wait until the firmware has taken it: it clears the command
+ * byte to 0x00. The command is written again only when the firmware has
+ * neither taken it nor still holds it.
  */
 static int32_t nvt_cmd_write(const uint8_t *cmd, int len)
 {
-	uint8_t buf[3];
+	uint8_t buf[16] = { 0 };
 	int32_t i;
+
+	if (len < 1 || len >= sizeof(buf))
+		return -EINVAL;
 
 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 
-	for (i = 0; i < 5; i++) {
-		buf[0] = EVENT_MAP_HOST_CMD;
-		memcpy(&buf[1], cmd, len);
-		CTP_SPI_WRITE(ts->client, buf, len + 1);
+	for (i = 0; i < 20; i++) {
+		if (i == 0 || buf[1] != cmd[0]) {
+			buf[0] = EVENT_MAP_HOST_CMD;
+			memcpy(&buf[1], cmd, len);
+			CTP_SPI_WRITE(ts->client, buf, len + 1);
+		}
 
 		msleep(20);
 
@@ -357,13 +381,22 @@ static const uint8_t nvt_pen_type_cmds[] = { 0x11, 0x10, 0x12, 0x13, 0x15, 0x18 
  */
 static int32_t nvt_set_pen_type(bool awake)
 {
-	uint8_t cmd[2] = { NVT_CMD_EXT };
+	uint8_t cmd[3] = { NVT_CMD_EXT, 0, NVT_PEN_UPLINK_AWAKE };
+	uint8_t type = awake ? ts->pen_type : 0;
 
 	if (!ts->pen_type_dt)
 		return 0;
 
-	cmd[1] = nvt_pen_type_cmds[awake ? ts->pen_type : 0];
-	return nvt_cmd_write(cmd, 2);
+	cmd[1] = nvt_pen_type_cmds[type];
+	if (!ts->pen_opp)
+		return nvt_cmd_write(cmd, 2);
+
+	/* Every enable or disable restarts the OPP handshake, as on stock. */
+	mutex_lock(&ts->pen_uplink_lock);
+	ts->pen_uplink_fresh = false;
+	mutex_unlock(&ts->pen_uplink_lock);
+	ts->pen_press = false;
+	return nvt_cmd_write(cmd, type == 1 ? 3 : 2);
 }
 
 int32_t nvt_apply_pen_type(void)
@@ -784,10 +817,15 @@ static void release_touch_event(void) {
 	}
 }
 
+/* With ts->lock held. The position stays where the pen was. */
 static void release_pen_event(void) {
 	if (ts && ts->pen_input_dev) {
-		input_report_abs(ts->pen_input_dev, ABS_X, 0);
-		input_report_abs(ts->pen_input_dev, ABS_Y, 0);
+		ts->pen_inject_valid = false;
+		ts->pen_inject_btn[0] = false;
+		ts->pen_inject_btn[1] = false;
+		cancel_delayed_work(&ts->pen_out_work);
+		ts->pen_out_pending = false;
+		ts->pen_in_prox = false;
 		input_report_abs(ts->pen_input_dev, ABS_PRESSURE, 0);
 		input_report_abs(ts->pen_input_dev, ABS_TILT_X, 0);
 		input_report_abs(ts->pen_input_dev, ABS_TILT_Y, 0);
@@ -846,6 +884,10 @@ static int32_t nvt_parse_dt(struct device *dev)
 			NVT_ERR("novatek,pen-type %u is not known\n", val);
 	}
 	ts->pen_type = ts->pen_type_dt;
+
+	ts->pen_opp = ts->pen_type_dt &&
+		      of_property_read_bool(np, "novatek,pen-opp");
+	NVT_LOG("novatek,pen-opp=%d\n", ts->pen_opp);
 
 	ret = of_property_read_u32(np, "novatek,spi-rd-fast-addr", &SPI_RD_FAST_ADDR);
 	if (ret) {
@@ -955,6 +997,79 @@ void nvt_read_fw_history(uint32_t fw_history_addr)
 }
 #endif	/* #if NVT_TOUCH_WDT_RECOVERY */
 
+/*
+ * The controller reports the pen out of range once between hovering and the
+ * first contact (on the OnePlus Pad 4 37 ms before the touch frame, nothing
+ * in between) and again when the pen really leaves. Hold the tool in
+ * proximity for NVT_PEN_OUT_HOLD_MS and let the next pen frame cancel the
+ * hold, so that the blink before a touch is never reported: a compositor
+ * that starts a grab from the tool's last position at proximity-in would
+ * otherwise start it from a stale one.
+ */
+static void nvt_pen_out_work(struct work_struct *work)
+{
+	struct nvt_ts_data *data = container_of(to_delayed_work(work),
+						 struct nvt_ts_data, pen_out_work);
+
+	mutex_lock(&data->lock);
+	if (data->pen_out_pending) {
+		data->pen_out_pending = false;
+		data->pen_in_prox = false;
+		/*
+		 * The buttons go with the tool, in the input state and in the
+		 * injected one: the pen's Bluetooth link drops a release now
+		 * and then, and a press that outlived a lift would come back
+		 * at every approach.
+		 */
+		data->pen_inject_btn[0] = false;
+		data->pen_inject_btn[1] = false;
+		input_report_abs(data->pen_input_dev, ABS_DISTANCE, 0);
+		input_report_key(data->pen_input_dev, BTN_STYLUS, 0);
+		input_report_key(data->pen_input_dev, BTN_STYLUS2, 0);
+		input_report_key(data->pen_input_dev, BTN_TOOL_PEN, 0);
+		input_sync(data->pen_input_dev);
+	}
+	mutex_unlock(&data->lock);
+}
+
+/* Schedule the deferred proximity-out once while the tool is in; ts->lock held. */
+static void nvt_pen_out_hold(void)
+{
+	if (ts->pen_in_prox && !ts->pen_out_pending) {
+		ts->pen_out_pending = true;
+		schedule_delayed_work(&ts->pen_out_work,
+				      msecs_to_jiffies(NVT_PEN_OUT_HOLD_MS));
+	}
+}
+
+/* An OPP uplink frame, from the interrupt thread; d is point_data. */
+static void nvt_pen_uplink_frame(const uint8_t *d)
+{
+	const uint8_t page = d[2], type = d[3], len = d[4];
+
+	if (page != NVT_PEN_PAGE_TIMING) {
+		dev_dbg(&ts->client->dev, "pen frame page %u type %u len %u ignored\n",
+			page, type, len);
+		return;
+	}
+	if (len > NVT_PEN_UPLINK_MAX) {
+		NVT_ERR("pen uplink frame type %u claims %u bytes, dropped\n", type, len);
+		return;
+	}
+
+	mutex_lock(&ts->pen_uplink_lock);
+	ts->pen_uplink_type = type;
+	ts->pen_uplink_len = len;
+	memcpy(ts->pen_uplink_data, d + 5, len);
+	ts->pen_uplink_fresh = true;
+	ts->pen_uplink_seq++;
+	mutex_unlock(&ts->pen_uplink_lock);
+
+	NVT_LOG("pen uplink frame type %u, %u bytes\n", type, len);
+	sysfs_notify(&ts->client->dev.kobj, NULL, "pen_uplink");
+	kobject_uevent(&ts->client->dev.kobj, KOBJ_CHANGE);
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen work function.
@@ -1050,6 +1165,12 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 	}
 
+	/* An uplink frame carries no touch data: its payload would parse as contacts. */
+	if (ts->pen_opp && (point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
+		nvt_pen_uplink_frame(point_data);
+		goto XFER_ERROR;
+	}
+
 	for (i = 0; i < ts->max_touch_num; i++) {
 		position = 1 + 6 * i;
 		input_id = (uint8_t)(point_data[position + 0] >> 3);
@@ -1121,25 +1242,40 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 
 				/*
 				 * Same orientation as the touch device; the
-				 * bounds check keeps the invert from
-				 * underflowing on a bad coordinate.
+				 * clamp keeps the invert from underflowing on
+				 * a bad coordinate.
 				 */
-				if (pen_x > ts->pen_prop.max_x ||
-				    pen_y > ts->pen_prop.max_y) {
-					input_report_abs(ts->pen_input_dev, ABS_X, 0);
-					input_report_abs(ts->pen_input_dev, ABS_Y, 0);
-				} else {
-					touchscreen_report_pos(ts->pen_input_dev,
-							       &ts->pen_prop,
-							       pen_x, pen_y,
-							       false);
-				}
+				pen_x = min(pen_x, ts->pen_prop.max_x);
+				pen_y = min(pen_y, ts->pen_prop.max_y);
+				touchscreen_report_pos(ts->pen_input_dev,
+						       &ts->pen_prop,
+						       pen_x, pen_y, false);
+				/*
+				 * The pen's own pressure and buttons, when its
+				 * Bluetooth link supplies them (OPP: the
+				 * controller's pressure only steps 0/16/32).
+				 * Contact stays the controller's call: it
+				 * leads the Bluetooth stream by tens of
+				 * milliseconds, and a stale value after a lift
+				 * would end every tap in a second tip-down.
+				 */
+				if (ts->pen_inject_valid)
+					pen_pressure = pen_pressure ? ts->pen_inject_pressure : 0;
+				pen_btn1 |= ts->pen_inject_btn[0];
+				pen_btn2 |= ts->pen_inject_btn[1];
 				input_report_abs(ts->pen_input_dev, ABS_PRESSURE, pen_pressure);
 				input_report_key(ts->pen_input_dev, BTN_TOUCH, !!pen_pressure);
 				input_report_abs(ts->pen_input_dev, ABS_TILT_X, pen_tilt_x);
 				input_report_abs(ts->pen_input_dev, ABS_TILT_Y, pen_tilt_y);
 				input_report_abs(ts->pen_input_dev, ABS_DISTANCE, pen_distance);
-				input_report_key(ts->pen_input_dev, BTN_TOOL_PEN, !!pen_distance || !!pen_pressure);
+				if (pen_distance || pen_pressure) {
+					cancel_delayed_work(&ts->pen_out_work);
+					ts->pen_out_pending = false;
+					ts->pen_in_prox = true;
+					input_report_key(ts->pen_input_dev, BTN_TOOL_PEN, 1);
+				} else {
+					nvt_pen_out_hold();
+				}
 				input_report_key(ts->pen_input_dev, BTN_STYLUS, pen_btn1);
 				input_report_key(ts->pen_input_dev, BTN_STYLUS2, pen_btn2);
 				// TBD: pen battery event report
@@ -1152,16 +1288,18 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 						     pen_format_id);
 			}
 		} else { // pen_format_id = 0xFF, i.e. no pen present
-			input_report_abs(ts->pen_input_dev, ABS_X, 0);
-			input_report_abs(ts->pen_input_dev, ABS_Y, 0);
+			/*
+			 * The tip, pressure and buttons go at once; the position
+			 * stays where the pen was (0,0 would move the cursor to
+			 * the corner) and the tool leaves after the hold.
+			 */
 			input_report_abs(ts->pen_input_dev, ABS_PRESSURE, 0);
 			input_report_abs(ts->pen_input_dev, ABS_TILT_X, 0);
 			input_report_abs(ts->pen_input_dev, ABS_TILT_Y, 0);
-			input_report_abs(ts->pen_input_dev, ABS_DISTANCE, 0);
 			input_report_key(ts->pen_input_dev, BTN_TOUCH, 0);
-			input_report_key(ts->pen_input_dev, BTN_TOOL_PEN, 0);
 			input_report_key(ts->pen_input_dev, BTN_STYLUS, 0);
 			input_report_key(ts->pen_input_dev, BTN_STYLUS2, 0);
+			nvt_pen_out_hold();
 		}
 
 		input_sync(ts->pen_input_dev);
@@ -1386,6 +1524,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	mutex_init(&ts->lock);
 	mutex_init(&ts->xbuf_lock);
+	mutex_init(&ts->pen_uplink_lock);
+	INIT_DELAYED_WORK(&ts->pen_out_work, nvt_pen_out_work);
 
 #if defined(CONFIG_DRM_PANEL)
 	/* If the device follows a DRM panel, configure panel follower */
@@ -1680,6 +1820,7 @@ static void nvt_ts_remove(struct spi_device *client)
 
 	bTouchIsAwake = 0;
 
+	cancel_delayed_work_sync(&ts->pen_out_work);
 	mutex_destroy(&ts->pen_switch_lock);
 	destroy_workqueue(ts->event_wq);
 	ts->event_wq = NULL;
@@ -1736,6 +1877,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 
 	nvt_irq_enable(false);
 
+	cancel_delayed_work_sync(&ts->pen_out_work);
 	mutex_destroy(&ts->pen_switch_lock);
 	destroy_workqueue(ts->event_wq);
 	ts->event_wq = NULL;
@@ -1796,19 +1938,9 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	input_sync(ts->input_dev);
 
 	/* release pen event */
-	if (ts->pen_support) {
-		input_report_abs(ts->pen_input_dev, ABS_X, 0);
-		input_report_abs(ts->pen_input_dev, ABS_Y, 0);
-		input_report_abs(ts->pen_input_dev, ABS_PRESSURE, 0);
-		input_report_abs(ts->pen_input_dev, ABS_TILT_X, 0);
-		input_report_abs(ts->pen_input_dev, ABS_TILT_Y, 0);
-		input_report_abs(ts->pen_input_dev, ABS_DISTANCE, 0);
-		input_report_key(ts->pen_input_dev, BTN_TOUCH, 0);
-		input_report_key(ts->pen_input_dev, BTN_TOOL_PEN, 0);
-		input_report_key(ts->pen_input_dev, BTN_STYLUS, 0);
-		input_report_key(ts->pen_input_dev, BTN_STYLUS2, 0);
-		input_sync(ts->pen_input_dev);
-	}
+	mutex_lock(&ts->lock);
+	release_pen_event();
+	mutex_unlock(&ts->lock);
 
 	msleep(50);
 
@@ -1959,15 +2091,177 @@ static ssize_t pen_type_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(pen_type);
 
+/* "<seq> <type> <len> <payload hex>": the last OPP uplink frame. */
+static ssize_t pen_uplink_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	ssize_t n;
+	int i;
+
+	mutex_lock(&ts->pen_uplink_lock);
+	n = sysfs_emit(buf, "%u %u %u", ts->pen_uplink_seq,
+		       ts->pen_uplink_type, ts->pen_uplink_len);
+	for (i = 0; i < ts->pen_uplink_len; i++)
+		n += sysfs_emit_at(buf, n, "%s%02x", i ? "" : " ",
+				   ts->pen_uplink_data[i]);
+	n += sysfs_emit_at(buf, n, "\n");
+	mutex_unlock(&ts->pen_uplink_lock);
+
+	return n;
+}
+static DEVICE_ATTR_RO(pen_uplink);
+
+/* With ts->lock held: extended command 0x40, value in bits 7..5. */
+static int32_t nvt_pen_opp_cmd(unsigned int value, uint8_t opcode)
+{
+	const uint8_t cmd[3] = { NVT_CMD_EXT, NVT_EXT_OPP,
+				 ((value & 0x07) << 5) | (opcode & 0x1f) };
+
+	return nvt_cmd_write(cmd, 3);
+}
+
+static const struct {
+	const char *word;
+	uint8_t opcode;
+} nvt_pen_downlinks[] = {
+	{ "con_sta", 0x00 },
+	{ "cfg_id", 0x01 },
+	{ "timing_ack", 0x02 },
+	{ "hopfrq_ack", 0x03 },
+	{ "pen_info", 0x08 },
+};
+
+/*
+ * OPP downlink commands, one per write: "req_cfg" (the enable again, which
+ * restarts the handshake), "con_sta|cfg_id|timing_ack|hopfrq_ack|pen_info
+ * <0..7>", "size_info <six bytes>" and "press <0|1>" (sent on change).
+ */
+static ssize_t pen_downlink_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	unsigned int a[6] = { 0 };
+	char word[16];
+	bool fresh;
+	int32_t ret = -EINVAL;
+	int n, i;
+
+	n = sscanf(buf, "%15s %u %u %u %u %u %u", word,
+		   &a[0], &a[1], &a[2], &a[3], &a[4], &a[5]);
+	if (n < 1)
+		return -EINVAL;
+
+	mutex_lock(&ts->lock);
+	if (!bTouchIsAwake || ts->gesture) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
+	if (!strcmp(word, "req_cfg")) {
+		ret = nvt_set_pen_type(true);
+		goto out;
+	}
+
+	mutex_lock(&ts->pen_uplink_lock);
+	fresh = ts->pen_uplink_fresh;
+	mutex_unlock(&ts->pen_uplink_lock);
+	if (!fresh) {
+		dev_dbg(dev, "pen downlink %s refused: no uplink frame since the enable\n",
+			word);
+		ret = -ENODATA;
+		goto out;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(nvt_pen_downlinks); i++) {
+		if (!strcmp(word, nvt_pen_downlinks[i].word)) {
+			if (n >= 2)
+				ret = nvt_pen_opp_cmd(a[0], nvt_pen_downlinks[i].opcode);
+			goto out;
+		}
+	}
+
+	if (!strcmp(word, "size_info") && n == 7) {
+		const uint8_t cmd[9] = { NVT_CMD_EXT, NVT_EXT_OPP, (1 << 5) | 0x04,
+					 a[0], a[1], a[2], a[3], a[4], a[5] };
+
+		ret = nvt_cmd_write(cmd, sizeof(cmd));
+	} else if (!strcmp(word, "press") && n >= 2) {
+		bool press = a[0] != 0;
+
+		ret = 0;
+		if (ts->pen_press != press) {
+			ret = nvt_pen_opp_cmd(press, 0x07);
+			if (!ret)
+				ts->pen_press = press;
+		}
+	}
+out:
+	mutex_unlock(&ts->lock);
+	if (!ret)
+		dev_dbg(dev, "pen downlink %s %u\n", word, a[0]);
+	return ret ?: count;
+}
+static DEVICE_ATTR_WO(pen_downlink);
+
+/*
+ * Pen state from the pen's Bluetooth link: "pressure <0..max>" replaces the
+ * controller's pressure while the tip touches, "button <1|2> <0|1>" is
+ * reported at once while the pen is in range and kept in every frame until
+ * released. Both are cleared when the pen leaves.
+ */
+static ssize_t pen_input_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	unsigned int a = 0, b = 0;
+	char word[16];
+	int n;
+
+	n = sscanf(buf, "%15s %u %u", word, &a, &b);
+	if (n < 2)
+		return -EINVAL;
+
+	mutex_lock(&ts->lock);
+	if (!strcmp(word, "pressure")) {
+		ts->pen_inject_pressure = min(a, ts->pen_max_pressure);
+		ts->pen_inject_valid = true;
+	} else if (!strcmp(word, "button") && n == 3 && (a == 1 || a == 2)) {
+		ts->pen_inject_btn[a - 1] = !!b;
+		/*
+		 * Out of range the change waits for the frame that brings the
+		 * pen back: libinput releases a tool's buttons when it leaves
+		 * proximity and takes no button event while it is out.
+		 */
+		if (ts->pen_in_prox) {
+			input_report_key(ts->pen_input_dev,
+					 a == 1 ? BTN_STYLUS : BTN_STYLUS2, !!b);
+			input_sync(ts->pen_input_dev);
+		}
+	} else {
+		count = -EINVAL;
+	}
+	mutex_unlock(&ts->lock);
+
+	return count;
+}
+static DEVICE_ATTR_WO(pen_input);
+
 static struct attribute *nvt_attrs[] = {
 	&dev_attr_pen_type.attr,
+	&dev_attr_pen_uplink.attr,
+	&dev_attr_pen_downlink.attr,
+	&dev_attr_pen_input.attr,
 	NULL
 };
 
 static umode_t nvt_attr_visible(struct kobject *kobj, struct attribute *attr,
 				int n)
 {
-	return ts && ts->pen_type_dt ? attr->mode : 0;
+	if (!ts || !ts->pen_type_dt)
+		return 0;
+	if (attr != &dev_attr_pen_type.attr && !ts->pen_opp)
+		return 0;
+	return attr->mode;
 }
 
 static const struct attribute_group nvt_group = {

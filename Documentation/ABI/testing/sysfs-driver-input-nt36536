@@ -29,3 +29,74 @@ Description:
 
 		Access: Read, Write
 		Valid values: 0 to 5
+
+What:		/sys/bus/spi/devices/<device>/pen_uplink
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		The last uplink frame of an OPP stylus' handshake, as
+		"<seq> <type> <len> <payload hex>". The firmware emits one
+		after each stylus enable (pen_type 1, at every firmware start,
+		or a "req_cfg" write to pen_downlink); userspace writes the
+		payload to the stylus over Bluetooth. seq counts the frames
+		since the driver started. Each new frame is announced with a
+		change uevent on the device and a sysfs_notify() on this file.
+
+		Present only on controllers described with novatek,pen-opp.
+
+		Access: Read
+
+What:		/sys/bus/spi/devices/<device>/pen_downlink
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		The stylus' answers to the uplink frame, relayed to the
+		firmware, one command per write:
+
+		=================== ======================================
+		req_cfg             the stylus enable again; restarts the
+		                    handshake
+		con_sta <v>         connection state
+		cfg_id <v>          configuration id
+		timing_ack <v>      timing acknowledged
+		hopfrq_ack <v>      hop frequency acknowledged
+		pen_info <v>        stylus type
+		size_info <6 bytes> stylus geometry
+		press <0|1>         whether the tip is pressed; sent only
+		                    when it changes
+		=================== ======================================
+
+		<v> is 0 to 7. A write fails with EAGAIN while the display is
+		off or the firmware is starting, with ENODATA (all but
+		req_cfg) when no uplink frame has arrived since the last
+		enable, and with EIO when the firmware did not take it.
+
+		Present only on controllers described with novatek,pen-opp.
+
+		Access: Write
+
+What:		/sys/bus/spi/devices/<device>/pen_input
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		Stylus state that arrives over the stylus' Bluetooth link
+		and not from the controller, reported on the pen input
+		device:
+
+		====================== ===================================
+		pressure <n>           the tip pressure, up to
+		                       novatek,pen-max-pressure; replaces
+		                       the controller's while the tip
+		                       touches
+		button <1|2> <0|1>     a stylus button, BTN_STYLUS or
+		                       BTN_STYLUS2
+		====================== ===================================
+
+		Both are cleared when the stylus leaves the screen's range.
+
+		Present only on controllers described with novatek,pen-opp.
+
+		Access: Write
