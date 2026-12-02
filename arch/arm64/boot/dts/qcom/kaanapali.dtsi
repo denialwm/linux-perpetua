@@ -251,6 +251,7 @@
 				entry-latency-us = <93>;
 				exit-latency-us = <129>;
 				min-residency-us = <560>;
+				local-timer-stop;
 			};
 
 			cluster1_c4: cpu-sleep-1 {
@@ -260,6 +261,7 @@
 				entry-latency-us = <172>;
 				exit-latency-us = <130>;
 				min-residency-us = <686>;
+				local-timer-stop;
 			};
 		};
 
