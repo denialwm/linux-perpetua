@@ -514,6 +514,21 @@
 		};
 	};
 
+	/*
+	 * The keyboard cover's supply on the pogo pins, switched by PMH0110-F
+	 * GPIO 12 (stock "pogo_power_enable").
+	 */
+	pogo_vcc: pogo-vcc-regulator {
+		compatible = "regulator-fixed";
+
+		regulator-name = "pogo_vcc";
+		gpio = <&pmh0110_f_e0_gpios 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&pogo_vcc_en>;
+		pinctrl-names = "default";
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 
@@ -1700,6 +1715,16 @@
 };
 
 &pmh0110_d_e0_gpios {
+	/* The pogo line driver's enable (stock "uart_tx_enable") */
+	pogo_tx_en: pogo-tx-en-state {
+		pins = "gpio6";
+		function = "normal";
+		output-low;
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
+
 	fte_mout_1p2_active: fte_mout_1p2_active {
 		pins = "gpio7";
 		function = "paired";
@@ -1734,6 +1759,15 @@
 };
 
 &pmh0110_f_e0_gpios {
+	/* The pogo supply's enable (stock "pogo_power_enable") */
+	pogo_vcc_en: pogo-vcc-en-state {
+		pins = "gpio12";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+	};
+
 	sde_disp0_rst_1p2_active: sde-disp0-rst-1p2-active-state {
 		pins = "gpio9";
 		function = "paired";
@@ -2089,10 +2123,83 @@
 			bias-disable;
 		};
 	};
+
+	/*
+	 * The pogo data line: the UART transmits only through the line
+	 * driver, its TX pin is a GPIO while the port sleeps (stock
+	 * qupv3_se17_2uart_tx_active and _tx_default, uart_rx_set).
+	 */
+	pogo_uart_active: pogo-uart-active-state {
+		tx-pins {
+			pins = "gpio22";
+			function = "qup3_se4";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio23";
+			function = "qup3_se4";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	pogo_uart_sleep: pogo-uart-sleep-state {
+		tx-pins {
+			pins = "gpio22";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio23";
+			function = "qup3_se4";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	/* The attach detection (stock uart_wake_gpio) */
+	pogo_detect: pogo-detect-state {
+		pins = "gpio151";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 &uart7 {
 	status = "okay";
+};
+
+/*
+ * The pogo-pin keyboard cover, on the port the stock kernel calls ttyHS5,
+ * at the rate the stock driver opens it.
+ */
+&uart17 {
+	pinctrl-0 = <&pogo_uart_active>;
+	pinctrl-1 = <&pogo_uart_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	status = "okay";
+
+	mcu {
+		compatible = "oneplus,iceland-pogo-keyboard";
+
+		vcc-supply = <&pogo_vcc>;
+		tx-enable-gpios = <&pmh0110_d_e0_gpios 6 GPIO_ACTIVE_HIGH>;
+		detect-gpios = <&tlmm 151 GPIO_ACTIVE_HIGH>;
+
+		max-speed = <921600>;
+
+		oneplus,touchpad-size = <2560 1440>;
+		oneplus,touchpad-resolution = <24 25>;
+
+		pinctrl-0 = <&pogo_tx_en>, <&pogo_detect>;
+		pinctrl-names = "default";
+	};
 };
 
 &uart18 {
