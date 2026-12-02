@@ -167,6 +167,10 @@ struct msm_gpu_devfreq {
 
 	/** @suspended: tracks if we're suspended */
 	bool suspended;
+	/** @active_sample: pending target has a sample from an active GPU */
+	bool active_sample;
+	/** @was_light: previous active sample requested a lower clock (devfreq lock) */
+	bool was_light;
 };
 
 struct msm_gpu {

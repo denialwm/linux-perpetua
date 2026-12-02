@@ -74,6 +74,28 @@ static unsigned long get_freq(struct msm_gpu *gpu)
 	return clk_get_rate(gpu->core_clk);
 }
 
+static unsigned long msm_devfreq_downstep(struct devfreq *devfreq,
+		unsigned long now, unsigned long target)
+{
+	unsigned int i;
+
+	/* A newly lowered cooling or QoS ceiling takes effect at once. */
+	if (now > devfreq->scaling_max_freq ||
+	    DIV_ROUND_UP(now, HZ_PER_KHZ) >
+	    dev_pm_qos_read_value(devfreq->dev.parent, DEV_PM_QOS_MAX_FREQUENCY))
+		return target;
+
+	/* Devfreq built this table from the GPU OPPs in ascending order. */
+	for (i = devfreq->max_state; i > 0; i--) {
+		unsigned long rate = devfreq->freq_table[i - 1];
+
+		if (rate < now)
+			return max(rate, target);
+	}
+
+	return target;
+}
+
 /*
  * simple_ondemand sends a GPU that was more than upthreshold busy for one
  * polling window straight to its top OPP, and then steps it back down: a
@@ -90,10 +112,13 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 		u32 flags)
 {
 	struct msm_gpu *gpu = dev_to_gpu(dev);
+	struct msm_gpu_devfreq *df = &gpu->devfreq;
 	struct msm_drm_private *priv = gpu->dev->dev_private;
 	struct devfreq_simple_ondemand_data *tuning = &priv->gpu_devfreq_config;
-	struct devfreq_dev_status *window = &gpu->devfreq.devfreq->last_status;
-	unsigned long now = gpu->devfreq.idle_freq ?: get_freq(gpu);
+	struct devfreq_dev_status *window = &df->devfreq->last_status;
+	unsigned long now = get_freq(gpu);
+	bool light = df->active_sample && *freq < now &&
+		     !(flags & DEVFREQ_FLAG_LEAST_UPPER_BOUND);
 	unsigned long cap, boost;
 	struct dev_pm_opp *opp;
 
@@ -109,7 +134,12 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 					DEV_PM_QOS_MIN_FREQUENCY) * HZ_PER_KHZ;
 			*freq = min(*freq, max(cap, boost));
 		}
+	} else if (light && !df->was_light) {
+		/* Give the next frame one window before a multi-OPP drop. */
+		*freq = msm_devfreq_downstep(df->devfreq, now, *freq);
 	}
+	df->was_light = light;
+	df->active_sample = false;
 
 	return msm_devfreq_target(dev, freq, flags);
 }
@@ -129,6 +159,8 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	time = ktime_get();
 	status->total_time = ktime_us_delta(time, df->time);
 	df->time = time;
+	df->active_sample = status->total_time && !df->suspended &&
+			    !df->idle_freq && READ_ONCE(gpu->active_submits);
 
 	if (df->suspended) {
 		mutex_unlock(&df->lock);
@@ -289,6 +321,10 @@ void msm_devfreq_resume(struct msm_gpu *gpu)
 	df->time = ktime_get();
 	df->suspended = false;
 	mutex_unlock(&df->lock);
+
+	mutex_lock(&df->devfreq->lock);
+	df->was_light = false;
+	mutex_unlock(&df->devfreq->lock);
 
 	devfreq_resume_device(df->devfreq);
 }
