@@ -1008,6 +1008,29 @@
 	clock-frequency = <32764>;
 };
 
+&spi4 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "goodix,gt9916";
+		reg = <0>;
+		spi-max-frequency = <15000000>;
+
+		interrupts-extended = <&tlmm 25 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l9b_3p0>;
+		vddio-supply = <&vreg_l10b_1p8>;
+
+		/* The GT9916 reports 16 units a pixel (stock goodix,panel-max-x/y). */
+		touchscreen-size-x = <17280>;
+		touchscreen-size-y = <38400>;
+
+		pinctrl-0 = <&ts_int_default>, <&ts_reset_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &tlmm {
 	/* Secure GPIOs (stock qcom,gpios-reserved = 32..39). */
 	gpio-reserved-ranges = <32 8>;
@@ -1053,6 +1076,20 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	ts_int_default: ts-int-default-state {
+		pins = "gpio25";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
 	};
 
 	wlan_en: wlan-en-state {
