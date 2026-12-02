@@ -68,6 +68,16 @@ properties:
       starts, and 0x7f 0x11, no stylus, while the display is off. Without
       it the firmware is left at its own default.
 
+  novatek,pen-opp:
+    type: boolean
+    description: |
+      The stylus speaks the OPP protocol: it senses the panel only once it
+      has been told the panel's scan timing over its Bluetooth link. With
+      it the stylus command for type 1 carries a third byte, the uplink
+      timing, the firmware then emits an uplink frame for the host to pass
+      to the stylus, and the host relays the stylus' answers to the firmware
+      as 0x7f 0x40 commands.
+
   novatek,spi-rd-fast-addr:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: The address of the firmware's fast read window.
@@ -80,6 +90,7 @@ properties:
 dependencies:
   novatek,pen-max-pressure: [ 'novatek,pen-support' ]
   novatek,pen-type: [ 'novatek,pen-support' ]
+  novatek,pen-opp: [ 'novatek,pen-type' ]
 
 required:
   - compatible
