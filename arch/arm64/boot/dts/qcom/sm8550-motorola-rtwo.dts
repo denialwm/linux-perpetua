@@ -878,6 +878,14 @@
 };
 
 /* The LRA's drive, from the stock tree: qcom,vmax-mv 1400, period 5714 us. */
+&pm8550b_haptics {
+	qcom,vmax-microvolt = <1400000>;
+	/* The stock 5714 us (175 Hz), in the binding's 5 us steps. */
+	qcom,lra-period-us = <5715>;
+
+	status = "okay";
+};
+
 &pcie0 {
 	wake-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
 	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
