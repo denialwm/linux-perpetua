@@ -1,0 +1,5 @@
+# Motorola Edge 40 Pro
+name='Motorola Edge 40 Pro'
+vendor=qcom
+soc=sm8550
+boot=android-gki
