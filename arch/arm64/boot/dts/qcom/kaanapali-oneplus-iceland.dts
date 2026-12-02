@@ -1951,7 +1951,11 @@
 		spi-max-frequency = <12000000>;
 		irq-gpios = <&tlmm 158 0x2002>;
 
+		/* The OnePlus Stylo Pro, an OPP stylus (stock pen_support_opp). */
 		novatek,pen-support;
+		novatek,pen-max-pressure = <16384>;
+		novatek,pen-type = <1>;
+		novatek,pen-opp;
 
 		panel = <&display_panel>;
 
@@ -1960,6 +1964,12 @@
 		touchscreen-size-y = <33920>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
+		/*
+		 * The controller's X axis runs along the panel's 193 mm short
+		 * side, its Y axis along the 274 mm long side.
+		 */
+		touchscreen-x-mm = <193>;
+		touchscreen-y-mm = <274>;
 
 		wakeup-source;
 	};
