@@ -4217,6 +4217,7 @@ static const struct of_device_id match_table[] = {
 	{.compatible = "oneplus,wls-tx-mt5806", },
 	{ },
 };
+MODULE_DEVICE_TABLE(of, match_table);
 
 static const struct i2c_device_id mt5806_dev_id[] = {
 	{"wls-tx-mt5806", 0},
