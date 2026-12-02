@@ -29,7 +29,7 @@ Contact:	linux-input@vger.kernel.org
 Description:
 		Bluetooth name of the keyboard attached to the pogo pins, the
 		name it advertises, as selected by the brand it sent with its
-		address, for example "OnePlus Pad 3 Keyboard". Reading fails
+		address, for example "OnePlus Pad 3 Keyboard" on the Pad 3. Reading fails
 		with ENODATA while bt_address does, or when the brand is not
 		known.
 
@@ -62,6 +62,21 @@ Description:
 		while the driver is bound; its state is sent to each keyboard
 		that attaches. The caps lock and mute LEDs are the keyboard
 		input device's LEDs (LED_CAPSL, LED_MUTE).
+
+		The attributes are those of the LED class, see
+		sysfs-class-led.
+
+What:		/sys/class/leds/<device>::kbd_backlight/
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		Backlight of the keyboard attached to the pogo pins, on the
+		OnePlus Pad 4, a LED class device named after the serial device
+		the keyboard is bound to, brightness 0 to 100. It exists while
+		the driver is bound; a level written to it goes to the attached
+		keyboard and to each keyboard that attaches later. Until a level
+		is written the keyboard keeps its own.
 
 		The attributes are those of the LED class, see
 		sysfs-class-led.

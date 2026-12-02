@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * OnePlus Pad 3 pogo-pin keyboard
+ * OnePlus Pad 3 and Pad 4 pogo-pin keyboards
  *
  * The keyboard cover talks to the tablet over one data line driven by a
  * UART: the tablet enables its line driver only while it transmits and hears
@@ -11,7 +11,8 @@
  *
  * The keyboard is also a Bluetooth keyboard. Its first frames carry its
  * Bluetooth address, which is exposed for userspace to pair it. It has a
- * battery, whose level it reports.
+ * battery, whose level it reports. The Pad 4's keyboards have a backlight,
+ * which the tablet sets, and send the touchpad's pressure with its contacts.
  *
  * Frame: 55 x8, F1 (F2 for a repeat), source, destination, command, length,
  * data[length], CRC16 (big endian, polynomial 0x8005, initial value 0xc596,
@@ -56,13 +57,19 @@
 #define POGO_CMD_TOUCHPAD	0x03
 #define POGO_CMD_PARAM_SET	0x20
 #define POGO_CMD_SYNC_UPLOAD	0x2f
+#define POGO_CMD_PASSTHROUGH	0x38
 #define POGO_CMD_GENERAL	0x3a
 #define POGO_CMD_GENERAL_ACK	0x3b
 
 #define POGO_SYNC_POWER_UP	0x01
 #define POGO_SYNC_HEARTBEAT	0x05
 #define POGO_GENERAL_SLEEP	0x02
+#define POGO_GENERAL_SN		0x0b
 #define POGO_GENERAL_BATTERY	0x0e
+#define POGO_GENERAL_BACKLIGHT	0x1c
+#define POGO_PASSTHROUGH_VERSION 0x08
+
+#define POGO_BACKLIGHT_MAX	100
 
 /* sync, start, source, destination, command, length, CRC, end, tail */
 #define POGO_FRAME_OVERHEAD	(8 + 4 + 1 + 2 + 1 + 4)
@@ -97,9 +104,23 @@ enum pogo_state {
 	POGO_RETRY,		/* lost the keyboard, watching the line */
 };
 
+/*
+ * What differs between the tablets: the name of their keyboards, the
+ * Bluetooth names the brand in the hello frames selects, counted from 1, and
+ * whether the keyboards have a backlight.
+ */
+struct pogo_model {
+	const char *name;
+	const char *tp_name;
+	const char * const *bt_names;
+	unsigned int num_bt_names;
+	bool backlight;
+};
+
 struct pogo_kbd {
 	struct serdev_device *serdev;
 	struct device *dev;
+	const struct pogo_model *model;
 	struct regulator *vcc;
 	struct gpio_desc *tx_gpio;
 	struct gpio_desc *detect_gpio;
@@ -129,6 +150,14 @@ struct pogo_kbd {
 	struct work_struct led_work;
 	struct work_struct battery_work;
 	struct led_classdev mic_mute_led;
+
+	/*
+	 * Backlight level, under lock, sent to each keyboard that attaches
+	 * once userspace has set it; until then the keyboard keeps its own.
+	 */
+	struct led_classdev backlight_led;
+	u8 backlight;
+	bool backlight_set;
 
 	struct input_dev *kbd;
 	struct input_dev *tp;
@@ -248,10 +277,32 @@ static const struct {
 };
 
 /* Bluetooth names of the keyboards, by the brand in their hello frames */
-static const char * const pogo_bt_names[] = {
+static const char * const pogo_erhai_bt_names[] = {
 	[1] = "OPLUS Pad 4 Pro Keyboard",
 	[2] = "OnePlus Pad 2 Pro Keyboard",
 	[3] = "OnePlus Pad 3 Keyboard",
+};
+
+static const struct pogo_model pogo_erhai = {
+	.name = "OnePlus Pad 3 Keyboard",
+	.tp_name = "OnePlus Pad 3 Keyboard Touchpad",
+	.bt_names = pogo_erhai_bt_names,
+	.num_bt_names = ARRAY_SIZE(pogo_erhai_bt_names),
+};
+
+/* The Pad 4's device tree in OnePlus' kernel lists these, by brand. */
+static const char * const pogo_iceland_bt_names[] = {
+	[1] = "OPPO Pad 5 Pro Smart Keyboard",
+	[2] = "OnePlus Pad 3 Pro Smart Keyboard",
+	[3] = "OnePlus Pad 4 Smart Keyboard",
+};
+
+static const struct pogo_model pogo_iceland = {
+	.name = "OnePlus Pad 4 Keyboard",
+	.tp_name = "OnePlus Pad 4 Keyboard Touchpad",
+	.bt_names = pogo_iceland_bt_names,
+	.num_bt_names = ARRAY_SIZE(pogo_iceland_bt_names),
+	.backlight = true,
 };
 
 static u16 pogo_crc16(const u8 *buf, size_t len)
@@ -312,18 +363,21 @@ static int pogo_send(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
 	return ret == n ? 0 : -EIO;
 }
 
-/* Send a general command and wait for its acknowledgment. Lock held. */
-static int pogo_general(struct pogo_kbd *pk, const u8 *data, u8 len)
+/*
+ * Send a general or pass-through command and wait for its acknowledgment,
+ * the next command with the same first data byte. Called with the lock held.
+ */
+static int pogo_request(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
 {
 	int ret = -ETIMEDOUT;
 	int i;
 
 	pk->ack_sub = data[0];
-	WRITE_ONCE(pk->ack_cmd, POGO_CMD_GENERAL_ACK);
+	WRITE_ONCE(pk->ack_cmd, cmd + 1);
 
 	for (i = 0; i < 3; i++) {
 		reinit_completion(&pk->ack);
-		ret = pogo_send(pk, POGO_CMD_GENERAL, data, len);
+		ret = pogo_send(pk, cmd, data, len);
 		if (ret)
 			continue;
 		if (wait_for_completion_timeout(&pk->ack, POGO_ACK_TIMEOUT))
@@ -336,6 +390,11 @@ static int pogo_general(struct pogo_kbd *pk, const u8 *data, u8 len)
 	return ret;
 }
 
+static int pogo_general(struct pogo_kbd *pk, const u8 *data, u8 len)
+{
+	return pogo_request(pk, POGO_CMD_GENERAL, data, len);
+}
+
 /* Caps lock, (none), mute, mic mute. Called with the lock held. */
 static int pogo_set_leds(struct pogo_kbd *pk)
 {
@@ -345,6 +404,47 @@ static int pogo_set_leds(struct pogo_kbd *pk)
 	};
 
 	return pogo_send(pk, POGO_CMD_PARAM_SET, leds, sizeof(leds));
+}
+
+/* Backlight level, 0 to 100. Called with the lock held. */
+static int pogo_set_backlight(struct pogo_kbd *pk)
+{
+	u8 cmd[] = { POGO_GENERAL_BACKLIGHT, 0x01, pk->backlight };
+
+	return pogo_general(pk, cmd, sizeof(cmd));
+}
+
+static int pogo_backlight_set(struct led_classdev *led, enum led_brightness value)
+{
+	struct pogo_kbd *pk = container_of(led, struct pogo_kbd, backlight_led);
+
+	guard(mutex)(&pk->lock);
+
+	pk->backlight = value;
+	pk->backlight_set = true;
+
+	return pk->connected ? pogo_set_backlight(pk) : 0;
+}
+
+/*
+ * After each power-up frame, as OnePlus' driver does: ask for the serial
+ * number and the firmware version, set the LEDs and, once userspace has set
+ * it, the backlight. The Pad 4's keyboards repeat their power-up frame and
+ * send no keys until the tablet asks them something. Called with the lock
+ * held.
+ */
+static void pogo_greet(struct pogo_kbd *pk)
+{
+	static const u8 sn[] = { POGO_GENERAL_SN, 0x02, 0x02, 0x14 };
+	static const u8 version[] = { POGO_PASSTHROUGH_VERSION, 0x01, 0x01 };
+
+	if (pogo_general(pk, sn, sizeof(sn)))
+		dev_dbg(pk->dev, "no answer to the serial number request\n");
+	if (pogo_request(pk, POGO_CMD_PASSTHROUGH, version, sizeof(version)))
+		dev_dbg(pk->dev, "no answer to the version request\n");
+	pogo_set_leds(pk);
+	if (pk->backlight_set)
+		pogo_set_backlight(pk);
 }
 
 /* Tell the keyboard the tablet goes to sleep (true) or wakes up. Lock held. */
@@ -421,7 +521,7 @@ static int pogo_register_keyboard(struct pogo_kbd *pk)
 	struct input_dev *input;
 	int i, ret;
 
-	input = pogo_alloc_input(pk, "OnePlus Pad 3 Keyboard");
+	input = pogo_alloc_input(pk, pk->model->name);
 	if (!input)
 		return -ENOMEM;
 
@@ -460,7 +560,7 @@ static int pogo_register_touchpad(struct pogo_kbd *pk)
 	struct input_dev *input;
 	int ret;
 
-	input = pogo_alloc_input(pk, "OnePlus Pad 3 Keyboard Touchpad");
+	input = pogo_alloc_input(pk, pk->model->tp_name);
 	if (!input)
 		return -ENOMEM;
 
@@ -731,6 +831,7 @@ static void pogo_connect_work(struct work_struct *work)
 		scoped_guard(mutex, &pk->rx_lock)
 			pogo_release_all(pk);
 		pogo_update_address(pk);
+		pogo_greet(pk);
 		return;
 	}
 
@@ -754,7 +855,7 @@ static void pogo_connect_work(struct work_struct *work)
 	dev_info(pk->dev, "keyboard attached\n");
 
 	pogo_update_address(pk);
-	pogo_set_leds(pk);
+	pogo_greet(pk);
 	/* the battery may have been reported before the keyboard registered */
 	schedule_work(&pk->battery_work);
 }
@@ -787,7 +888,7 @@ static int pogo_battery_get_property(struct power_supply *psy,
 		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
 		return 0;
 	case POWER_SUPPLY_PROP_MODEL_NAME:
-		val->strval = "OnePlus Pad 3 Keyboard";
+		val->strval = pk->model->name;
 		return 0;
 	default:
 		return -EINVAL;
@@ -911,7 +1012,8 @@ static void pogo_report_media(struct pogo_kbd *pk, const u8 *d, u8 len)
 
 /*
  * 5 bytes per contact (id << 4 | down << 1, x, y little endian), the number
- * of contacts, the buttons (left in bit 0, right in bit 1).
+ * of contacts, the buttons (left in bit 0, right in bit 1). The Pad 4's
+ * keyboards put the pressure, 2 bytes, between the contacts and their number.
  */
 static void pogo_report_touchpad(struct pogo_kbd *pk, const u8 *d, u8 len)
 {
@@ -1008,6 +1110,7 @@ static void pogo_handle_frame(struct pogo_kbd *pk, const u8 *f, unsigned int n)
 		return;
 
 	WRITE_ONCE(pk->last_rx, jiffies);
+	dev_dbg(pk->dev, "rx %02x %*ph\n", cmd, len, d);
 
 	if (READ_ONCE(pk->ack_cmd) && cmd == pk->ack_cmd && len && d[0] == pk->ack_sub)
 		complete(&pk->ack);
@@ -1073,7 +1176,9 @@ static size_t pogo_receive_buf(struct serdev_device *serdev, const u8 *buf, size
 			if (crc == pogo_crc16(pk->rx, need - 3))
 				pogo_handle_frame(pk, pk->rx, need);
 			else
-				dev_dbg_ratelimited(pk->dev, "bad CRC\n");
+				dev_dbg(pk->dev, "bad CRC %*ph\n", need, pk->rx);
+		} else {
+			dev_dbg(pk->dev, "dropped %*ph\n", need, pk->rx);
 		}
 		pk->rx_len = POGO_RX_MAX;	/* wait for the next start */
 	}
@@ -1109,10 +1214,10 @@ static ssize_t bt_name_show(struct device *dev, struct device_attribute *attr,
 		brand = pk->bt_brand;
 	}
 
-	if (brand >= ARRAY_SIZE(pogo_bt_names) || !pogo_bt_names[brand])
+	if (brand >= pk->model->num_bt_names || !pk->model->bt_names[brand])
 		return -ENODATA;
 
-	return sysfs_emit(buf, "%s\n", pogo_bt_names[brand]);
+	return sysfs_emit(buf, "%s\n", pk->model->bt_names[brand]);
 }
 static DEVICE_ATTR_RO(bt_name);
 
@@ -1160,6 +1265,9 @@ static int pogo_probe(struct serdev_device *serdev)
 
 	pk->serdev = serdev;
 	pk->dev = dev;
+	pk->model = device_get_match_data(dev);
+	if (!pk->model)
+		return -ENODEV;
 	pk->rx_len = POGO_RX_MAX;
 	pk->battery_level = -1;
 	init_completion(&pk->ack);
@@ -1244,6 +1352,21 @@ static int pogo_probe(struct serdev_device *serdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register the mic mute LED\n");
 
+	if (pk->model->backlight) {
+		pk->backlight_led.name = devm_kasprintf(dev, GFP_KERNEL, "%s::kbd_backlight",
+							dev_name(dev));
+		if (!pk->backlight_led.name)
+			return -ENOMEM;
+		pk->backlight_led.max_brightness = POGO_BACKLIGHT_MAX;
+		pk->backlight_led.brightness_set_blocking = pogo_backlight_set;
+		/* the keyboard keeps its level when the driver goes */
+		pk->backlight_led.flags = LED_RETAIN_AT_SHUTDOWN;
+
+		ret = devm_led_classdev_register(dev, &pk->backlight_led);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to register the backlight\n");
+	}
+
 	/* a keyboard attached at boot already holds the line low */
 	scoped_guard(mutex, &pk->lock) {
 		pk->state = POGO_DETECT;
@@ -1290,7 +1413,8 @@ static int pogo_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(pogo_pm_ops, pogo_suspend, pogo_resume);
 
 static const struct of_device_id pogo_of_match[] = {
-	{ .compatible = "oneplus,erhai-pogo-keyboard" },
+	{ .compatible = "oneplus,erhai-pogo-keyboard", .data = &pogo_erhai },
+	{ .compatible = "oneplus,iceland-pogo-keyboard", .data = &pogo_iceland },
 	{}
 };
 MODULE_DEVICE_TABLE(of, pogo_of_match);
@@ -1306,5 +1430,5 @@ static struct serdev_device_driver pogo_driver = {
 };
 module_serdev_device_driver(pogo_driver);
 
-MODULE_DESCRIPTION("OnePlus Pad 3 pogo-pin keyboard");
+MODULE_DESCRIPTION("OnePlus Pad 3 and Pad 4 pogo-pin keyboards");
 MODULE_LICENSE("GPL");
