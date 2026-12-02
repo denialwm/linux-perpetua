@@ -4085,6 +4085,16 @@ static int mt5806_probe(struct i2c_client *client, const struct i2c_device_id *i
 		return -ENOMEM;
 	}
 
+	/*
+	 * First, before any GPIO, device or supply is taken: the boost comes
+	 * from a regulator driver that may probe later, and the error path
+	 * below does not give those back.
+	 */
+	chip->pen_boost = devm_regulator_get(&client->dev, "vin");
+	if (IS_ERR(chip->pen_boost))
+		return dev_err_probe(&client->dev, PTR_ERR(chip->pen_boost),
+				     "no pen boost supply\n");
+
 	chip->regmap = devm_regmap_init_i2c(client, &mt5806_regmap_config);
 	if (IS_ERR(chip->regmap)) {
 		pr_err("Failed to allocate regmap!\n");
@@ -4161,13 +4171,6 @@ static int mt5806_probe(struct i2c_client *client, const struct i2c_device_id *i
 	rc = mt5806_init_wireless_device(chip);
 	if (rc < 0)
 		mt_wls_log(PR_ERROR, "Create wireless charge device error.");
-
-	chip->pen_boost = devm_regulator_get(&client->dev, "vin");
-	if (IS_ERR(chip->pen_boost)) {
-		rc = PTR_ERR(chip->pen_boost);
-		mt_wls_log(PR_ERROR, "no pen boost supply: %d\n", rc);
-		goto gpio_init_fail;
-	}
 
 	schedule_work(&chip->init_work);
 
