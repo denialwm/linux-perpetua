@@ -142,12 +142,24 @@ struct drm_panel_funcs {
 	 * @set_refresh:
 	 *
 	 * Switch a running panel to @mode, one of its own modes that differs
-	 * from the running one only in its vertical blank and refresh rate.
-	 * The host calls it between two frames, without a modeset; the panel
-	 * keeps its picture and link. Optional.
+	 * from the running one only in its blanking and refresh rate. The host
+	 * calls it between two frames, without a modeset; the panel keeps its
+	 * picture and link. A video mode panel that just follows the link's
+	 * new porches implements it as a no-op. Optional.
 	 */
 	int (*set_refresh)(struct drm_panel *panel,
 			   const struct drm_display_mode *mode);
+
+	/**
+	 * @can_set_refresh:
+	 *
+	 * Whether @set_refresh takes the panel from @old to @new. Optional:
+	 * without it, a panel with @set_refresh switches between all of its
+	 * modes that the host can.
+	 */
+	bool (*can_set_refresh)(struct drm_panel *panel,
+				const struct drm_display_mode *old,
+				const struct drm_display_mode *new);
 
 	/**
 	 * @debugfs_init:

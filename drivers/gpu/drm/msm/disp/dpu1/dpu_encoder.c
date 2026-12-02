@@ -757,25 +757,53 @@ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_co
 	return false;
 }
 
+static struct msm_dsi *dpu_encoder_dsi(struct drm_encoder *drm_enc)
+{
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	return priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[0]];
+}
+
 /**
- * dpu_encoder_can_set_refresh - whether the encoder's display changes
- * refresh rate without a modeset
+ * dpu_encoder_can_set_refresh - whether the encoder's display goes from
+ * @old to @new between two frames, without a modeset
  * @drm_enc: the encoder
+ * @old: the running mode
+ * @new: the new mode, the same picture with other blanking
  *
- * A command mode DSI panel on one link whose panel driver switches rates
- * while lit does: the panel paces the frames, and the link timing stays.
+ * Two kinds of DSI display do, both with a panel driver that switches rates
+ * while lit:
+ *
+ * - a command mode panel on one link, to a mode that differs in vertical
+ *   blank alone: the panel paces the frames, and the link timing stays;
+ * - a video mode panel, to a mode whose link rate is the old one's
+ *   (msm_dsi_can_set_refresh()): the timing engines take the new porches
+ *   at a frame boundary, and the link keeps its clocks.
  */
-bool dpu_encoder_can_set_refresh(struct drm_encoder *drm_enc)
+bool dpu_encoder_can_set_refresh(struct drm_encoder *drm_enc,
+				 const struct drm_display_mode *old,
+				 const struct drm_display_mode *new)
 {
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
 
-	if (dpu_enc->disp_info.intf_type != INTF_DSI ||
-	    !dpu_enc->disp_info.is_cmd_mode || dpu_enc->num_phys_encs != 1)
+	if (dpu_enc->disp_info.intf_type != INTF_DSI)
 		return false;
+
+	if (dpu_enc->disp_info.is_cmd_mode) {
+		if (dpu_enc->num_phys_encs != 1 || old->clock != new->clock ||
+		    old->hsync_start != new->hsync_start ||
+		    old->hsync_end != new->hsync_end ||
+		    old->htotal != new->htotal || old->hskew != new->hskew ||
+		    old->vtotal == new->vtotal)
+			return false;
+	} else if (!msm_dsi_can_set_refresh(dpu_encoder_dsi(drm_enc), old, new)) {
+		return false;
+	}
 
 	drm_for_each_bridge_in_chain(drm_enc, bridge)
 		if (drm_bridge_is_panel(bridge))
-			return drm_panel_bridge_can_set_refresh(bridge);
+			return drm_panel_bridge_can_set_refresh(bridge, old, new);
 
 	return false;
 }
@@ -784,7 +812,7 @@ bool dpu_encoder_can_set_refresh(struct drm_encoder *drm_enc)
  * dpu_encoder_set_refresh - switch the encoder's display to the refresh
  * rate of @mode between two frames, without a modeset
  * @drm_enc: an encoder for which dpu_encoder_can_set_refresh() holds
- * @mode: the new adjusted mode, differing in vertical blank only
+ * @mode: the new adjusted mode
  */
 void dpu_encoder_set_refresh(struct drm_encoder *drm_enc,
 			     const struct drm_display_mode *mode)
@@ -792,6 +820,13 @@ void dpu_encoder_set_refresh(struct drm_encoder *drm_enc,
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
 	unsigned int i;
 	int ret = -ENODEV;
+
+	if (!dpu_enc->disp_info.is_cmd_mode) {
+		ret = msm_dsi_set_refresh(dpu_encoder_dsi(drm_enc), mode);
+		if (ret)
+			DPU_ERROR_ENC(dpu_enc, "link kept its timing: %d\n", ret);
+		ret = -ENODEV;
+	}
 
 	drm_for_each_bridge_in_chain(drm_enc, bridge) {
 		if (drm_bridge_is_panel(bridge)) {
@@ -809,6 +844,20 @@ void dpu_encoder_set_refresh(struct drm_encoder *drm_enc,
 		if (phys->ops.set_refresh)
 			phys->ops.set_refresh(phys);
 	}
+}
+
+/**
+ * dpu_encoder_refresh_done - the first frame after dpu_encoder_set_refresh()
+ * is out
+ * @drm_enc: the encoder
+ */
+void dpu_encoder_refresh_done(struct drm_encoder *drm_enc)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	if (dpu_enc->disp_info.intf_type == INTF_DSI &&
+	    !dpu_enc->disp_info.is_cmd_mode)
+		msm_dsi_refresh_done(dpu_encoder_dsi(drm_enc));
 }
 
 static void _dpu_encoder_update_vsync_source(struct dpu_encoder_virt *dpu_enc,

@@ -657,6 +657,63 @@ bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi)
 	return !IS_BONDED_DSI() || (other_dsi && other_dsi->host->boot_stream);
 }
 
+/*
+ * Whether a video mode display goes from @old to @new between two frames,
+ * keeping its link clocks: msm_dsi_host_can_set_refresh() on every link.
+ */
+bool msm_dsi_can_set_refresh(struct msm_dsi *msm_dsi,
+			     const struct drm_display_mode *old,
+			     const struct drm_display_mode *new)
+{
+	struct msm_dsi *other_dsi = dsi_mgr_get_other_dsi(msm_dsi->id);
+	bool is_bonded_dsi = IS_BONDED_DSI();
+
+	if (!msm_dsi_host_can_set_refresh(msm_dsi->host, old, new, is_bonded_dsi))
+		return false;
+
+	return !is_bonded_dsi ||
+	       (other_dsi && msm_dsi_host_can_set_refresh(other_dsi->host, old, new,
+							   is_bonded_dsi));
+}
+
+/*
+ * Moves a running video mode display to @mode, one msm_dsi_can_set_refresh()
+ * accepts, at the next frame boundary: of a bonded pair, the clock master
+ * first, as downstream does.
+ */
+int msm_dsi_set_refresh(struct msm_dsi *msm_dsi,
+			const struct drm_display_mode *mode)
+{
+	struct msm_dsi *master = msm_dsi, *slave = NULL;
+	int ret;
+
+	if (IS_BONDED_DSI()) {
+		master = dsi_mgr_get_dsi(DSI_CLOCK_MASTER);
+		slave = dsi_mgr_get_dsi(DSI_CLOCK_SLAVE);
+		if (!master || !slave)
+			return -ENODEV;
+	}
+
+	ret = msm_dsi_host_set_refresh(master->host, mode, !!slave);
+	if (ret || !slave)
+		return ret;
+
+	return msm_dsi_host_set_refresh(slave->host, mode, true);
+}
+
+/*
+ * The first frame after msm_dsi_set_refresh() is out: the timing registers
+ * leave double buffering, as downstream does after a dynamic fps switch.
+ */
+void msm_dsi_refresh_done(struct msm_dsi *msm_dsi)
+{
+	struct msm_dsi *other_dsi = dsi_mgr_get_other_dsi(msm_dsi->id);
+
+	msm_dsi_host_refresh_done(msm_dsi->host);
+	if (IS_BONDED_DSI() && other_dsi)
+		msm_dsi_host_refresh_done(other_dsi->host);
+}
+
 const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)
 {
 	return msm_dsi->te_source;

@@ -197,6 +197,11 @@ struct msm_dsi_host {
 	 */
 	bool boot_stream;
 	bool enabled;
+	/*
+	 * A refresh switch set the video timing registers double buffered:
+	 * the next full timing setup clears it, to take effect at once.
+	 */
+	bool timing_db;
 	int irq;
 };
 
@@ -1028,7 +1033,45 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	}
 }
 
-static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
+/*
+ * The pclks one link takes for a line of the picture: half of it on a bonded
+ * pair, and with DSC the compressed line.
+ *
+ * DPU sends 3 bytes per pclk cycle to DSI. If widebus is enabled, MDP always
+ * sends out 48-bit compressed data per pclk and on average, for video mode,
+ * DSI consumes only an amount of compressed data equivalent to the
+ * uncompressed pixel depth per pclk.
+ *
+ * The back/font porch and pulse width are kept intact. For VIDEO mode they
+ * represent timing parameters rather than actual data transfer, see the
+ * documentation for dsi_adjust_pclk_for_compression(). For CMD mode they are
+ * unused anyway.
+ */
+static u32 dsi_line_pclks(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
+{
+	u32 hdisplay = msm_host->mode->hdisplay;
+	u32 bits_per_pclk;
+
+	if (is_bonded_dsi)
+		hdisplay /= 2;
+
+	if (!msm_host->dsc)
+		return hdisplay;
+
+	if (msm_dsi_host_is_wide_bus_enabled(&msm_host->base)) {
+		if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
+			bits_per_pclk = msm_host->dsc->bits_per_component * 3;
+		else
+			bits_per_pclk = 48;
+	} else {
+		bits_per_pclk = 24;
+	}
+
+	return DIV_ROUND_UP(msm_dsc_get_bytes_per_line(msm_host->dsc) * 8, bits_per_pclk);
+}
+
+/* The video mode timing of the host's mode, in the registers. */
+static void dsi_video_timing(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
 	struct drm_display_mode *mode = msm_host->mode;
 	u32 hs_start = 0, vs_start = 0; /* take sync start as 0 */
@@ -1041,11 +1084,7 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	u32 va_start = v_total - mode->vsync_start;
 	u32 va_end = va_start + mode->vdisplay;
 	u32 hdisplay = mode->hdisplay;
-	u32 wc;
-	int ret;
-	bool wide_bus_enabled = msm_dsi_host_is_wide_bus_enabled(&msm_host->base);
-
-	DBG("");
+	u32 line = dsi_line_pclks(msm_host, is_bonded_dsi);
 
 	/*
 	 * For bonded DSI mode, the current DRM mode has
@@ -1063,8 +1102,40 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	}
 
 	if (msm_host->dsc) {
+		h_total = h_total - hdisplay + line;
+		ha_end = ha_start + line;
+	}
+
+	dsi_write(msm_host, REG_DSI_ACTIVE_H,
+		DSI_ACTIVE_H_START(ha_start) |
+		DSI_ACTIVE_H_END(ha_end));
+	dsi_write(msm_host, REG_DSI_ACTIVE_V,
+		DSI_ACTIVE_V_START(va_start) |
+		DSI_ACTIVE_V_END(va_end));
+	dsi_write(msm_host, REG_DSI_TOTAL,
+		DSI_TOTAL_H_TOTAL(h_total - 1) |
+		DSI_TOTAL_V_TOTAL(v_total - 1));
+
+	dsi_write(msm_host, REG_DSI_ACTIVE_HSYNC,
+		DSI_ACTIVE_HSYNC_START(hs_start) |
+		DSI_ACTIVE_HSYNC_END(hs_end));
+	dsi_write(msm_host, REG_DSI_ACTIVE_VSYNC_HPOS, 0);
+	dsi_write(msm_host, REG_DSI_ACTIVE_VSYNC_VPOS,
+		DSI_ACTIVE_VSYNC_VPOS_START(vs_start) |
+		DSI_ACTIVE_VSYNC_VPOS_END(vs_end));
+}
+
+static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
+{
+	struct drm_display_mode *mode = msm_host->mode;
+	u32 hdisplay;
+	u32 wc;
+	int ret;
+
+	DBG("");
+
+	if (msm_host->dsc) {
 		struct drm_dsc_config *dsc = msm_host->dsc;
-		u32 bits_per_pclk;
 
 		/* update dsc params with timing params */
 		if (!dsc || !mode->hdisplay || !mode->vdisplay) {
@@ -1083,60 +1154,20 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		ret = dsi_populate_dsc_params(msm_host, dsc);
 		if (ret)
 			return;
-
-		/*
-		 * DPU sends 3 bytes per pclk cycle to DSI. If widebus is
-		 * enabled, MDP always sends out 48-bit compressed data per
-		 * pclk and on average, for video mode, DSI consumes only an
-		 * amount of compressed data equivalent to the uncompressed
-		 * pixel depth per pclk.
-		 *
-		 * Calculate the number of pclks needed to transmit one line of
-		 * the compressed data.
-
-		 * The back/font porch and pulse width are kept intact. For
-		 * VIDEO mode they represent timing parameters rather than
-		 * actual data transfer, see the documentation for
-		 * dsi_adjust_pclk_for_compression(). For CMD mode they are
-		 * unused anyway.
-		 */
-		h_total -= hdisplay;
-		if (wide_bus_enabled) {
-			if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
-				bits_per_pclk = dsc->bits_per_component * 3;
-			else
-				bits_per_pclk = 48;
-		} else {
-			bits_per_pclk = 24;
-		}
-
-		hdisplay = DIV_ROUND_UP(msm_dsc_get_bytes_per_line(msm_host->dsc) * 8, bits_per_pclk);
-
-		h_total += hdisplay;
-		ha_end = ha_start + hdisplay;
 	}
+
+	hdisplay = dsi_line_pclks(msm_host, is_bonded_dsi);
 
 	if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) {
 		if (msm_host->dsc)
 			dsi_update_dsc_timing(msm_host, false);
 
-		dsi_write(msm_host, REG_DSI_ACTIVE_H,
-			DSI_ACTIVE_H_START(ha_start) |
-			DSI_ACTIVE_H_END(ha_end));
-		dsi_write(msm_host, REG_DSI_ACTIVE_V,
-			DSI_ACTIVE_V_START(va_start) |
-			DSI_ACTIVE_V_END(va_end));
-		dsi_write(msm_host, REG_DSI_TOTAL,
-			DSI_TOTAL_H_TOTAL(h_total - 1) |
-			DSI_TOTAL_V_TOTAL(v_total - 1));
+		if (msm_host->timing_db) {
+			dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
+			msm_host->timing_db = false;
+		}
 
-		dsi_write(msm_host, REG_DSI_ACTIVE_HSYNC,
-			DSI_ACTIVE_HSYNC_START(hs_start) |
-			DSI_ACTIVE_HSYNC_END(hs_end));
-		dsi_write(msm_host, REG_DSI_ACTIVE_VSYNC_HPOS, 0);
-		dsi_write(msm_host, REG_DSI_ACTIVE_VSYNC_VPOS,
-			DSI_ACTIVE_VSYNC_VPOS_START(vs_start) |
-			DSI_ACTIVE_VSYNC_VPOS_END(vs_end));
+		dsi_video_timing(msm_host, is_bonded_dsi);
 	} else {		/* command mode */
 		if (msm_host->dsc)
 			dsi_update_dsc_timing(msm_host, true);
@@ -2846,6 +2877,71 @@ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 	}
 
 	return 0;
+}
+
+/*
+ * Whether a video mode host goes from @old to @new between two frames: the
+ * new mode's link rate within half a percent of the old one's, so the link
+ * keeps its clock and only the timing registers change. Panels made for it
+ * pick the porches of each rate to keep the rate, as downstream's dynamic
+ * fps does with its fixed link clock.
+ */
+bool msm_dsi_host_can_set_refresh(struct mipi_dsi_host *host,
+				  const struct drm_display_mode *old,
+				  const struct drm_display_mode *new,
+				  bool is_bonded_dsi)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	unsigned long a, b;
+
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) ||
+	    !msm_host->power_on || !msm_host->mode)
+		return false;
+
+	a = dsi_get_pclk_rate(msm_host, old, is_bonded_dsi);
+	b = dsi_get_pclk_rate(msm_host, new, is_bonded_dsi);
+
+	return a && b && abs_diff(a, b) <= a / 200;
+}
+
+/*
+ * Moves a running video mode host to @mode, one msm_dsi_host_can_set_refresh()
+ * accepts: the timing registers take it at the next frame boundary, the link
+ * clocks stay.
+ */
+int msm_dsi_host_set_refresh(struct mipi_dsi_host *host,
+			     const struct drm_display_mode *mode,
+			     bool is_bonded_dsi)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	int ret;
+
+	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) || !msm_host->power_on)
+		return -EINVAL;
+
+	ret = msm_dsi_host_set_display_mode(host, mode);
+	if (ret)
+		return ret;
+
+	dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 1);
+	msm_host->timing_db = true;
+	dsi_video_timing(msm_host, is_bonded_dsi);
+	/* the registers are written before the flush takes them */
+	wmb();
+	dsi_write(msm_host, REG_DSI_TIMING_FLUSH, 1);
+
+	return 0;
+}
+
+void msm_dsi_host_refresh_done(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	if (!msm_host->timing_db || !msm_host->power_on)
+		return;
+
+	dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
+	msm_host->timing_db = false;
 }
 
 enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,

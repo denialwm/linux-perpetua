@@ -91,6 +91,17 @@ struct panel_desc {
 	int (*init_sequence)(struct panel_info *pinfo);
 
 	bool is_dual_dsi;
+	/*
+	 * Its modes are the rates of one timing, with the porches stock picks
+	 * for each so the link rate stays: the panel follows a switch between
+	 * them while lit, as stock's dynamic fps does.
+	 */
+	bool porch_refresh;
+	/*
+	 * The one rate porch_refresh leaves out: the switch takes it, but the
+	 * links report FIFO errors there until a full modeset.
+	 */
+	unsigned int porch_refresh_skip;
 
 	struct drm_dsc_config dsc;
 };
@@ -337,6 +348,8 @@ static struct panel_desc iceland_csot_desc = {
 		      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT,
 	.init_sequence = iceland_csot_init_sequence,
 	.is_dual_dsi = true,
+	.porch_refresh = true,
+	.porch_refresh_skip = 90,
 	.dsc = {
 		.dsc_version_major = 0x1,
 		/* As the bootloader and the stock kernel run the panel. */
@@ -858,14 +871,39 @@ static void nt36536_debugfs_init(struct drm_panel *panel, struct dentry *root)
 	debugfs_create_file("recover", 0200, root, pinfo, &nt36536_recover_fops);
 }
 
+/* The link's new porches are the switch: the panel needs no command. */
+static int nt36536_set_refresh(struct drm_panel *panel,
+			       const struct drm_display_mode *mode)
+{
+	return 0;
+}
+
+static bool nt36536_can_set_refresh(struct drm_panel *panel,
+				    const struct drm_display_mode *old,
+				    const struct drm_display_mode *new)
+{
+	unsigned int skip = to_panel_info(panel)->desc->porch_refresh_skip;
+
+	return drm_mode_vrefresh(old) != skip && drm_mode_vrefresh(new) != skip;
+}
+
+#define NT36536_PANEL_FUNCS \
+	.disable = nt36536_disable, \
+	.enable = nt36536_enable, \
+	.prepare = nt36536_prepare, \
+	.unprepare = nt36536_unprepare, \
+	.get_modes = nt36536_get_modes, \
+	.get_orientation = nt36536_get_orientation, \
+	.debugfs_init = nt36536_debugfs_init
+
 static const struct drm_panel_funcs nt36536_panel_funcs = {
-	.disable = nt36536_disable,
-	.enable = nt36536_enable,
-	.prepare = nt36536_prepare,
-	.unprepare = nt36536_unprepare,
-	.get_modes = nt36536_get_modes,
-	.get_orientation = nt36536_get_orientation,
-	.debugfs_init = nt36536_debugfs_init,
+	NT36536_PANEL_FUNCS,
+};
+
+static const struct drm_panel_funcs nt36536_porch_refresh_panel_funcs = {
+	NT36536_PANEL_FUNCS,
+	.set_refresh = nt36536_set_refresh,
+	.can_set_refresh = nt36536_can_set_refresh,
 };
 
 static int nt36536_probe(struct mipi_dsi_device *dsi)
@@ -875,9 +913,15 @@ static int nt36536_probe(struct mipi_dsi_device *dsi)
 	struct mipi_dsi_host *dsi1_host;
 	struct panel_info *pinfo;
 	const struct mipi_dsi_device_info *info;
+	const struct panel_desc *desc = of_device_get_match_data(dev);
 	int i, ret;
 
+	if (!desc)
+		return -ENODEV;
+
 	pinfo = devm_drm_panel_alloc(dev, struct panel_info, panel,
+				     desc->porch_refresh ?
+				     &nt36536_porch_refresh_panel_funcs :
 				     &nt36536_panel_funcs,
 				     DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(pinfo))
@@ -904,9 +948,7 @@ static int nt36536_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set reset gpio\n");
 
-	pinfo->desc = (struct panel_desc *)of_device_get_match_data(dev);
-	if (!pinfo->desc)
-		return -ENODEV;
+	pinfo->desc = (struct panel_desc *)desc;
 
 	pinfo->error_gpios = devm_gpiod_get_array_optional(dev, "error-flag",
 							   GPIOD_IN);

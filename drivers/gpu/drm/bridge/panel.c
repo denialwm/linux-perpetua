@@ -233,15 +233,32 @@ bool drm_bridge_is_panel(const struct drm_bridge *bridge)
 }
 EXPORT_SYMBOL(drm_bridge_is_panel);
 
-/**
- * drm_panel_bridge_can_set_refresh - whether a panel bridge's panel changes
- * refresh rate without a modeset
- * @bridge: a panel bridge
- */
-bool drm_panel_bridge_can_set_refresh(struct drm_bridge *bridge)
+static bool panel_bridge_has_set_refresh(struct drm_bridge *bridge)
 {
 	return drm_bridge_is_panel(bridge) &&
 	       drm_bridge_to_panel_bridge(bridge)->panel->funcs->set_refresh;
+}
+
+/**
+ * drm_panel_bridge_can_set_refresh - whether a panel bridge's panel goes from
+ * @old to @new without a modeset
+ * @bridge: a panel bridge
+ * @old: the running mode
+ * @new: the mode to switch to
+ */
+bool drm_panel_bridge_can_set_refresh(struct drm_bridge *bridge,
+				      const struct drm_display_mode *old,
+				      const struct drm_display_mode *new)
+{
+	const struct drm_panel_funcs *funcs;
+
+	if (!panel_bridge_has_set_refresh(bridge))
+		return false;
+
+	funcs = drm_bridge_to_panel_bridge(bridge)->panel->funcs;
+	return !funcs->can_set_refresh ||
+	       funcs->can_set_refresh(drm_bridge_to_panel_bridge(bridge)->panel,
+				      old, new);
 }
 EXPORT_SYMBOL(drm_panel_bridge_can_set_refresh);
 
@@ -256,7 +273,7 @@ int drm_panel_bridge_set_refresh(struct drm_bridge *bridge,
 {
 	struct drm_panel *panel;
 
-	if (!drm_panel_bridge_can_set_refresh(bridge))
+	if (!panel_bridge_has_set_refresh(bridge))
 		return -EOPNOTSUPP;
 	panel = drm_bridge_to_panel_bridge(bridge)->panel;
 	return panel->funcs->set_refresh(panel, mode);

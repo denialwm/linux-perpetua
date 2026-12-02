@@ -305,6 +305,18 @@ static void dpu_hw_intf_setup_prg_fetch(
 	DPU_REG_WRITE(c, INTF_CONFIG, fetch_enable);
 }
 
+static void dpu_hw_intf_get_prg_fetch(struct dpu_hw_intf *intf,
+				      struct dpu_hw_intf_prog_fetch *fetch,
+				      u32 *hsync_period, u32 *vsync_period)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+
+	fetch->enable = !!(DPU_REG_READ(c, INTF_CONFIG) & BIT(31));
+	fetch->fetch_start = DPU_REG_READ(c, INTF_PROG_FETCH_START);
+	*hsync_period = DPU_REG_READ(c, INTF_HSYNC_CTL) >> 16;
+	*vsync_period = DPU_REG_READ(c, INTF_VSYNC_PERIOD_F0);
+}
+
 static void dpu_hw_intf_bind_pingpong_blk(
 		struct dpu_hw_intf *intf,
 		const enum dpu_pingpong pp)
@@ -649,6 +661,7 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 
 	c->ops.setup_timing_gen = dpu_hw_intf_setup_timing_engine;
 	c->ops.setup_prg_fetch  = dpu_hw_intf_setup_prg_fetch;
+	c->ops.get_prg_fetch  = dpu_hw_intf_get_prg_fetch;
 	c->ops.get_status = dpu_hw_intf_get_status;
 	c->ops.enable_timing = dpu_hw_intf_enable_timing_engine;
 	c->ops.get_line_count = dpu_hw_intf_get_line_count;

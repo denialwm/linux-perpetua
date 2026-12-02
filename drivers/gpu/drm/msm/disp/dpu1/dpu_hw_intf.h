@@ -61,6 +61,8 @@ struct dpu_hw_intf_cmd_mode_cfg {
  *  Assumption is these functions will be called after clocks are enabled
  * @setup_timing_gen : programs the timing engine
  * @setup_prg_fetch  : enables/disables the programmable fetch logic
+ * @get_prg_fetch    : reads the programmable fetch the engine runs with,
+ *                     and its line length and frame length in pixels
  * @enable_timing: enable/disable timing engine
  * @get_status: returns if timing engine is enabled or not
  * @get_line_count: reads current vertical line counter
@@ -84,6 +86,10 @@ struct dpu_hw_intf_ops {
 
 	void (*setup_prg_fetch)(struct dpu_hw_intf *intf,
 			const struct dpu_hw_intf_prog_fetch *fetch);
+
+	void (*get_prg_fetch)(struct dpu_hw_intf *intf,
+			struct dpu_hw_intf_prog_fetch *fetch,
+			u32 *hsync_period, u32 *vsync_period);
 
 	void (*enable_timing)(struct dpu_hw_intf *intf,
 			u8 enable);

@@ -589,6 +589,18 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
 	drm_enc = phys_enc->parent;
 
 	ctl = phys_enc->hw_ctl;
+
+	/*
+	 * After atomic_begin cleared the pending flush: the interface takes a
+	 * refresh switch's timing with this kickoff.
+	 */
+	if (phys_enc->refresh_flush) {
+		phys_enc->refresh_flush = false;
+		if (!(dpu_encoder_phys_vid_needs_single_flush(phys_enc) &&
+		      !dpu_encoder_phys_vid_is_master(phys_enc)))
+			ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+	}
+
 	if (!ctl->ops.wait_reset_status)
 		return;
 
@@ -766,6 +778,61 @@ static int dpu_encoder_phys_vid_get_frame_count(
 	return s.frame_count;
 }
 
+/*
+ * The cached mode is a new refresh rate of the running one: its porches go
+ * into the running timing engine, which takes them at the frame boundary
+ * after the next kickoff flushes the interface.
+ *
+ * The engine keeps the programmable fetch it runs with, the bootloader's on
+ * a stream taken over (see dpu_encoder_phys_vid_setup_timing_engine()), as
+ * many lines before the end of the new frame as of the old one, and never
+ * before its front porch.
+ */
+static void dpu_encoder_phys_vid_set_refresh(struct dpu_encoder_phys *phys_enc)
+{
+	struct dpu_hw_intf *intf = phys_enc->hw_intf;
+	struct dpu_hw_intf_timing_params timing_params = { 0 };
+	struct dpu_hw_intf_prog_fetch fetch = { 0 };
+	struct drm_display_mode mode;
+	const struct msm_format *fmt;
+	unsigned long lock_flags;
+	u32 fmt_fourcc, hsync_period = 0, vsync_period = 0;
+
+	if (!intf->ops.setup_timing_gen || !intf->ops.get_prg_fetch ||
+	    !intf->ops.setup_prg_fetch)
+		return;
+
+	drm_mode_init(&mode, &phys_enc->cached_mode);
+	fmt_fourcc = dpu_encoder_get_drm_fmt(phys_enc);
+	if (phys_enc->split_role != ENC_ROLE_SOLO || fmt_fourcc == DRM_FORMAT_YUV420) {
+		mode.hdisplay >>= 1;
+		mode.htotal >>= 1;
+		mode.hsync_start >>= 1;
+		mode.hsync_end >>= 1;
+		mode.hskew >>= 1;
+	}
+
+	drm_mode_to_intf_timing_params(phys_enc, &mode, &timing_params);
+	fmt = mdp_get_format(&phys_enc->dpu_kms->base, fmt_fourcc, 0);
+
+	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+	intf->ops.get_prg_fetch(intf, &fetch, &hsync_period, &vsync_period);
+	if (fetch.enable && hsync_period && fetch.fetch_start &&
+	    fetch.fetch_start <= vsync_period) {
+		u32 lines = (vsync_period - (fetch.fetch_start - 1)) / hsync_period;
+
+		lines = min(lines, timing_params.v_front_porch);
+		fetch.fetch_start = (get_vertical_total(&timing_params) - lines) *
+				    get_horizontal_total(&timing_params) + 1;
+	}
+	intf->ops.setup_timing_gen(intf, &timing_params, fmt);
+	if (fetch.enable)
+		intf->ops.setup_prg_fetch(intf, &fetch);
+	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+
+	phys_enc->refresh_flush = true;
+}
+
 static void dpu_encoder_phys_vid_init_ops(struct dpu_encoder_phys_ops *ops)
 {
 	ops->is_master = dpu_encoder_phys_vid_is_master;
@@ -782,6 +849,7 @@ static void dpu_encoder_phys_vid_init_ops(struct dpu_encoder_phys_ops *ops)
 	ops->needs_single_flush = dpu_encoder_phys_vid_needs_single_flush;
 	ops->get_line_count = dpu_encoder_phys_vid_get_line_count;
 	ops->get_frame_count = dpu_encoder_phys_vid_get_frame_count;
+	ops->set_refresh = dpu_encoder_phys_vid_set_refresh;
 }
 
 /**

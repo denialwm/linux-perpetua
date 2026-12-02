@@ -753,7 +753,15 @@ void dpu_crtc_frame_event_cb(struct drm_crtc *crtc, u32 event)
  */
 void dpu_crtc_complete_commit(struct drm_crtc *crtc)
 {
+	struct drm_encoder *encoder;
+
 	trace_dpu_crtc_complete_commit(DRMID(crtc));
+
+	/* The frame with a refresh switch's timing is out. */
+	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed)
+		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
+			dpu_encoder_refresh_done(encoder);
+
 	dpu_core_perf_crtc_update(crtc, 0);
 	_dpu_crtc_complete_flip(crtc);
 }
@@ -1605,8 +1613,8 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 /*
  * Whether a mode change is a refresh rate change alone, which the display
  * makes between two frames: the same display, on and staying on, the same
- * mode but for its vertical blank, and a panel that switches rates while
- * lit.
+ * picture with other blanking, and an encoder and panel that switch rates
+ * that way (dpu_encoder_can_set_refresh()).
  */
 static bool dpu_crtc_refresh_only(struct drm_crtc *crtc,
 				  struct drm_atomic_commit *state)
@@ -1622,15 +1630,13 @@ static bool dpu_crtc_refresh_only(struct drm_crtc *crtc,
 	    drm_crtc_in_clone_mode(old) || drm_crtc_in_clone_mode(new))
 		return false;
 
-	if (a->clock != b->clock || a->hdisplay != b->hdisplay ||
-	    a->hsync_start != b->hsync_start || a->hsync_end != b->hsync_end ||
-	    a->htotal != b->htotal || a->hskew != b->hskew ||
-	    a->vdisplay != b->vdisplay || a->vscan != b->vscan ||
-	    a->flags != b->flags || a->vtotal == b->vtotal)
+	if (a->hdisplay != b->hdisplay || a->vdisplay != b->vdisplay ||
+	    a->vscan != b->vscan || a->flags != b->flags ||
+	    (a->htotal == b->htotal && a->vtotal == b->vtotal))
 		return false;
 
 	drm_for_each_encoder_mask(encoder, crtc->dev, new->encoder_mask)
-		if (!dpu_encoder_can_set_refresh(encoder))
+		if (!dpu_encoder_can_set_refresh(encoder, a, b))
 			return false;
 
 	return true;
