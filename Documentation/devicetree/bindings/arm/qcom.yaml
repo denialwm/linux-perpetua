@@ -1141,6 +1141,7 @@ properties:
 
       - items:
           - enum:
+              - motorola,rtwo
               - oneplus,aston
               - qcom,sm8550-hdk
               - qcom,sm8550-mtp
