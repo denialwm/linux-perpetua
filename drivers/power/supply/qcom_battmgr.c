@@ -1066,6 +1066,22 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		ret = qcom_battmgr_bat_oplus_update(battmgr, psp);
 	else
 		ret = qcom_battmgr_bat_sm8350_update(battmgr, psp);
+
+	/*
+	 * Some firmware, such as Motorola's on SM8550, cannot report the charge
+	 * control thresholds. They are the host's own: answer from its copy, or
+	 * with no data, so that the battery's other properties still read.
+	 */
+	if (ret < 0 && (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+			psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)) {
+		if (!battmgr->info.charge_ctrl_end) {
+			/* No thresholds: charging runs from 0 to 100 %. */
+			val->intval = psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD ?
+				      CHARGE_CTRL_END_THR_MAX : 0;
+			return 0;
+		}
+		ret = 0;
+	}
 	if (ret < 0)
 		return ret;
 
@@ -1255,12 +1271,12 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, target_soc, delta_soc);
-	if (!ret) {
+	if (!ret || battmgr->variant == QCOM_BATTMGR_SM8550) {
 		battmgr->info.charge_ctrl_start = start_soc;
 		WRITE_ONCE(battmgr->info.charge_ctrl_end, target_soc);
 	}
 	mutex_unlock(&battmgr->lock);
-	if (!ret && battmgr->variant == QCOM_BATTMGR_SM8550)
+	if (battmgr->variant == QCOM_BATTMGR_SM8550)
 		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
 
 	return 0;
@@ -1278,12 +1294,17 @@ static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, i
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, end_soc, delta_soc);
-	if (!ret) {
+	/*
+	 * On SM8550 the host holds the charge at the end threshold itself, so
+	 * it keeps the thresholds even where the firmware refuses them, as
+	 * Motorola's does.
+	 */
+	if (!ret || battmgr->variant == QCOM_BATTMGR_SM8550) {
 		battmgr->info.charge_ctrl_start = end_soc - delta_soc;
 		WRITE_ONCE(battmgr->info.charge_ctrl_end, end_soc);
 	}
 	mutex_unlock(&battmgr->lock);
-	if (!ret && battmgr->variant == QCOM_BATTMGR_SM8550)
+	if (battmgr->variant == QCOM_BATTMGR_SM8550)
 		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
 
 	return 0;
