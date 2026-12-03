@@ -1002,6 +1002,7 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 
 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
 
+	gpu->devfreq.polling_ms = config->devfreq_polling_ms;
 	msm_devfreq_init(gpu);
 
 	gpu->vm = gpu->funcs->create_vm(gpu, pdev);
