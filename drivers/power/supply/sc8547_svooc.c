@@ -337,6 +337,8 @@ struct sc8547_svooc {
 	unsigned int reset;
 	unsigned long reset_at;
 	bool stopping;
+	/* A session ended by system sleep, to be started again on resume. */
+	bool slept;
 	/* The battery holds charging; its next change may lift that. */
 	bool held;
 	/* The board's bypass range of the adapter current, 0 for none. */
@@ -1915,7 +1917,7 @@ static int svooc_supply_changed(struct notifier_block *nb, unsigned long event,
 			mod_delayed_work(system_highpri_wq, &sv->work, 0);
 		return NOTIFY_OK;
 	}
-	if (data != sv->usb)
+	if (data != sv->usb || READ_ONCE(sv->stopping))
 		return NOTIFY_DONE;
 	if (!svooc_get(sv->usb, POWER_SUPPLY_PROP_ONLINE, &online) && !online)
 		sv->plugged_at = jiffies;
@@ -2079,15 +2081,18 @@ static struct power_supply *svooc_get_battery(struct sc8547_svooc *sv)
 	return battery;
 }
 
-static void svooc_cleanup(void *data)
+/*
+ * End a session for good or until resume: the pumps and the PHY off, the
+ * buck's input and the D+/D- lines given back, no new session started.
+ */
+static void svooc_halt(struct sc8547_svooc *sv, int error, const char *why)
 {
-	struct sc8547_svooc *sv = data;
-
-	power_supply_unreg_notifier(&sv->notifier);
-	sv->stopping = true;
+	WRITE_ONCE(sv->stopping, true);
 	cancel_delayed_work_sync(&sv->work);
 	mutex_lock(&sv->lock);
-	svooc_stop_locked(sv, -ESHUTDOWN);
+	if (why)
+		sv->why = why;
+	svooc_stop_locked(sv, error);
 	mutex_unlock(&sv->lock);
 	cancel_delayed_work_sync(&sv->work);
 	if (sv->state == SVOOC_STOPPING)
@@ -2095,6 +2100,15 @@ static void svooc_cleanup(void *data)
 	svooc_ffc_stop(sv);
 	if (sv->reset == 1 && svooc_set_input(sv, false))
 		dev_err(sv->dev, "cannot restore the charger input\n");
+	sv->reset = 0;
+}
+
+static void svooc_cleanup(void *data)
+{
+	struct sc8547_svooc *sv = data;
+
+	power_supply_unreg_notifier(&sv->notifier);
+	svooc_halt(sv, -ESHUTDOWN, NULL);
 	sc8547_set_phy_handler(sv->main, NULL, NULL);
 	debugfs_remove_recursive(sv->debugfs);
 	device_init_wakeup(sv->dev, false);
@@ -2464,24 +2478,54 @@ static void svooc_shutdown(struct auxiliary_device *adev)
 
 	if (!sv)
 		return;
-	sv->stopping = true;
-	cancel_delayed_work_sync(&sv->work);
-	mutex_lock(&sv->lock);
-	svooc_stop_locked(sv, -ESHUTDOWN);
-	mutex_unlock(&sv->lock);
-	cancel_delayed_work_sync(&sv->work);
-	if (sv->state == SVOOC_STOPPING)
-		svooc_restore(sv);
-	svooc_ffc_stop(sv);
-	if (sv->reset == 1 && svooc_set_input(sv, false))
-		dev_err(sv->dev, "cannot restore the charger input\n");
+	svooc_halt(sv, -ESHUTDOWN, NULL);
 }
+
+/*
+ * A session cannot run through system sleep: its frames need the PHY
+ * interrupt and the I2C bus, both gone in the noirq phase, and a session
+ * cut off there may leave the buck's input suspended for the whole sleep.
+ * End it while the bus still works; the buck charges through the sleep
+ * and the adapter, which drops to 5 V once replies stop, gets a new
+ * handshake on resume.
+ */
+static int svooc_suspend(struct device *dev)
+{
+	struct sc8547_svooc *sv = dev_get_drvdata(dev);
+	enum svooc_state state = READ_ONCE(sv->state);
+
+	sv->slept = state >= SVOOC_IDENTIFY && state < SVOOC_STOPPING;
+	svooc_halt(sv, -EAGAIN, "system sleep");
+	return 0;
+}
+
+static int svooc_resume(struct device *dev)
+{
+	struct sc8547_svooc *sv = dev_get_drvdata(dev);
+
+	mutex_lock(&sv->lock);
+	if (sv->slept && sv->state == SVOOC_DONE) {
+		sv->state = SVOOC_IDLE;
+		sv->error = 0;
+		sv->retries = 0;
+	}
+	sv->slept = false;
+	mutex_unlock(&sv->lock);
+	WRITE_ONCE(sv->stopping, false);
+	mod_delayed_work(system_highpri_wq, &sv->work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(svooc_pm_ops, svooc_suspend, svooc_resume);
 
 static struct auxiliary_driver svooc_driver = {
 	.name = "svooc",
 	.probe = svooc_probe,
 	.shutdown = svooc_shutdown,
 	.id_table = svooc_id_table,
+	.driver = {
+		.pm = pm_sleep_ptr(&svooc_pm_ops),
+	},
 };
 module_auxiliary_driver(svooc_driver);
 
