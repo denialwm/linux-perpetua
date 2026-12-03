@@ -48,9 +48,16 @@
 #define TFA9865_KEY1			0xa0
 #define TFA9865_KEY2			0xa1
 #define TFA9865_KEY1_SEED		0xfb
+#define TFA9865_MTP_CFG0		0xf0
+#define TFA9865_MTP_CFG0_NOLPM		BIT(9)	/* no low power modes (N variant) */
+#define TFA9865_MTP_CFG3		0xf3
+#define TFA9865_MTP_CFG3_TYPESEL	GENMASK(12, 11)	/* zero on the TFA9866 */
+#define TFA9865_MTP_CFG4		0xf4
+#define TFA9865_MTP_CFG4_LIMITDCDC	BIT(15)	/* set on the TFA9864 */
 
 #define TFA9865_FAMILY			0x98
 #define TFA9865_REVISION		0x66
+#define TFA9865_DEVREV_MN1		0x30
 
 #define TFA9865_MANSTATE_POWERDOWN	0
 #define TFA9865_MANSTATE_WAIT_SRC	1
@@ -263,7 +270,69 @@ static const struct reg_sequence tfa9865_b0_init[] = {
 	{ 0xdd, 0x01b6 },
 };
 
-static int tfa9865_init(struct tfa9865 *tfa9865)
+/*
+ * "generated code" version 3 for TFA9865 MN1A3 (device revision 0x30), as
+ * found on the OnePlus 15, from the Goodix tfa98xx driver
+ */
+static const struct reg_sequence tfa9865_mn1_init[] = {
+	{ 0x00, 0xf241 },
+	{ 0x02, 0x0628 },
+	{ 0x50, 0xc000 },
+	{ 0x5a, 0x5f4c },
+	{ 0x5b, 0x74e2 },
+	{ 0x5c, 0x302b },
+	{ 0x5f, 0x00a0 },
+	{ 0x62, 0x05c6 },
+	{ 0x63, 0x80d4 },
+	{ 0x67, 0x0066 },
+	{ 0x68, 0x0820 },
+	{ 0x74, 0x60f0 },
+	{ 0x75, 0x0e00 },
+	{ 0x78, 0x0001 },
+	{ 0x7c, 0x10f2 },
+	{ 0xcf, 0x2cd7 },
+	{ 0xd7, 0x1000 },
+	{ 0xdd, 0x0036 },
+};
+
+static int tfa9865_write_init(struct tfa9865 *tfa9865, unsigned int devrev)
+{
+	struct regmap *regmap = tfa9865->regmap;
+	unsigned int val;
+	int ret;
+
+	if (devrev != TFA9865_DEVREV_MN1)
+		return regmap_multi_reg_write(regmap, tfa9865_b0_init,
+					      ARRAY_SIZE(tfa9865_b0_init));
+
+	/*
+	 * The same revision is shared by the TFA9864, TFA9865 and TFA9866 and
+	 * by their N and MN variants, the MTP tells them apart. It reads as
+	 * zero in power down, so check it here with the oscillator running.
+	 * Only the TFA9865 MN sequence is known.
+	 */
+	ret = regmap_read(regmap, TFA9865_MTP_CFG3, &val);
+	if (ret)
+		return ret;
+	if (!FIELD_GET(TFA9865_MTP_CFG3_TYPESEL, val))
+		return -ENODEV;
+
+	ret = regmap_read(regmap, TFA9865_MTP_CFG4, &val);
+	if (ret)
+		return ret;
+	if (val & TFA9865_MTP_CFG4_LIMITDCDC)
+		return -ENODEV;
+
+	ret = regmap_read(regmap, TFA9865_MTP_CFG0, &val);
+	if (ret)
+		return ret;
+	if (val & TFA9865_MTP_CFG0_NOLPM)
+		return -ENODEV;
+
+	return regmap_multi_reg_write(regmap, tfa9865_mn1_init, ARRAY_SIZE(tfa9865_mn1_init));
+}
+
+static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 {
 	struct regmap *regmap = tfa9865->regmap;
 	unsigned int seed;
@@ -297,7 +366,7 @@ static int tfa9865_init(struct tfa9865 *tfa9865)
 	regmap_write(regmap, TFA9865_KEY1, seed ^ 0x005a);
 	regmap_write(regmap, TFA9865_KEY2, 0x005a);
 
-	ret = regmap_multi_reg_write(regmap, tfa9865_b0_init, ARRAY_SIZE(tfa9865_b0_init));
+	ret = tfa9865_write_init(tfa9865, devrev);
 
 	/* Lock the keys again */
 	regmap_write(regmap, TFA9865_KEY2, 0);
@@ -369,12 +438,12 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 	if (ret)
 		return ret;
 
-	/* Only the B0 init sequence is known */
+	/* Only the B0 and MN1 init sequences are known */
 	devrev = FIELD_GET(TFA9865_DEVICE_INFO_DEVREV, val);
-	if (((devrev >> 2) & 0x3) != 1 || (devrev & 0xf0))
+	if ((((devrev >> 2) & 0x3) != 1 || (devrev & 0xf0)) && devrev != TFA9865_DEVREV_MN1)
 		return dev_err_probe(dev, -ENODEV, "unsupported device revision %#x\n", devrev);
 
-	ret = tfa9865_init(tfa9865);
+	ret = tfa9865_init(tfa9865, devrev);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize\n");
 
