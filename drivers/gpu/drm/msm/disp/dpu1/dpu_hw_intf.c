@@ -613,6 +613,50 @@ static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 	DPU_REG_WRITE(&intf->hw, INTF_CONFIG2, intf_cfg2);
 }
 
+static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf,
+				  const struct dpu_hw_intf_timing_params *p,
+				  u32 default_fps, u32 min_fps)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+	u32 hsync_period, vsync_period, vsync_period_slow;
+	u32 steps;
+
+	if (!min_fps || min_fps > default_fps)
+		return;
+
+	hsync_period = p->hsync_pulse_width + p->h_back_porch + p->width +
+		       p->h_front_porch;
+	vsync_period = p->vsync_pulse_width + p->v_back_porch + p->height +
+		       p->v_front_porch;
+
+	/*
+	 * Quantize slow VTOTAL to an integer multiple of vsync_period so it
+	 * aligns with avr_step_lines (INTF_AVR_MODE[31:16]); a non-multiple
+	 * overshoots the step comparator and stalls the timing engine.
+	 */
+	steps = default_fps / min_fps;
+	vsync_period_slow = vsync_period * max(steps, 1U);
+	DPU_REG_WRITE(c, INTF_AVR_VTOTAL, vsync_period_slow * hsync_period);
+}
+
+static void dpu_hw_intf_avr_ctrl(struct dpu_hw_intf *intf, bool enable,
+				 u32 step_lines)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+	u32 mode = 0;
+
+	if (enable && step_lines <= 0xffff)
+		mode = step_lines << 16;
+
+	DPU_REG_WRITE(c, INTF_AVR_CONTROL, enable ? BIT(0) : 0);
+	DPU_REG_WRITE(c, INTF_AVR_MODE, mode);
+}
+
+static void dpu_hw_intf_avr_trigger(struct dpu_hw_intf *intf)
+{
+	DPU_REG_WRITE(&intf->hw, INTF_AVR_TRIGGER, 0x1);
+}
+
 /**
  * dpu_hw_intf_boot_running() - Whether the bootloader left an interface's
  * timing engine on.
@@ -683,6 +727,9 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 		else
 			c->ops.vsync_sel = dpu_hw_intf_vsync_sel;
 		c->ops.disable_autorefresh = dpu_hw_intf_disable_autorefresh;
+		c->ops.setup_avr = dpu_hw_intf_setup_avr;
+		c->ops.avr_ctrl = dpu_hw_intf_avr_ctrl;
+		c->ops.avr_trigger = dpu_hw_intf_avr_trigger;
 	}
 
 	/* Technically, INTF_CONFIG2 is present for DPU 5.0+, but

@@ -518,6 +518,9 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 		return PTR_ERR(connector);
 	}
 
+	if (!msm_dsi_is_cmd_mode(msm_dsi))
+		drm_connector_attach_vrr_capable_property(connector);
+
 	return 0;
 }
 
@@ -712,6 +715,19 @@ void msm_dsi_refresh_done(struct msm_dsi *msm_dsi)
 	msm_dsi_host_refresh_done(msm_dsi->host);
 	if (IS_BONDED_DSI() && other_dsi)
 		msm_dsi_host_refresh_done(other_dsi->host);
+}
+
+void msm_dsi_setup_avr(struct msm_dsi *msm_dsi, bool enable)
+{
+	struct msm_dsi *other_dsi;
+
+	if (!msm_dsi || msm_dsi_is_cmd_mode(msm_dsi))
+		return;
+
+	other_dsi = dsi_mgr_get_other_dsi(msm_dsi->id);
+	msm_dsi_host_setup_avr(msm_dsi->host, enable);
+	if (IS_BONDED_DSI() && other_dsi)
+		msm_dsi_host_setup_avr(other_dsi->host, enable);
 }
 
 const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)

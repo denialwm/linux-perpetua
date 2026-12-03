@@ -310,6 +310,7 @@ bool msm_dsi_can_set_refresh(struct msm_dsi *msm_dsi,
 int msm_dsi_set_refresh(struct msm_dsi *msm_dsi,
 			const struct drm_display_mode *mode);
 void msm_dsi_refresh_done(struct msm_dsi *msm_dsi);
+void msm_dsi_setup_avr(struct msm_dsi *msm_dsi, bool enable);
 #else
 static inline void __init msm_dsi_register(void)
 {
@@ -371,6 +372,9 @@ static inline int msm_dsi_set_refresh(struct msm_dsi *msm_dsi,
 }
 
 static inline void msm_dsi_refresh_done(struct msm_dsi *msm_dsi)
+{
+}
+static inline void msm_dsi_setup_avr(struct msm_dsi *msm_dsi, bool enable)
 {
 }
 #endif

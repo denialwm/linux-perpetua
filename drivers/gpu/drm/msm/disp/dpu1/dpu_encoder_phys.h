@@ -202,6 +202,9 @@ struct dpu_encoder_phys {
 	unsigned int irq[INTR_IDX_MAX];
 	bool has_intf_te;
 	bool refresh_flush;
+	struct drm_connector *connector;
+	bool avr_enabled;
+	u32 avr_min_vfreq;
 };
 
 static inline int dpu_encoder_phys_inc_pending(struct dpu_encoder_phys *phys)

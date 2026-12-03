@@ -860,6 +860,15 @@ void dpu_encoder_refresh_done(struct drm_encoder *drm_enc)
 		msm_dsi_refresh_done(dpu_encoder_dsi(drm_enc));
 }
 
+void dpu_encoder_setup_dsi_avr(struct drm_encoder *drm_enc, bool enable)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	if (dpu_enc->disp_info.intf_type == INTF_DSI &&
+	    !dpu_enc->disp_info.is_cmd_mode)
+		msm_dsi_setup_avr(dpu_encoder_dsi(drm_enc), enable);
+}
+
 static void _dpu_encoder_update_vsync_source(struct dpu_encoder_virt *dpu_enc,
 			struct msm_display_info *disp_info)
 {
@@ -2289,10 +2298,14 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;
 	unsigned long timeout_ms;
+	u32 vrefresh;
 
 	dpu_enc = to_dpu_encoder_virt(drm_enc);
-	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 /
-			drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	vrefresh = drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	if (dpu_enc->cur_master && dpu_enc->cur_master->avr_enabled &&
+	    dpu_enc->cur_master->avr_min_vfreq)
+		vrefresh = min(vrefresh, dpu_enc->cur_master->avr_min_vfreq);
+	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 / vrefresh;
 
 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
 	mod_timer(&dpu_enc->frame_done_timer,

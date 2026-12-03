@@ -98,6 +98,8 @@ void dpu_encoder_set_refresh(struct drm_encoder *drm_enc,
 
 void dpu_encoder_refresh_done(struct drm_encoder *drm_enc);
 
+void dpu_encoder_setup_dsi_avr(struct drm_encoder *drm_enc, bool enable);
+
 void dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
 		struct drm_writeback_job *job);
 

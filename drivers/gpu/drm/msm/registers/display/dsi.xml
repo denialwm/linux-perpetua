@@ -154,6 +154,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 		<bitfield name="HFP_POWER_STOP" pos="24" type="boolean"/>
 		<bitfield name="DATABUS_WIDEN" pos="25" type="boolean"/>
 		<bitfield name="PULSE_MODE_HSA_HE" pos="28" type="boolean"/>
+		<bitfield name="AVR_SUPPORT_ENABLE" pos="29" type="boolean"/>
 	</reg32>
 	<reg32 offset="0x0001c" name="VID_CFG1">
 		<bitfield name="R_SEL" pos="0" type="boolean"/>

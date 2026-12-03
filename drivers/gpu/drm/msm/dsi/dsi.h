@@ -86,6 +86,7 @@ int msm_dsi_host_set_refresh(struct mipi_dsi_host *host,
 			     const struct drm_display_mode *mode,
 			     bool is_bonded_dsi);
 void msm_dsi_host_refresh_done(struct mipi_dsi_host *host);
+void msm_dsi_host_setup_avr(struct mipi_dsi_host *host, bool enable);
 enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
 					    const struct drm_display_mode *mode);
 unsigned long msm_dsi_host_get_mode_flags(struct mipi_dsi_host *host);
