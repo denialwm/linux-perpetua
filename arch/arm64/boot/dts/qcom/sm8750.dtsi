@@ -43,6 +43,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x0>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd0>, <&scmi_dvfs 0>;
@@ -60,6 +61,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x100>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd1>, <&scmi_dvfs 0>;
@@ -71,6 +73,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x200>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd2>, <&scmi_dvfs 0>;
@@ -82,6 +85,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x300>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd3>, <&scmi_dvfs 0>;
@@ -93,6 +97,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x400>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd4>, <&scmi_dvfs 0>;
@@ -104,6 +109,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x500>;
+			capacity-dmips-mhz = <1792>;
 			enable-method = "psci";
 			next-level-cache = <&l2_0>;
 			power-domains = <&cpu_pd5>, <&scmi_dvfs 0>;
@@ -115,6 +121,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x10000>;
+			capacity-dmips-mhz = <1894>;
 			enable-method = "psci";
 			next-level-cache = <&l2_1>;
 			power-domains = <&cpu_pd6>, <&scmi_dvfs 1>;
@@ -132,6 +139,7 @@
 			device_type = "cpu";
 			compatible = "qcom,oryon";
 			reg = <0x0 0x10100>;
+			capacity-dmips-mhz = <1894>;
 			enable-method = "psci";
 			next-level-cache = <&l2_1>;
 			power-domains = <&cpu_pd7>, <&scmi_dvfs 1>;
