@@ -17,7 +17,10 @@ allOf:
 
 properties:
   compatible:
-    const: boe,bj631jhm-t71-d900
+    enum:
+      - boe,bj631jhm-t71-d900
+      # CSOT 1080x2400 panel of the Motorola Edge 40 Pro
+      - csot,nt37705-v1
 
   reg:
     maxItems: 1
