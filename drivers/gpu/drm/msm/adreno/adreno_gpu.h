@@ -126,6 +126,13 @@ struct adreno_info {
 	 * waits. 0: none.
 	 */
 	u32 cpu_latency_us;
+	/**
+	 * @devfreq_polling_ms: Optional sampling period of the frequency
+	 * governor, in milliseconds. A shorter one raises the clock within
+	 * the first frames of a burst of work, such as an animation that
+	 * starts from idle. 0: the msm default.
+	 */
+	u32 devfreq_polling_ms;
 	union {
 		const struct a6xx_info *a6xx;
 	};
