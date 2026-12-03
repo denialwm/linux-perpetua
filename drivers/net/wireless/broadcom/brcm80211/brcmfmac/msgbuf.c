@@ -1773,10 +1773,9 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 						     DMA_TO_DEVICE);
 	if (!msgbuf->tx_pktids)
 		goto fail;
-	/* BCM4388 firmware also reads from posted RX buffers. */
+	/* Firmware also reads from posted RX buffers (BCM4388). */
 	msgbuf->rx_pktids = brcmf_msgbuf_init_pktids(NR_RX_PKTIDS,
-			drvr->bus_if->chip == BRCM_CC_4388_CHIP_ID ?
-			DMA_BIDIRECTIONAL : DMA_FROM_DEVICE);
+						     DMA_BIDIRECTIONAL);
 	if (!msgbuf->rx_pktids)
 		goto fail;
 
