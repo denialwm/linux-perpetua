@@ -838,6 +838,7 @@ static struct i2c_driver cps8601_driver = {
 		.name = "cps8601-pen-charger",
 		.of_match_table = cps8601_of_match,
 		.pm = pm_sleep_ptr(&cps8601_pm_ops),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = cps8601_probe,
 };
