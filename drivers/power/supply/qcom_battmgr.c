@@ -2697,28 +2697,31 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		return;
 	}
 
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
-		switch (opcode) {
-		case BATTMGR_OPLUS_READ_BUFFER: {
-			const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
-			unsigned int i;
-			u32 size;
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
+	    opcode == BATTMGR_OPLUS_READ_BUFFER) {
+		const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
+		unsigned int i;
+		u32 size;
 
-			if (len != sizeof(*buffer)) {
-				battmgr->error = -ENODATA;
-				goto out_complete;
-			}
-			size = le32_to_cpu(buffer->data_size);
-			if (size < (2 + OPLUS_SOURCE_PDOS) * sizeof(__le32) ||
-			    size > sizeof(buffer->data)) {
-				battmgr->error = -ENODATA;
-				goto out_complete;
-			}
-			for (i = 0; i < OPLUS_SOURCE_PDOS; i++)
-				battmgr->oplus.source_pdos[i] = le32_to_cpu(buffer->data[i + 2]);
-			battmgr->error = 0;
+		if (len != sizeof(*buffer)) {
+			battmgr->error = -ENODATA;
 			goto out_complete;
 		}
+		size = le32_to_cpu(buffer->data_size);
+		if (size < (2 + OPLUS_SOURCE_PDOS) * sizeof(__le32) ||
+		    size > sizeof(buffer->data)) {
+			battmgr->error = -ENODATA;
+			goto out_complete;
+		}
+		for (i = 0; i < OPLUS_SOURCE_PDOS; i++)
+			battmgr->oplus.source_pdos[i] = le32_to_cpu(buffer->data[i + 2]);
+		battmgr->error = 0;
+		goto out_complete;
+	}
+
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
+		switch (opcode) {
 		case BATTMGR_OPLUS_PROPERTY_SET:
 		case BATTMGR_OPLUS_PROPERTY_GET:
 			property = le32_to_cpu(resp->intval.property);
@@ -3363,7 +3366,8 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
 	unsigned int i;
 	int ret;
 
-	if (battmgr->variant != OPLUS_BATTMGR_KAANAPALI)
+	if (battmgr->variant != OPLUS_BATTMGR_KAANAPALI &&
+	    battmgr->variant != OPLUS_BATTMGR_SM8750)
 		return OPLUS_PD_9V_LIMIT_MA;
 
 	memset(pdos, 0, sizeof(battmgr->oplus.source_pdos));
