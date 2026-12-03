@@ -148,7 +148,12 @@
 			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
 			alignment = <0x0 0x400000>;
 			size = <0x0 0xc00000>;
-			reusable;
+			/*
+			 * fastrpc hands the whole region to the ADSP when it
+			 * probes; a reusable pool would keep lending its free
+			 * pages to Linux, which then faults writing them.
+			 */
+			no-map;
 		};
 
 		cont_splash_mem: cont-splash@fc800000 {
