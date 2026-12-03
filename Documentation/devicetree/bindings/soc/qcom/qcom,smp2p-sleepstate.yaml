@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,smp2p-sleepstate.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SMP2P APSS sleep state
+
+maintainers:
+  - Bjorn Andersson <andersson@kernel.org>
+
+description:
+  The APSS tells a remote processor, the ADSP's sensor framework on recent
+  Snapdragon SoCs, whether it is awake or in system sleep through an
+  outbound SMP2P entry ("sleepstate"). The remote processor can ask the
+  APSS to stay awake for a while through an inbound entry.
+
+properties:
+  compatible:
+    const: qcom,smp2p-sleepstate
+
+  interrupts:
+    maxItems: 1
+    description: The inbound SMP2P entry of the remote processor.
+
+  qcom,smem-states:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+    description: The outbound SMP2P entry that carries the APSS state.
+
+required:
+  - compatible
+  - interrupts
+  - qcom,smem-states
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    smp2p-sleepstate {
+        compatible = "qcom,smp2p-sleepstate";
+        interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_BOTH>;
+        qcom,smem-states = <&sleepstate_smp2p_out 0>;
+    };
