@@ -50,7 +50,8 @@
 	gpio-keys {
 		compatible = "gpio-keys";
 
-		pinctrl-0 = <&key_vol_down_default>, <&key_plus_default>;
+		pinctrl-0 = <&key_vol_down_default>, <&key_plus_default>,
+			    <&hall_sensor_default>;
 		pinctrl-names = "default";
 
 		key-plus {
@@ -58,6 +59,16 @@
 			linux,code = <KEY_PROG1>;
 			gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
 			debounce-interval = <32>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		event-hall-sensor {
+			label = "Hall Effect Sensor";
+			gpios = <&tlmm 98 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
 		};
@@ -402,6 +413,15 @@
 	regulators-0 {
 		compatible = "qcom,pmh0101-rpmh-regulators";
 		qcom,pmic-id = "B_E0";
+
+		/* Hall sensor; gpio-keys takes no supply */
+		vreg_l1b_1p8: ldo1 {
+			regulator-name = "vreg_l1b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-always-on;
+		};
 
 		vreg_l4b_1p8: ldo4 {
 			regulator-name = "vreg_l4b_1p8";
@@ -1496,6 +1516,13 @@
 
 	cam_front_reset_default: cam-front-reset-default-state {
 		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	hall_sensor_default: hall-sensor-default-state {
+		pins = "gpio98";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
