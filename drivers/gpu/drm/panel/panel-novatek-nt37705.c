@@ -9,23 +9,57 @@
 #include <linux/device-id/of.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_atomic.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
+struct nt37705_panel;
+
+struct nt37705_mode {
+	struct drm_display_mode mode;
+};
+
+/* What differs between the panels on an NT37705. */
+struct nt37705_desc {
+	/* The first mode is the preferred one. */
+	const struct nt37705_mode *modes;
+	unsigned int num_modes;
+
+	void (*reset)(struct nt37705_panel *ctx);
+	int (*on)(struct nt37705_panel *ctx, const struct nt37705_mode *mode);
+	int (*off)(struct nt37705_panel *ctx);
+	int (*set_brightness)(struct mipi_dsi_device *dsi, u16 brightness);
+
+	unsigned long mode_flags;
+	/* Delay after DSC is turned on, in ms. */
+	unsigned int dsc_delay_ms;
+	unsigned int bits_per_component;
+	unsigned int slice_width;
+
+	u16 brightness;
+	u16 max_brightness;
+	enum backlight_scale brightness_scale;
+};
+
 struct nt37705_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	const struct nt37705_desc *desc;
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	struct drm_connector *connector;
 };
 
 static const struct regulator_bulk_data nt37705_supplies[] = {
@@ -39,7 +73,7 @@ static inline struct nt37705_panel *to_nt37705_panel(struct drm_panel *panel)
 	return container_of_const(panel, struct nt37705_panel, panel);
 }
 
-static void nt37705_reset(struct nt37705_panel *ctx)
+static void nt37705_boe_reset(struct nt37705_panel *ctx)
 {
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 11000);
@@ -49,7 +83,8 @@ static void nt37705_reset(struct nt37705_panel *ctx)
 	usleep_range(10000, 11000);
 }
 
-static int nt37705_on(struct nt37705_panel *ctx)
+static int nt37705_boe_on(struct nt37705_panel *ctx,
+			  const struct nt37705_mode *mode)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
@@ -177,7 +212,7 @@ static int nt37705_on(struct nt37705_panel *ctx)
 	return dsi_ctx.accum_err;
 }
 
-static int nt37705_off(struct nt37705_panel *ctx)
+static int nt37705_boe_off(struct nt37705_panel *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
@@ -189,6 +224,26 @@ static int nt37705_off(struct nt37705_panel *ctx)
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	return dsi_ctx.accum_err;
+}
+
+/* The mode being set, found as panel-novatek-nt37706 does. */
+static const struct nt37705_mode *nt37705_mode(struct nt37705_panel *ctx)
+{
+	const struct nt37705_desc *desc = ctx->desc;
+	struct drm_connector *connector = ctx->connector;
+	struct drm_crtc_state *crtc_state;
+	unsigned int i;
+
+	if (!connector || !connector->state || !connector->state->crtc)
+		return &desc->modes[0];
+
+	crtc_state = connector->state->crtc->state;
+	for (i = 0; i < desc->num_modes; i++)
+		if (drm_mode_match(&crtc_state->mode, &desc->modes[i].mode,
+				   DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_CLOCK))
+			return &desc->modes[i];
+
+	return &desc->modes[0];
 }
 
 static int nt37705_prepare(struct drm_panel *panel)
@@ -204,9 +259,9 @@ static int nt37705_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
-	nt37705_reset(ctx);
+	ctx->desc->reset(ctx);
 
-	ret = nt37705_on(ctx);
+	ret = ctx->desc->on(ctx, nt37705_mode(ctx));
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -228,7 +283,8 @@ static int nt37705_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
-	msleep(28); /* TODO: Is this panel-dependent? */
+	if (ctx->desc->dsc_delay_ms)
+		msleep(ctx->desc->dsc_delay_ms);
 
 	return 0;
 }
@@ -239,7 +295,7 @@ static int nt37705_unprepare(struct drm_panel *panel)
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
 
-	ret = nt37705_off(ctx);
+	ret = ctx->desc->off(ctx);
 	if (ret < 0)
 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
 
@@ -249,25 +305,50 @@ static int nt37705_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-static const struct drm_display_mode nt37705_mode = {
-	.clock = (1116 + 100 + 30 + 100) * (2484 + 70 + 48 + 70) * 120 / 1000,
-	.hdisplay = 1116,
-	.hsync_start = 1116 + 100,
-	.hsync_end = 1116 + 100 + 30,
-	.htotal = 1116 + 100 + 30 + 100,
-	.vdisplay = 2484,
-	.vsync_start = 2484 + 70,
-	.vsync_end = 2484 + 70 + 48,
-	.vtotal = 2484 + 70 + 48 + 70,
-	.width_mm = 66,
-	.height_mm = 146,
-	.type = DRM_MODE_TYPE_DRIVER,
+static const struct nt37705_mode nt37705_boe_modes[] = {
+	{
+		.mode = {
+			.clock = (1116 + 100 + 30 + 100) * (2484 + 70 + 48 + 70) * 120 / 1000,
+			.hdisplay = 1116,
+			.hsync_start = 1116 + 100,
+			.hsync_end = 1116 + 100 + 30,
+			.htotal = 1116 + 100 + 30 + 100,
+			.vdisplay = 2484,
+			.vsync_start = 2484 + 70,
+			.vsync_end = 2484 + 70 + 48,
+			.vtotal = 2484 + 70 + 48 + 70,
+			.width_mm = 66,
+			.height_mm = 146,
+			.type = DRM_MODE_TYPE_DRIVER,
+		},
+	},
 };
 
 static int nt37705_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &nt37705_mode);
+	struct nt37705_panel *ctx = to_nt37705_panel(panel);
+	const struct nt37705_desc *desc = ctx->desc;
+	unsigned int i;
+
+	for (i = 0; i < desc->num_modes; i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &desc->modes[i].mode);
+		if (!mode)
+			return -ENOMEM;
+
+		drm_mode_set_name(mode);
+		if (!i)
+			mode->type |= DRM_MODE_TYPE_PREFERRED;
+		drm_mode_probed_add(connector, mode);
+	}
+
+	connector->display_info.width_mm = desc->modes[0].mode.width_mm;
+	connector->display_info.height_mm = desc->modes[0].mode.height_mm;
+	ctx->connector = connector;
+
+	return desc->num_modes;
 }
 
 static const struct drm_panel_funcs nt37705_panel_funcs = {
@@ -276,15 +357,21 @@ static const struct drm_panel_funcs nt37705_panel_funcs = {
 	.get_modes = nt37705_get_modes,
 };
 
+static int nt37705_boe_set_brightness(struct mipi_dsi_device *dsi, u16 brightness)
+{
+	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+}
+
 static int nt37705_bl_update_status(struct backlight_device *bl)
 {
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct nt37705_panel *ctx = bl_get_data(bl);
+	struct mipi_dsi_device *dsi = ctx->dsi;
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	ret = ctx->desc->set_brightness(dsi, brightness);
 	if (ret < 0)
 		return ret;
 
@@ -298,17 +385,17 @@ static const struct backlight_ops nt37705_bl_ops = {
 };
 
 static struct backlight_device *
-nt37705_create_backlight(struct mipi_dsi_device *dsi)
+nt37705_create_backlight(struct nt37705_panel *ctx)
 {
-	struct device *dev = &dsi->dev;
+	struct device *dev = &ctx->dsi->dev;
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.scale = BACKLIGHT_SCALE_NON_LINEAR,
-		.brightness = 4095,
-		.max_brightness = 4095,
+		.scale = ctx->desc->brightness_scale,
+		.brightness = ctx->desc->brightness,
+		.max_brightness = ctx->desc->max_brightness,
 	};
 
-	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
+	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
 					      &nt37705_bl_ops, &props);
 }
 
@@ -323,6 +410,8 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ctx->desc = device_get_match_data(dev);
 
 	ret = devm_regulator_bulk_get_const(dev,
 					    ARRAY_SIZE(nt37705_supplies),
@@ -341,12 +430,11 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_NO_EOT_PACKET |
-			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi->mode_flags = ctx->desc->mode_flags;
 
 	ctx->panel.prepare_prev_first = true;
 
-	ctx->panel.backlight = nt37705_create_backlight(dsi);
+	ctx->panel.backlight = nt37705_create_backlight(ctx);
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 				     "Failed to create backlight\n");
@@ -363,22 +451,35 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 
 	/* TODO: Pass slice_per_pkt = 2 */
 	ctx->dsc.slice_height = 12;
-	ctx->dsc.slice_width = 558;
-	/*
-	 * TODO: hdisplay should be read from the selected mode once
-	 * it is passed back to drm_panel (in prepare?)
-	 */
-	WARN_ON(1116 % ctx->dsc.slice_width);
-	ctx->dsc.slice_count = 1116 / ctx->dsc.slice_width;
-	ctx->dsc.bits_per_component = 8;
+	ctx->dsc.slice_width = ctx->desc->slice_width;
+	/* All modes of a panel have the same width. */
+	WARN_ON(ctx->desc->modes[0].mode.hdisplay % ctx->dsc.slice_width);
+	ctx->dsc.slice_count = ctx->desc->modes[0].mode.hdisplay / ctx->dsc.slice_width;
+	ctx->dsc.bits_per_component = ctx->desc->bits_per_component;
 	ctx->dsc.bits_per_pixel = 8 << 4; /* 4 fractional bits */
 	ctx->dsc.block_pred_enable = true;
 
 	return devm_mipi_dsi_attach(dev, dsi);
 }
 
+static const struct nt37705_desc nt37705_boe_desc = {
+	.modes = nt37705_boe_modes,
+	.num_modes = ARRAY_SIZE(nt37705_boe_modes),
+	.reset = nt37705_boe_reset,
+	.on = nt37705_boe_on,
+	.off = nt37705_boe_off,
+	.set_brightness = nt37705_boe_set_brightness,
+	.mode_flags = MIPI_DSI_MODE_NO_EOT_PACKET | MIPI_DSI_CLOCK_NON_CONTINUOUS,
+	.dsc_delay_ms = 28, /* TODO: Is this panel-dependent? */
+	.bits_per_component = 8,
+	.slice_width = 558,
+	.brightness = 4095,
+	.max_brightness = 4095,
+	.brightness_scale = BACKLIGHT_SCALE_NON_LINEAR,
+};
+
 static const struct of_device_id nt37705_of_match[] = {
-	{ .compatible = "boe,bj631jhm-t71-d900" },
+	{ .compatible = "boe,bj631jhm-t71-d900", .data = &nt37705_boe_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, nt37705_of_match);
