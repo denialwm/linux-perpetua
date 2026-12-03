@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
@@ -23,6 +24,7 @@
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_device.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_modeset_lock.h>
@@ -44,6 +46,7 @@
 struct panel_info {
 	struct drm_panel panel;
 	struct drm_connector *connector;
+	const struct drm_edid *drm_edid;
 	struct mipi_dsi_device *dsi[2];
 	struct panel_desc *desc;
 	enum drm_panel_orientation orientation;
@@ -102,6 +105,8 @@ struct panel_desc {
 	 * links report FIFO errors there until a full modeset.
 	 */
 	unsigned int porch_refresh_skip;
+	unsigned int vrr_min_vfreq;
+	u16 edid_product_code;
 
 	struct drm_dsc_config dsc;
 };
@@ -581,6 +586,8 @@ static struct panel_desc erhai_xn242_desc = {
 		      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT,
 	.init_sequence = erhai_xn242_init_sequence,
 	.is_dual_dsi = true,
+	.vrr_min_vfreq = 30,
+	.edid_product_code = 0x0001,
 	.dsc = {
 		.dsc_version_major = 0x1,
 		.dsc_version_minor = 0x2,
@@ -806,11 +813,86 @@ static void nt36536_shutdown(struct mipi_dsi_device *dsi)
 	pinfo->shutting_down = true;
 }
 
+static void nt36536_free_edid(void *data)
+{
+	drm_edid_free(data);
+}
+
+static const struct drm_edid *nt36536_build_edid(const struct panel_desc *desc)
+{
+	u8 raw[EDID_LENGTH] = { 0 };
+	unsigned int max_vfreq = 0;
+	unsigned int i;
+	size_t name_len;
+	u8 sum = 0;
+
+	if (!desc->vrr_min_vfreq)
+		return NULL;
+
+	for (i = 0; i < desc->num_modes; i++)
+		max_vfreq = max_t(unsigned int, max_vfreq,
+				  drm_mode_vrefresh(&desc->modes[i]));
+
+	/* Standard EDID 1.4 header */
+	raw[1] = 0xff;
+	raw[2] = 0xff;
+	raw[3] = 0xff;
+	raw[4] = 0xff;
+	raw[5] = 0xff;
+	raw[6] = 0xff;
+
+	/* Manufacturer "OPL" ((15 << 10) | (16 << 5) | 12 = 0x3e0c) */
+	raw[8] = 0x3e;
+	raw[9] = 0x0c;
+	raw[10] = desc->edid_product_code & 0xff;
+	raw[11] = (desc->edid_product_code >> 8) & 0xff;
+	raw[17] = 36; /* 1990 + 36 = 2026 */
+	raw[18] = 1;  /* EDID 1.4 */
+	raw[19] = 4;
+
+	/* Digital 8-bpc display, physical size in cm, gamma 2.2 */
+	raw[20] = 0xa0;
+	raw[21] = DIV_ROUND_CLOSEST(desc->width_mm, 10);
+	raw[22] = DIV_ROUND_CLOSEST(desc->height_mm, 10);
+	raw[23] = 120;
+	raw[24] = 0x02;
+
+	/* Descriptor 0: Display Range Limits (0xFD) for userspace VRR floor */
+	raw[57] = 0xfd;
+	raw[59] = desc->vrr_min_vfreq;
+	raw[60] = min_t(unsigned int, max_vfreq, 255);
+	raw[61] = 30;
+	raw[62] = 255;
+	raw[63] = 255;
+	raw[65] = 0x0a;
+	memset(&raw[66], ' ', 6);
+
+	/* Descriptor 1: Display Product Name (0xFC) */
+	raw[75] = 0xfc;
+	memset(&raw[77], ' ', 13);
+	name_len = min_t(size_t, strlen(desc->dsi_info.type), 12);
+	memcpy(&raw[77], desc->dsi_info.type, name_len);
+	raw[77 + name_len] = '\n';
+
+	/* Descriptors 2 & 3: Dummy descriptors (0x10) */
+	raw[93] = 0x10;
+	raw[111] = 0x10;
+
+	for (i = 0; i < EDID_LENGTH - 1; i++)
+		sum += raw[i];
+	raw[EDID_LENGTH - 1] = (u8)(256 - sum);
+
+	return drm_edid_alloc(raw, sizeof(raw));
+}
+
 static int nt36536_get_modes(struct drm_panel *panel,
 			       struct drm_connector *connector)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
 	int i;
+
+	if (pinfo->drm_edid)
+		drm_edid_connector_update(connector, pinfo->drm_edid);
 
 	for (i = 0; i < pinfo->desc->num_modes; i++) {
 		const struct drm_display_mode *m = &pinfo->desc->modes[i];
@@ -834,6 +916,18 @@ static int nt36536_get_modes(struct drm_panel *panel,
 	connector->display_info.width_mm = pinfo->desc->width_mm;
 	connector->display_info.height_mm = pinfo->desc->height_mm;
 	connector->display_info.bpc = pinfo->desc->bpc;
+	if (pinfo->desc->vrr_min_vfreq) {
+		unsigned int max_vfreq = 0;
+
+		for (i = 0; i < pinfo->desc->num_modes; i++)
+			max_vfreq = max_t(unsigned int, max_vfreq,
+					  drm_mode_vrefresh(&pinfo->desc->modes[i]));
+
+		connector->display_info.monitor_range.min_vfreq =
+			pinfo->desc->vrr_min_vfreq;
+		connector->display_info.monitor_range.max_vfreq = max_vfreq;
+		drm_connector_set_vrr_capable_property(connector, true);
+	}
 	pinfo->connector = connector;
 
 	return pinfo->desc->num_modes;
@@ -996,6 +1090,14 @@ static int nt36536_probe(struct mipi_dsi_device *dsi)
 	ret = drm_panel_of_backlight(&pinfo->panel);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get backlight\n");
+
+	pinfo->drm_edid = nt36536_build_edid(pinfo->desc);
+	if (pinfo->drm_edid) {
+		ret = devm_add_action_or_reset(dev, nt36536_free_edid,
+					       (void *)pinfo->drm_edid);
+		if (ret)
+			return ret;
+	}
 
 	drm_panel_add(&pinfo->panel);
 
