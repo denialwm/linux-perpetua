@@ -113,8 +113,12 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* The init_boot every phone shares carries the boot userspace. */
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		/*
+		 * The init_boot every phone shares carries the boot userspace.
+		 * The firmware offers PSCI system suspend but returns from it at
+		 * once, so the tablet sleeps in s2idle, as the stock system does.
+		 */
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
 
 		/*
 		 * The bootloader picks one of the erhai overlays of dtbo, all on
@@ -466,7 +470,17 @@
 		vddrfa1p2-supply = <&vreg_s7i_1p2>;
 		vddrfa1p8-supply = <&vreg_s3g_1p8>;
 
-		clocks = <&rpmhcc RPMH_RF_CLK1>;
+		clocks = <&rpmhcc RPMH_RF_CLK1_A>;
+
+		/*
+		 * The stock cnss qcom,pdc_init_table: S5F (the WCN's AON and
+		 * digital rail) follows the WLAN RF PDC, at 876 mV both ways.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, upval: 876}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, dwnval: 876}";
 
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
@@ -922,7 +936,7 @@
 			regulator-name = "vreg_s4d_0p85";
 			regulator-min-microvolt = <876000>;
 			regulator-max-microvolt = <1036000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1d_1p2: ldo1 {
@@ -949,7 +963,7 @@
 			regulator-name = "vreg_s5f_0p85";
 			regulator-min-microvolt = <876000>;
 			regulator-max-microvolt = <1000000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1f_0p88: ldo1 {
@@ -963,14 +977,16 @@
 			regulator-name = "vreg_l2f_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_LPM>;
+			regulator-always-on;
 		};
 
 		vreg_l3f_1p8: ldo3 {
 			regulator-name = "vreg_l3f_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_LPM>;
+			regulator-always-on;
 		};
 	};
 
@@ -1006,7 +1022,7 @@
 			regulator-name = "vreg_s7i_1p2";
 			regulator-min-microvolt = <1312000>;
 			regulator-max-microvolt = <1340000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		/* Rear camera core rail */
@@ -2327,6 +2343,12 @@
 &remoteproc_cdsp {
 	firmware-name = "qcom/sm8750/oneplus/erhai/cdsp.mdt",
 			"qcom/sm8750/oneplus/erhai/cdsp_dtb.mdt";
+
+	status = "okay";
+};
+
+&remoteproc_soccp {
+	firmware-name = "qcom/sm8750/oneplus/erhai/soccp.mbn";
 
 	status = "okay";
 };
