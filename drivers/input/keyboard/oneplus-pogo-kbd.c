@@ -63,23 +63,35 @@
 
 #define POGO_SYNC_POWER_UP	0x01
 #define POGO_SYNC_HEARTBEAT	0x05
+#define POGO_SYNC_NFC_NEAR	0x07
+#define POGO_SYNC_NFC_FAR	0x08
+#define POGO_SYNC_NFC_NEAR_TAG	0xe0
+#define POGO_SYNC_NFC_FAR_TAG	0xe1
 #define POGO_GENERAL_SLEEP	0x02
+#define POGO_GENERAL_NFC_ENABLE	0x06
 #define POGO_GENERAL_SN		0x0b
 #define POGO_GENERAL_BATTERY	0x0e
+#define POGO_GENERAL_NFC_NDEF	0x10
 #define POGO_GENERAL_BACKLIGHT	0x1c
 #define POGO_PASSTHROUGH_VERSION 0x08
+
+#define POGO_NFC_TLV_NDEF	0x03
+#define POGO_NFC_TLV_END	0xfe
+/* 0x3a payload is [0x10, N+3, 0x03, N, ndef[N], 0xfe] <= 253 bytes (N+3 < 252) */
+#define POGO_NFC_NDEF_MAX	248
 
 #define POGO_BACKLIGHT_MAX	100
 
 /* sync, start, source, destination, command, length, CRC, end, tail */
 #define POGO_FRAME_OVERHEAD	(8 + 4 + 1 + 2 + 1 + 4)
-#define POGO_MAX_DATA		64
+#define POGO_MAX_DATA		255
 #define POGO_RX_MAX		256
 
 #define POGO_TX_ON_US		450
 #define POGO_TX_OFF_US		300
 #define POGO_TX_TIMEOUT		msecs_to_jiffies(50)
 #define POGO_ACK_TIMEOUT	msecs_to_jiffies(100)
+#define POGO_NFC_ACK_TIMEOUT	msecs_to_jiffies(500)
 
 #define POGO_DETECT_MS		20
 #define POGO_DETECT_ON		6	/* line low for 120 ms: attached */
@@ -149,6 +161,7 @@ struct pogo_kbd {
 	struct work_struct connect_work;
 	struct work_struct led_work;
 	struct work_struct battery_work;
+	struct work_struct nfc_work;
 	struct led_classdev mic_mute_led;
 
 	/*
@@ -158,6 +171,20 @@ struct pogo_kbd {
 	struct led_classdev backlight_led;
 	u8 backlight;
 	bool backlight_set;
+
+	/*
+	 * Dynamic ISO 14443-4 Type 4A NFC tag in the keyboard palmrest
+	 * (FM11NT08x behind the keyboard MCU). Settings are cached under lock
+	 * and re-applied on re-attach; nfc_present is updated from rx_lock.
+	 */
+	bool nfc_present;
+	bool nfc_enabled;
+	bool nfc_enable_set;
+	u8 nfc_ndef[POGO_NFC_NDEF_MAX];
+	u8 nfc_ndef_len;
+
+	/* transmit buffer, under lock */
+	u8 tx[POGO_FRAME_OVERHEAD + POGO_MAX_DATA];
 
 	struct input_dev *kbd;
 	struct input_dev *tp;
@@ -323,13 +350,10 @@ static u16 pogo_crc16(const u8 *buf, size_t len)
 /* Called with the lock held. */
 static int pogo_send(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
 {
-	u8 frame[POGO_FRAME_OVERHEAD + POGO_MAX_DATA];
+	u8 *frame = pk->tx;
 	unsigned int n = 0;
 	int ret;
 	u16 crc;
-
-	if (len > POGO_MAX_DATA)
-		return -EINVAL;
 
 	memset(frame, POGO_SYNC, 8);
 	n = 8;
@@ -367,7 +391,8 @@ static int pogo_send(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
  * Send a general or pass-through command and wait for its acknowledgment,
  * the next command with the same first data byte. Called with the lock held.
  */
-static int pogo_request(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
+static int pogo_request_timeout(struct pogo_kbd *pk, u8 cmd, const u8 *data,
+				u8 len, unsigned long timeout)
 {
 	int ret = -ETIMEDOUT;
 	int i;
@@ -380,7 +405,7 @@ static int pogo_request(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
 		ret = pogo_send(pk, cmd, data, len);
 		if (ret)
 			continue;
-		if (wait_for_completion_timeout(&pk->ack, POGO_ACK_TIMEOUT))
+		if (wait_for_completion_timeout(&pk->ack, timeout))
 			break;
 		ret = -ETIMEDOUT;
 	}
@@ -390,9 +415,46 @@ static int pogo_request(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
 	return ret;
 }
 
+static int pogo_request(struct pogo_kbd *pk, u8 cmd, const u8 *data, u8 len)
+{
+	return pogo_request_timeout(pk, cmd, data, len, POGO_ACK_TIMEOUT);
+}
+
 static int pogo_general(struct pogo_kbd *pk, const u8 *data, u8 len)
 {
 	return pogo_request(pk, POGO_CMD_GENERAL, data, len);
+}
+
+/* Enable or disable the palmrest NFC tag. Called with the lock held. */
+static int pogo_set_nfc_enable(struct pogo_kbd *pk, bool enable)
+{
+	u8 cmd[] = { POGO_GENERAL_NFC_ENABLE, 0x01, enable };
+
+	return pogo_general(pk, cmd, sizeof(cmd));
+}
+
+/*
+ * Write a raw NFC Forum NDEF message into the keyboard's Type 4A tag buffer.
+ * The MCU expects a Type 2 NDEF TLV ([0x03, len, ndef..., 0xfe]) inside
+ * general subcommand 0x10 and copies [len, ndef...] into its Type 4A E104
+ * file in RAM. Called with the lock held.
+ */
+static int pogo_set_nfc_ndef(struct pogo_kbd *pk, const u8 *ndef, u8 len)
+{
+	u8 cmd[5 + POGO_NFC_NDEF_MAX];
+
+	if (!len || len > POGO_NFC_NDEF_MAX)
+		return -EINVAL;
+
+	cmd[0] = POGO_GENERAL_NFC_NDEF;
+	cmd[1] = len + 3;
+	cmd[2] = POGO_NFC_TLV_NDEF;
+	cmd[3] = len;
+	memcpy(&cmd[4], ndef, len);
+	cmd[4 + len] = POGO_NFC_TLV_END;
+
+	return pogo_request_timeout(pk, POGO_CMD_GENERAL, cmd, len + 5,
+				    POGO_NFC_ACK_TIMEOUT);
 }
 
 /* Caps lock, (none), mute, mic mute. Called with the lock held. */
@@ -445,6 +507,10 @@ static void pogo_greet(struct pogo_kbd *pk)
 	pogo_set_leds(pk);
 	if (pk->backlight_set)
 		pogo_set_backlight(pk);
+	if (pk->nfc_enable_set)
+		pogo_set_nfc_enable(pk, pk->nfc_enabled);
+	if (pk->nfc_ndef_len)
+		pogo_set_nfc_ndef(pk, pk->nfc_ndef, pk->nfc_ndef_len);
 }
 
 /* Tell the keyboard the tablet goes to sleep (true) or wakes up. Lock held. */
@@ -620,6 +686,29 @@ static void pogo_release_all(struct pogo_kbd *pk)
 	pk->fingers = 0;
 }
 
+/* Called with rx_lock held. */
+static void pogo_clear_nfc_present(struct pogo_kbd *pk)
+{
+	if (READ_ONCE(pk->nfc_present)) {
+		WRITE_ONCE(pk->nfc_present, false);
+		schedule_work(&pk->nfc_work);
+	}
+}
+
+static void pogo_nfc_work(struct work_struct *work)
+{
+	struct pogo_kbd *pk = container_of(work, struct pogo_kbd, nfc_work);
+	bool present = READ_ONCE(pk->nfc_present);
+	char *envp[3];
+
+	envp[0] = "ACCESSORY_TYPE=keyboard";
+	envp[1] = present ? "NFC_PRESENT=1" : "NFC_PRESENT=0";
+	envp[2] = NULL;
+
+	dev_dbg(pk->dev, "NFC reader %s\n", present ? "near" : "far");
+	kobject_uevent_env(&pk->dev->kobj, KOBJ_CHANGE, envp);
+}
+
 /* Tell userspace that a keyboard came or went, with its address. */
 static void pogo_send_event(struct pogo_kbd *pk, bool present)
 {
@@ -674,6 +763,7 @@ static void pogo_disconnect(struct pogo_kbd *pk)
 
 	scoped_guard(mutex, &pk->rx_lock) {
 		pogo_release_all(pk);
+		pogo_clear_nfc_present(pk);
 		pk->rx_have_addr = false;
 		kbd = pk->kbd;
 		tp = pk->tp;
@@ -828,8 +918,10 @@ static void pogo_connect_work(struct work_struct *work)
 
 	if (pk->connected) {
 		/* powered up again after a quick re-attach */
-		scoped_guard(mutex, &pk->rx_lock)
+		scoped_guard(mutex, &pk->rx_lock) {
 			pogo_release_all(pk);
+			pogo_clear_nfc_present(pk);
+		}
 		pogo_update_address(pk);
 		pogo_greet(pk);
 		return;
@@ -1079,6 +1171,24 @@ static void pogo_store_address(struct pogo_kbd *pk, const u8 *d, u8 len)
 /* Called with rx_lock held. */
 static void pogo_handle_sync(struct pogo_kbd *pk, const u8 *d, u8 len)
 {
+	if (len >= 2 && d[0] == POGO_SYNC_NFC_NEAR &&
+	    d[1] == POGO_SYNC_NFC_NEAR_TAG) {
+		if (!READ_ONCE(pk->nfc_present)) {
+			WRITE_ONCE(pk->nfc_present, true);
+			schedule_work(&pk->nfc_work);
+		}
+		return;
+	}
+
+	if (len >= 2 && d[0] == POGO_SYNC_NFC_FAR &&
+	    d[1] == POGO_SYNC_NFC_FAR_TAG) {
+		if (READ_ONCE(pk->nfc_present)) {
+			WRITE_ONCE(pk->nfc_present, false);
+			schedule_work(&pk->nfc_work);
+		}
+		return;
+	}
+
 	if (len < 3 || d[1] != 0x02)
 		return;
 
@@ -1221,12 +1331,108 @@ static ssize_t bt_name_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(bt_name);
 
+static ssize_t nfc_present_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct pogo_kbd *pk = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(pk->nfc_present));
+}
+static DEVICE_ATTR_RO(nfc_present);
+
+static ssize_t nfc_enable_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct pogo_kbd *pk = dev_get_drvdata(dev);
+
+	guard(mutex)(&pk->lock);
+
+	return sysfs_emit(buf, "%u\n", pk->nfc_enabled);
+}
+
+static ssize_t nfc_enable_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct pogo_kbd *pk = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&pk->lock);
+
+	if (pk->connected) {
+		ret = pogo_set_nfc_enable(pk, enable);
+		if (ret)
+			return ret;
+	}
+
+	pk->nfc_enabled = enable;
+	pk->nfc_enable_set = true;
+
+	return count;
+}
+static DEVICE_ATTR_RW(nfc_enable);
+
+static ssize_t nfc_ndef_read(struct file *filp, struct kobject *kobj,
+			     const struct bin_attribute *attr, char *buf,
+			     loff_t off, size_t count)
+{
+	struct pogo_kbd *pk = dev_get_drvdata(kobj_to_dev(kobj));
+
+	guard(mutex)(&pk->lock);
+
+	return memory_read_from_buffer(buf, count, &off, pk->nfc_ndef,
+				       pk->nfc_ndef_len);
+}
+
+static ssize_t nfc_ndef_write(struct file *filp, struct kobject *kobj,
+			      const struct bin_attribute *attr, char *buf,
+			      loff_t off, size_t count)
+{
+	struct pogo_kbd *pk = dev_get_drvdata(kobj_to_dev(kobj));
+	int ret;
+
+	if (off != 0 || !count || count > POGO_NFC_NDEF_MAX)
+		return -EINVAL;
+
+	guard(mutex)(&pk->lock);
+
+	if (!pk->connected)
+		return -ENODEV;
+
+	ret = pogo_set_nfc_ndef(pk, buf, count);
+	if (ret)
+		return ret;
+
+	memcpy(pk->nfc_ndef, buf, count);
+	pk->nfc_ndef_len = count;
+
+	return count;
+}
+static const BIN_ATTR_RW(nfc_ndef, 0);
+
 static struct attribute *pogo_attrs[] = {
 	&dev_attr_bt_address.attr,
 	&dev_attr_bt_name.attr,
+	&dev_attr_nfc_present.attr,
+	&dev_attr_nfc_enable.attr,
 	NULL
 };
-ATTRIBUTE_GROUPS(pogo);
+
+static const struct bin_attribute *const pogo_bin_attrs[] = {
+	&bin_attr_nfc_ndef,
+	NULL
+};
+
+static const struct attribute_group pogo_group = {
+	.attrs = pogo_attrs,
+	.bin_attrs = pogo_bin_attrs,
+};
+__ATTRIBUTE_GROUPS(pogo);
 
 static const struct serdev_device_ops pogo_serdev_ops = {
 	.receive_buf = pogo_receive_buf,
@@ -1250,6 +1456,7 @@ static void pogo_shutdown(void *data)
 	cancel_work_sync(&pk->connect_work);
 	cancel_work_sync(&pk->led_work);
 	cancel_work_sync(&pk->battery_work);
+	cancel_work_sync(&pk->nfc_work);
 }
 
 static int pogo_probe(struct serdev_device *serdev)
@@ -1270,6 +1477,7 @@ static int pogo_probe(struct serdev_device *serdev)
 		return -ENODEV;
 	pk->rx_len = POGO_RX_MAX;
 	pk->battery_level = -1;
+	pk->nfc_enabled = true;
 	init_completion(&pk->ack);
 	ret = devm_mutex_init(dev, &pk->lock);
 	if (ret)
@@ -1281,6 +1489,7 @@ static int pogo_probe(struct serdev_device *serdev)
 	INIT_WORK(&pk->connect_work, pogo_connect_work);
 	INIT_WORK(&pk->led_work, pogo_led_work);
 	INIT_WORK(&pk->battery_work, pogo_battery_work);
+	INIT_WORK(&pk->nfc_work, pogo_nfc_work);
 	serdev_device_set_drvdata(serdev, pk);
 
 	pk->battery_desc.name = devm_kasprintf(dev, GFP_KERNEL, "oneplus-pogo-kbd-%s",
@@ -1385,8 +1594,10 @@ static int pogo_suspend(struct device *dev)
 	guard(mutex)(&pk->lock);
 
 	if (pk->connected) {
-		scoped_guard(mutex, &pk->rx_lock)
+		scoped_guard(mutex, &pk->rx_lock) {
 			pogo_release_all(pk);
+			pogo_clear_nfc_present(pk);
+		}
 		pogo_set_sleep(pk, true);
 	}
 

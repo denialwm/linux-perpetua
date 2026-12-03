@@ -80,3 +80,47 @@ Description:
 
 		The attributes are those of the LED class, see
 		sysfs-class-led.
+
+What:		/sys/bus/serial/drivers/oneplus-pogo-kbd/<device>/nfc_present
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		Whether an NFC reader is currently near the dynamic NFC tag in
+		the attached keyboard's palmrest (1 when near, 0 when far or
+		when no keyboard is attached).
+
+		When the state changes, the device sends a change uevent with
+		these variables:
+
+		ACCESSORY_TYPE=keyboard
+		NFC_PRESENT=1 (reader near) or 0 (reader far)
+
+		Access: Read
+
+What:		/sys/bus/serial/drivers/oneplus-pogo-kbd/<device>/nfc_enable
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		Enables (1) or disables (0) the dynamic NFC tag in the attached
+		keyboard's palmrest. Defaults to 1. Any value written is sent
+		to the attached keyboard and re-applied when a keyboard
+		attaches later.
+
+		Access: Read/Write
+
+What:		/sys/bus/serial/drivers/oneplus-pogo-kbd/<device>/nfc_ndef
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-input@vger.kernel.org
+Description:
+		Raw NFC Forum NDEF message programmed into the attached
+		keyboard's Type 4A dynamic NFC tag (1 to 248 bytes). Writes
+		must start at offset 0 and fail with EINVAL if empty or longer
+		than 248 bytes, or with ENODEV while no keyboard is attached.
+		Reading returns the last message written (0 bytes until a
+		message is written). The cached message is re-applied when a
+		keyboard attaches later.
+
+		Access: Read/Write
