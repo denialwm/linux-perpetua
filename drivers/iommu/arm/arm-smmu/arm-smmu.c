@@ -913,6 +913,22 @@ static void arm_smmu_destroy_domain_context(struct arm_smmu_domain *smmu_domain)
 	arm_smmu_rpm_put(smmu);
 }
 
+/* Whether the firmware asks for DMA of the device to go on through attach. */
+static bool arm_smmu_dev_has_direct_regions(struct device *dev)
+{
+	struct iommu_resv_region *region;
+	bool direct = false;
+	LIST_HEAD(regions);
+
+	iommu_get_resv_regions(dev, &regions);
+	list_for_each_entry(region, &regions, list)
+		direct |= region->type == IOMMU_RESV_DIRECT ||
+			  region->type == IOMMU_RESV_DIRECT_RELAXABLE;
+	iommu_put_resv_regions(dev, &regions);
+
+	return direct;
+}
+
 static struct iommu_domain *arm_smmu_domain_alloc_paging(struct device *dev)
 {
 	struct arm_smmu_domain *smmu_domain;
@@ -931,6 +947,18 @@ static struct iommu_domain *arm_smmu_domain_alloc_paging(struct device *dev)
 	mutex_init(&smmu_domain->init_mutex);
 	spin_lock_init(&smmu_domain->cb_lock);
 	smmu_domain->domain.pgsize_bitmap = smmu->pgsize_bitmap;
+
+	/*
+	 * A device the firmware left running, such as a display scanning out
+	 * the bootloader's splash, keeps reading through the attach. The core
+	 * maps its direct regions before the first attach only into a domain
+	 * with page tables, so this one gets its context now; a failure here
+	 * is left for the attach to report.
+	 */
+	if (arm_smmu_dev_has_direct_regions(dev) && arm_smmu_rpm_get(smmu) >= 0) {
+		arm_smmu_init_domain_context(smmu_domain, smmu, dev);
+		arm_smmu_rpm_put(smmu);
+	}
 
 	return &smmu_domain->domain;
 }
