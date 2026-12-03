@@ -28,6 +28,9 @@ struct nt37705_panel;
 
 struct nt37705_mode {
 	struct drm_display_mode mode;
+	/* CSOT: the frame rate command (0x2f) and page 8's 0xe0 */
+	u8 frame_rate;
+	u8 e0;
 };
 
 /* What differs between the panels on an NT37705. */
@@ -226,6 +229,167 @@ static int nt37705_boe_off(struct nt37705_panel *ctx)
 	return dsi_ctx.accum_err;
 }
 
+/* qcom,mdss-dsi-reset-sequence = <0 12 1 1 0 1 1 13> (level, ms) */
+static void nt37705_csot_reset(struct nt37705_panel *ctx)
+{
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(12000, 13000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(13000, 14000);
+}
+
+/*
+ * The vendor's on-command of
+ * qcom,mdss_dsi_mot_csot_nt37705_667_curve_1080x2400_dsc_cmd_v1. Its five
+ * timings share the porches and the link rate and differ only in the frame
+ * rate command and page 8's 0xe0.
+ */
+static int nt37705_csot_on(struct nt37705_panel *ctx,
+			   const struct nt37705_mode *mode)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xba, 0x00, 0x6a, 0x00, 0x10,
+				     0x09, 0xb0, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x07);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xba, 0x00, 0x6a, 0x00, 0x10,
+				     0x00, 0x20, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xba, 0x00, 0x4c, 0x00, 0x10,
+				     0x00, 0x2c, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x00, 0x6a, 0x00, 0x10,
+				     0x00, 0x20, 0x70);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc1, 0x00, 0x6a, 0x00, 0x6a,
+				     0x00, 0x4c, 0x00, 0x6a, 0x00, 0x6a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe0, 0x41, 0x73, 0x73, 0x73,
+				     0x83);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe1, 0x00, 0x5c, 0xc4, 0xe8,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0xe8, 0x10, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe2, 0x41, 0x8d, 0x73, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x7c, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe3, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe4, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe5, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe6, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x07);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x37);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x08, 0x08, 0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x20);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xea, 0x22, 0x00, 0x00, 0x02,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x21);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xea, 0x00, 0x00, 0x00, 0x00,
+				     0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x83);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0x03);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x08);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ 0xe0, mode->e0 }, 2);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x81);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x1e);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x05);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc5, 0x15, 0x15, 0x15);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x81);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x19);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x2d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x44);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x1a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf4, 0x55);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x83);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x12);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0x41);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x18);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf4, 0x30);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x19);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xaa, 0x55, 0xa5, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x31);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x01, 0x09);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x15);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x01, 0x5e);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x17, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2a, 0x00, 0x00, 0x04, 0x37);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2b, 0x00, 0x00, 0x09, 0x5f);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ 0x2f, mode->frame_rate }, 2);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5f, 0x80);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x03, 0x03);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0xab, 0x28, 0x00, 0x0c,
+				     0xd2, 0x00, 0x02, 0x25, 0x01, 0x14, 0x00, 0x07, 0x09, 0x75,
+				     0x08, 0x7a, 0x10, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc7, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x26, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x40);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08,
+				     0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb2, 0x01, 0x60);
+
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 100);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+
+	return dsi_ctx.accum_err;
+}
+
+static int nt37705_csot_off(struct nt37705_panel *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+
+	return dsi_ctx.accum_err;
+}
+
 /* The mode being set, found as panel-novatek-nt37706 does. */
 static const struct nt37705_mode *nt37705_mode(struct nt37705_panel *ctx)
 {
@@ -324,6 +488,29 @@ static const struct nt37705_mode nt37705_boe_modes[] = {
 	},
 };
 
+/* timing@0..4: hfp 32, hpw 16, hbp 32; vfp 12, vpw 4, vbp 4 */
+#define NT37705_CSOT_MODE(hz)							\
+	.clock = (1080 + 32 + 16 + 32) * (2400 + 12 + 4 + 4) * (hz) / 1000,	\
+	.hdisplay = 1080,							\
+	.hsync_start = 1080 + 32,						\
+	.hsync_end = 1080 + 32 + 16,						\
+	.htotal = 1080 + 32 + 16 + 32,						\
+	.vdisplay = 2400,							\
+	.vsync_start = 2400 + 12,						\
+	.vsync_end = 2400 + 12 + 4,						\
+	.vtotal = 2400 + 12 + 4 + 4,						\
+	.width_mm = 69,								\
+	.height_mm = 154,							\
+	.type = DRM_MODE_TYPE_DRIVER
+
+static const struct nt37705_mode nt37705_csot_modes[] = {
+	{ .mode = { NT37705_CSOT_MODE(120) }, .frame_rate = 0x02, .e0 = 0x41 },
+	{ .mode = { NT37705_CSOT_MODE(165) }, .frame_rate = 0x03, .e0 = 0x41 },
+	{ .mode = { NT37705_CSOT_MODE(90) }, .frame_rate = 0x04, .e0 = 0x00 },
+	{ .mode = { NT37705_CSOT_MODE(60) }, .frame_rate = 0x01, .e0 = 0x00 },
+	{ .mode = { NT37705_CSOT_MODE(48) }, .frame_rate = 0x05, .e0 = 0x00 },
+};
+
 static int nt37705_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
@@ -360,6 +547,22 @@ static const struct drm_panel_funcs nt37705_panel_funcs = {
 static int nt37705_boe_set_brightness(struct mipi_dsi_device *dsi, u16 brightness)
 {
 	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+}
+
+/*
+ * Big-endian DBV (qcom,mdss-dsi-bl-inverted-dbv), written to both 0x51
+ * registers as the init sequence does (qcom,mdss-dsi-bl-double-write).
+ */
+static int nt37705_csot_set_brightness(struct mipi_dsi_device *dsi, u16 brightness)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	u8 hi = brightness >> 8, lo = brightness & 0xff;
+
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, hi, lo);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, hi, lo);
+
+	return dsi_ctx.accum_err;
 }
 
 static int nt37705_bl_update_status(struct backlight_device *bl)
@@ -478,8 +681,24 @@ static const struct nt37705_desc nt37705_boe_desc = {
 	.brightness_scale = BACKLIGHT_SCALE_NON_LINEAR,
 };
 
+static const struct nt37705_desc nt37705_csot_desc = {
+	.modes = nt37705_csot_modes,
+	.num_modes = ARRAY_SIZE(nt37705_csot_modes),
+	.reset = nt37705_csot_reset,
+	.on = nt37705_csot_on,
+	.off = nt37705_csot_off,
+	.set_brightness = nt37705_csot_set_brightness,
+	.mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS,
+	.bits_per_component = 10,
+	.slice_width = 540,
+	.brightness = 0x2ee0,
+	/* qcom,mdss-dsi-bl-max-level */
+	.max_brightness = 0x3ffc,
+};
+
 static const struct of_device_id nt37705_of_match[] = {
 	{ .compatible = "boe,bj631jhm-t71-d900", .data = &nt37705_boe_desc },
+	{ .compatible = "csot,nt37705-v1", .data = &nt37705_csot_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, nt37705_of_match);
