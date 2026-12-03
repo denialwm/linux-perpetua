@@ -277,7 +277,7 @@ static int __pci_host_common_d3cold_possible(struct pci_dev *pdev,
 	if (pdev->current_state != PCI_D3hot)
 		goto exit;
 
-	if (device_may_wakeup(&pdev->dev)) {
+	if (!pci_is_bridge(pdev) && device_may_wakeup(&pdev->dev)) {
 		if (!pci_pme_capable(pdev, PCI_D3cold))
 			goto exit;
 		else
