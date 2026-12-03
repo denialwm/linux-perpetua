@@ -465,12 +465,6 @@
 &adsp {
 	firmware-name = "qcom/sm7250/google/barbet/adsp/adsp.mdt";
 	status = "okay";
-
-	glink-edge {
-		ipcrtr {
-			qcom,glink-channels = "IPCRTR";
-		};
-	};
 };
 
 &mpss {
