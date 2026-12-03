@@ -13,6 +13,7 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/pwrseq/provider.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -483,6 +484,43 @@ static int pwrseq_qcom_wcn3990_match(struct pwrseq_device *pwrseq,
 	return pwrseq_qcom_wcn_match_regulator(pwrseq, dev, "vdd-1.8-xo-supply");
 }
 
+/*
+ * Hand the WCN's own PMIC rails to the PDC of its RF/baseband subsystem in
+ * the AOSS, as the vendor cnss driver does at probe with the board's
+ * qcom,pdc_init_table: one QMP message per entry of qcom,aoss-pdc-config.
+ */
+static int pwrseq_qcom_wcn_pdc_config(struct device *dev)
+{
+	struct device_node *np = dev->of_node;
+	const char *msg;
+	struct qmp *qmp;
+	int i, n, ret = 0;
+
+	n = of_property_count_strings(np, "qcom,aoss-pdc-config");
+	if (n <= 0)
+		return 0;
+
+	qmp = qmp_get(dev);
+	if (IS_ERR(qmp))
+		return dev_err_probe(dev, PTR_ERR(qmp),
+				     "Failed to get the AOSS QMP\n");
+
+	for (i = 0; i < n; i++) {
+		ret = of_property_read_string_index(np, "qcom,aoss-pdc-config",
+						    i, &msg);
+		if (!ret)
+			ret = qmp_send(qmp, "%s", msg);
+		if (ret) {
+			dev_warn(dev, "Failed to send PDC config %d: %d\n", i, ret);
+			break;
+		}
+	}
+
+	qmp_put(qmp);
+
+	return 0;
+}
+
 static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -548,6 +586,10 @@ static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
 	if (IS_ERR(ctx->clk))
 		return dev_err_probe(dev, PTR_ERR(ctx->clk),
 				     "Failed to get the reference clock\n");
+
+	ret = pwrseq_qcom_wcn_pdc_config(dev);
+	if (ret)
+		return ret;
 
 	memset(&config, 0, sizeof(config));
 

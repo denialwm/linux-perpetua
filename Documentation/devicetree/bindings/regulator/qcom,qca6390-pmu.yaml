@@ -111,6 +111,17 @@ properties:
     maxItems: 1
     description: Reference clock handle
 
+  qcom,qmp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Reference to the AOSS side-channel message RAM.
+
+  qcom,aoss-pdc-config:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description: |
+      AOSS QMP messages that hand the PMU's PMIC rails to the PDC of the
+      chip's RF or baseband subsystem, sent once at probe, for example
+      "{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}".
+
   regulators:
     type: object
     description:
@@ -123,6 +134,9 @@ properties:
         unevaluatedProperties: false
 
     additionalProperties: false
+
+dependencies:
+  qcom,aoss-pdc-config: [ "qcom,qmp" ]
 
 required:
   - compatible
