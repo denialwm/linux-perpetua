@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
@@ -65,6 +66,10 @@ struct panel_info {
 	 * for a double tap. Shutdown cuts the power.
 	 */
 	bool retained, shutting_down;
+
+	struct mutex cabc_lock;
+	u8 cabc_mode;
+	bool enabled;
 
 	/*
 	 * The panel raises its error flags, one per link, when it detected
@@ -745,9 +750,27 @@ static void nt36536_esd_work(struct work_struct *work)
 	schedule_delayed_work(&pinfo->esd_work, msecs_to_jiffies(delay));
 }
 
+static int nt36536_apply_cabc(struct panel_info *pinfo, u8 mode)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->dsi[0] };
+	const u8 cabc_cmd[2] = { 0x55, mode };
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cabc_cmd, sizeof(cabc_cmd));
+
+	return dsi_ctx.accum_err;
+}
+
 static int nt36536_enable(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
+
+	mutex_lock(&pinfo->cabc_lock);
+	pinfo->enabled = true;
+	if (pinfo->cabc_mode)
+		nt36536_apply_cabc(pinfo, pinfo->cabc_mode);
+	mutex_unlock(&pinfo->cabc_lock);
 
 	if (pinfo->error_gpios) {
 		pinfo->esd_raised = false;
@@ -762,6 +785,10 @@ static int nt36536_disable(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->dsi[0] };
+
+	mutex_lock(&pinfo->cabc_lock);
+	pinfo->enabled = false;
+	mutex_unlock(&pinfo->cabc_lock);
 
 	if (pinfo->error_gpios)
 		cancel_delayed_work_sync(&pinfo->esd_work);
@@ -958,11 +985,79 @@ static const struct file_operations nt36536_recover_fops = {
 	.llseek = noop_llseek,
 };
 
+static const char * const nt36536_cabc_names[] = {
+	[0] = "off",
+	[1] = "ui",
+	[2] = "still",
+	[3] = "moving",
+};
+
+static ssize_t nt36536_cabc_read(struct file *file, char __user *buf,
+				 size_t count, loff_t *ppos)
+{
+	struct panel_info *pinfo = file->private_data;
+	char str[16];
+	int len;
+
+	mutex_lock(&pinfo->cabc_lock);
+	len = scnprintf(str, sizeof(str), "%s\n",
+			nt36536_cabc_names[pinfo->cabc_mode]);
+	mutex_unlock(&pinfo->cabc_lock);
+
+	return simple_read_from_buffer(buf, count, ppos, str, len);
+}
+
+static ssize_t nt36536_cabc_write(struct file *file, const char __user *buf,
+				  size_t count, loff_t *ppos)
+{
+	struct panel_info *pinfo = file->private_data;
+	char kbuf[16];
+	u8 mode;
+	int ret = 0;
+
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+
+	if (copy_from_user(kbuf, buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	strim(kbuf);
+
+	if (!strcmp(kbuf, "0") || !strcmp(kbuf, "off"))
+		mode = 0;
+	else if (!strcmp(kbuf, "1") || !strcmp(kbuf, "ui"))
+		mode = 1;
+	else if (!strcmp(kbuf, "2") || !strcmp(kbuf, "still"))
+		mode = 2;
+	else if (!strcmp(kbuf, "3") || !strcmp(kbuf, "moving") ||
+		 !strcmp(kbuf, "video"))
+		mode = 3;
+	else
+		return -EINVAL;
+
+	mutex_lock(&pinfo->cabc_lock);
+	pinfo->cabc_mode = mode;
+	if (pinfo->enabled)
+		ret = nt36536_apply_cabc(pinfo, mode);
+	mutex_unlock(&pinfo->cabc_lock);
+
+	return ret ? ret : count;
+}
+
+static const struct file_operations nt36536_cabc_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = nt36536_cabc_read,
+	.write = nt36536_cabc_write,
+	.llseek = default_llseek,
+};
+
 static void nt36536_debugfs_init(struct drm_panel *panel, struct dentry *root)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
 
 	debugfs_create_file("recover", 0200, root, pinfo, &nt36536_recover_fops);
+	debugfs_create_file("cabc", 0644, root, pinfo, &nt36536_cabc_fops);
 }
 
 /* The link's new porches are the switch: the panel needs no command. */
@@ -1043,6 +1138,8 @@ static int nt36536_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "failed to set reset gpio\n");
 
 	pinfo->desc = (struct panel_desc *)desc;
+
+	mutex_init(&pinfo->cabc_lock);
 
 	pinfo->error_gpios = devm_gpiod_get_array_optional(dev, "error-flag",
 							   GPIOD_IN);
