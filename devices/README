@@ -124,6 +124,37 @@ Checks
         since BASE for board checks in drivers, textually included code and
         module parameters.
 
+        With dt-schema installed, it also validates the device's DTB
+        against the bindings, as make CHECK_DTBS=y does: every node's
+        compatible must have a binding, and every property must be one
+        that binding allows. dtc and make dtbs check none of this.
+        Findings that devices/DEVICE/dt-schema.known lists are accepted,
+        since the SoC files a device includes may carry findings of their
+        own; any other finding fails the check, and a listed finding that
+        is gone is noted so it can be dropped. Fix a new finding by adding
+        or extending the binding (a dt-bindings commit before the one
+        that uses it) or by fixing the node, not by listing it. A pull
+        request that adds to dt-schema.known says why each entry cannot
+        be fixed now.
+
+        devices/check --record-dt-schema DEVICE OBJDIR writes the current
+        findings to dt-schema.known, for a device that has no such file
+        yet or after a newer dt-schema reports differently.
+
+        Without dt-validate on PATH the step is skipped and says so.
+        Install dt-schema, at least the version that
+        Documentation/devicetree/bindings/Makefile names in
+        DT_SCHEMA_MIN_VERSION, with pip, for example in a virtual
+        environment:
+
+          python3 -m venv ~/.local/share/dtschema
+          ~/.local/share/dtschema/bin/pip install dtschema
+          PATH=~/.local/share/dtschema/bin:$PATH devices/check ...
+
+        The first run processes the bindings into
+        OBJDIR/devices-check/processed-schema.json, which can take a minute;
+        later runs reuse it until a binding changes.
+
   devices/handoff/test BUILTIN.dtb STOCK.dtb KERNEL-START KERNEL-END [OUTPUT.dtb]
         runs the kernel's handoff on the host, with a device's built tree
         and a tree its bootloader passed, and tells whether the kernel

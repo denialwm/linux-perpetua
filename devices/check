@@ -2,15 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Checks that a device is registered completely and consistently.
 
-Usage: devices/check DEVICE OBJDIR [BASE]
+Usage: devices/check [--record-dt-schema] DEVICE OBJDIR [BASE]
 
 OBJDIR is the device's object directory, configured with devices/config and
 built (at least the dtbs; the Image too for the built-in tree check). With
 BASE, also checks the code that the commits BASE..HEAD add for the patterns
 that devices/README rules out. Run it from the top of the source tree.
 Prints every check and exits 1 when any fails.
+
+With dt-schema installed, the device tree is validated against the
+bindings. Findings that devices/DEVICE/dt-schema.known lists are accepted;
+--record-dt-schema writes the current findings to that file.
 """
 from pathlib import Path
+import hashlib
 import re
 import shutil
 import subprocess
@@ -143,11 +148,101 @@ def hygiene(base):
     check(not included, 'no added .inc files', ' '.join(included))
 
 
+def schema_version(text):
+    return tuple(int(n) for n in re.findall(r'\d+', text)[:3])
+
+
+def processed_schema(objdir):
+    """OBJDIR/devices-check/processed-schema.json from the bindings in this
+    tree, rebuilt when a binding or dt-schema changes. The kernel's own
+    dt_binding_schemas target would resync OBJDIR/.config, so it is not used."""
+    bindings = Path('Documentation/devicetree/bindings')
+    files = sorted(p for p in bindings.rglob('*.yaml') if not p.name.startswith('processed-schema'))
+    version = subprocess.run(['dt-mk-schema', '--version'], capture_output=True,
+                             text=True).stdout.strip()
+    stamp = hashlib.sha256(version.encode())
+    for p in files:
+        st = p.stat()
+        stamp.update(f'{p}\0{st.st_mtime_ns}\0{st.st_size}\n'.encode())
+    out = objdir / 'devices-check'
+    schema, mark = out / 'processed-schema.json', out / 'processed-schema.stamp'
+    if not (schema.is_file() and mark.is_file() and mark.read_text() == stamp.hexdigest()):
+        print('      dt-schema: processing the bindings, once per change to them')
+        out.mkdir(exist_ok=True)
+        listing = out / 'processed-schema.files'
+        listing.write_text(''.join(f'{p}\n' for p in files))
+        with open(schema, 'w') as f:
+            subprocess.run(['dt-mk-schema', '-j', f'@{listing}'], stdout=f, check=True)
+        mark.write_text(stamp.hexdigest())
+    return schema
+
+
+def dt_schema(device, dtb, objdir, record):
+    """Validates the DTB against the bindings, as make CHECK_DTBS=y does,
+    and compares the findings with devices/DEVICE/dt-schema.known."""
+    tools = [t for t in ['dt-validate', 'dt-mk-schema'] if not shutil.which(t)]
+    if tools:
+        print(f'skip  dt-schema: {" and ".join(tools)} not found; '
+              'install dt-schema (pip install dtschema), see devices/README')
+        return
+    minimum = re.search(r'DT_SCHEMA_MIN_VERSION\s*=\s*(\S+)',
+                        Path('Documentation/devicetree/bindings/Makefile').read_text())[1]
+    have = subprocess.run(['dt-validate', '--version'], capture_output=True, text=True).stdout
+    if schema_version(have) < schema_version(minimum):
+        print(f'skip  dt-schema: version {have.strip() or "unknown"} is older than {minimum}; '
+              'pip install --upgrade dtschema')
+        return
+    schema = processed_schema(objdir)
+    run = subprocess.run(['dt-validate', '-m', '-u', 'Documentation/devicetree/bindings',
+                          '-p', str(schema), str(dtb)], capture_output=True, text=True)
+    # Each finding is "DTB: NODE: MESSAGE", then the schema it comes from
+    # on its own indented line. The DTB path differs between object trees,
+    # so the finding is kept without it.
+    found, source = {}, {}
+    last = None
+    for line in (run.stdout + run.stderr).splitlines():
+        if m := re.match(r'\S*\.dtb: (.+)', line):
+            last = m[1].strip()
+            found[last] = None
+        elif last and line.strip().startswith('from schema'):
+            source[last] = line.strip()
+        elif line.strip():
+            print(f'      dt-validate: {line.strip()}')
+    if run.returncode and not found:
+        check(False, 'dt-validate', f'exited with {run.returncode}')
+    known_file = Path(f'devices/{device}/dt-schema.known')
+    if record:
+        known_file.write_text(
+            '# Findings of dt-validate that this device accepts for now; devices/check\n'
+            '# fails on any other. Written by devices/check --record-dt-schema.\n'
+            + ''.join(f'{f}\n' for f in sorted(found)))
+        print(f'      dt-schema: recorded {len(found)} findings in {known_file}')
+    known = set()
+    if known_file.is_file():
+        known = {line for line in known_file.read_text().splitlines()
+                 if line and not line.startswith('#')}
+    new = sorted(f for f in found if f not in known)
+    for finding in new:
+        why = 'add it to its dt-bindings, or fix the node'
+        if 'failed to match any schema' in finding:
+            why = 'no binding documents this compatible; add one'
+        check(False, f'dt-schema: {finding}', why + (f'\n        {source[finding]}'
+                                                       if finding in source else ''))
+    if not new:
+        check(True, f'dt-schema: no findings beyond {known_file}' if known
+              else 'dt-schema: the device tree matches its bindings')
+    for finding in sorted(known - set(found)):
+        print(f'note  dt-schema: no longer found, drop it from {known_file}: {finding}')
+
+
 def main():
-    if len(sys.argv) not in (3, 4):
+    args = sys.argv[1:]
+    record = args[:1] == ['--record-dt-schema']
+    args = args[record:]
+    if len(args) not in (2, 3):
         sys.exit(__doc__)
-    device, objdir = sys.argv[1], Path(sys.argv[2])
-    base = sys.argv[3] if len(sys.argv) == 4 else None
+    device, objdir = args[0], Path(args[1])
+    base = args[2] if len(args) == 3 else None
     if not check(re.fullmatch(r'[a-z0-9][a-z0-9-]*', device) and
                  Path(f'devices/{device}/device').is_file(),
                  f'devices/{device}/device', 'missing, or not a lower-case codename'):
@@ -196,6 +291,7 @@ def main():
                                    'Documentation/devicetree/bindings'],
                                   capture_output=True, text=True).stdout.split()
         check(bindings, f'"{compatible[0]}" is documented', 'add it to its dt-bindings')
+    dt_schema(device, dtb, objdir, record)
     chosen = child(tree, 'chosen') or {}
     check('bootargs' in chosen, '/chosen/bootargs', 'give the boot arguments in the tree')
     handoff = child(tree, 'chosen', 'fdt-handoff')
