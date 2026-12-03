@@ -45,6 +45,7 @@ struct bcm_db {
  * @last_sent_aggr_state: rpmh clock last aggr state sent to RPMh
  * @valid_state_mask:	mask to determine the state of the rpmh clock
  * @unit:		divisor to convert rate to rpmh msg in magnitudes of Khz
+ * @sleep_sent:		whether an RPMH_SLEEP_STATE vote has been sent to RPMh
  * @dev:		device to which it is attached
  * @peer:		pointer to the clock rpmh sibling
  */
@@ -59,6 +60,7 @@ struct clk_rpmh {
 	u32 last_sent_aggr_state;
 	u32 valid_state_mask;
 	u32 unit;
+	bool sleep_sent;
 	struct device *dev;
 	struct clk_rpmh *peer;
 };
@@ -163,9 +165,10 @@ static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 	on_val = c->res_on_val;
 
 	for (; state <= RPMH_ACTIVE_ONLY_STATE; state++) {
-		if (has_state_changed(c, state)) {
-			if (cmd_state & BIT(state))
-				cmd.data = on_val;
+		if (has_state_changed(c, state) ||
+		    (state == RPMH_SLEEP_STATE && !c->sleep_sent &&
+		     (cmd_state & BIT(RPMH_ACTIVE_ONLY_STATE)))) {
+			cmd.data = (cmd_state & BIT(state)) ? on_val : 0;
 
 			wait = cmd_state && state == RPMH_ACTIVE_ONLY_STATE;
 			ret = clk_rpmh_send(c, state, &cmd, wait);
@@ -181,6 +184,8 @@ static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 
 	c->last_sent_aggr_state = c->aggr_state;
 	c->peer->last_sent_aggr_state = c->last_sent_aggr_state;
+	if (cmd_state & BIT(RPMH_ACTIVE_ONLY_STATE))
+		c->sleep_sent = c->peer->sleep_sent = true;
 
 	return 0;
 }
