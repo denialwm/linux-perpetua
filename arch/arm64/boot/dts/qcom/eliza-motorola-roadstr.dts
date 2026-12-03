@@ -304,9 +304,13 @@
 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
 		};
 
-		/* Unmapped so simple-framebuffer can ioremap it. */
+		/*
+		 * Unmapped so simple-framebuffer can ioremap it. MDSS reads it at
+		 * iova == phys, as the bootloader left it, splash_region downstream.
+		 */
 		splash_mem: splash@fc800000 {
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
+			iommu-addresses = <&mdss 0x0 0xfc800000 0x0 0x2b00000>;
 			no-map;
 		};
 	};
@@ -975,6 +979,14 @@
 };
 
 &mdss {
+	/*
+	 * The bootloader leaves the display reading its splash through the
+	 * SMMU. Mapped from the moment the SMMU attaches MDSS, as stock maps
+	 * it (qcom,iommu-earlymap); unmapped, every fetch faulted until msm
+	 * took over. An identity domain instead reset the phone.
+	 */
+	memory-region = <&splash_mem>;
+
 	status = "okay";
 };
 
