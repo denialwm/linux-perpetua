@@ -16,6 +16,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include "gdsc.h"
 
 #define PWR_ON_MASK		BIT(31)
@@ -372,9 +373,13 @@ static int gdsc_disable(struct generic_pm_domain *domain)
 		/*
 		 * While the hardware still holds the GDSC on, it needs its
 		 * parent domain: report it busy, so that genpd keeps this
-		 * domain and the parent rail on.
+		 * domain and the parent rail on. Not in system sleep: its
+		 * consumers are suspended then, and the hardware does not
+		 * collapse it before the noirq phase. As on the vendor
+		 * kernel, leave it to the hardware and let the parent rail
+		 * go, or the sleep set keeps the rail (and CX) up.
 		 */
-		if (gdsc_check_status(sc, GDSC_ON))
+		if (gdsc_check_status(sc, GDSC_ON) && !pm_suspend_in_progress())
 			return -EBUSY;
 
 		ret = icc_set_bw(sc->icc_path, 0, 0);
