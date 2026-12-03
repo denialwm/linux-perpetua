@@ -117,6 +117,7 @@ struct cps8601 {
 	struct regmap *regmap;
 	struct regulator *boost;
 	struct power_supply *psy;
+	int irq;
 
 	struct gpio_desc *wake_gpio;	/* GP0, high = awake */
 	struct gpio_desc *scan_gpio;	/* GP1 */
@@ -126,12 +127,15 @@ struct cps8601 {
 	u32 idle_uv;
 	u32 charge_uv;
 
+	struct work_struct init_work;
 	struct work_struct boost_work;
 	struct delayed_work ident_work;
 	struct delayed_work timeout_work;
 
 	/* protects the state below */
 	struct mutex lock;
+	bool stopping;
+	bool irq_enabled;
 	bool ready;
 	bool attached;
 	bool present;
@@ -655,12 +659,26 @@ static void cps8601_power_off(void *data)
 {
 	struct cps8601 *cps = data;
 
+	WRITE_ONCE(cps->stopping, true);
+	cancel_work_sync(&cps->init_work);
+
+	if (cps->irq_enabled) {
+		disable_irq(cps->irq);
+		cps->irq_enabled = false;
+	}
+
+	disable_work_sync(&cps->boost_work);
+	disable_delayed_work_sync(&cps->ident_work);
+	disable_delayed_work_sync(&cps->timeout_work);
+
+	if (cps->psy) {
+		power_supply_unregister(cps->psy);
+		cps->psy = NULL;
+	}
+
 	gpiod_set_value_cansleep(cps->txoff_gpio, 1);
 	gpiod_set_value_cansleep(cps->wake_gpio, 0);
 	gpiod_set_value_cansleep(cps->enable_gpio, 0);
-	cancel_work_sync(&cps->boost_work);
-	cancel_delayed_work_sync(&cps->ident_work);
-	cancel_delayed_work_sync(&cps->timeout_work);
 }
 
 /* The stock bring-up: supply, power switch, wake, identify, thresholds. */
@@ -671,15 +689,25 @@ static int cps8601_hw_init(struct cps8601 *cps)
 	int ret, i;
 
 	while ((ret = cps8601_set_boost(cps, cps->idle_uv))) {
-		if (!--retries)
-			return dev_err_probe(cps->dev, ret, "failed to set the coil supply\n");
+		if (READ_ONCE(cps->stopping))
+			return -ESHUTDOWN;
+		if (!--retries) {
+			dev_err(cps->dev, "failed to set the coil supply: %d\n", ret);
+			return ret;
+		}
 		msleep(CPS8601_BOOST_RETRY_MS);
 	}
+
+	if (READ_ONCE(cps->stopping))
+		return -ESHUTDOWN;
 
 	gpiod_set_value_cansleep(cps->enable_gpio, 1);
 	usleep_range(10000, 11000);
 	gpiod_set_value_cansleep(cps->wake_gpio, 1);
 	msleep(CPS8601_WAKE_MS);
+
+	if (READ_ONCE(cps->stopping))
+		return -ESHUTDOWN;
 
 	for (i = 0; i < 5; i++) {
 		ret = cps8601_read16(cps, CPS8601_REG_CHIP_ID, &id);
@@ -687,9 +715,10 @@ static int cps8601_hw_init(struct cps8601 *cps)
 			break;
 		msleep(100);
 	}
-	if (id != CPS8601_CHIP_ID)
-		return dev_err_probe(cps->dev, ret ?: -ENODEV,
-				     "unexpected chip id %#06x\n", id);
+	if (id != CPS8601_CHIP_ID) {
+		dev_err(cps->dev, "unexpected chip id %#06x\n", id);
+		return ret ?: -ENODEV;
+	}
 
 	ret = cps8601_read16(cps, CPS8601_REG_FW_VER, &ver);
 	if (ret)
@@ -703,8 +732,10 @@ static int cps8601_hw_init(struct cps8601 *cps)
 		ret = cps8601_write16(cps, CPS8601_REG_OVP_TH, CPS8601_OVP_MV);
 	if (!ret)
 		ret = cps8601_write16(cps, CPS8601_REG_FOD_TH, CPS8601_FOD);
-	if (ret)
-		return dev_err_probe(cps->dev, ret, "failed to set the thresholds\n");
+	if (ret) {
+		dev_err(cps->dev, "failed to set the thresholds: %d\n", ret);
+		return ret;
+	}
 
 	/* read back what the firmware took */
 	if (!cps8601_read16(cps, CPS8601_REG_OCP_TH, &th[0]) &&
@@ -719,9 +750,59 @@ static int cps8601_hw_init(struct cps8601 *cps)
 	return 0;
 }
 
+/*
+ * Run the multi-second hardware bring-up and firmware restart on a normal
+ * workqueue rather than in probe() (or async_probe_domain), which would
+ * block every concurrent module load in async_synchronize_full().
+ */
+static void cps8601_init_work(struct work_struct *work)
+{
+	struct cps8601 *cps = container_of(work, struct cps8601, init_work);
+	struct power_supply_config psy_cfg = {
+		.drv_data = cps,
+		.fwnode = dev_fwnode(cps->dev),
+		.attr_grp = cps8601_groups,
+	};
+	struct power_supply *psy;
+	int ret;
+
+	ret = cps8601_hw_init(cps);
+	if (ret)
+		goto err_off;
+
+	psy = power_supply_register(cps->dev, &cps8601_psy_desc, &psy_cfg);
+	if (IS_ERR(psy)) {
+		dev_err(cps->dev, "failed to register power supply: %pe\n", psy);
+		goto err_off;
+	}
+	cps->psy = psy;
+
+	enable_irq(cps->irq);
+	cps->irq_enabled = true;
+
+	scoped_guard(mutex, &cps->lock)
+		cps8601_set_tx(cps, true);
+
+	/* let the firmware sleep, then restart it with the transmitter enabled */
+	gpiod_set_value_cansleep(cps->wake_gpio, 0);
+	gpiod_set_value_cansleep(cps->enable_gpio, 0);
+	msleep(CPS8601_RESTART_OFF_MS);
+	if (READ_ONCE(cps->stopping))
+		return;
+	scoped_guard(mutex, &cps->lock)
+		cps->ready = true;
+	gpiod_set_value_cansleep(cps->enable_gpio, 1);
+	msleep(50);
+
+	return;
+
+err_off:
+	gpiod_set_value_cansleep(cps->wake_gpio, 0);
+	gpiod_set_value_cansleep(cps->enable_gpio, 0);
+}
+
 static int cps8601_probe(struct i2c_client *client)
 {
-	struct power_supply_config psy_cfg = {};
 	struct device *dev = &client->dev;
 	struct cps8601 *cps;
 	int ret;
@@ -731,11 +812,13 @@ static int cps8601_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	cps->dev = dev;
+	cps->irq = client->irq;
 	cps->capacity = -ENODATA;
 	cps->start_threshold = CPS8601_START_THRESHOLD;
 	ret = devm_mutex_init(dev, &cps->lock);
 	if (ret)
 		return ret;
+	INIT_WORK(&cps->init_work, cps8601_init_work);
 	INIT_WORK(&cps->boost_work, cps8601_boost_work);
 	INIT_DELAYED_WORK(&cps->ident_work, cps8601_ident_work);
 	INIT_DELAYED_WORK(&cps->timeout_work, cps8601_timeout_work);
@@ -769,39 +852,18 @@ static int cps8601_probe(struct i2c_client *client)
 	if (IS_ERR(cps->scan_gpio))
 		return PTR_ERR(cps->scan_gpio);
 
+	ret = devm_request_threaded_irq(dev, client->irq, NULL, cps8601_irq,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN, "cps8601", cps);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to request interrupt\n");
+
 	ret = devm_add_action_or_reset(dev, cps8601_power_off, cps);
 	if (ret)
 		return ret;
 
-	ret = cps8601_hw_init(cps);
-	if (ret)
-		return ret;
-
-	psy_cfg.drv_data = cps;
-	psy_cfg.fwnode = dev_fwnode(dev);
-	psy_cfg.attr_grp = cps8601_groups;
-	cps->psy = devm_power_supply_register(dev, &cps8601_psy_desc, &psy_cfg);
-	if (IS_ERR(cps->psy))
-		return dev_err_probe(dev, PTR_ERR(cps->psy), "failed to register power supply\n");
-
-	ret = devm_request_threaded_irq(dev, client->irq, NULL, cps8601_irq,
-					IRQF_ONESHOT, "cps8601", cps);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to request interrupt\n");
-
+	i2c_set_clientdata(client, cps);
 	device_init_wakeup(dev, true);
-
-	scoped_guard(mutex, &cps->lock)
-		cps8601_set_tx(cps, true);
-
-	/* let the firmware sleep, then restart it with the transmitter enabled */
-	gpiod_set_value_cansleep(cps->wake_gpio, 0);
-	gpiod_set_value_cansleep(cps->enable_gpio, 0);
-	msleep(CPS8601_RESTART_OFF_MS);
-	scoped_guard(mutex, &cps->lock)
-		cps->ready = true;
-	gpiod_set_value_cansleep(cps->enable_gpio, 1);
-	msleep(50);
+	schedule_work(&cps->init_work);
 
 	return 0;
 }
@@ -809,18 +871,29 @@ static int cps8601_probe(struct i2c_client *client)
 /* The stock driver does not touch the bus while the system sleeps. */
 static int cps8601_suspend(struct device *dev)
 {
+	struct cps8601 *cps = dev_get_drvdata(dev);
+
+	flush_work(&cps->init_work);
+	if (!cps->irq_enabled)
+		return 0;
+
 	if (device_may_wakeup(dev))
-		enable_irq_wake(to_i2c_client(dev)->irq);
-	disable_irq(to_i2c_client(dev)->irq);
+		enable_irq_wake(cps->irq);
+	disable_irq(cps->irq);
 
 	return 0;
 }
 
 static int cps8601_resume(struct device *dev)
 {
+	struct cps8601 *cps = dev_get_drvdata(dev);
+
+	if (!cps->irq_enabled)
+		return 0;
+
 	if (device_may_wakeup(dev))
-		disable_irq_wake(to_i2c_client(dev)->irq);
-	enable_irq(to_i2c_client(dev)->irq);
+		disable_irq_wake(cps->irq);
+	enable_irq(cps->irq);
 
 	return 0;
 }
@@ -838,7 +911,6 @@ static struct i2c_driver cps8601_driver = {
 		.name = "cps8601-pen-charger",
 		.of_match_table = cps8601_of_match,
 		.pm = pm_sleep_ptr(&cps8601_pm_ops),
-		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = cps8601_probe,
 };
