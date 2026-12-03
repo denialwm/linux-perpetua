@@ -31,6 +31,8 @@ struct msm_perfcntr_stream;
 struct msm_gpu_config {
 	const char *ioname;
 	unsigned int nr_rings;
+	/** @devfreq_polling_ms: the governor's sampling period, 0: default */
+	unsigned int devfreq_polling_ms;
 };
 
 /* So far, with hardware that I've seen to date, we can have:
@@ -167,6 +169,9 @@ struct msm_gpu_devfreq {
 
 	/** @suspended: tracks if we're suspended */
 	bool suspended;
+
+	/** @polling_ms: the governor's sampling period, 0: default */
+	unsigned int polling_ms;
 };
 
 struct msm_gpu {

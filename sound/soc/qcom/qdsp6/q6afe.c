@@ -397,6 +397,7 @@ struct q6afe {
 	struct q6core_svc_api_info ainfo;
 	struct mutex lock;
 	struct aprv2_ibasic_rsp_result_t result;
+	u32 vote_handle;	/* from the last HW vote response */
 	wait_queue_head_t wait;
 	struct list_head port_list;
 	spinlock_t port_list_lock;
@@ -1054,6 +1055,15 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 				wake_up(&afe->wait);
 			}
 			break;
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+			/* Rejected vote: wake the waiter instead of timing out */
+			afe->result.opcode = AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
+			afe->result.status = res->status;
+			wake_up(&afe->wait);
+			break;
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
+			/* Unvote is not waited for */
+			break;
 		default:
 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
 			break;
@@ -1061,8 +1071,11 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 	}
 		break;
 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+		/* The payload is just the client handle, needed for unvote */
+		afe->vote_handle = data->payload_size >= sizeof(u32) ?
+				   *(u32 *)data->payload : 0;
 		afe->result.opcode = hdr->opcode;
-		afe->result.status = res->status;
+		afe->result.status = 0;
 		wake_up(&afe->wait);
 		break;
 	default:
@@ -1990,7 +2003,7 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	struct q6afe *afe = dev_get_drvdata(dev->parent);
 	struct afe_cmd_remote_lpass_core_hw_vote_request *vote_cfg;
 	struct apr_pkt *pkt;
-	int ret = 0;
+	int ret = 0, tries;
 	int pkt_size = APR_HDR_SIZE + sizeof(*vote_cfg);
 
 	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
@@ -2008,14 +2021,40 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 	pkt->hdr.dest_port = 0;
 	pkt->hdr.token = hw_block_id;
 	pkt->hdr.opcode = AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
+
+	/*
+	 * The AFE service registers before the DSP has finished bringing up
+	 * its audio services, and a vote sent then is rejected. Downstream
+	 * checks that the core reports ready first; warn if it does not.
+	 */
+	if (!q6core_is_adsp_ready())
+		dev_warn(afe->dev, "ADSP not ready, voting anyway\n");
+
 	vote_cfg->hw_block_id = hw_block_id;
 	strscpy(vote_cfg->client_name, client_name,
 			sizeof(vote_cfg->client_name));
 
-	ret = afe_apr_send_pkt(afe, pkt, NULL,
-			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
-	if (ret)
+	/*
+	 * Even after the core reports ready and audio_pd is up, the DSP keeps
+	 * rejecting HW votes for a while after boot. Retry for up to 5 s.
+	 */
+	for (tries = 0; tries < 50; tries++) {
+		ret = afe_apr_send_pkt(afe, pkt, NULL,
+				       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
+		if (ret != -EINVAL)
+			break;
+		msleep(100);
+	}
+	if (ret) {
 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
+		return ret;
+	}
+
+	if (tries)
+		dev_info(afe->dev, "HW vote %d accepted after %d retries\n",
+			 hw_block_id, tries);
+	if (client_handle)
+		*client_handle = afe->vote_handle;
 
 	return ret;
 }

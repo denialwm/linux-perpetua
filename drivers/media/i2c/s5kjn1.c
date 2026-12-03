@@ -1084,7 +1084,7 @@ static int s5kjn1_get_selection(struct v4l2_subdev *sd,
 		sel->r.left = 0;
 		sel->r.top = 0;
 		sel->r.width = s5kjn1->mode->width;
-		sel->r.height = s5kjn1->mode->width;
+		sel->r.height = s5kjn1->mode->height;
 		return 0;
 	default:
 		return -EINVAL;
@@ -1204,17 +1204,43 @@ endpoint_free:
 	return ret;
 }
 
+/*
+ * The power sequences of the vendor's sensor module data for this part
+ * (Motorola hawao, com.qti.sensormodule.mot_hawao_s5kjn1_qtech.bin):
+ * up: reset low 1 ms, VAF, MCLK 1 ms, VIO, VDIG 1 ms, VANA 1 ms, reset high;
+ * down: reset low 1 ms, VANA, VDIG, VIO 1 ms, MCLK 1 ms, VAF.
+ * After the reset the vendor waits 4 ms; this driver keeps its 10 ms.
+ */
 static int s5kjn1_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
 	int ret;
 
+	gpiod_set_value_cansleep(s5kjn1->reset_gpio, 1);
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+
+	if (s5kjn1->afvdd) {
+		ret = regulator_enable(s5kjn1->afvdd);
+		if (ret)
+			return ret;
+	}
+
+	ret = clk_prepare_enable(s5kjn1->mclk);
+	if (ret)
+		goto disable_afvdd;
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+
+	if (s5kjn1->vddio) {
+		ret = regulator_enable(s5kjn1->vddio);
+		if (ret)
+			goto disable_mclk;
+	}
+
 	if (s5kjn1->vddd) {
 		ret = regulator_enable(s5kjn1->vddd);
 		if (ret)
-			return ret;
-
+			goto disable_vddio;
 		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 	}
 
@@ -1222,46 +1248,28 @@ static int s5kjn1_power_on(struct device *dev)
 		ret = regulator_enable(s5kjn1->vdda);
 		if (ret)
 			goto disable_vddd;
+		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 	}
-
-	if (s5kjn1->vddio) {
-		ret = regulator_enable(s5kjn1->vddio);
-		if (ret)
-			goto disable_vdda;
-	}
-
-	if (s5kjn1->afvdd) {
-		ret = regulator_enable(s5kjn1->afvdd);
-		if (ret)
-			goto disable_vddio;
-	}
-
-	ret = clk_prepare_enable(s5kjn1->mclk);
-	if (ret)
-		goto disable_regulators;
 
 	gpiod_set_value_cansleep(s5kjn1->reset_gpio, 0);
 	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
 
 	return 0;
 
-disable_regulators:
-	if (s5kjn1->afvdd)
-		regulator_disable(s5kjn1->afvdd);
+disable_vddd:
+	if (s5kjn1->vddd)
+		regulator_disable(s5kjn1->vddd);
 
 disable_vddio:
 	if (s5kjn1->vddio)
 		regulator_disable(s5kjn1->vddio);
 
-disable_vdda:
-	if (s5kjn1->vdda)
-		regulator_disable(s5kjn1->vdda);
+disable_mclk:
+	clk_disable_unprepare(s5kjn1->mclk);
 
-disable_vddd:
-	if (s5kjn1->vddd) {
-		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
-		regulator_disable(s5kjn1->vddd);
-	}
+disable_afvdd:
+	if (s5kjn1->afvdd)
+		regulator_disable(s5kjn1->afvdd);
 
 	return ret;
 }
@@ -1272,22 +1280,24 @@ static int s5kjn1_power_off(struct device *dev)
 	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
 
 	gpiod_set_value_cansleep(s5kjn1->reset_gpio, 1);
-
-	clk_disable_unprepare(s5kjn1->mclk);
-
-	if (s5kjn1->afvdd)
-		regulator_disable(s5kjn1->afvdd);
-
-	if (s5kjn1->vddio)
-		regulator_disable(s5kjn1->vddio);
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 
 	if (s5kjn1->vdda)
 		regulator_disable(s5kjn1->vdda);
 
-	if (s5kjn1->vddd) {
-		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+	if (s5kjn1->vddd)
 		regulator_disable(s5kjn1->vddd);
+
+	if (s5kjn1->vddio) {
+		regulator_disable(s5kjn1->vddio);
+		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 	}
+
+	clk_disable_unprepare(s5kjn1->mclk);
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+
+	if (s5kjn1->afvdd)
+		regulator_disable(s5kjn1->afvdd);
 
 	return 0;
 }

@@ -26,14 +26,18 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - ti,bq25600
-      - ti,bq25601
-      - ti,bq25600d
-      - ti,bq25601d
-      - ti,bq25611d
-      - ti,bq25618
-      - ti,bq25619
+    oneOf:
+      - enum:
+          - ti,bq25600
+          - ti,bq25601
+          - ti,bq25600d
+          - ti,bq25601d
+          - ti,bq25611d
+          - ti,bq25618
+          - ti,bq25619
+      - items:
+          - const: sgmicro,sgm41542
+          - const: ti,bq25601
 
   reg:
     maxItems: 1
@@ -69,6 +73,41 @@ properties:
   ti,no-thermistor:
     type: boolean
     description: Indicates that no thermistor is connected to the TS pin
+
+  ce-gpios:
+    maxItems: 1
+    description: GPIO connected to the active low charge enable (CE) pin
+
+  wakeup-source: true
+
+  mmi,mmi-temp-zones:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    maxItems: 10
+    items:
+      items:
+        - description: up to which temperature in degrees Celsius, from the
+            end of the zone before, or from -20
+        - description: up to which voltage in mV, 0 is the maximum
+        - description: with which current in mA
+        - description: with which current in mA above that voltage
+    description:
+      Battery temperature zones, for Motorola phones with the SGM41542. There,
+      charging is controlled by the battery's fuel gauge.
+
+  mmi,max-fv-mv:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum charge voltage, with mmi,mmi-temp-zones
+
+  mmi,max-fcc-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum charge current, with mmi,mmi-temp-zones
+
+  mmi,chrg-iterm-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 300
+    description:
+      The battery is full when the charge current fell to this, with
+      mmi,mmi-temp-zones
 
 required:
   - compatible

@@ -9,8 +9,10 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 
 #define CCI_HW_VERSION				0x0
 #define CCI_RESET_CMD				0x004
@@ -111,6 +113,7 @@ struct cci_master {
 	int status;
 	struct completion irq_complete;
 	struct cci *cci;
+	struct regulator *vbus;
 };
 
 struct cci_data {
@@ -471,25 +474,81 @@ static void cci_disable_clocks(struct cci *cci)
 	clk_bulk_disable_unprepare(cci->nclocks, cci->clocks);
 }
 
+/*
+ * The supply of a bus's pull-ups, if it can be switched off. Off, it takes
+ * SDA and SCL low under an idle master, which then hangs on its next
+ * transfer, so it stays on while the controller is in use.
+ */
+static int cci_vbus_enable(struct cci *cci)
+{
+	int i, ret;
+
+	for (i = 0; i < cci->data->num_masters; i++) {
+		if (!cci->master[i].vbus)
+			continue;
+
+		ret = regulator_enable(cci->master[i].vbus);
+		if (ret) {
+			while (--i >= 0)
+				if (cci->master[i].vbus)
+					regulator_disable(cci->master[i].vbus);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static void cci_vbus_disable(struct cci *cci)
+{
+	int i;
+
+	for (i = 0; i < cci->data->num_masters; i++)
+		if (cci->master[i].vbus)
+			regulator_disable(cci->master[i].vbus);
+}
+
 static int __maybe_unused cci_suspend_runtime(struct device *dev)
 {
 	struct cci *cci = dev_get_drvdata(dev);
 
 	cci_disable_clocks(cci);
+	pinctrl_pm_select_sleep_state(dev);
+	cci_vbus_disable(cci);
 	return 0;
 }
 
+/*
+ * The masters may have seen their buses go low while suspended, so they are
+ * reset, as downstream resets the controller whenever it starts using it.
+ */
 static int __maybe_unused cci_resume_runtime(struct device *dev)
 {
 	struct cci *cci = dev_get_drvdata(dev);
 	int ret;
 
-	ret = cci_enable_clocks(cci);
+	ret = cci_vbus_enable(cci);
 	if (ret)
 		return ret;
 
-	cci_init(cci);
+	pinctrl_pm_select_default_state(dev);
+
+	ret = cci_enable_clocks(cci);
+	if (ret)
+		goto err_vbus;
+
+	ret = cci_reset(cci);
+	if (ret)
+		goto err_clocks;
+
 	return 0;
+
+err_clocks:
+	cci_disable_clocks(cci);
+err_vbus:
+	pinctrl_pm_select_sleep_state(dev);
+	cci_vbus_disable(cci);
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
@@ -544,6 +603,17 @@ static int cci_probe(struct platform_device *pdev)
 		}
 
 		master = &cci->master[idx];
+		master->vbus = devm_of_regulator_get_optional(dev, child, "vbus");
+		if (IS_ERR(master->vbus)) {
+			ret = PTR_ERR(master->vbus);
+			if (ret != -ENODEV) {
+				of_node_put(child);
+				return dev_err_probe(dev, ret,
+						     "%pOF: vbus supply\n", child);
+			}
+			master->vbus = NULL;
+		}
+
 		master->adap.quirks = &cci->data->quirks;
 		master->adap.algo = &cci_algo;
 		master->adap.dev.parent = dev;
@@ -582,9 +652,15 @@ static int cci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "not enough clocks in DT\n");
 	cci->nclocks = ret;
 
-	ret = cci_enable_clocks(cci);
+	ret = cci_vbus_enable(cci);
 	if (ret < 0)
 		return ret;
+
+	ret = cci_enable_clocks(cci);
+	if (ret < 0) {
+		cci_vbus_disable(cci);
+		return ret;
+	}
 
 	/* Interrupt */
 
@@ -632,6 +708,7 @@ error_i2c:
 	}
 disable_clocks:
 	cci_disable_clocks(cci);
+	cci_vbus_disable(cci);
 
 	return ret;
 }
@@ -641,12 +718,24 @@ static void cci_remove(struct platform_device *pdev)
 	struct cci *cci = platform_get_drvdata(pdev);
 	int i;
 
+	/* Halting needs the clocks */
+	pm_runtime_get_sync(&pdev->dev);
+
 	for (i = 0; i < cci->data->num_masters; i++) {
 		if (cci->master[i].cci) {
 			i2c_del_adapter(&cci->master[i].adap);
 			cci_halt(cci, i);
 		}
 	}
+
+	/* Off before devm's runtime PM teardown marks the device suspended */
+	pm_runtime_disable(&pdev->dev);
+	pm_runtime_put_noidle(&pdev->dev);
+	if (!pm_runtime_status_suspended(&pdev->dev)) {
+		cci_disable_clocks(cci);
+		cci_vbus_disable(cci);
+	}
+	pm_runtime_set_suspended(&pdev->dev);
 }
 
 static const struct cci_data cci_v1_data = {

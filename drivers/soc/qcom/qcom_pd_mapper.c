@@ -548,6 +548,20 @@ static const struct qcom_pdm_domain_data *sm6115_domains[] = {
 	NULL,
 };
 
+/*
+ * As sm6115, but the modem root PD also serves tms/pdr_enabled, as the
+ * SM6225 firmware's modemr.jsn declares: the modem asks for it at boot.
+ */
+static const struct qcom_pdm_domain_data *sm6225_domains[] = {
+	&adsp_audio_pd,
+	&adsp_root_pd,
+	&adsp_sensor_pd,
+	&cdsp_root_pd,
+	&mpss_root_pd_gps_pdr,
+	&mpss_wlan_pd,
+	NULL,
+};
+
 static const struct qcom_pdm_domain_data *sm6350_domains[] = {
 	&adsp_audio_pd,
 	&adsp_root_pd,
@@ -652,6 +666,7 @@ static const struct of_device_id qcom_pdm_domains[] __maybe_unused = {
 	{ .compatible = "qcom,sdm845", .data = sdm845_domains, },
 	{ .compatible = "qcom,sm4250", .data = sm6115_domains, },
 	{ .compatible = "qcom,sm6115", .data = sm6115_domains, },
+	{ .compatible = "qcom,sm6225", .data = sm6225_domains, },
 	{ .compatible = "qcom,sm6350", .data = sm6350_domains, },
 	{ .compatible = "qcom,sm7150", .data = sm7150_domains, },
 	{ .compatible = "qcom,sm7250", .data = sm7150_domains, },

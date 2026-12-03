@@ -1062,6 +1062,11 @@ properties:
 
       - items:
           - enum:
+              - motorola,hawao
+          - const: qcom,sm6225
+
+      - items:
+          - enum:
               - sony,pdx213
           - const: qcom,sm6350
 

@@ -119,9 +119,11 @@ static int msm_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 	return 0;
 }
 
+#define MSM_DEVFREQ_POLLING_MS 50
+
 static struct devfreq_dev_profile msm_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 50,
+	.polling_ms = MSM_DEVFREQ_POLLING_MS,
 	.target = msm_devfreq_target,
 	.get_dev_status = msm_devfreq_get_dev_status,
 	.get_cur_freq = msm_devfreq_get_cur_freq,
@@ -166,6 +168,7 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 	}
 
 	msm_devfreq_profile.initial_freq = gpu->fast_rate;
+	msm_devfreq_profile.polling_ms = df->polling_ms ?: MSM_DEVFREQ_POLLING_MS;
 
 	/*
 	 * Don't set the freq_table or max_state and let devfreq build the table
