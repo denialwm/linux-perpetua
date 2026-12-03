@@ -204,6 +204,8 @@ struct wcd939x_usbss {
 	struct mux_chip *dpdm_mux;
 	bool dpdm_charger;
 	bool suspended;
+	/* A state that came in while suspended, set up on resume. */
+	bool pending;
 };
 
 #define WCD939X_DPDM_USB	0
@@ -670,6 +672,21 @@ static const struct mux_control_ops wcd939x_usbss_dpdm_ops = {
 	.set = wcd939x_usbss_dpdm_set,
 };
 
+/*
+ * The Type-C firmware reports connector changes at any time, also between
+ * this device's suspend and resume, when its I2C bus is already down: keep
+ * such a state and set it up on resume.
+ */
+static int wcd939x_usbss_apply(struct wcd939x_usbss *usbss)
+{
+	if (usbss->suspended) {
+		usbss->pending = true;
+		return 0;
+	}
+
+	return wcd939x_usbss_set(usbss);
+}
+
 static int wcd939x_usbss_switch_set(struct typec_switch_dev *sw,
 				    enum typec_orientation orientation)
 {
@@ -696,7 +713,7 @@ static int wcd939x_usbss_switch_set(struct typec_switch_dev *sw,
 		usbss->orientation = orientation;
 		if (!keep) {
 			usbss->dpdm_charger = false;
-			ret = wcd939x_usbss_set(usbss);
+			ret = wcd939x_usbss_apply(usbss);
 		}
 	}
 
@@ -733,7 +750,7 @@ static int wcd939x_usbss_mux_set(struct typec_mux_dev *mux,
 		usbss->svid = svid;
 		usbss->dpdm_charger = false;
 
-		ret = wcd939x_usbss_set(usbss);
+		ret = wcd939x_usbss_apply(usbss);
 	}
 
 	mutex_unlock(&usbss->lock);
@@ -957,12 +974,17 @@ static int wcd939x_usbss_suspend(struct device *dev)
 static int wcd939x_usbss_resume(struct device *dev)
 {
 	struct wcd939x_usbss *usbss = dev_get_drvdata(dev);
+	int ret = 0;
 
 	mutex_lock(&usbss->lock);
 	usbss->suspended = false;
+	if (usbss->pending) {
+		usbss->pending = false;
+		ret = wcd939x_usbss_set(usbss);
+	}
 	mutex_unlock(&usbss->lock);
 
-	return 0;
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(wcd939x_usbss_pm_ops, wcd939x_usbss_suspend,
