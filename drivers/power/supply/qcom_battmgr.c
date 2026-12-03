@@ -1277,7 +1277,7 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 	}
 	mutex_unlock(&battmgr->lock);
 	if (battmgr->variant == QCOM_BATTMGR_SM8550)
-		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
+		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	return 0;
 }
@@ -1305,7 +1305,7 @@ static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, i
 	}
 	mutex_unlock(&battmgr->lock);
 	if (battmgr->variant == QCOM_BATTMGR_SM8550)
-		mod_delayed_work(system_wq, &battmgr->hold_work, 0);
+		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	return 0;
 }
@@ -1372,7 +1372,7 @@ static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int b
 	if (!ret) {
 		/* While a source is attached, the hold work keeps it. */
 		if (inhibited && battmgr->variant == QCOM_BATTMGR_SM8550)
-			mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
+			mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 		power_supply_changed(battmgr->bat_psy);
 	}
 
@@ -2489,7 +2489,7 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			fallthrough;
 		case NOTIF_USB_PROPERTY:
 		case NOTIF_WLS_PROPERTY:
-			mod_delayed_work(system_wq, &battmgr->hold_work, 0);
+			mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 			break;
 		}
 	}
@@ -3122,7 +3122,7 @@ out_unlock:
 	mutex_unlock(&battmgr->lock);
 
 	if (keep)
-		mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
+		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 	if (changed)
 		power_supply_changed(battmgr->bat_psy);
 }
@@ -3161,7 +3161,7 @@ static int qcom_battmgr_charge_set_cur_state(struct thermal_cooling_device *cdev
 	ret = qcom_battmgr_apply_charge_limit(battmgr);
 	mutex_unlock(&battmgr->lock);
 	if (!ret && state && battmgr->variant == QCOM_BATTMGR_SM8550)
-		mod_delayed_work(system_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
+		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 
 	return ret;
 }
@@ -3264,7 +3264,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	mutex_unlock(&battmgr->lock);
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
-		mod_delayed_work(system_wq, &battmgr->oplus_poll_work, 0);
+		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
 
 	/*
 	 * Until now every property read failed with -EAGAIN. Tell userspace
