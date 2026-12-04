@@ -284,7 +284,6 @@
 		pins-key {
 			pinmux = <PINMUX_GPIO29__FUNC_GPIO29>;
 			input-enable;
-			bias-pull-up;
 		};
 	};
 };
