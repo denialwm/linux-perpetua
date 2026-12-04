@@ -1691,6 +1691,8 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	if (drvdata && drvdata->no_phy_retention)
 		hba->spm_lvl = UFS_PM_LVL_5;
 
+	hba->host->rpm_autosuspend_delay = 500;
+
 	return 0;
 
 out_variant_clear:
