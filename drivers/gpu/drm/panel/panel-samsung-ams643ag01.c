@@ -30,11 +30,11 @@ static inline struct ams643ag01 *to_ams643ag01(struct drm_panel *panel)
 }
 
 static const struct drm_display_mode ams643ag01_mode = {
-	.clock = 163070,
+	.clock = 243734,
 	.hdisplay = 1080,
-	.hsync_start = 1080 + 10,
-	.hsync_end = 1080 + 10 + 24,
-	.htotal = 1080 + 10 + 24 + 10,
+	.hsync_start = 1080 + 8,
+	.hsync_end = 1080 + 8 + 24,
+	.htotal = 1080 + 8 + 24 + 8,
 	.vdisplay = 2400,
 	.vsync_start = 2400 + 8,
 	.vsync_end = 2400 + 8 + 4,
@@ -49,15 +49,21 @@ static int ams643ag01_prepare(struct drm_panel *panel)
 	struct ams643ag01 *ctx = to_ams643ag01(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	if (!ctx->slept)
-		return 0;
+	if (ctx->slept) {
+		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 120);
+		mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
+					       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 20);
+	}
 
-	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
-				       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 20);
+	/* Switch panel to 90 Hz refresh rate */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x08, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_usleep_range(&dsi_ctx, 3000, 4000);
 
 	if (!dsi_ctx.accum_err)
 		ctx->slept = false;
