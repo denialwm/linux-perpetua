@@ -4957,6 +4957,36 @@ int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 }
 EXPORT_SYMBOL_GPL(pci_bridge_secondary_bus_reset);
 
+/**
+ * pci_root_port_power_off_link - Power the link below a Root Port off
+ * @dev: Root Port
+ *
+ * Take the link down as the host does before it removes the power of the
+ * devices below: PME_Turn_Off, L2, then PERST#. This is for a driver that
+ * powers its device's link off while the device is idle and keeps its
+ * own power on. pci_bridge_secondary_bus_reset() brings the link back,
+ * through the host bridge's reset_root_port().
+ *
+ * The caller saves the state of the devices below first, and accesses
+ * none of them until the link is back.
+ *
+ * Return: 0 on success, -EOPNOTSUPP if the host bridge cannot do it, or a
+ * negative error code.
+ */
+int pci_root_port_power_off_link(struct pci_dev *dev)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+
+	if (!pci_is_root_bus(dev->bus) ||
+	    pci_pcie_type(dev) != PCI_EXP_TYPE_ROOT_PORT)
+		return -EINVAL;
+	if (!host->power_off_root_port_link || !host->reset_root_port)
+		return -EOPNOTSUPP;
+
+	return host->power_off_root_port_link(host, dev);
+}
+EXPORT_SYMBOL_GPL(pci_root_port_power_off_link);
+
 static int pci_parent_bus_reset(struct pci_dev *dev, bool probe)
 {
 	struct pci_dev *pdev;
