@@ -968,6 +968,7 @@ config CHARGER_S2M
 config CHARGER_SGM41542
 	tristate "SGM41542 charger driver"
 	depends on I2C
+	depends on EXTCON || !EXTCON
 	depends on GPIOLIB || COMPILE_TEST
 	depends on REGULATOR
 	select REGMAP_I2C
