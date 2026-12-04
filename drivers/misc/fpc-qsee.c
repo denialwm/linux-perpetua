@@ -351,6 +351,26 @@ static irqreturn_t fpc_irq_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void fpc_free_buffers(struct fpc_qsee *d)
+{
+	if (d->lst_buf) {
+		qcom_tzmem_free(d->lst_buf);
+		d->lst_buf = NULL;
+	}
+	if (d->sh) {
+		qcom_tzmem_free(d->sh);
+		d->sh = NULL;
+	}
+	if (d->rsp) {
+		qcom_tzmem_free(d->rsp);
+		d->rsp = NULL;
+	}
+	if (d->req) {
+		qcom_tzmem_free(d->req);
+		d->req = NULL;
+	}
+}
+
 static int fpc_listener_setup(struct fpc_qsee *d)
 {
 	int ret;
@@ -364,8 +384,11 @@ static int fpc_listener_setup(struct fpc_qsee *d)
 						 qcom_tzmem_to_phys(d->lst_buf),
 						 FPC_LISTENER_SIZE,
 						 fpc_listener_serve, d);
-	if (ret)
+	if (ret) {
+		qcom_tzmem_free(d->lst_buf);
+		d->lst_buf = NULL;
 		return ret;
+	}
 
 	d->lst_registered = true;
 	return 0;
@@ -426,45 +449,53 @@ static int fpc_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "no firmware-name\n");
 
-	ret = request_firmware(&fw, firmware, &pdev->dev);
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
-	ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size, &d->app_id);
-	release_firmware(fw);
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret, "cannot start %s\n", firmware);
-	d->started = true;
-	dev_info(&pdev->dev, "%s started, app id %u\n", firmware, d->app_id);
-
 	{
 		struct qcom_tzmem_pool_config cfg = {
 			.policy = QCOM_TZMEM_POLICY_STATIC,
-			.initial_size = 2 * FPC_QSEE_PAGE_SIZE + FPC_LISTENER_SIZE,
-			.max_size = 2 * FPC_QSEE_PAGE_SIZE + FPC_LISTENER_SIZE,
+			.initial_size = 64 * 1024,
+			.max_size = 64 * 1024,
 		};
 
 		d->pool = devm_qcom_tzmem_pool_new(&pdev->dev, &cfg);
 		if (IS_ERR(d->pool)) {
 			ret = PTR_ERR(d->pool);
-			goto err_stop;
+			goto err_pool;
 		}
 		d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
 		d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
 		d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
 		if (!d->req || !d->rsp || !d->sh) {
 			ret = -ENOMEM;
-			goto err_stop;
+			goto err_pool;
 		}
 	}
 
-	fpc_build_info(d);
-
+	/*
+	 * Register the file service before the application starts, the order
+	 * the listener was first verified in: the TA asks for it as soon as it
+	 * touches its database.
+	 */
 	ret = fpc_listener_setup(d);
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "cannot register listener %#x\n",
 			      FPC_LISTENER_ID);
-		goto err_stop;
+		goto err_pool;
 	}
+
+	ret = request_firmware(&fw, firmware, &pdev->dev);
+	if (ret) {
+		dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
+		goto err_listener;
+	}
+	ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size, &d->app_id);
+	release_firmware(fw);
+	if (ret) {
+		dev_err_probe(&pdev->dev, ret, "cannot start %s\n", firmware);
+		goto err_listener;
+	}
+	d->started = true;
+	dev_info(&pdev->dev, "%s started, app id %u\n", firmware, d->app_id);
+	fpc_build_info(d);
 
 	d->cmd_misc = (struct miscdevice) {
 		.minor = MISC_DYNAMIC_MINOR,
@@ -480,7 +511,7 @@ static int fpc_probe(struct platform_device *pdev)
 	};
 	ret = misc_register(&d->cmd_misc);
 	if (ret)
-		goto err_listener;
+		goto err_started;
 	ret = misc_register(&d->lst_misc);
 	if (ret)
 		goto err_cmd;
@@ -488,12 +519,14 @@ static int fpc_probe(struct platform_device *pdev)
 
 err_cmd:
 	misc_deregister(&d->cmd_misc);
+err_started:
+	if (d->started)
+		qcom_scm_qseecom_app_shutdown(d->app_id);
 err_listener:
 	if (d->lst_registered)
 		qcom_scm_qseecom_listener_unregister(FPC_LISTENER_ID);
-err_stop:
-	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
+err_pool:
+	fpc_free_buffers(d);
 	if (d->vdd_on)
 		regulator_disable(d->vdd);
 	return ret;
@@ -513,6 +546,7 @@ static void fpc_remove(struct platform_device *pdev)
 		qcom_scm_qseecom_listener_unregister(FPC_LISTENER_ID);
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
+	fpc_free_buffers(d);
 	if (d->vdd_on)
 		regulator_disable(d->vdd);
 }
