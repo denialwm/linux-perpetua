@@ -12,6 +12,7 @@
 #include <linux/iopoll.h>
 
 #include "camss.h"
+#include "camss-cdm.h"
 #include "camss-vfe.h"
 
 #define VFE_GLOBAL_RESET_CMD			(0x018)
@@ -183,6 +184,10 @@ static inline void vfe_reg_set(struct vfe_device *vfe, u32 reg, u32 set_bits)
 
 static void vfe_global_reset(struct vfe_device *vfe)
 {
+	/*
+	 * Lito's VFE 1.7 reset value is 0x3f9f: PM (bit 5) and BUS_MISR
+	 * (bit 6) are deliberately not reset, unlike the generic mask.
+	 */
 	u32 reset_bits = GLOBAL_RESET_CMD_CORE		|
 			 GLOBAL_RESET_CMD_CAMIF		|
 			 GLOBAL_RESET_CMD_BUS		|
@@ -204,8 +209,25 @@ static void vfe_global_reset(struct vfe_device *vfe)
 	writel_relaxed(reset_bits, vfe->base + VFE_GLOBAL_RESET_CMD);
 }
 
+static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id);
+
+static u32 vfe_cam_base(const struct vfe_device *vfe)
+{
+	switch (vfe->id) {
+	case 0:
+		return 0xaf000;
+	case 1:
+		return 0xb6000;
+	default:
+		return 0xc4000;
+	}
+}
+
 static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 {
+	struct v4l2_pix_format_mplane *pix =
+		&line->video_out.active_fmt.fmt.pix_mp;
+	struct camss_buffer *first;
 	u32 val;
 
 	/*Set Debug Registers*/
@@ -241,10 +263,35 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 	val = WM_STRIDE_DEFAULT_STRIDE;
 	writel_relaxed(val, vfe->base + VFE_BUS_WM_STRIDE(wm));
 
-	/* Enable WM */
-	val = 1 << WM_CFG_EN |
-	      MODE_MIPI_RAW << WM_CFG_MODE;
-	writel_relaxed(val, vfe->base + VFE_BUS_WM_CFG(wm));
+	/*
+	 * Program and commit the first queued buffer before enabling the
+	 * write master. The lito VFE starts fetching as soon as the WM is
+	 * enabled, so enabling it with the reset address (0) causes an
+	 * SMMU fault on the first frame.
+	 */
+	if (!vfe->camss->cdm) {
+		first = list_first_entry_or_null(&line->output.pending_bufs,
+						 struct camss_buffer, queue);
+		if (first) {
+			writel_relaxed(first->addr[0],
+				       vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
+			writel_relaxed(0, vfe->base +
+				       VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm));
+			writel_relaxed(pix->plane_fmt[0].bytesperline *
+				       pix->height,
+				       vfe->base + VFE_BUS_WM_FRAME_INC(wm));
+			/* Order the address writes before the update. */
+			wmb();
+			vfe_reg_update(vfe, line->id);
+			/* Order the update before enabling the write master. */
+			wmb();
+		}
+
+		writel_relaxed((1 << WM_CFG_EN) |
+			       (MODE_MIPI_RAW << WM_CFG_MODE),
+			       vfe->base + VFE_BUS_WM_CFG(wm));
+	}
+	/* With a CDM, vfe_wm_update() programs address, enable and update. */
 }
 
 static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
@@ -260,12 +307,38 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 		&line->video_out.active_fmt.fmt.pix_mp;
 	u32 stride = pix->plane_fmt[0].bytesperline;
 
+	if (vfe->camss->cdm) {
+		u32 pairs[] = {
+			VFE_BUS_WM_IMAGE_ADDR(wm), addr,
+			VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm), 0,
+			VFE_BUS_WM_FRAME_INC(wm), stride * pix->height,
+			VFE_BUS_WM_CFG(wm),
+			(1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
+		};
+
+		camss_cdm_write(vfe->camss->cdm, vfe_cam_base(vfe),
+				pairs, ARRAY_SIZE(pairs) / 2, true);
+		return;
+	}
+
 	writel_relaxed(addr, vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
+	writel_relaxed(0, vfe->base + VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm));
 	writel_relaxed(stride * pix->height, vfe->base + VFE_BUS_WM_FRAME_INC(wm));
+
+	/* Order the address writes before enabling the write master. */
+	wmb();
+	writel_relaxed((1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
+		       vfe->base + VFE_BUS_WM_CFG(wm));
 }
 
 static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
+	if (vfe->camss->cdm) {
+		/* The CDM block ends with the RDI0 reg-update write. */
+		vfe->reg_update |= REG_UPDATE_RDI(line_id);
+		return;
+	}
+
 	vfe->reg_update |= REG_UPDATE_RDI(line_id);
 
 	/* Enforce ordering between previous reg writes and reg update */
@@ -334,6 +407,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	status0 = readl_relaxed(vfe->base + VFE_IRQ_STATUS_0);
 	status1 = readl_relaxed(vfe->base + VFE_IRQ_STATUS_1);
 
+
 	writel_relaxed(status0, vfe->base + VFE_IRQ_CLEAR_0);
 	writel_relaxed(status1, vfe->base + VFE_IRQ_CLEAR_1);
 
@@ -344,6 +418,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 
 	/* Enforce ordering between IRQ reading and interpretation */
 	wmb();
+
 
 	writel_relaxed(CMD_GLOBAL_CLEAR, vfe->base + VFE_IRQ_CMD);
 	writel_relaxed(1, vfe->base + VFE_BUS_IRQ_CLEAR_GLOBAL);
