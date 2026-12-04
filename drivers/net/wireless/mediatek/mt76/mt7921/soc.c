@@ -38,17 +38,23 @@
 #define MT_SOC_INFRA_RGU_WFSYS_CPU_RST	0x18000120
 #define MT_SOC_INFRA_RGU_WFSYS_CPU_RST_B	BIT(0)
 #define MT_SOC_INFRA_RGU_SEMA_RST	0x18000158
+#define MT_SOC_INFRA_RGU_SEMA_RST_MT6877	0x18000140
 #define MT_SOC_INFRA_RGU_SEMA_RST_B	BIT(0)
+#define MT_SOC_INFRA_VERSION_MT6877	0x18001000
 #define MT_SOC_INFRA_PWRCTRL1		0x18001210
 #define MT_SOC_INFRA_PWRCTRL1_RDY	BIT(16)
+#define MT_SOC_INFRA_EMI_CTL_WF_MT6877	0x18001414
 #define MT_SOC_INFRA_WF_SLP_CTRL	0x18001440
+#define MT_SOC_INFRA_WF_SLP_CTRL_MT6877	0x18001540
 #define MT_SOC_INFRA_WF_SLP_PROT_EN	BIT(0)
 #define MT_SOC_INFRA_WF_SLP_STATUS	0x18001444
+#define MT_SOC_INFRA_WF_SLP_STATUS_MT6877	0x18001544
 #define MT_SOC_INFRA_WFDMA2CONN_PROT_RDY	BIT(25)
 #define MT_SOC_INFRA_CONN2WF_PROT_RDY	BIT(29)
 #define MT_SOC_INFRA_WF2CONN_PROT_HW_EN	BIT(30)
 #define MT_SOC_INFRA_WF2CONN_PROT_RDY	BIT(31)
 #define MT_SOC_INFRA_TOP_CK_1		0x18003124
+#define MT_SOC_INFRA_TOP_CK_1_MT6877	0x18005124
 #define MT_SOC_INFRA_TOP_CK_1_EN	BIT(0)
 #define MT_SOC_INFRA_TOP_CK_1_BSY	BIT(1)
 #define MT_SOC_INFRA_VERSION		0x18011000
@@ -61,11 +67,14 @@
 #define MT_SOC_INFRA_COEX1_SET		0x18012074
 #define MT_SOC_INFRA_COEX1_CLR		0x18012078
 #define MT_SOC_INFRA_COEX1_PTA_CKEN	0x00000101
+#define MT_SOC_INFRA_AXI_DBG_CTRL0	0x1801d000
 #define MT_SOC_INFRA_CCIF_ACK		0x1803d014
 #define MT_SOC_INFRA_HOST_IRQ_ENA	0x18060018
 #define MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA	BIT(0)
 #define MT_SOC_INFRA_WAKEUP_WF		0x180601a4
 #define MT_SOC_INFRA_WAKEUP_WF_EN	BIT(0)
+#define MT_SOC_INFRA_MAILBOX_DBG	0x18060260
+#define MT_SOC_INFRA_PWR_STATES_MT6877	0x180602cc
 #define MT_SOC_INFRA_PWR_STATES		0x18060a10
 #define MT_SOC_INFRA_PWR_STATES_WF_RST_B	BIT(30)
 #define MT_SOC_INFRA_PWR_STATES_WF_AWAKE	BIT(4)
@@ -101,11 +110,37 @@
 #define MT_SOC_WF_PWA_DEBUG_EN		BIT(2)
 #define MT_SOC_WF_PWA_CTRL3		0x1850000c
 #define MT_SOC_WF_PWA_MASK_BUSY		BIT(8)
+#define MT_SOC_WF_PWA_MASK_BUSY_MT6877	BIT(16)
+
+/* ROM EMI patch header layout (soc5_0) */
+#define MT_SOC_ROM_EMI_HDR_LEN		48
+#define MT_SOC_ROM_EMI_ADDR_OFFS	24
+#define MT_SOC_ROM_EMI_DATE_LEN		16
+#define MT_SOC_ROM_EMI_DATE_OFFS	0x4780e0
+#define MT_SOC_EMI_ADDR_MASK		0x00ffffff
+#define MT_SOC_FW_FEATURE_DL_TO_EMI	BIT(7)
 
 struct mt7921_soc_data {
 	u16 chip;
 	u32 infra_version;
 	u32 wf_version;
+	u32 infra_version_reg;
+	u32 infra_pwrctrl1_reg;
+	u32 infra_wf_slp_ctrl;
+	u32 infra_wf_slp_status;
+	u32 infra_pwr_states;
+	u32 infra_sema_rst;
+	u32 infra_top_ck_1;
+	u32 infra_emi_ctl_wf;
+	u32 infra_host_irq_ena;
+	u32 rom_done_reg;
+	u32 pwa_mask_busy;
+	bool has_coex_cken;
+	bool has_axi_dbg_ctrl;
+	bool has_monflg;
+	bool is_soc5_0;
+	const struct mt792x_dma_layout *dma_layout;
+	const struct mt792x_irq_map *irq_map;
 };
 
 struct mt7921_soc {
@@ -113,6 +148,8 @@ struct mt7921_soc {
 	const struct mt7921_soc_data *data;
 	struct mtk_consys *consys;
 	const char *nvram;
+	const char *rom_fw;
+	const char *ram_fw;
 	int irq;
 };
 
@@ -126,6 +163,7 @@ static u32 mt7921_soc_reg_addr(struct mt792x_dev *dev, u32 addr)
 	static const struct mt76_connac_reg_map fixed_map[] = {
 		{ 0x18000000, 0x000000, 0x700000 }, /* the SoC's own view */
 		{ 0x7c000000, 0x000000, 0x100000 }, /* CONN_INFRA */
+		{ 0x7c500000, 0x500000, 0x200000 }, /* AP2WF remap window */
 		{ 0x830c0000, 0x400000, 0x001000 }, /* WF_MCU_BUS_CR_REMAP */
 		{ 0x54000000, 0x402000, 0x001000 }, /* WFDMA PCIE0 MCU DMA0 */
 		{ 0x55000000, 0x403000, 0x001000 }, /* WFDMA PCIE0 MCU DMA1 */
@@ -244,20 +282,22 @@ static u32 mt7921_soc_rmw(struct mt76_dev *mdev, u32 offset, u32 mask, u32 val)
 
 static int mt7921_soc_wake_conninfra(struct mt7921_soc *soc)
 {
+	const struct mt7921_soc_data *d = soc->data;
 	struct mt792x_dev *dev = &soc->dev;
 
 	mt76_set(dev, MT_SOC_INFRA_WAKEUP_WF, MT_SOC_INFRA_WAKEUP_WF_EN);
 	/* A ready bit right after the wake-up request can be stale */
 	udelay(200);
 
-	if (!mt76_poll_msec_tick(dev, MT_SOC_INFRA_VERSION, ~0,
-				 soc->data->infra_version, 10, 1)) {
+	if (!mt76_poll_msec_tick(dev, d->infra_version_reg, ~0,
+				 d->infra_version, 10, 1)) {
 		dev_err(dev->mt76.dev, "conninfra version %08x\n",
-			mt76_rr(dev, MT_SOC_INFRA_VERSION));
+			mt76_rr(dev, d->infra_version_reg));
 		return -ETIMEDOUT;
 	}
 
-	if (!mt76_poll(dev, MT_SOC_INFRA_PWRCTRL1, MT_SOC_INFRA_PWRCTRL1_RDY,
+	if (d->infra_pwrctrl1_reg &&
+	    !mt76_poll(dev, d->infra_pwrctrl1_reg, MT_SOC_INFRA_PWRCTRL1_RDY,
 		       MT_SOC_INFRA_PWRCTRL1_RDY, 5000)) {
 		dev_err(dev->mt76.dev, "conninfra not ready\n");
 		return -ETIMEDOUT;
@@ -279,30 +319,39 @@ static void mt7921_soc_release_conninfra(struct mt7921_soc *soc)
  */
 static int __mt7921_soc_drv_own(struct mt792x_dev *dev)
 {
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	const struct mt7921_soc_data *d = soc->data;
 	int i, try;
 
 	for (i = 0; i < MT792x_DRV_OWN_RETRY_COUNT; i++) {
-		for (try = 0; try < 3; try++) {
-			u32 state, flag;
-
-			mt76_set(dev, MT_SOC_INFRA_WF_MONFLG_EN, BIT(0));
-			mt76_rmw(dev, MT_SOC_INFRA_WF_MONFLG_SEL,
-				 MT_SOC_INFRA_WF_MONFLG_SEL_MASK,
-				 MT_SOC_INFRA_WF_MONFLG_SEL_WAKE);
-			mt76_rmw(dev, MT_SOC_INFRA_WF_MONFLG_SUBSEL,
-				 MT_SOC_INFRA_WF_MONFLG_SUBSEL_MASK, 1);
-			state = mt76_rr(dev, MT_SOC_INFRA_PWR_STATES);
+		if (!d->has_monflg) {
 			mt76_wr(dev, MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
-			if (state & MT_SOC_INFRA_PWR_STATES_WF_AWAKE)
-				break;
+		} else {
+			for (try = 0; try < 3; try++) {
+				u32 state, flag;
 
-			udelay(156);
-			flag = mt76_rr(dev, MT_SOC_INFRA_WF_MONFLG_OUT);
-			dev_info(dev->mt76.dev, "EXPERIMENT wake state %08x flag %08x\n",
-				 state, flag);
-			if ((flag & MT_SOC_INFRA_WF_MONFLG_WAKE_LOST) !=
-			    MT_SOC_INFRA_WF_MONFLG_WAKE_LOST)
-				break;
+				mt76_set(dev, MT_SOC_INFRA_WF_MONFLG_EN,
+					 BIT(0));
+				mt76_rmw(dev, MT_SOC_INFRA_WF_MONFLG_SEL,
+					 MT_SOC_INFRA_WF_MONFLG_SEL_MASK,
+					 MT_SOC_INFRA_WF_MONFLG_SEL_WAKE);
+				mt76_rmw(dev, MT_SOC_INFRA_WF_MONFLG_SUBSEL,
+					 MT_SOC_INFRA_WF_MONFLG_SUBSEL_MASK, 1);
+				state = mt76_rr(dev, d->infra_pwr_states);
+				mt76_wr(dev, MT_CONN_ON_LPCTL,
+					PCIE_LPCR_HOST_CLR_OWN);
+				if (state & MT_SOC_INFRA_PWR_STATES_WF_AWAKE)
+					break;
+
+				udelay(156);
+				flag = mt76_rr(dev, MT_SOC_INFRA_WF_MONFLG_OUT);
+				dev_info(dev->mt76.dev,
+					 "EXPERIMENT wake state %08x flag %08x\n",
+					 state, flag);
+				if ((flag & MT_SOC_INFRA_WF_MONFLG_WAKE_LOST) !=
+				    MT_SOC_INFRA_WF_MONFLG_WAKE_LOST)
+					break;
+			}
 		}
 
 		if (mt76_poll_msec_tick(dev, MT_CONN_ON_LPCTL,
@@ -334,8 +383,46 @@ static int mt7921_soc_drv_own(struct mt792x_dev *dev)
 	return 0;
 }
 
+static int mt7921_soc_load_rom_emi(struct mt7921_soc *soc)
+{
+	struct device *mdev = soc->dev.mt76.dev;
+	const struct firmware *fw;
+	u32 emi_offs;
+	int ret;
+
+	if (!soc->rom_fw)
+		return 0;
+
+	ret = request_firmware(&fw, soc->rom_fw, mdev);
+	if (ret)
+		return ret;
+
+	if (fw->size <= MT_SOC_ROM_EMI_HDR_LEN) {
+		dev_err(mdev, "Invalid ROM EMI firmware %s (%zu bytes)\n",
+			soc->rom_fw, fw->size);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	emi_offs = get_unaligned_le32(fw->data + MT_SOC_ROM_EMI_ADDR_OFFS) &
+		   MT_SOC_EMI_ADDR_MASK;
+	ret = mtk_consys_emi_write(soc->consys, emi_offs,
+				   fw->data + MT_SOC_ROM_EMI_HDR_LEN,
+				   fw->size - MT_SOC_ROM_EMI_HDR_LEN);
+	if (ret)
+		goto out;
+
+	ret = mtk_consys_emi_write(soc->consys, MT_SOC_ROM_EMI_DATE_OFFS,
+				   fw->data, MT_SOC_ROM_EMI_DATE_LEN);
+out:
+	release_firmware(fw);
+
+	return ret;
+}
+
 static int mt7921_soc_mcu_power_on(struct mt7921_soc *soc)
 {
+	const struct mt7921_soc_data *d = soc->data;
 	struct mt792x_dev *dev = &soc->dev;
 	struct device *mdev = dev->mt76.dev;
 	int ret;
@@ -344,19 +431,23 @@ static int mt7921_soc_mcu_power_on(struct mt7921_soc *soc)
 	if (ret)
 		return ret;
 
-	mt76_wr(dev, MT_SOC_INFRA_COEX0_SET, MT_SOC_INFRA_COEX0_PTA_CKEN);
-	mt76_wr(dev, MT_SOC_INFRA_COEX1_SET, MT_SOC_INFRA_COEX1_PTA_CKEN);
+	if (d->has_coex_cken) {
+		mt76_wr(dev, MT_SOC_INFRA_COEX0_SET,
+			MT_SOC_INFRA_COEX0_PTA_CKEN);
+		mt76_wr(dev, MT_SOC_INFRA_COEX1_SET,
+			MT_SOC_INFRA_COEX1_PTA_CKEN);
+	}
 
 	/* Hold the MCU in reset while WFSYS powers on */
 	mt76_clear(dev, MT_SOC_INFRA_RGU_WFSYS_CPU_RST,
 		   MT_SOC_INFRA_RGU_WFSYS_CPU_RST_B);
-	mt76_clear(dev, MT_SOC_INFRA_WF_SLP_CTRL, MT_SOC_INFRA_WF_SLP_PROT_EN);
+	mt76_clear(dev, d->infra_wf_slp_ctrl, MT_SOC_INFRA_WF_SLP_PROT_EN);
 	mt76_rmw(dev, MT_SOC_INFRA_RGU_WFSYS_PWR,
 		 MT_SOC_INFRA_RGU_WFSYS_PWR_KEY | MT_SOC_INFRA_RGU_WFSYS_PWR_ON,
 		 FIELD_PREP(MT_SOC_INFRA_RGU_WFSYS_PWR_KEY, 0x5746) |
 		 MT_SOC_INFRA_RGU_WFSYS_PWR_ON);
 
-	if (!mt76_poll(dev, MT_SOC_INFRA_PWR_STATES,
+	if (!mt76_poll(dev, d->infra_pwr_states,
 		       MT_SOC_INFRA_PWR_STATES_WF_RST_B,
 		       MT_SOC_INFRA_PWR_STATES_WF_RST_B, 5000)) {
 		dev_err(mdev, "WFSYS did not power on\n");
@@ -365,7 +456,7 @@ static int mt7921_soc_mcu_power_on(struct mt7921_soc *soc)
 	}
 
 	/* WFSYS registers hang the bus until the sleep protection is off */
-	if (!mt76_poll(dev, MT_SOC_INFRA_WF_SLP_STATUS,
+	if (!mt76_poll(dev, d->infra_wf_slp_status,
 		       MT_SOC_INFRA_WF2CONN_PROT_RDY |
 		       MT_SOC_INFRA_CONN2WF_PROT_RDY, 0, 50000) ||
 	    !mt76_poll(dev, MT_SOC_WF_SLPPROT_STATUS,
@@ -376,8 +467,7 @@ static int mt7921_soc_mcu_power_on(struct mt7921_soc *soc)
 		goto out;
 	}
 
-	if (!mt76_poll(dev, MT_SOC_WF_IP_VERSION, ~0, soc->data->wf_version,
-		       5000)) {
+	if (!mt76_poll(dev, MT_SOC_WF_IP_VERSION, ~0, d->wf_version, 5000)) {
 		dev_err(mdev, "WFSYS version %08x\n",
 			mt76_rr(dev, MT_SOC_WF_IP_VERSION));
 		ret = -ETIMEDOUT;
@@ -395,23 +485,41 @@ static int mt7921_soc_mcu_power_on(struct mt7921_soc *soc)
 	mt76_clear(dev, MT_SOC_WF_PWA_CTRL0, MT_SOC_WF_PWA_TIMEOUT_CLR);
 	mt76_rmw_field(dev, MT_SOC_WF_PWA_CTRL0, MT_SOC_WF_PWA_TIMEOUT_THRES,
 		       0x04f5);
-	mt76_set(dev, MT_SOC_WF_PWA_CTRL3, MT_SOC_WF_PWA_MASK_BUSY);
+	mt76_set(dev, MT_SOC_WF_PWA_CTRL3, d->pwa_mask_busy);
 	mt76_set(dev, MT_SOC_WF_PWA_CTRL0, MT_SOC_WF_PWA_DEBUG_EN |
 		 MT_SOC_WF_PWA_DEBUG_CKEN | MT_SOC_WF_PWA_DEBUG_EN_TOP);
 
+	if (d->has_axi_dbg_ctrl) {
+		mt76_set(dev, MT_SOC_INFRA_AXI_DBG_CTRL0,
+			 MT_SOC_WF_PWA_TIMEOUT_CLR);
+		mt76_rmw_field(dev, MT_SOC_INFRA_AXI_DBG_CTRL0,
+			       MT_SOC_WF_PWA_TIMEOUT_THRES, 0x30e0);
+		mt76_set(dev, MT_SOC_INFRA_AXI_DBG_CTRL0,
+			 MT_SOC_WF_PWA_DEBUG_EN | MT_SOC_WF_PWA_DEBUG_CKEN |
+			 MT_SOC_WF_PWA_DEBUG_EN_TOP);
+		mt76_clear(dev, MT_SOC_INFRA_AXI_DBG_CTRL0,
+			   MT_SOC_WF_PWA_TIMEOUT_CLR);
+	}
+
+	ret = mt7921_soc_load_rom_emi(soc);
+	if (ret)
+		goto out;
+
 	/* Let the host read the ROM's progress */
-	mt76_set(dev, MT_SOC_INFRA_WF_MONFLG_EN, BIT(0));
-	mt76_rmw_field(dev, MT_SOC_INFRA_WF_MONFLG_SEL,
-		       MT_SOC_INFRA_WF_MONFLG_SEL_MASK,
-		       MT_SOC_INFRA_WF_MONFLG_SEL_ROM);
+	if (d->has_monflg) {
+		mt76_set(dev, MT_SOC_INFRA_WF_MONFLG_EN, BIT(0));
+		mt76_rmw_field(dev, MT_SOC_INFRA_WF_MONFLG_SEL,
+			       MT_SOC_INFRA_WF_MONFLG_SEL_MASK,
+			       MT_SOC_INFRA_WF_MONFLG_SEL_ROM);
+	}
 
 	mt76_set(dev, MT_SOC_INFRA_RGU_WFSYS_CPU_RST,
 		 MT_SOC_INFRA_RGU_WFSYS_CPU_RST_B);
 
-	if (!mt76_poll_msec_tick(dev, MT_SOC_INFRA_WF_MONFLG_OUT, ~0,
+	if (!mt76_poll_msec_tick(dev, d->rom_done_reg, ~0,
 				 MT_SOC_INFRA_WF_MONFLG_ROM_IDLE, 1000, 1)) {
 		dev_err(mdev, "Wi-Fi ROM did not idle: flag %08x index %08x\n",
-			mt76_rr(dev, MT_SOC_INFRA_WF_MONFLG_OUT),
+			mt76_rr(dev, d->rom_done_reg),
 			mt76_rr(dev, MT_SOC_WF_ROMCODE_INDEX));
 		ret = -ETIMEDOUT;
 		goto out;
@@ -434,6 +542,7 @@ out:
  */
 static int mt7921_soc_mcu_power_off(struct mt7921_soc *soc)
 {
+	const struct mt7921_soc_data *d = soc->data;
 	struct mt792x_dev *dev = &soc->dev;
 	struct device *mdev = dev->mt76.dev;
 	u32 val;
@@ -446,22 +555,22 @@ static int mt7921_soc_mcu_power_off(struct mt7921_soc *soc)
 	if (ret)
 		return ret;
 
-	mt76_set(dev, MT_SOC_INFRA_WF_SLP_CTRL, MT_SOC_INFRA_WF_SLP_PROT_EN);
-	if (!mt76_poll(dev, MT_SOC_INFRA_WF_SLP_STATUS,
+	mt76_set(dev, d->infra_wf_slp_ctrl, MT_SOC_INFRA_WF_SLP_PROT_EN);
+	if (!mt76_poll(dev, d->infra_wf_slp_status,
 		       MT_SOC_INFRA_WFDMA2CONN_PROT_RDY,
 		       MT_SOC_INFRA_WFDMA2CONN_PROT_RDY, 50000) ||
 	    read_poll_timeout(mt76_rr, val,
 			      val & (MT_SOC_INFRA_WF2CONN_PROT_RDY |
 				     MT_SOC_INFRA_WF2CONN_PROT_HW_EN),
 			      500, 50000, false, dev,
-			      MT_SOC_INFRA_WF_SLP_STATUS)) {
+			      d->infra_wf_slp_status)) {
 		dev_err(mdev,
 			"WFSYS cannot be isolated (sleep protection %08x, WFDMA %08x), leaving it on\n",
-			mt76_rr(dev, MT_SOC_INFRA_WF_SLP_STATUS),
+			mt76_rr(dev, d->infra_wf_slp_status),
 			mt76_rr(dev, MT_WFDMA0_GLO_CFG));
-		mt76_clear(dev, MT_SOC_INFRA_WF_SLP_CTRL,
+		mt76_clear(dev, d->infra_wf_slp_ctrl,
 			   MT_SOC_INFRA_WF_SLP_PROT_EN);
-		mt76_poll(dev, MT_SOC_INFRA_WF_SLP_STATUS,
+		mt76_poll(dev, d->infra_wf_slp_status,
 			  MT_SOC_INFRA_WF2CONN_PROT_RDY |
 			  MT_SOC_INFRA_CONN2WF_PROT_RDY, 0, 50000);
 		ret = -EBUSY;
@@ -471,7 +580,7 @@ static int mt7921_soc_mcu_power_off(struct mt7921_soc *soc)
 	mt76_rmw(dev, MT_SOC_INFRA_RGU_WFSYS_PWR,
 		 MT_SOC_INFRA_RGU_WFSYS_PWR_KEY | MT_SOC_INFRA_RGU_WFSYS_PWR_ON,
 		 FIELD_PREP(MT_SOC_INFRA_RGU_WFSYS_PWR_KEY, 0x5746));
-	if (!mt76_poll(dev, MT_SOC_INFRA_PWR_STATES,
+	if (!mt76_poll(dev, d->infra_pwr_states,
 		       MT_SOC_INFRA_PWR_STATES_WF_RST_B, 0, 5000)) {
 		dev_err(mdev, "WFSYS did not power off\n");
 		ret = -ETIMEDOUT;
@@ -479,25 +588,29 @@ static int mt7921_soc_mcu_power_off(struct mt7921_soc *soc)
 	}
 
 	/* Release what the MCU held: semaphores, CCIF, A-die clock, EMI */
-	mt76_clear(dev, MT_SOC_INFRA_RGU_SEMA_RST, MT_SOC_INFRA_RGU_SEMA_RST_B);
-	mt76_set(dev, MT_SOC_INFRA_RGU_SEMA_RST, MT_SOC_INFRA_RGU_SEMA_RST_B);
+	mt76_clear(dev, d->infra_sema_rst, MT_SOC_INFRA_RGU_SEMA_RST_B);
+	mt76_set(dev, d->infra_sema_rst, MT_SOC_INFRA_RGU_SEMA_RST_B);
 	mt76_set(dev, MT_SOC_INFRA_CCIF_ACK, 0xff);
 
-	mt76_clear(dev, MT_SOC_INFRA_TOP_CK_1, MT_SOC_INFRA_TOP_CK_1_EN);
-	if (!mt76_poll(dev, MT_SOC_INFRA_TOP_CK_1, MT_SOC_INFRA_TOP_CK_1_BSY,
+	mt76_clear(dev, d->infra_top_ck_1, MT_SOC_INFRA_TOP_CK_1_EN);
+	if (!mt76_poll(dev, d->infra_top_ck_1, MT_SOC_INFRA_TOP_CK_1_BSY,
 		       0, 50000))
 		dev_warn(mdev, "A-die clock stays busy\n");
 
-	mt76_set(dev, MT_SOC_INFRA_EMI_CTL_WF, MT_SOC_INFRA_EMI_CTL_WF_EMI_REQ);
-	mt76_clear(dev, MT_SOC_INFRA_EMI_CTL_WF,
+	mt76_set(dev, d->infra_emi_ctl_wf, MT_SOC_INFRA_EMI_CTL_WF_EMI_REQ);
+	mt76_clear(dev, d->infra_emi_ctl_wf,
 		   MT_SOC_INFRA_EMI_CTL_WF_EMI_REQ);
-	mt76_set(dev, MT_SOC_INFRA_EMI_CTL_WF,
+	mt76_set(dev, d->infra_emi_ctl_wf,
 		 MT_SOC_INFRA_EMI_CTL_WF_INFRA_REQ);
-	mt76_clear(dev, MT_SOC_INFRA_EMI_CTL_WF,
+	mt76_clear(dev, d->infra_emi_ctl_wf,
 		   MT_SOC_INFRA_EMI_CTL_WF_INFRA_REQ);
 
-	mt76_wr(dev, MT_SOC_INFRA_COEX0_CLR, MT_SOC_INFRA_COEX0_PTA_CKEN);
-	mt76_wr(dev, MT_SOC_INFRA_COEX1_CLR, MT_SOC_INFRA_COEX1_PTA_CKEN);
+	if (d->has_coex_cken) {
+		mt76_wr(dev, MT_SOC_INFRA_COEX0_CLR,
+			MT_SOC_INFRA_COEX0_PTA_CKEN);
+		mt76_wr(dev, MT_SOC_INFRA_COEX1_CLR,
+			MT_SOC_INFRA_COEX1_PTA_CKEN);
+	}
 out:
 	mt7921_soc_release_conninfra(soc);
 
@@ -692,6 +805,99 @@ out:
 	return ret;
 }
 
+static int mt7921_soc_load_ram_firmware(struct mt7921_soc *soc)
+{
+	struct mt792x_dev *dev = &soc->dev;
+	struct mt76_dev *mdev = &dev->mt76;
+	const struct mt76_connac2_fw_trailer *hdr;
+	const struct firmware *fw;
+	size_t regions_size, offset = 0;
+	int i, ret;
+
+	ret = request_firmware(&fw, soc->ram_fw, mdev->dev);
+	if (ret)
+		return ret;
+
+	if (!fw->data || fw->size < sizeof(*hdr)) {
+		dev_err(mdev->dev, "Invalid RAM firmware %s\n", soc->ram_fw);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	hdr = (const void *)(fw->data + fw->size - sizeof(*hdr));
+	regions_size = hdr->n_region * sizeof(struct mt76_connac2_fw_region);
+	if (fw->size < sizeof(*hdr) + regions_size) {
+		dev_err(mdev->dev, "Truncated RAM firmware %s\n", soc->ram_fw);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	dev_info(mdev->dev, "WM Firmware Version: %.10s, Build Time: %.15s\n",
+		 hdr->fw_ver, hdr->build_date);
+
+	for (i = 0; i < hdr->n_region; i++) {
+		const struct mt76_connac2_fw_region *region;
+		u32 addr, len, mode;
+
+		region = (const void *)((const u8 *)hdr -
+					(hdr->n_region - i) * sizeof(*region));
+		addr = le32_to_cpu(region->addr);
+		len = le32_to_cpu(region->len);
+
+		if (offset + len > fw->size - sizeof(*hdr) - regions_size) {
+			dev_err(mdev->dev, "Firmware region %d out of bounds\n", i);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		if (region->feature_set & FW_FEATURE_NON_DL) {
+			offset += len;
+			continue;
+		}
+
+		if (region->feature_set & MT_SOC_FW_FEATURE_DL_TO_EMI) {
+			ret = mtk_consys_emi_write(soc->consys,
+						   addr & MT_SOC_EMI_ADDR_MASK,
+						   fw->data + offset, len);
+			if (ret)
+				goto out;
+		} else {
+			mode = mt76_connac_mcu_gen_dl_mode(mdev,
+							   region->feature_set,
+							   false);
+			ret = mt76_connac_mcu_init_download(mdev, addr, len,
+							    mode);
+			if (ret) {
+				dev_err(mdev->dev,
+					"Download request failed for region %d (%#x, %#x): %d\n",
+					i, addr, len, ret);
+				goto out;
+			}
+
+			ret = __mt76_mcu_send_firmware(mdev, MCU_CMD(FW_SCATTER),
+						       fw->data + offset, len,
+						       4096);
+			if (ret) {
+				dev_err(mdev->dev,
+					"Failed to send firmware region %d: %d\n",
+					i, ret);
+				goto out;
+			}
+		}
+
+		offset += len;
+	}
+
+	mt76_queue_tx_cleanup(dev, mdev->q_mcu[MT_MCUQ_FWDL], false);
+	snprintf(mdev->hw->wiphy->fw_version,
+		 sizeof(mdev->hw->wiphy->fw_version),
+		 "%.10s-%.15s", hdr->fw_ver, hdr->build_date);
+out:
+	release_firmware(fw);
+
+	return ret;
+}
+
 static int mt7921_soc_start_firmware(struct mt792x_dev *dev)
 {
 	struct mt7921_soc *soc = mt7921_soc_get(dev);
@@ -714,9 +920,17 @@ static int mt7921_soc_start_firmware(struct mt792x_dev *dev)
 			return ret;
 	}
 
-	/* The bootloader loaded the firmware; the ROM only starts it */
-	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CMD(FW_IMAGE_START), &req,
-				sizeof(req), true);
+	if (soc->ram_fw) {
+		ret = mt7921_soc_load_ram_firmware(soc);
+		if (ret)
+			return ret;
+	}
+
+	/* Start the firmware (preloaded by bootloader or downloaded above) */
+	ret = mt76_mcu_send_msg(&dev->mt76,
+				soc->ram_fw ? MCU_CMD(FW_START_REQ) :
+					      MCU_CMD(FW_IMAGE_START),
+				&req, sizeof(req), true);
 	if (ret) {
 		struct mt76_queue *cmd = dev->mt76.q_mcu[MT_MCUQ_WM];
 		struct mt76_queue *evt = &dev->mt76.q_rx[MT_RXQ_MCU];
@@ -756,13 +970,15 @@ static int mt7921_soc_load_calibration(struct mt792x_dev *dev)
 	if (!soc->nvram)
 		return 0;
 
-	/* EXPERIMENT */
-	dev_info(mdev, "EXPERIMENT reg read %08x\n",
-		 mt76_connac_mcu_reg_rr(&dev->mt76, MT_PSE_BASE));
-
 	ret = request_firmware(&fw, soc->nvram, mdev);
 	if (ret)
 		return ret;
+
+	if (!soc->data->is_soc5_0) {
+		/* EXPERIMENT */
+		dev_info(mdev, "EXPERIMENT reg read %08x\n",
+			 mt76_connac_mcu_reg_rr(&dev->mt76, MT_PSE_BASE));
+	}
 
 	cmd = kmalloc(MT_SOC_NVRAM_CMD_LEN, GFP_KERNEL);
 	if (!cmd) {
@@ -773,12 +989,43 @@ static int mt7921_soc_load_calibration(struct mt792x_dev *dev)
 	while (pos + MT_SOC_NVRAM_REC_HDR_LEN <= fw->size) {
 		const u8 *rec = fw->data + pos;
 		size_t len = get_unaligned_le16(rec + 1);
+		size_t rec_len = MT_SOC_NVRAM_REC_HDR_LEN + len;
 
 		if (!rec[0] && !len)
 			break;
 
-		pos += MT_SOC_NVRAM_REC_HDR_LEN + len;
-		if (pos > fw->size || pos - start > MT_SOC_NVRAM_CMD_LEN) {
+		if (pos + rec_len > fw->size ||
+		    rec_len > MT_SOC_NVRAM_CMD_LEN) {
+			dev_err(mdev, "Malformed NVRAM record at %zu\n",
+				rec - fw->data);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		if (soc->data->is_soc5_0) {
+			/* Pack multiple TLV records per 1500-byte fragment */
+			if (pos - start + rec_len > MT_SOC_NVRAM_CMD_LEN) {
+				size_t chunk = pos - start;
+
+				memcpy(cmd, fw->data + start, chunk);
+				memset(cmd + chunk, 0,
+				       MT_SOC_NVRAM_CMD_LEN - chunk);
+				ret = mt76_mcu_send_msg(&dev->mt76,
+							MCU_CE_CMD(SET_NVRAM_SETTINGS),
+							cmd,
+							MT_SOC_NVRAM_CMD_LEN,
+							false);
+				if (ret)
+					goto out;
+
+				start = pos;
+			}
+			pos += rec_len;
+			continue;
+		}
+
+		pos += rec_len;
+		if (pos - start > MT_SOC_NVRAM_CMD_LEN) {
 			dev_err(mdev, "Malformed NVRAM record at %zu\n",
 				rec - fw->data);
 			ret = -EINVAL;
@@ -795,12 +1042,25 @@ static int mt7921_soc_load_calibration(struct mt792x_dev *dev)
 		start = pos;
 	}
 
+	if (soc->data->is_soc5_0 && pos > start) {
+		size_t chunk = pos - start;
+
+		memcpy(cmd, fw->data + start, chunk);
+		memset(cmd + chunk, 0, MT_SOC_NVRAM_CMD_LEN - chunk);
+		ret = mt76_mcu_send_msg(&dev->mt76,
+					MCU_CE_CMD(SET_NVRAM_SETTINGS),
+					cmd, MT_SOC_NVRAM_CMD_LEN, false);
+		if (ret)
+			goto out;
+
+		start = pos;
+	}
+
 	if (!start) {
 		dev_err(mdev, "NVRAM has no calibration\n");
 		ret = -EINVAL;
 		goto out;
 	}
-
 
 	if (is_valid_ether_addr(fw->data + MT_SOC_NVRAM_MAC))
 		ether_addr_copy(dev->mphy.macaddr, fw->data + MT_SOC_NVRAM_MAC);
@@ -818,18 +1078,73 @@ out:
 /* The host rings, then the modem's, in MediaTek's order */
 static void mt7921_soc_dma_prefetch(struct mt792x_dev *dev)
 {
-	static const u8 rx_rings[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-	static const u8 tx_rings[] = { 0, 1, 2, 15, 16, 8, 9, 10, 14 };
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
 	u32 base = 0;
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(rx_rings); i++, base += 0x40)
-		mt76_wr(dev, MT_SOC_RX_RING_EXT_CTRL(rx_rings[i]),
+	if (soc->data->is_soc5_0) {
+		static const u8 rx_rings[] = { 0, 2, 3, 4, 5, 1, 6, 7, 8, 9 };
+		static const u8 tx_rings[] = { 0, 1, 2, 16, 17, 8, 9, 10 };
+
+		for (i = 0; i < ARRAY_SIZE(rx_rings); i++, base += 0x40)
+			mt76_wr(dev, MT_SOC_RX_RING_EXT_CTRL(rx_rings[i]),
+				MT_SOC_PREFETCH(base, 0x4));
+
+		for (i = 0; i < ARRAY_SIZE(tx_rings); i++, base += 0x40)
+			mt76_wr(dev, MT_SOC_TX_RING_EXT_CTRL(tx_rings[i]),
+				MT_SOC_PREFETCH(base, 0x4));
+
+		/* Modem TX ring 18 and dummy ring 19 per soc5_0 manual prefetch */
+		mt76_wr(dev, MT_SOC_TX_RING_EXT_CTRL(18),
+			MT_SOC_PREFETCH(0x400, 0x4));
+		base += 0x40;
+		mt76_wr(dev, MT_SOC_TX_RING_EXT_CTRL(19),
 			MT_SOC_PREFETCH(base, 0x4));
 
-	for (i = 0; i < ARRAY_SIZE(tx_rings); i++, base += 0x40)
-		mt76_wr(dev, MT_SOC_TX_RING_EXT_CTRL(tx_rings[i]),
-			MT_SOC_PREFETCH(base, 0x4));
+		mt76_set(dev, MT_WFDMA0_INT_RX_PRI, BIT(1) | GENMASK(9, 6));
+		mt76_wr(dev, MT_WFDMA0_RST_DRX_PTR, ~0);
+		mt76_rmw_field(dev, MT_WFDMA0_WPDMA_PAUSE_RXQ_TH10,
+			       MT_WFDMA0_WPDMA_PAUSE_RXQ_THXX_L_TH_MASK, 4);
+
+		/* DMASHDL quotas per hal_dmashdl_soc5_0.h */
+		mt76_rmw(dev, MT_DMASHDL_PKT_MAX_SIZE,
+			 MT_DMASHDL_PKT_MAX_SIZE_PLE |
+			 MT_DMASHDL_PKT_MAX_SIZE_PSE,
+			 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PLE, 0x1) |
+			 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PSE, 0x0));
+		mt76_rmw(dev, MT_DMASHDL_REFILL, MT_DMASHDL_REFILL_MASK,
+			 0xfff80000);
+		for (i = 0; i < 16; i++) {
+			u32 max = i < 3 ? 0x200 : 0;
+			u32 min = i < 3 ? 0x10 : 0;
+
+			mt76_wr(dev, MT_DMASHDL_GROUP_QUOTA(i),
+				FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, min) |
+				FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, max));
+		}
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(0), 0x21112000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(1), 0x21112000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(2), 0x11111000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(3), 0x11111000);
+		mt76_wr(dev, MT_DMASHDL_SCHED_SET(0), 0x76543210);
+		mt76_wr(dev, MT_DMASHDL_SCHED_SET(1), 0xfedcba98);
+		mt76_clear(dev, MT_DMASHDL_PAGE, MT_DMASHDL_GROUP_SEQ_ORDER);
+		mt76_rmw(dev, MT_DMASHDL_OPTIONAL, GENMASK(23, 0), 0x00030007);
+		return;
+	}
+
+	{
+		static const u8 rx_rings[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+		static const u8 tx_rings[] = { 0, 1, 2, 15, 16, 8, 9, 10, 14 };
+
+		for (i = 0; i < ARRAY_SIZE(rx_rings); i++, base += 0x40)
+			mt76_wr(dev, MT_SOC_RX_RING_EXT_CTRL(rx_rings[i]),
+				MT_SOC_PREFETCH(base, 0x4));
+
+		for (i = 0; i < ARRAY_SIZE(tx_rings); i++, base += 0x40)
+			mt76_wr(dev, MT_SOC_TX_RING_EXT_CTRL(tx_rings[i]),
+				MT_SOC_PREFETCH(base, 0x4));
+	}
 
 	/* EXPERIMENT: DMASHDL quotas as MediaTek sets them on soc7_0 */
 	mt76_rmw(dev, MT_DMASHDL_PKT_MAX_SIZE,
@@ -872,40 +1187,69 @@ static int mt7921_soc_mcu_send_message(struct mt76_dev *mdev,
 		return -EOPNOTSUPP;
 	}
 
+	if (cmd == MCU_CE_CMD(FWLOG_2_HOST) ||
+	    cmd == MCU_CE_CMD(CHIP_CONFIG) ||
+	    cmd == MCU_CE_CMD(SET_RATE_TX_POWER)) { /* EXPERIMENT */
+		dev_kfree_skb(skb);
+		return 0;
+	}
+
 	if (READ_ONCE(dev->fw_sleepy)) {
+		struct mt7921_soc *soc = mt7921_soc_get(dev);
+		struct mt76_queue *q = mdev->q_mcu[MT_MCUQ_WM];
+		u32 didx;
+
 		WRITE_ONCE(dev->fw_sleepy, false);
+		read_poll_timeout(readl, didx,
+				  didx == readl(&q->regs->cpu_idx),
+				  100, 50000, false, &q->regs->dma_idx);
 		mt792xe_mcu_fw_pmctrl(dev);
 		ret = __mt7921_soc_drv_own(dev);
 		if (ret) {
 			dev_kfree_skb(skb);
 			return ret;
 		}
+		if (soc->data->is_soc5_0)
+			mt792x_wpdma_reinit_cond(dev);
+	}
+
+	if (cmd == MCU_CMD(FW_SCATTER)) {
+		ret = mt76_connac2_mcu_fill_message(mdev, skb, cmd, seq);
+		if (ret)
+			return ret;
+
+		mdev->mcu.timeout = 3 * HZ;
+		return mt76_tx_queue_skb_raw(dev, mdev->q_mcu[MT_MCUQ_FWDL],
+					     skb, 0);
+	}
+
+	if (cmd == MCU_CE_CMD(SET_CHAN_DOMAIN) &&
+	    mt7921_soc_get(dev)->data->is_soc5_0 && skb->len == 64) {
+		/* soc5_0 CMD_SET_DOMAIN_INFO_T has 6 subbands (56 bytes) */
+		memmove(skb->data + 52, skb->data + 60, 4);
+		skb_trim(skb, 56);
 	}
 
 	if (cmd == MCU_CE_CMD(START_HW_SCAN) && skb->len == 1186 &&
 	    skb_tailroom(skb) >= 6) {
-		/* EXPERIMENT: firmware's naturally aligned layout (1192):
-		 * ext_ssids/bssid/random_mac 2 bytes later, source mask 1164
+		/* Firmware's naturally aligned CMD_SCAN_REQ_V2 layout:
+		 * ext_ssids/bssid/random_mac 2 bytes later; 1188 bytes on
+		 * soc5_0, 1192 bytes (with source mask at 1164) on soc7_0.
 		 */
+		bool is_soc5_0 = mt7921_soc_get(dev)->data->is_soc5_0;
 		u8 *d = skb->data;
 
-		skb_put_zero(skb, 6);
+		skb_put_zero(skb, is_soc5_0 ? 2 : 6);
 		memmove(d + 896, d + 894, 1122 - 894);
 		d[894] = 0;
 		d[895] = 0;
-		memset(d + 1124, 0, 1192 - 1124);
-		d[1164] = 1;
+		memset(d + 1124, 0, skb->len - 1124);
+		if (!is_soc5_0)
+			d[1164] = 1;
 		d[6] &= ~SCAN_FUNC_SPLIT_SCAN;
 		d[6] |= BIT(1); /* no DBDC scan */
 		dev_info(mdev->dev, "EXPERIMENT scan %*ph type %u n %u len %u\n",
 			 8, d, d[158], d[159], skb->len);
-	}
-
-	if (cmd == MCU_CE_CMD(FWLOG_2_HOST) ||
-	    cmd == MCU_CE_CMD(CHIP_CONFIG) ||
-	    cmd == MCU_CE_CMD(SET_RATE_TX_POWER)) { /* EXPERIMENT */
-		dev_kfree_skb(skb);
-		return 0;
 	}
 
 	{ /* EXPERIMENT: one command in the DMA at a time */
@@ -986,6 +1330,7 @@ static int mt7921_soc_init_reset(struct mt792x_dev *dev)
 
 static int mt7921_soc_mac_reset(struct mt792x_dev *dev)
 {
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
 	int i, err;
 
 	mt792xe_mcu_drv_pmctrl(dev);
@@ -993,7 +1338,8 @@ static int mt7921_soc_mac_reset(struct mt792x_dev *dev)
 	mt76_connac_free_pending_tx_skbs(&dev->pm, NULL);
 
 	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
-	mt76_wr(dev, MT_SOC_INFRA_HOST_IRQ_ENA, 0);
+	if (soc->data->infra_host_irq_ena)
+		mt76_wr(dev, soc->data->infra_host_irq_ena, 0);
 
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
 	wake_up(&dev->mt76.mcu.wait);
@@ -1026,7 +1372,9 @@ static int mt7921_soc_mac_reset(struct mt792x_dev *dev)
 		dev->irq_map->tx.all_complete_mask |
 		dev->irq_map->rx.all_complete_mask |
 		MT_INT_MCU_CMD);
-	mt76_wr(dev, MT_SOC_INFRA_HOST_IRQ_ENA, MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA);
+	if (soc->data->infra_host_irq_ena)
+		mt76_wr(dev, soc->data->infra_host_irq_ena,
+			MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA);
 
 	err = mt7921_soc_mcu_init(dev);
 	if (err)
@@ -1062,25 +1410,7 @@ out:
 
 static int mt7921_soc_dma_init(struct mt792x_dev *dev)
 {
-	static const struct mt792x_dma_layout layout = {
-		.tx_data0 = mt792x_dma_ring(MT7921_TXQ_BAND0,
-					    MT7921_TX_RING_SIZE,
-					    MT_SOC_TX_RING_BASE),
-		.tx_mcu = mt792x_dma_ring(MT7921_SOC_TXQ_MCU_WM,
-					  MT7921_TX_MCU_RING_SIZE,
-					  MT_SOC_TX_RING_BASE),
-		.tx_fwdl = mt792x_dma_ring(MT7921_TXQ_FWDL,
-					   MT7921_TX_FWDL_RING_SIZE,
-					   MT_SOC_TX_RING_BASE),
-		.tx_done = mt792x_dma_ring(MT7921_SOC_RXQ_TX_FREE,
-					   MT7921_RX_MCU_WA_RING_SIZE,
-					   MT_SOC_RX_RING_BASE),
-		.rx_data = mt792x_dma_ring(MT7921_RXQ_BAND0, MT7921_RX_RING_SIZE,
-					   MT_SOC_RX_RING_BASE),
-		.rx_mcu = mt792x_dma_ring(MT7921_SOC_RXQ_MCU_WM,
-					  MT7921_RX_MCU_WA_RING_SIZE,
-					  MT_SOC_RX_RING_BASE),
-	};
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
 	int ret;
 
 	dev_info(dev->mt76.dev, "EXPERIMENT reset dmashdl ctrl %08x ext0 %08x glo %08x opt %08x\n",
@@ -1089,7 +1419,7 @@ static int mt7921_soc_dma_init(struct mt792x_dev *dev)
 		 mt76_rr(dev, MT_WFDMA0_GLO_CFG),
 		 mt76_rr(dev, MT_DMASHDL_OPTIONAL));
 
-	ret = mt792x_dma_alloc_queues(dev, &layout);
+	ret = mt792x_dma_alloc_queues(dev, soc->data->dma_layout);
 	if (ret)
 		return ret;
 
@@ -1166,21 +1496,6 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 		.dma_prefetch = mt7921_soc_dma_prefetch,
 		.load_calibration = mt7921_soc_load_calibration,
 	};
-	static const struct mt792x_irq_map irq_map = {
-		.host_irq_enable = MT_WFDMA0_HOST_INT_ENA,
-		.tx = {
-			.all_complete_mask = MT_INT_TX_DONE_ALL,
-			.mcu_complete_mask = MT_INT_TX_DONE_MCU,
-		},
-		.rx = {
-			.all_complete_mask = HOST_RX_DONE_INT_ENA0 |
-					     HOST_RX_DONE_INT_ENA2 |
-					     HOST_RX_DONE_INT_ENA3,
-			.data_complete_mask = HOST_RX_DONE_INT_ENA0,
-			.wm_complete_mask = HOST_RX_DONE_INT_ENA2,
-			.wm2_complete_mask = HOST_RX_DONE_INT_ENA3,
-		},
-	};
 	struct device *pdev_dev = &pdev->dev;
 	struct mt76_bus_ops *bus_ops;
 	struct mtk_consys *consys;
@@ -1217,12 +1532,16 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	soc->consys = consys;
 	soc->irq = irq;
 	of_property_read_string(pdev_dev->of_node, "firmware-name", &soc->nvram);
+	of_property_read_string(pdev_dev->of_node, "mediatek,rom-firmware-name",
+				&soc->rom_fw);
+	of_property_read_string(pdev_dev->of_node, "mediatek,ram-firmware-name",
+				&soc->ram_fw);
 
 	/* The firmware in memory runs the channel manager */
 	dev->fw_features = MT792x_FW_CAP_CNM;
 	dev->hif_ops = &mt7921_soc_ops;
 	dev->fw_legacy_cmd = true;
-	dev->irq_map = &irq_map;
+	dev->irq_map = soc->data->irq_map;
 	mt76_mmio_init(&dev->mt76, regs);
 	tasklet_init(&mdev->irq_tasklet, mt792x_irq_tasklet, (unsigned long)dev);
 
@@ -1254,9 +1573,11 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 		    (mt76_rr(dev, MT_SOC_WF_IP_VERSION) & 0xff);
 	dev_info(pdev_dev, "ASIC revision: %08x\n", mdev->rev);
 
-	mt76_wr(dev, irq_map.host_irq_enable, 0);
+	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
 	/* Route the WFDMA interrupt to the host */
-	mt76_wr(dev, MT_SOC_INFRA_HOST_IRQ_ENA, MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA);
+	if (soc->data->infra_host_irq_ena)
+		mt76_wr(dev, soc->data->infra_host_irq_ena,
+			MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA);
 
 	ret = devm_request_irq(pdev_dev, soc->irq, mt792x_irq_handler, 0,
 			       KBUILD_MODNAME, dev);
@@ -1302,14 +1623,117 @@ static void mt7921_soc_remove(struct platform_device *pdev)
 	mt76_free_device(&dev->mt76);
 }
 
+static const struct mt792x_dma_layout mt6897_dma_layout = {
+	.tx_data0 = mt792x_dma_ring(MT7921_TXQ_BAND0, MT7921_TX_RING_SIZE,
+				    MT_SOC_TX_RING_BASE),
+	.tx_mcu = mt792x_dma_ring(MT7921_SOC_TXQ_MCU_WM,
+				  MT7921_TX_MCU_RING_SIZE, MT_SOC_TX_RING_BASE),
+	.tx_fwdl = mt792x_dma_ring(MT7921_TXQ_FWDL, MT7921_TX_FWDL_RING_SIZE,
+				   MT_SOC_TX_RING_BASE),
+	.tx_done = mt792x_dma_ring(MT7921_SOC_RXQ_TX_FREE,
+				   MT7921_RX_MCU_WA_RING_SIZE,
+				   MT_SOC_RX_RING_BASE),
+	.rx_data = mt792x_dma_ring(MT7921_RXQ_BAND0, MT7921_RX_RING_SIZE,
+				   MT_SOC_RX_RING_BASE),
+	.rx_mcu = mt792x_dma_ring(MT7921_SOC_RXQ_MCU_WM,
+				  MT7921_RX_MCU_WA_RING_SIZE,
+				  MT_SOC_RX_RING_BASE),
+};
+
+static const struct mt792x_irq_map mt6897_irq_map = {
+	.host_irq_enable = MT_WFDMA0_HOST_INT_ENA,
+	.tx = {
+		.all_complete_mask = MT_INT_TX_DONE_ALL,
+		.mcu_complete_mask = MT_INT_TX_DONE_MCU,
+	},
+	.rx = {
+		.all_complete_mask = HOST_RX_DONE_INT_ENA0 |
+				     HOST_RX_DONE_INT_ENA2 |
+				     HOST_RX_DONE_INT_ENA3,
+		.data_complete_mask = HOST_RX_DONE_INT_ENA0,
+		.wm_complete_mask = HOST_RX_DONE_INT_ENA2,
+		.wm2_complete_mask = HOST_RX_DONE_INT_ENA3,
+	},
+};
+
 static const struct mt7921_soc_data mt6897_wifi_data = {
 	.chip = 0x7961,
 	.infra_version = 0x02050400,
 	.wf_version = 0x02040200,
+	.infra_version_reg = MT_SOC_INFRA_VERSION,
+	.infra_pwrctrl1_reg = MT_SOC_INFRA_PWRCTRL1,
+	.infra_wf_slp_ctrl = MT_SOC_INFRA_WF_SLP_CTRL,
+	.infra_wf_slp_status = MT_SOC_INFRA_WF_SLP_STATUS,
+	.infra_pwr_states = MT_SOC_INFRA_PWR_STATES,
+	.infra_sema_rst = MT_SOC_INFRA_RGU_SEMA_RST,
+	.infra_top_ck_1 = MT_SOC_INFRA_TOP_CK_1,
+	.infra_emi_ctl_wf = MT_SOC_INFRA_EMI_CTL_WF,
+	.infra_host_irq_ena = MT_SOC_INFRA_HOST_IRQ_ENA,
+	.rom_done_reg = MT_SOC_INFRA_WF_MONFLG_OUT,
+	.pwa_mask_busy = MT_SOC_WF_PWA_MASK_BUSY,
+	.has_coex_cken = true,
+	.has_axi_dbg_ctrl = false,
+	.has_monflg = true,
+	.is_soc5_0 = false,
+	.dma_layout = &mt6897_dma_layout,
+	.irq_map = &mt6897_irq_map,
+};
+
+static const struct mt792x_dma_layout mt6877_dma_layout = {
+	.tx_data0 = mt792x_dma_ring(MT7921_TXQ_BAND0, MT7921_TX_RING_SIZE,
+				    MT_SOC_TX_RING_BASE),
+	.tx_mcu = mt792x_dma_ring(MT7921_TXQ_MCU_WM, MT7921_TX_MCU_RING_SIZE,
+				  MT_SOC_TX_RING_BASE),
+	.tx_fwdl = mt792x_dma_ring(MT7921_TXQ_FWDL, MT7921_TX_FWDL_RING_SIZE,
+				   MT_SOC_TX_RING_BASE),
+	.tx_done = mt792x_dma_ring(4, MT7921_RX_MCU_WA_RING_SIZE,
+				   MT_SOC_RX_RING_BASE),
+	.rx_data = mt792x_dma_ring(2, MT7921_RX_RING_SIZE,
+				   MT_SOC_RX_RING_BASE),
+	.rx_mcu = mt792x_dma_ring(0, MT7921_RX_MCU_WA_RING_SIZE,
+				  MT_SOC_RX_RING_BASE),
+};
+
+static const struct mt792x_irq_map mt6877_irq_map = {
+	.host_irq_enable = MT_WFDMA0_HOST_INT_ENA,
+	.tx = {
+		.all_complete_mask = MT_INT_TX_DONE_ALL,
+		.mcu_complete_mask = MT_INT_TX_DONE_MCU,
+	},
+	.rx = {
+		.all_complete_mask = MT_INT_RX_DONE_ALL,
+		.data_complete_mask = MT_INT_RX_DONE_DATA,
+		.wm_complete_mask = MT_INT_RX_DONE_WM,
+		.wm2_complete_mask = MT_INT_RX_DONE_WM2,
+	},
+};
+
+static const struct mt7921_soc_data mt6877_wifi_data = {
+	.chip = 0x7961,
+	.infra_version = 0x02060002,
+	.wf_version = 0x02050002,
+	.infra_version_reg = MT_SOC_INFRA_VERSION_MT6877,
+	.infra_pwrctrl1_reg = 0,
+	.infra_wf_slp_ctrl = MT_SOC_INFRA_WF_SLP_CTRL_MT6877,
+	.infra_wf_slp_status = MT_SOC_INFRA_WF_SLP_STATUS_MT6877,
+	.infra_pwr_states = MT_SOC_INFRA_PWR_STATES_MT6877,
+	.infra_sema_rst = MT_SOC_INFRA_RGU_SEMA_RST_MT6877,
+	.infra_top_ck_1 = MT_SOC_INFRA_TOP_CK_1_MT6877,
+	.infra_emi_ctl_wf = MT_SOC_INFRA_EMI_CTL_WF_MT6877,
+	.infra_host_irq_ena = 0,
+	.rom_done_reg = MT_SOC_INFRA_MAILBOX_DBG,
+	.pwa_mask_busy = MT_SOC_WF_PWA_MASK_BUSY_MT6877,
+	.has_coex_cken = false,
+	.has_axi_dbg_ctrl = true,
+	.has_monflg = false,
+	.is_soc5_0 = true,
+	.dma_layout = &mt6877_dma_layout,
+	.irq_map = &mt6877_irq_map,
 };
 
 static const struct of_device_id mt7921_soc_of_match[] = {
 	{ .compatible = "mediatek,mt6897-wifi", .data = &mt6897_wifi_data },
+	{ .compatible = "mediatek,mt6877-wifi", .data = &mt6877_wifi_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mt7921_soc_of_match);
