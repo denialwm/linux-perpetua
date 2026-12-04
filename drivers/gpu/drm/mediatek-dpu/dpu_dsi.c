@@ -31,6 +31,7 @@
 #define  DSI_INT_LPRX_RD_RDY		BIT(0)
 #define  DSI_INT_CMD_DONE		BIT(1)
 #define  DSI_INT_TE_RDY			BIT(2)
+#define  DSI_INT_FRAME_DONE		BIT(4)
 #define  DSI_BUSY			BIT(31)
 #define DSI_INTEN			0x008
 #define DSI_CON_CTRL			0x010
@@ -171,32 +172,53 @@ static void dsi_cmd_restore(struct dpu *dpu)
 
 void dpu_dsi_cmd_trigger(struct dpu *dpu)
 {
+	void __iomem *dsi = dpu->dsi[MASTER];
+
+	writel(~(u32)DSI_INT_FRAME_DONE, dsi + DSI_INTSTA);
 	dsi_cmd_restore(dpu);
 	dpu_route_trigger(dpu);
 	dsi_start(dpu);
 }
 
-void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable)
+static void dsi_irq_enable_bits(struct dpu *dpu, u32 bits, bool enable)
 {
 	void __iomem *dsi = dpu->dsi[MASTER];
 
 	if (enable)
-		writel(~(u32)DSI_INT_TE_RDY, dsi + DSI_INTSTA);
-	dsi_update_bits(dsi, DSI_INTEN, DSI_INT_TE_RDY,
-			enable ? DSI_INT_TE_RDY : 0);
+		writel(~bits, dsi + DSI_INTSTA);
+	dsi_update_bits(dsi, DSI_INTEN, bits, enable ? bits : 0);
 }
 
-bool dpu_dsi_te_irq_ack(struct dpu *dpu)
+void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable)
+{
+	dsi_irq_enable_bits(dpu, DSI_INT_TE_RDY, enable);
+}
+
+void dpu_dsi_frame_irq_enable(struct dpu *dpu, bool enable)
+{
+	dsi_irq_enable_bits(dpu, DSI_INT_FRAME_DONE, enable);
+}
+
+u32 dpu_dsi_irq_status(struct dpu *dpu)
 {
 	void __iomem *dsi = dpu->dsi[MASTER];
-	u32 status = readl(dsi + DSI_INTSTA);
-
-	if (!(status & DSI_INT_TE_RDY))
-		return false;
+	u32 status = readl(dsi + DSI_INTSTA) & readl(dsi + DSI_INTEN);
 
 	/* Writing 0 clears a bit. */
-	writel(~(u32)DSI_INT_TE_RDY, dsi + DSI_INTSTA);
-	return true;
+	if (status)
+		writel(~status, dsi + DSI_INTSTA);
+
+	return status;
+}
+
+bool dpu_dsi_te_rdy(u32 status)
+{
+	return status & DSI_INT_TE_RDY;
+}
+
+bool dpu_dsi_frame_done(u32 status)
+{
+	return status & DSI_INT_FRAME_DONE;
 }
 
 /* Stop the video stream at the end of its frame; the links stay in LP. */

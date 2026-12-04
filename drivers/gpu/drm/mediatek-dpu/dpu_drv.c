@@ -63,31 +63,18 @@ void dpu_cmd_kick(struct dpu *dpu)
 		dpu_apply(dpu);
 }
 
-static irqreturn_t dpu_te_irq(int irq, void *data)
+static irqreturn_t dpu_dsi_irq(int irq, void *data)
 {
 	struct dpu *dpu = data;
-
-	if (!dpu_dsi_te_irq_ack(dpu))
-		return IRQ_NONE;
-
-	drm_crtc_handle_vblank(&dpu->crtc);
-	return IRQ_HANDLED;
-}
-
-static irqreturn_t dpu_irq(int irq, void *data)
-{
-	struct dpu *dpu = data;
-	u32 status = dpu_ovl_irq_status(dpu->ovl[0]);
-	bool done = dpu_ovl_frame_done(status);
-	bool start = dpu_ovl_frame_start(status);
+	u32 status = dpu_dsi_irq_status(dpu);
 
 	if (!status)
 		return IRQ_NONE;
 
-	if (dpu->soc->cmd_mode) {
-		if (!done)
-			return IRQ_HANDLED;
+	if (dpu_dsi_te_rdy(status))
+		drm_crtc_handle_vblank(&dpu->crtc);
 
+	if (dpu_dsi_frame_done(status)) {
 		spin_lock(&dpu->drm.event_lock);
 		if (dpu->armed) {
 			if (dpu->armed_event)
@@ -100,9 +87,20 @@ static irqreturn_t dpu_irq(int irq, void *data)
 		}
 		dpu_cmd_kick(dpu);
 		spin_unlock(&dpu->drm.event_lock);
-
-		return IRQ_HANDLED;
 	}
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t dpu_irq(int irq, void *data)
+{
+	struct dpu *dpu = data;
+	u32 status = dpu_ovl_irq_status(dpu->ovl[0]);
+	bool done = dpu_ovl_frame_done(status);
+	bool start = dpu_ovl_frame_start(status);
+
+	if (!status)
+		return IRQ_NONE;
 
 	if (start)
 		drm_crtc_handle_vblank(&dpu->crtc);
@@ -241,7 +239,7 @@ static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct dpu *dpu = to_dpu(crtc->dev);
 
 	if (dpu->soc->cmd_mode)
-		dpu_ovl_irq_enable(dpu->ovl[0], true);
+		dpu_dsi_frame_irq_enable(dpu, true);
 	else
 		dpu_route_clocks_on(dpu);
 	drm_crtc_vblank_on(crtc);
@@ -290,8 +288,7 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	/* The engines stop with their clocks: nothing may touch them now. */
 	if (dpu->soc->cmd_mode) {
-		dpu_ovl_irq_enable(dpu->ovl[0], false);
-		synchronize_irq(dpu->irq);
+		dpu_dsi_frame_irq_enable(dpu, false);
 		synchronize_irq(dpu->dsi_irq);
 	} else {
 		synchronize_irq(dpu->irq);
@@ -670,10 +667,11 @@ static int dpu_probe(struct platform_device *pdev)
 
 	if (dpu->soc->cmd_mode) {
 		dpu_dsi_te_irq_enable(dpu, false);
+		dpu_dsi_frame_irq_enable(dpu, false);
 		dpu->dsi_irq = platform_get_irq_byname(pdev, "dsi0");
 		if (dpu->dsi_irq < 0)
 			return dpu->dsi_irq;
-		ret = devm_request_irq(dev, dpu->dsi_irq, dpu_te_irq, 0,
+		ret = devm_request_irq(dev, dpu->dsi_irq, dpu_dsi_irq, 0,
 				       dev_name(dev), dpu);
 		if (ret)
 			return ret;

@@ -128,7 +128,10 @@ int dpu_dsi_video_stop(struct dpu *dpu);
 void dpu_dsi_video_start(struct dpu *dpu);
 void dpu_dsi_cmd_trigger(struct dpu *dpu);
 void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable);
-bool dpu_dsi_te_irq_ack(struct dpu *dpu);
+void dpu_dsi_frame_irq_enable(struct dpu *dpu, bool enable);
+u32 dpu_dsi_irq_status(struct dpu *dpu);
+bool dpu_dsi_te_rdy(u32 status);
+bool dpu_dsi_frame_done(u32 status);
 
 void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 		    unsigned int height);
