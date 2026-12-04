@@ -770,7 +770,8 @@
 				     <GIC_SPI 454 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 453 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "job", "mmu", "gpu";
-			clocks = <&gpu_pll_ctrl CLK_GPU_MFG>;
+			clocks = <&gpu_pll_ctrl CLK_GPU_MFG>, <&clk26m>;
+			clock-names = "core", "park";
 			operating-points-v2 = <&gpu_opp_table>;
 			power-domains = <&spm MT6877_POWER_DOMAIN_MFG2>,
 					<&spm MT6877_POWER_DOMAIN_MFG3>,
