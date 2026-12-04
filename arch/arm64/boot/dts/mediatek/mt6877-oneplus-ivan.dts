@@ -9,6 +9,7 @@
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
 #include <dt-bindings/regulator/mediatek,mt6360-regulator.h>
+#include <dt-bindings/spmi/spmi.h>
 #include "mt6877.dtsi"
 #include "mt6359.dtsi"
 
@@ -80,6 +81,51 @@
 	};
 };
 
+&cci {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu0 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu1 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu2 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu3 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu4 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu5 {
+	proc-supply = <&mt6315_6_vbuck3>;
+	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&cpu6 {
+	proc-supply = <&mt6315_6_vbuck1>;
+	sram-supply = <&mt6359_vsram_proc1_ldo_reg>;
+};
+
+&cpu7 {
+	proc-supply = <&mt6315_6_vbuck1>;
+	sram-supply = <&mt6359_vsram_proc1_ldo_reg>;
+};
+
 &dpu {
 	status = "okay";
 
@@ -90,6 +136,7 @@
 };
 
 &gpu {
+	mali-supply = <&mt6359_vproc2_buck_reg>;
 	status = "okay";
 };
 
@@ -236,6 +283,8 @@
 };
 
 &mt6359_vproc2_buck_reg {
+	regulator-min-microvolt = <550000>;
+	regulator-max-microvolt = <850000>;
 	regulator-always-on;
 };
 
@@ -255,7 +304,13 @@
 	regulator-always-on;
 };
 
+/*
+ * MT6877 uses vsram_md for GPU SRAM with 0 <= (vsram - vgpu) <= 200 mV.
+ * Holding it at 800 mV keeps every GPU OPP (612.5..800 mV) in spec.
+ */
 &mt6359_vsram_md_ldo_reg {
+	regulator-min-microvolt = <800000>;
+	regulator-max-microvolt = <800000>;
 	regulator-always-on;
 };
 
@@ -264,6 +319,18 @@
 };
 
 &mt6359_vsram_others_sshub_ldo {
+	regulator-always-on;
+};
+
+&mt6359_vsram_proc1_ldo_reg {
+	regulator-min-microvolt = <750000>;
+	regulator-max-microvolt = <1050000>;
+	regulator-always-on;
+};
+
+&mt6359_vsram_proc2_ldo_reg {
+	regulator-min-microvolt = <750000>;
+	regulator-max-microvolt = <1050000>;
 	regulator-always-on;
 };
 
@@ -344,6 +411,33 @@
 
 		home {
 			linux,keycodes = <KEY_VOLUMEUP>;
+		};
+	};
+};
+
+&spmi {
+	mt6315@6 {
+		compatible = "mediatek,mt6315-regulator";
+		reg = <0x6 SPMI_USID>;
+
+		regulators {
+			mt6315_6_vbuck1: vbuck1 {
+				regulator-name = "6_vbuck1";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1050000>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-ramp-delay = <6250>;
+				regulator-always-on;
+			};
+
+			mt6315_6_vbuck3: vbuck3 {
+				regulator-name = "6_vbuck3";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1050000>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-ramp-delay = <6250>;
+				regulator-always-on;
+			};
 		};
 	};
 };
