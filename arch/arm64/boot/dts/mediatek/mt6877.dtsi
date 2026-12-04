@@ -131,7 +131,7 @@
 		clock-output-names = "clk_mfg";
 	};
 
-	/* Bootloader-configured I2C clock (124.8 MHz / 5 = 24.96 MHz). */
+	/* Bootloader-configured I2C clock (univpll_d5_d4 = 124.8 MHz). */
 	clk_i2c: clock-i2c {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -290,7 +290,7 @@
 			interrupts = <GIC_SPI 149 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_i2c>, <&clk_i2c>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -304,7 +304,7 @@
 			interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_i2c>, <&clk_i2c>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -318,7 +318,7 @@
 			interrupts = <GIC_SPI 144 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_i2c>, <&clk_i2c>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
