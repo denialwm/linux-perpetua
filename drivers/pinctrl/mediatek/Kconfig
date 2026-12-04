@@ -176,6 +176,16 @@ config PINCTRL_MT6858
 	  Say yes here to support pin controller and gpio driver
 	  on the MediaTek MT6858 SoC.
 
+config PINCTRL_MT6877
+	tristate "MediaTek Dimensity MT6877 pin control"
+	depends on OF
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_PARIS
+	help
+	  Say yes here to support pin controller and gpio driver
+	  on the MediaTek MT6877 SoC.
+
 config PINCTRL_MT6878
 	tristate "MediaTek MT6878 pin control"
 	depends on OF
