@@ -29,6 +29,7 @@
 #include <linux/of.h>
 #include <linux/acpi.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/pwrseq/consumer.h>
 #include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
@@ -169,6 +170,8 @@ struct qca_data {
 	u8 rx_ibs_state;	/* HCI_IBS receive side power state */
 	bool tx_vote;		/* Clock must be on for TX */
 	bool rx_vote;		/* Clock must be on for RX */
+	struct mutex clk_vote_lock;
+	bool uart_clk_off;
 	struct timer_list tx_idle_timer;
 	u32 tx_idle_delay;
 	struct timer_list wake_retrans_timer;
@@ -323,20 +326,65 @@ static const char *qca_get_rampatch_name(struct hci_uart *hu)
 	}
 }
 
-static void __serial_clock_on(struct tty_struct *tty)
+static struct device *qca_uart_dev(struct hci_uart *hu)
 {
-	/* TODO: Some chipset requires to enable UART clock on client
-	 * side to save power consumption or manual work is required.
-	 * Please put your code to control UART clock here if needed
-	 */
+	struct device *dev;
+
+	if (!hu->serdev || !hu->serdev->ctrl)
+		return NULL;
+
+	for (dev = hu->serdev->ctrl->dev.parent; dev; dev = dev->parent) {
+		if (dev_is_platform(dev))
+			return device_can_wakeup(dev) ? dev : NULL;
+	}
+
+	return NULL;
 }
 
-static void __serial_clock_off(struct tty_struct *tty)
+static void qca_uart_clock_on(struct hci_uart *hu)
 {
-	/* TODO: Some chipset requires to disable UART clock on client
-	 * side to save power consumption or manual work is required.
-	 * Please put your code to control UART clock off here if needed
-	 */
+	struct qca_data *qca = hu->priv;
+	struct device *dev = qca_uart_dev(hu);
+
+	if (!dev)
+		return;
+
+	mutex_lock(&qca->clk_vote_lock);
+	if (qca->uart_clk_off) {
+		pm_runtime_resume_and_get(dev);
+		qca->uart_clk_off = false;
+	}
+	mutex_unlock(&qca->clk_vote_lock);
+}
+
+static void qca_uart_clock_off(struct hci_uart *hu)
+{
+	struct qca_data *qca = hu->priv;
+	struct device *dev = qca_uart_dev(hu);
+
+	if (!dev || test_bit(QCA_SUSPENDING, &qca->flags))
+		return;
+
+	serdev_device_wait_until_sent(hu->serdev, CMD_TRANS_TIMEOUT);
+
+	mutex_lock(&qca->clk_vote_lock);
+	if (!qca->uart_clk_off && !(qca->rx_vote | qca->tx_vote) &&
+	    !test_bit(QCA_SUSPENDING, &qca->flags)) {
+		qca->uart_clk_off = true;
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+	mutex_unlock(&qca->clk_vote_lock);
+}
+
+static void __serial_clock_on(struct hci_uart *hu)
+{
+	qca_uart_clock_on(hu);
+}
+
+static void __serial_clock_off(struct hci_uart *hu)
+{
+	qca_uart_clock_off(hu);
 }
 
 /* serial_clock_vote needs to be called with the ibs lock held */
@@ -387,9 +435,9 @@ static void serial_clock_vote(unsigned long vote, struct hci_uart *hu)
 
 	if (new_vote != old_vote) {
 		if (new_vote)
-			__serial_clock_on(hu->tty);
+			__serial_clock_on(hu);
 		else
-			__serial_clock_off(hu->tty);
+			__serial_clock_off(hu);
 
 		BT_DBG("Vote serial clock %s(%s)", str_true_false(new_vote),
 		       str_true_false(vote));
@@ -638,6 +686,7 @@ static int qca_open(struct hci_uart *hu)
 	skb_queue_head_init(&qca->tx_wait_q);
 	skb_queue_head_init(&qca->rx_memdump_q);
 	spin_lock_init(&qca->hci_ibs_lock);
+	mutex_init(&qca->clk_vote_lock);
 	mutex_init(&qca->hci_memdump_lock);
 	qca->workqueue = alloc_ordered_workqueue("qca_wq", 0);
 	if (!qca->workqueue) {
@@ -793,6 +842,7 @@ static int qca_close(struct hci_uart *hu)
 	timer_shutdown_sync(&qca->tx_idle_timer);
 	timer_shutdown_sync(&qca->wake_retrans_timer);
 	destroy_workqueue(qca->workqueue);
+	qca_uart_clock_on(hu);
 	qca->hu = NULL;
 
 	kfree_skb(qca->rx_skb);
@@ -2146,6 +2196,7 @@ static int qca_setup(struct hci_uart *hu)
 	clear_bit(QCA_ROM_FW, &qca->flags);
 	/* Patch downloading has to be done without IBS mode */
 	set_bit(QCA_IBS_DISABLED, &qca->flags);
+	qca_uart_clock_on(hu);
 
 	/* Enable controller to do both LE scan and BR/EDR inquiry
 	 * simultaneously.
@@ -2496,6 +2547,8 @@ static void qca_power_off(struct hci_uart *hu)
 	 */
 	if (!hu->serdev)
 		return;
+
+	qca_uart_clock_on(hu);
 
 	qcadev = serdev_device_get_drvdata(hu->serdev);
 	power = qcadev->bt_power;
@@ -3062,6 +3115,8 @@ static int __maybe_unused qca_suspend(struct device *dev)
 		ret = -ETIMEDOUT;
 		goto error;
 	}
+
+	qca_uart_clock_on(hu);
 
 	return 0;
 

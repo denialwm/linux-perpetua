@@ -140,6 +140,7 @@ struct qcom_geni_serial_port {
 	dma_addr_t tx_dma_addr;
 	dma_addr_t rx_dma_addr;
 	bool setup;
+	bool open;
 	unsigned long poll_timeout_us;
 	unsigned long clk_rate;
 	void *rx_buf;
@@ -1326,6 +1327,7 @@ static void qcom_geni_serial_shutdown(struct uart_port *uport)
 	/* Atomic console output queues tx_kick without taking the port lock. */
 	WRITE_ONCE(port->tx_kick_enabled, false);
 	irq_work_sync(&port->tx_kick);
+	port->open = false;
 	disable_irq(uport->irq);
 
 	uart_port_lock_irq(uport);
@@ -1434,6 +1436,7 @@ static int qcom_geni_serial_startup(struct uart_port *uport)
 	qcom_geni_serial_start_rx(uport);
 	uart_port_unlock_irq(uport);
 
+	port->open = true;
 	enable_irq(uport->irq);
 	WRITE_ONCE(port->tx_kick_enabled, true);
 
@@ -2005,6 +2008,9 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 			ida_free(&port_ida, uport->line);
 			goto error;
 		}
+		pm_suspend_ignore_children(&pdev->dev, true);
+		pm_runtime_set_autosuspend_delay(&pdev->dev, 300);
+		pm_runtime_use_autosuspend(&pdev->dev);
 	}
 
 	devm_pm_runtime_enable(port->se.dev);
@@ -2062,9 +2068,26 @@ static void qcom_geni_serial_remove(struct platform_device *pdev)
 static int __maybe_unused qcom_geni_serial_runtime_suspend(struct device *dev)
 {
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+	struct uart_port *uport = &port->uport;
+	int ret;
 
-	return port->dev_data->power_off ?
-	       port->dev_data->power_off(&port->se) : 0;
+	if (port->open) {
+		disable_irq(uport->irq);
+		uart_port_lock_irq(uport);
+		qcom_geni_serial_stop_rx(uport);
+		uart_port_unlock_irq(uport);
+	}
+
+	ret = port->dev_data->power_off ?
+	      port->dev_data->power_off(&port->se) : 0;
+	if (ret && port->open) {
+		uart_port_lock_irq(uport);
+		qcom_geni_serial_start_rx(uport);
+		uart_port_unlock_irq(uport);
+		enable_irq(uport->irq);
+	}
+
+	return ret;
 }
 
 static int __maybe_unused qcom_geni_serial_runtime_resume(struct device *dev)
@@ -2079,8 +2102,18 @@ static int __maybe_unused qcom_geni_serial_runtime_resume(struct device *dev)
 			return ret;
 	}
 
-	if (port->se.has_opp && port->clk_rate)
-		return dev_pm_opp_set_rate(uport->dev, port->clk_rate);
+	if (port->se.has_opp && port->clk_rate) {
+		ret = dev_pm_opp_set_rate(uport->dev, port->clk_rate);
+		if (ret)
+			return ret;
+	}
+
+	if (port->open) {
+		uart_port_lock_irq(uport);
+		qcom_geni_serial_start_rx(uport);
+		uart_port_unlock_irq(uport);
+		enable_irq(uport->irq);
+	}
 
 	return 0;
 }
