@@ -2123,6 +2123,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+	bool rpm_held = false;
 	int ret;
 
 	/*
@@ -2132,9 +2133,21 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	if (uart_console(uport)) {
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
 		geni_icc_set_bw(&port->se);
+	} else {
+		/*
+		 * Wakeup-capable ports may already be runtime-suspended while
+		 * open (e.g. Bluetooth IBS sleep). Ensure clocks and ICC are
+		 * active before uart_suspend_port() touches GENI registers.
+		 */
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+		rpm_held = true;
 	}
 
 	ret = uart_suspend_port(private_data->drv, uport);
+	if (rpm_held)
+		pm_runtime_put_noidle(dev);
 	if (ret)
 		return ret;
 
@@ -2154,6 +2167,7 @@ static int qcom_geni_serial_resume(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+	bool rpm_held = false;
 
 	if (console_suspend_enabled || !uart_console(uport)) {
 		ret = pm_runtime_force_resume(dev);
@@ -2165,9 +2179,24 @@ static int qcom_geni_serial_resume(struct device *dev)
 		ret = pm_runtime_resume(dev);
 		if (ret < 0)
 			return ret;
+	} else if (!uart_console(uport)) {
+		/*
+		 * pm_runtime_force_resume() leaves devices with usage_count<=1
+		 * and ignore_children runtime-suspended. Resume clocks before
+		 * uart_resume_port() accesses GENI registers, then release via
+		 * autosuspend so idle wakeup-capable ports suspend again.
+		 */
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+		rpm_held = true;
 	}
 
 	ret = uart_resume_port(private_data->drv, uport);
+	if (rpm_held) {
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
 	if (uart_console(uport)) {
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
 		geni_icc_set_bw(&port->se);
