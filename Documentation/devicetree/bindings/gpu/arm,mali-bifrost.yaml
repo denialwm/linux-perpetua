@@ -44,6 +44,7 @@ properties:
           - enum:
               - allwinner,sun55i-a523-mali
               - google,gs101-mali
+              - mediatek,mt6877-mali
               - mediatek,mt8188-mali
               - mediatek,mt8192-mali
               - mediatek,mt8370-mali
@@ -243,6 +244,25 @@ allOf:
           items:
             - const: core0
             - const: core1
+      required:
+        - power-domains
+        - power-domain-names
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6877-mali
+    then:
+      properties:
+        power-domains:
+          minItems: 4
+          maxItems: 4
+        power-domain-names:
+          items:
+            - const: core0
+            - const: core1
+            - const: core2
+            - const: core3
       required:
         - power-domains
         - power-domain-names
