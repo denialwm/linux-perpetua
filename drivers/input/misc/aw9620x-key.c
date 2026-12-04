@@ -17,6 +17,7 @@
  * The driver never writes the chip's flash.
  */
 
+#include <drm/drm_panel.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
@@ -24,10 +25,13 @@
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define AW9620X_REG_FWVER	0x1a0c
 #define AW9620X_REG_STAT	0x1a18
@@ -62,11 +66,26 @@
 #define AW9620X_BIN_RECORDS	0x40
 #define AW9620X_BIN_RECORD_LEN	6
 
+struct aw9620x_reg {
+	u16 addr;
+	u32 val;
+};
+
 struct aw9620x {
 	struct device *dev;
 	struct regmap *regmap;
+	struct regulator *vcc;
 	struct input_dev *input;
+	struct aw9620x_reg *regs;
+	size_t num_regs;
+	struct mutex lock;
+	struct work_struct resume_work;
+	struct drm_panel_follower panel_follower;
 	unsigned int code;
+	int irq;
+	bool has_panel;
+	bool panel_prepared;
+	bool powered;
 };
 
 static const struct regmap_config aw9620x_regmap = {
@@ -137,19 +156,38 @@ static int aw9620x_load_config(struct aw9620x *aw, const char *name)
 		goto out;
 	}
 
+	aw->regs = devm_kcalloc(aw->dev, count, sizeof(*aw->regs), GFP_KERNEL);
+	if (!aw->regs) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
 	rec = fw->data + AW9620X_BIN_RECORDS;
 	for (i = 0; i < count; i++, rec += AW9620X_BIN_RECORD_LEN) {
-		ret = regmap_write(aw->regmap, get_unaligned_le16(rec),
-				   get_unaligned_le32(rec + 2));
-		if (ret) {
-			dev_err(aw->dev, "%s: writing record %zu: %d\n", name, i, ret);
-			goto out;
-		}
+		aw->regs[i].addr = get_unaligned_le16(rec);
+		aw->regs[i].val = get_unaligned_le32(rec + 2);
 	}
+	aw->num_regs = count;
 	ret = 0;
 out:
 	release_firmware(fw);
 	return ret;
+}
+
+static int aw9620x_apply_config(struct aw9620x *aw)
+{
+	size_t i;
+	int ret;
+
+	for (i = 0; i < aw->num_regs; i++) {
+		ret = regmap_write(aw->regmap, aw->regs[i].addr,
+				   aw->regs[i].val);
+		if (ret) {
+			dev_err(aw->dev, "writing record %zu: %d\n", i, ret);
+			return ret;
+		}
+	}
+	return 0;
 }
 
 static void aw9620x_report(struct aw9620x *aw)
@@ -175,18 +213,122 @@ static irqreturn_t aw9620x_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static void aw9620x_sleep(void *data)
+static int aw9620x_start_chip(struct aw9620x *aw, unsigned int *ver)
 {
-	struct aw9620x *aw = data;
+	unsigned int irqsrc;
+	int ret;
 
-	regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_SLEEP);
+	ret = aw9620x_reset(aw);
+	if (ret)
+		return ret;
+
+	ret = aw9620x_apply_config(aw);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(aw->regmap, AW9620X_REG_HOSTCTRL, AW9620X_HOSTCTRL_EN);
+	ret = ret ?: regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_ACTIVE);
+	ret = ret ?: regmap_read(aw->regmap, AW9620X_REG_IRQSRC, &irqsrc);
+	if (!ret && ver)
+		ret = regmap_read(aw->regmap, AW9620X_REG_FWVER, ver);
+
+	return ret;
+}
+
+static int aw9620x_power_on_locked(struct aw9620x *aw)
+{
+	int ret;
+
+	if (aw->powered)
+		return 0;
+
+	ret = regulator_enable(aw->vcc);
+	if (ret)
+		return ret;
+	msleep(AW9620X_POWER_ON_MS);
+
+	ret = aw9620x_start_chip(aw, NULL);
+	if (ret) {
+		regulator_disable(aw->vcc);
+		return ret;
+	}
+
+	aw->powered = true;
+	enable_irq(aw->irq);
+	aw9620x_report(aw);
+
+	return 0;
+}
+
+static void aw9620x_power_off(struct aw9620x *aw)
+{
+	cancel_work_sync(&aw->resume_work);
+
+	mutex_lock(&aw->lock);
+	if (aw->powered) {
+		disable_irq(aw->irq);
+		regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_SLEEP);
+		regulator_disable(aw->vcc);
+		aw->powered = false;
+		input_report_key(aw->input, aw->code, 0);
+		input_sync(aw->input);
+	}
+	mutex_unlock(&aw->lock);
+}
+
+static void aw9620x_resume_work(struct work_struct *work)
+{
+	struct aw9620x *aw = container_of(work, struct aw9620x, resume_work);
+	int ret;
+
+	mutex_lock(&aw->lock);
+	if (!aw->has_panel || aw->panel_prepared) {
+		ret = aw9620x_power_on_locked(aw);
+		if (ret)
+			dev_err(aw->dev, "powering on: %d\n", ret);
+	}
+	mutex_unlock(&aw->lock);
+}
+
+static int aw9620x_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct aw9620x *aw = container_of(follower, struct aw9620x, panel_follower);
+
+	mutex_lock(&aw->lock);
+	aw->panel_prepared = true;
+	mutex_unlock(&aw->lock);
+
+	schedule_work(&aw->resume_work);
+	return 0;
+}
+
+static int aw9620x_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct aw9620x *aw = container_of(follower, struct aw9620x, panel_follower);
+
+	mutex_lock(&aw->lock);
+	aw->panel_prepared = false;
+	mutex_unlock(&aw->lock);
+
+	aw9620x_power_off(aw);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs aw9620x_panel_funcs = {
+	.panel_prepared = aw9620x_panel_prepared,
+	.panel_unpreparing = aw9620x_panel_unpreparing,
+};
+
+static void aw9620x_cleanup(void *data)
+{
+	aw9620x_power_off(data);
 }
 
 static int aw9620x_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	const char *fw_name, *label;
-	unsigned int id, ver, irqsrc;
+	unsigned int id, ver;
 	struct aw9620x *aw;
 	int ret;
 
@@ -194,6 +336,9 @@ static int aw9620x_probe(struct i2c_client *client)
 	if (!aw)
 		return -ENOMEM;
 	aw->dev = dev;
+	aw->irq = client->irq;
+	mutex_init(&aw->lock);
+	INIT_WORK(&aw->resume_work, aw9620x_resume_work);
 
 	ret = device_property_read_u32(dev, "linux,code", &aw->code);
 	if (ret)
@@ -210,56 +355,106 @@ static int aw9620x_probe(struct i2c_client *client)
 	if (IS_ERR(aw->regmap))
 		return PTR_ERR(aw->regmap);
 
-	ret = devm_regulator_get_enable(dev, "vcc");
-	if (ret)
-		return dev_err_probe(dev, ret, "vcc\n");
-	msleep(AW9620X_POWER_ON_MS);
-
-	ret = regmap_read(aw->regmap, AW9620X_REG_CHIPID, &id);
-	if (ret)
-		return dev_err_probe(dev, ret, "reading chip ID\n");
-	if ((id & AW9620X_CHIPID_MASK) != AW9620X_CHIPID)
-		return dev_err_probe(dev, -ENODEV, "chip ID 0x%08x, not an AW9620x\n", id);
-
-	ret = aw9620x_reset(aw);
-	if (ret)
-		return dev_err_probe(dev, ret, "starting the chip\n");
+	aw->vcc = devm_regulator_get(dev, "vcc");
+	if (IS_ERR(aw->vcc))
+		return dev_err_probe(dev, PTR_ERR(aw->vcc), "vcc\n");
 
 	ret = aw9620x_load_config(aw, fw_name);
 	if (ret)
 		return ret;
 
-	ret = regmap_write(aw->regmap, AW9620X_REG_HOSTCTRL, AW9620X_HOSTCTRL_EN);
-	ret = ret ?: regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_ACTIVE);
-	ret = ret ?: regmap_read(aw->regmap, AW9620X_REG_IRQSRC, &irqsrc);
-	ret = ret ?: regmap_read(aw->regmap, AW9620X_REG_FWVER, &ver);
+	ret = regulator_enable(aw->vcc);
 	if (ret)
-		return dev_err_probe(dev, ret, "activating the chip\n");
-	ret = devm_add_action_or_reset(dev, aw9620x_sleep, aw);
-	if (ret)
-		return ret;
+		return dev_err_probe(dev, ret, "enabling vcc\n");
+	msleep(AW9620X_POWER_ON_MS);
+
+	ret = regmap_read(aw->regmap, AW9620X_REG_CHIPID, &id);
+	if (ret) {
+		regulator_disable(aw->vcc);
+		return dev_err_probe(dev, ret, "reading chip ID\n");
+	}
+	if ((id & AW9620X_CHIPID_MASK) != AW9620X_CHIPID) {
+		regulator_disable(aw->vcc);
+		return dev_err_probe(dev, -ENODEV, "chip ID 0x%08x, not an AW9620x\n", id);
+	}
+
+	ret = aw9620x_start_chip(aw, &ver);
+	if (ret) {
+		regulator_disable(aw->vcc);
+		return dev_err_probe(dev, ret, "starting the chip\n");
+	}
 
 	aw->input = devm_input_allocate_device(dev);
-	if (!aw->input)
+	if (!aw->input) {
+		regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_SLEEP);
+		regulator_disable(aw->vcc);
 		return -ENOMEM;
+	}
 	aw->input->name = label;
 	aw->input->id.bustype = BUS_I2C;
 	input_set_capability(aw->input, EV_KEY, aw->code);
 
 	ret = input_register_device(aw->input);
-	if (ret)
+	if (ret) {
+		regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_SLEEP);
+		regulator_disable(aw->vcc);
 		return dev_err_probe(dev, ret, "registering input\n");
+	}
 
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, aw9620x_irq,
-					IRQF_ONESHOT, dev_name(dev), aw);
-	if (ret)
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					dev_name(dev), aw);
+	if (ret) {
+		regmap_write(aw->regmap, AW9620X_REG_CMD, AW9620X_CMD_SLEEP);
+		regulator_disable(aw->vcc);
 		return dev_err_probe(dev, ret, "requesting IRQ\n");
+	}
 
-	aw9620x_report(aw);
+	aw->powered = true;
+	enable_irq(aw->irq);
+	ret = devm_add_action_or_reset(dev, aw9620x_cleanup, aw);
+	if (ret)
+		return ret;
+
+	i2c_set_clientdata(client, aw);
+
+	if (drm_is_panel_follower(dev)) {
+		aw->has_panel = true;
+		aw9620x_power_off(aw);
+		aw->panel_follower.funcs = &aw9620x_panel_funcs;
+		ret = devm_drm_panel_add_follower(dev, &aw->panel_follower);
+		if (ret)
+			return dev_err_probe(dev, ret, "following display panel\n");
+	} else {
+		aw9620x_report(aw);
+	}
+
 	dev_info(dev, "chip 0x%08x, program 0x%08x\n", id, ver);
 
 	return 0;
 }
+
+static int aw9620x_suspend(struct device *dev)
+{
+	struct aw9620x *aw = dev_get_drvdata(dev);
+
+	aw9620x_power_off(aw);
+	return 0;
+}
+
+static int aw9620x_resume(struct device *dev)
+{
+	struct aw9620x *aw = dev_get_drvdata(dev);
+
+	mutex_lock(&aw->lock);
+	if (!aw->has_panel || aw->panel_prepared)
+		schedule_work(&aw->resume_work);
+	mutex_unlock(&aw->lock);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(aw9620x_pm, aw9620x_suspend, aw9620x_resume);
 
 static const struct of_device_id aw9620x_of_match[] = {
 	{ .compatible = "awinic,aw96205" },
@@ -271,6 +466,7 @@ static struct i2c_driver aw9620x_driver = {
 	.driver = {
 		.name = "aw9620x-key",
 		.of_match_table = aw9620x_of_match,
+		.pm = pm_sleep_ptr(&aw9620x_pm),
 	},
 	.probe = aw9620x_probe,
 };
