@@ -119,6 +119,12 @@ enum qcom_scm_qseecom_tz_cmd_app {
 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
 };
 
+/* App-manager commands, a different service from the calls above. */
+enum qcom_scm_qseecom_tz_cmd_app_mgr {
+	QSEECOM_TZ_CMD_APP_START		= 1,
+	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
+};
+
 enum qcom_scm_qseecom_tz_cmd_info {
 	QSEECOM_TZ_CMD_INFO_VERSION		= 3,
 };
@@ -2253,6 +2259,103 @@ int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_get_id);
 
+/*
+ * Load a QSEE image that the boot chain did not load: TZ reads the split ELF
+ * from @img - the .mdt (ELF and program headers, @mdt_len bytes) followed by
+ * the segment files .b00 ... .bNN - authenticates it and copies it into its
+ * own region, so the buffer is freed again afterwards.
+ *
+ * QSEE only accepts an image in its own heap, which this phone describes as
+ * a memory-region and hands to the SCM, and only at a 4 MiB aligned address.
+ * The tzmem pool is that memory; the alignment is checked rather than assumed
+ * so a pool layout change fails the load loudly instead of in the TZ.
+ */
+static int qcom_scm_qseecom_load_image(u32 cmd, const void *img, size_t mdt_len, size_t img_len,
+				       struct qcom_scm_qseecom_resp *res)
+{
+	struct qcom_scm_desc desc = {};
+	phys_addr_t phys;
+	void *buf;
+	int ret;
+
+	if (!img_len || mdt_len > img_len)
+		return -EINVAL;
+
+	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	memcpy(buf, img, img_len);
+	phys = qcom_tzmem_to_phys(buf);
+	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M)) {
+		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
+		qcom_tzmem_free(buf);
+		return -ENOMEM;
+	}
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = cmd;
+	desc.arginfo = QCOM_SCM_ARGS(3);
+	desc.args[0] = mdt_len;
+	desc.args[1] = img_len;
+	desc.args[2] = phys;
+
+	ret = qcom_scm_qseecom_call(&desc, res);
+	qcom_tzmem_free(buf);
+	return ret;
+}
+
+/**
+ * qcom_scm_qseecom_app_start() - Load and start a QSEE trusted application.
+ * @img:     the .mdt followed by the .bNN segment files
+ * @mdt_len: size of the .mdt part
+ * @img_len: total size
+ * @app_id:  the started application's ID (for qcom_scm_qseecom_app_send())
+ *
+ * Return: zero on success, -EIO if the secure world refused it.
+ */
+int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len, u32 *app_id)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	int ret = qcom_scm_qseecom_load_image(QSEECOM_TZ_CMD_APP_START, img, mdt_len, img_len, &res);
+
+	if (ret)
+		return ret;
+	if (res.result != QSEECOM_RESULT_SUCCESS) {
+		dev_err(__scm->dev, "qseecom: app refused (result %#llx type %#llx data %#llx)\n",
+			res.result, res.resp_type, res.data);
+		return -EIO;
+	}
+	*app_id = res.data;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
+
+/**
+ * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started with qcom_scm_qseecom_app_start().
+ * @app_id: its ID
+ *
+ * Return: zero on success.
+ */
+int qcom_scm_qseecom_app_shutdown(u32 app_id)
+{
+	struct qcom_scm_desc desc = {};
+	struct qcom_scm_qseecom_resp res = {};
+	int ret;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_SHUTDOWN;
+	desc.arginfo = QCOM_SCM_ARGS(1);
+	desc.args[0] = app_id;
+
+	ret = qcom_scm_qseecom_call(&desc, &res);
+	if (ret)
+		return ret;
+	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
+
 /**
  * qcom_scm_qseecom_app_send() - Send to and receive data from a given QSEE app.
  * @app_id:   The ID of the target app.
@@ -2869,7 +2972,16 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	memset(&pool_config, 0, sizeof(pool_config));
 	pool_config.initial_size = 0;
 	pool_config.policy = QCOM_TZMEM_POLICY_ON_DEMAND;
-	pool_config.max_size = SZ_256K;
+	/*
+	 * Only a node that hands the SCM a region named "qseecom" (its heap
+	 * for trusted-application images) loads images; other devices keep
+	 * the small pool.
+	 */
+	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
+				     "qseecom") >= 0)
+		pool_config.max_size = SZ_8M;
+	else
+		pool_config.max_size = SZ_256K;
 
 	scm->mempool = devm_qcom_tzmem_pool_new(scm->dev, &pool_config);
 	if (IS_ERR(scm->mempool)) {
