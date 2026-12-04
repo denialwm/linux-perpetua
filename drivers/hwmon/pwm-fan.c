@@ -555,7 +555,10 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	ctx->enable_mode = pwm_disable_reg_enable;
+	if (device_property_read_bool(dev, "disable-regulator-at-stop"))
+		ctx->enable_mode = pwm_disable_reg_disable;
+	else
+		ctx->enable_mode = pwm_disable_reg_enable;
 
 	ret = pwm_fan_get_cooling_data(dev, ctx);
 	if (ret)
