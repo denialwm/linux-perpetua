@@ -80,6 +80,7 @@ struct dwc3_qcom {
 	u8			num_ports;
 
 	enum usb_dr_mode	mode;
+	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -612,9 +613,41 @@ static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
 	pm_runtime_mark_last_busy(qcom->dev);
 }
 
+static int dwc3_qcom_core_reset(struct dwc3 *dwc)
+{
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	int ret;
+
+	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
+
+	ret = reset_control_assert(qcom->resets);
+	if (ret)
+		dev_err(qcom->dev, "failed to assert resets, err=%d\n", ret);
+
+	usleep_range(10, 1000);
+
+	ret = reset_control_deassert(qcom->resets);
+	if (ret)
+		dev_err(qcom->dev, "failed to deassert resets, err=%d\n", ret);
+
+	/* Leave the clocks as they were, whatever the resets did. */
+	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks) ?: ret;
+	if (ret)
+		return ret;
+
+	/* The reset cleared the glue's registers too. */
+	if (qcom->ignore_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
+	dwc3_qcom_vbus_override_enable(qcom,
+				       READ_ONCE(qcom->current_role) == USB_ROLE_DEVICE);
+
+	return 0;
+}
+
 static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_set_role	= dwc3_qcom_set_role_notifier,
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
+	.core_reset	= dwc3_qcom_core_reset,
 };
 
 static int dwc3_qcom_probe(struct platform_device *pdev)
@@ -625,7 +658,6 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	struct resource		res;
 	struct resource		*r;
 	int			ret;
-	bool			ignore_pipe_clk;
 	bool			wakeup_source;
 
 	qcom = devm_kzalloc(&pdev->dev, sizeof(*qcom), GFP_KERNEL);
@@ -689,9 +721,9 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 * Disable pipe_clk requirement if specified. Used when dwc3
 	 * operates without SSPHY and only HS/FS/LS modes are supported.
 	 */
-	ignore_pipe_clk = device_property_read_bool(dev,
+	qcom->ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
-	if (ignore_pipe_clk)
+	if (qcom->ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
 
 	qcom->mode = usb_get_dr_mode(dev);

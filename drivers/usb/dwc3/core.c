@@ -162,6 +162,51 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
 }
 EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
 
+/*
+ * A four-lane DisplayPort session takes the SuperSpeed PHY, and its PIPE
+ * clock, away from a running controller. The SuperSpeed side does not recover
+ * from that by itself, nor with a device soft reset, so start over from a full
+ * reset, as after a probe.
+ */
+static int dwc3_core_restart(struct dwc3 *dwc)
+{
+	int ret;
+
+	if (!dwc->core_down)
+		dwc3_core_exit(dwc);
+	dwc->core_down = true;
+
+	ret = dwc->glue_ops->core_reset(dwc);
+	if (ret)
+		return ret;
+
+	/* The glue owns the clocks and resets, and has them back on. */
+	ret = dwc3_core_init(dwc);
+	if (ret)
+		return ret;
+
+	dwc->core_down = false;
+	dwc->host_ran = false;
+
+	return 0;
+}
+
+static bool dwc3_needs_restart(struct dwc3 *dwc, u32 desired_dr_role)
+{
+	if (!dwc->glue_ops || !dwc->glue_ops->core_reset)
+		return false;
+
+	if (dwc->core_down)
+		return true;
+
+	/* Never under a running host: the partner is in use. */
+	if (desired_dr_role == DWC3_GCTL_PRTCAP_HOST &&
+	    dwc->current_dr_role == DWC3_GCTL_PRTCAP_HOST)
+		return false;
+
+	return dwc->host_ran && READ_ONCE(dwc->role_attached);
+}
+
 static void __dwc3_set_mode(struct work_struct *work)
 {
 	struct dwc3 *dwc = work_to_dwc(work);
@@ -169,6 +214,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 	int ret;
 	u32 reg;
 	u32 desired_dr_role;
+	bool restart;
 	int i;
 
 	mutex_lock(&dwc->mutex);
@@ -184,7 +230,8 @@ static void __dwc3_set_mode(struct work_struct *work)
 	if (!desired_dr_role)
 		goto out;
 
-	if (desired_dr_role == dwc->current_dr_role)
+	restart = dwc3_needs_restart(dwc, desired_dr_role);
+	if (desired_dr_role == dwc->current_dr_role && !restart)
 		goto out;
 
 	if (desired_dr_role == DWC3_GCTL_PRTCAP_OTG && dwc->edev)
@@ -207,6 +254,16 @@ static void __dwc3_set_mode(struct work_struct *work)
 		break;
 	default:
 		break;
+	}
+
+	if (restart) {
+		ret = dwc3_core_restart(dwc);
+		if (ret) {
+			dev_err(dwc->dev, "failed to restart the controller: %d\n", ret);
+			/* No role, so power management leaves the core alone. */
+			dwc->current_dr_role = 0;
+			goto out;
+		}
 	}
 
 	/*
@@ -241,6 +298,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 
 	switch (desired_dr_role) {
 	case DWC3_GCTL_PRTCAP_HOST:
+		dwc->host_ran = true;
 		ret = dwc3_host_init(dwc);
 		if (ret) {
 			dev_err(dwc->dev, "failed to initialize host\n");
@@ -2481,7 +2539,8 @@ void dwc3_core_remove(struct dwc3 *dwc)
 	dwc3_core_exit_mode(dwc);
 	dwc3_debugfs_exit(dwc);
 
-	dwc3_core_exit(dwc);
+	if (!dwc->core_down)
+		dwc3_core_exit(dwc);
 	dwc3_ulpi_exit(dwc);
 
 	pm_runtime_allow(dwc->dev);

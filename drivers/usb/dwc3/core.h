@@ -1003,10 +1003,14 @@ struct dwc3_scratchpad_array {
  *				need to be passed on to glue layer
  * @pre_set_role: Notify glue of role switch notifications
  * @pre_run_stop: Notify run stop enable/disable information to glue
+ * @core_reset: Reset the whole controller while its core and PHYs are shut
+ *		down. Glues that set it get a fresh controller on the first
+ *		attachment after a host session.
  */
 struct dwc3_glue_ops {
 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
+	int	(*core_reset)(struct dwc3 *dwc);
 };
 
 /**
@@ -1059,6 +1063,9 @@ struct dwc3_glue_ops {
  * @dr_mode: requested mode of operation
  * @current_dr_role: current role of operation when in dual-role mode
  * @desired_dr_role: desired role of operation when in dual-role mode
+ * @role_attached: the last role set came from an attached partner
+ * @host_ran: the controller was a host since its last full reset
+ * @core_down: a full reset failed and left the core shut down
  * @edev: extcon handle
  * @edev_nb: extcon notifier
  * @hsphy_mode: UTMI phy mode, one of following:
@@ -1262,6 +1269,9 @@ struct dwc3 {
 	enum usb_dr_mode	dr_mode;
 	u32			current_dr_role;
 	u32			desired_dr_role;
+	bool			role_attached;
+	bool			host_ran;
+	bool			core_down;
 	struct extcon_dev	*edev;
 	struct notifier_block	edev_nb;
 	enum usb_phy_interface	hsphy_mode;
