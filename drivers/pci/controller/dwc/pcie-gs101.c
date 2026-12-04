@@ -21,6 +21,7 @@
 #include <linux/pci-pwrctrl.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 
 #include "../../pci.h"
 #include "pcie-designware.h"
@@ -47,6 +48,11 @@
 #define PCIE_PHY_CMN_RST_N		0x1400
 #define PCIE_PHY_INIT_RST_N		0x1404
 #define PCIE_PHY_PORT_RST_N		0x1408
+
+/* The shadow (DBI2) registers are 1 MB above the DBI ones */
+#define GS101_DBI2_OFFSET		SZ_1M
+/* the expansion ROM BAR's mask in DBI2, at its Type 0 header place */
+#define GS101_DBI2_ROM_BAR_MASK		PCI_ROM_ADDRESS
 
 /*
  * A Root Port reset retrains from a fresh PERST# a few times, waiting briefly
@@ -266,6 +272,21 @@ static void gs101_pcie_link_off(struct gs101_pcie *pcie)
 }
 
 /*
+ * The Root Port's BAR and expansion ROM decode nothing, but the PCI core
+ * still sizes them from their masks and gives them the bottom of the
+ * window. Clear the masks so that the window starts with the device's own
+ * BARs: the Pixel modem's firmware expects its BAR 0 there. They are reset
+ * with the controller's non-sticky registers.
+ */
+static void gs101_pcie_no_rp_bars(struct dw_pcie *pci)
+{
+	dw_pcie_dbi_ro_wr_en(pci);
+	dw_pcie_writel_dbi2(pci, PCI_BASE_ADDRESS_0, 0);
+	dw_pcie_writel_dbi2(pci, GS101_DBI2_ROM_BAR_MASK, 0);
+	dw_pcie_dbi_ro_wr_dis(pci);
+}
+
+/*
  * A device that comes up after the host, like the modem, which brings its
  * endpoint up only once it is booted, finds the LTSSM stuck in
  * Polling.Compliance. Train the link again from a PHY and controller reset
@@ -293,6 +314,7 @@ static int gs101_pcie_reset_root_port(struct pci_host_bridge *bridge,
 		ret = dw_pcie_setup_rc(pp);
 		if (ret)
 			return ret;
+		gs101_pcie_no_rp_bars(pci);
 
 		ret = dw_pcie_start_link(pci);
 		if (ret)
@@ -322,6 +344,7 @@ static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
 	int ret;
 
 	gpiod_set_value_cansleep(pcie->perst, 1);
+	pci->dbi_base2 = pci->dbi_base + GS101_DBI2_OFFSET;
 
 	ret = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
 	if (ret)
@@ -340,6 +363,7 @@ static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
 		goto err_pwrctrl_off;
 
 	pp->bridge->reset_root_port = gs101_pcie_reset_root_port;
+	gs101_pcie_no_rp_bars(pci);
 
 	return 0;
 
