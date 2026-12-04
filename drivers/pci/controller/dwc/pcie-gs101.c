@@ -287,6 +287,21 @@ static void gs101_pcie_no_rp_bars(struct dw_pcie *pci)
 }
 
 /*
+ * The vendor driver turns Gen3 equalization off before it trains. Without
+ * that, the modem's link comes back from a Root Port reset at 2.5 GT/s
+ * and does not reach 8 GT/s again.
+ */
+static void gs101_pcie_gen3_eq_off(struct dw_pcie *pci)
+{
+	u32 val;
+
+	val = dw_pcie_readl_dbi(pci, GEN3_RELATED_OFF);
+	val |= GEN3_RELATED_OFF_GEN3_EQ_DISABLE |
+	       GEN3_RELATED_OFF_RXEQ_RGRDLESS_RXTS;
+	dw_pcie_writel_dbi(pci, GEN3_RELATED_OFF, val);
+}
+
+/*
  * A device that comes up after the host, like the modem, which brings its
  * endpoint up only once it is booted, finds the LTSSM stuck in
  * Polling.Compliance. Train the link again from a PHY and controller reset
@@ -315,6 +330,7 @@ static int gs101_pcie_reset_root_port(struct pci_host_bridge *bridge,
 		if (ret)
 			return ret;
 		gs101_pcie_no_rp_bars(pci);
+		gs101_pcie_gen3_eq_off(pci);
 
 		ret = dw_pcie_start_link(pci);
 		if (ret)
