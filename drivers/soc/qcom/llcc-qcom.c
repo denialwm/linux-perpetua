@@ -846,7 +846,7 @@ static const struct llcc_slice_config kaanapali_data[] = {
 		.max_cap = 7936,
 		.priority = 7,
 		.fixed_size = true,
-		.bonus_ways = 0x7fffffff,
+		.res_ways = 0x7fffffff,
 		.mru_uncap_en = true,
 		.vict_prio = true,
 	}, {
