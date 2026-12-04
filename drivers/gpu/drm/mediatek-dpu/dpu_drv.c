@@ -438,6 +438,12 @@ static const struct drm_mode_config_funcs dpu_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+static const struct drm_mode_config_funcs dpu_cmd_mode_config_funcs = {
+	.fb_create = drm_gem_fb_create_with_dirty,
+	.atomic_check = drm_atomic_helper_check,
+	.atomic_commit = drm_atomic_helper_commit,
+};
+
 /*
  * Enable the CRTC before its planes: updates queue only on a live CRTC.
  * An update reaches the screen one or two frame starts after its flush, so
@@ -476,7 +482,9 @@ static int dpu_kms_init(struct dpu *dpu)
 	drm->mode_config.min_height = 1;
 	drm->mode_config.max_height = DPU_MAX_STRIPE;
 	drm->mode_config.preferred_depth = 24;
-	drm->mode_config.funcs = &dpu_mode_config_funcs;
+	drm->mode_config.funcs = dpu->soc->cmd_mode ?
+				 &dpu_cmd_mode_config_funcs :
+				 &dpu_mode_config_funcs;
 	drm->mode_config.helper_private = &dpu_mode_config_helpers;
 
 	ret = drm_universal_plane_init(drm, &dpu->plane, 0, &dpu_plane_funcs,
