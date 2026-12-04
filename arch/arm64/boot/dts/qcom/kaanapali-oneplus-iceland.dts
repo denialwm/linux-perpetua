@@ -2255,12 +2255,13 @@
 
 &usb {
 	/*
-	 * The Type-C role switch is not wired up, so the port stays in
-	 * peripheral mode. The SuperSpeed lanes are shared with DisplayPort,
-	 * which the QMP combo phy drives as a separate function.
+	 * The data role comes from pmic-glink (UCSI) on the SoCCP: host for a
+	 * dock or a device, peripheral for a computer. Start as a device, so
+	 * the USB network is up before the role is known.
 	 */
-	dr_mode = "peripheral";
-	/delete-property/ usb-role-switch;
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 
 	status = "okay";
 };
