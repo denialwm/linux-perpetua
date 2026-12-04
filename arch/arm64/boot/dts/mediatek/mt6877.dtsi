@@ -131,6 +131,14 @@
 		clock-output-names = "clk_mfg";
 	};
 
+	/* Bootloader-configured I2C clock (124.8 MHz / 5 = 24.96 MHz). */
+	clk_i2c: clock-i2c {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <124800000>;
+		clock-output-names = "clk_i2c";
+	};
+
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
@@ -164,6 +172,28 @@
 		infracfg_ao: syscon@10001000 {
 			compatible = "mediatek,mt6877-infracfg-ao", "syscon";
 			reg = <0 0x10001000 0 0x1000>;
+		};
+
+		pio: pinctrl@10005000 {
+			compatible = "mediatek,mt6877-pinctrl";
+			reg = <0 0x10005000 0 0x1000>,
+			      <0 0x11c20000 0 0x1000>,
+			      <0 0x11c30000 0 0x1000>,
+			      <0 0x11d10000 0 0x1000>,
+			      <0 0x11d30000 0 0x1000>,
+			      <0 0x11d40000 0 0x1000>,
+			      <0 0x11e20000 0 0x1000>,
+			      <0 0x11ea0000 0 0x1000>,
+			      <0 0x11f30000 0 0x1000>,
+			      <0 0x1000b000 0 0x1000>;
+			reg-names = "base", "rm", "rb", "bm", "bl", "br",
+				    "lm", "rt", "tl", "eint";
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 209>;
+			interrupt-controller;
+			interrupts = <GIC_SPI 256 IRQ_TYPE_LEVEL_HIGH>;
+			#interrupt-cells = <2>;
 		};
 
 		syscon@10006000 {
@@ -239,6 +269,20 @@
 			interrupts = <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH>;
 			mediatek,ufs-disable-mcq;
 			mediatek,ufs-broken-rtc;
+			status = "disabled";
+		};
+
+		i2c0: i2c@11e00000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11e00000 0 0x1000>,
+			      <0 0x10220200 0 0x80>;
+			interrupts = <GIC_SPI 144 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_i2c>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
