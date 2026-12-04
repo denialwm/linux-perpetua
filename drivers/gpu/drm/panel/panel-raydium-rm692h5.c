@@ -61,6 +61,10 @@ static uint ambient_brightness = 0x0120;
 module_param(ambient_brightness, uint, 0644);
 MODULE_PARM_DESC(ambient_brightness, "Brightness code for a blank into idle mode (stock 0x0120)");
 
+static bool idle_low_rate = true;
+module_param(idle_low_rate, bool, 0644);
+MODULE_PARM_DESC(idle_low_rate, "Drop to the lowest refresh rate (60 Hz) before entering idle mode");
+
 /*
  * The panel takes a while to switch idle mode. Powering the host down in
  * the middle of the switch dims the picture for a moment, and pixels
@@ -699,8 +703,8 @@ static int rm692h5_prepare(struct drm_panel *panel)
 	if (!ctx->retained)
 		return rm692h5_cold(ctx, rate);
 
-	/* Still initialized: only a new refresh rate goes out. */
-	if (rate != ctx->rate) {
+	/* Still initialized: only a new refresh rate goes out while not in idle mode. */
+	if (!ctx->idle && rate != ctx->rate) {
 		ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 		rm692h5_send_rate(&dsi_ctx, rate);
 		if (dsi_ctx.accum_err) {
@@ -774,15 +778,24 @@ static int rm692h5_disable(struct drm_panel *panel)
 
 		bool was_idle = ctx->idle;
 
-		if (was_idle)
+		if (was_idle) {
 			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, set_level, sizeof(set_level));
-		else
+		} else {
+			if (READ_ONCE(idle_low_rate) && ctx->rate != &rm692h5_rates[0]) {
+				ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+				rm692h5_send_rate(&dsi_ctx, &rm692h5_rates[0]);
+				if (!dsi_ctx.accum_err)
+					ctx->rate = &rm692h5_rates[0];
+			}
 			rm692h5_idle_on(&dsi_ctx, level);
+		}
 		ctx->retained = !dsi_ctx.accum_err;
 		ctx->idle = ctx->retained;
 		if (!was_idle)
-			dev_info(&ctx->dsi->dev, "blank into idle mode at 0x%04x: %d\n",
-				 level, dsi_ctx.accum_err);
+			dev_info(&ctx->dsi->dev, "blank into idle mode at 0x%04x (%d Hz): %d\n",
+				 level,
+				 ctx->rate ? drm_mode_vrefresh(&ctx->rate->mode) : 0,
+				 dsi_ctx.accum_err);
 		return 0;
 	}
 
