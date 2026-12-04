@@ -98,7 +98,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
 		stdout-path = "serial0:115200n8";
 
 		/*
@@ -448,6 +448,16 @@
 		vddrfa1p8-supply = <&vreg_s8f_1p8>;
 
 		clocks = <&rpmhcc RPMH_RF_CLK1>;
+
+		/*
+		 * Stock Canoe MTP + ST54L + Kundu qcom,pdc_init_table: S2J1
+		 * (WCN AON/RFA rail) follows the WLAN RF PDC at 876 mV.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: S2J1.m, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: S2J1.v, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: S2J1.v, upval: 876}",
+				       "{class: wlan_pdc, ss: rf, res: S2J1.v, dwnval: 876}";
 
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
