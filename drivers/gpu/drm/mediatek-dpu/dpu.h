@@ -108,7 +108,6 @@ static inline struct dpu *to_dpu(struct drm_device *drm)
 
 int dpu_bind(struct dpu *dpu, struct mipi_dsi_device *device);
 void dpu_unbind(struct dpu *dpu);
-void dpu_cmd_kick(struct dpu *dpu);
 
 void dpu_dsc_enable(struct dpu *dpu, const struct drm_dsc_config *cfg);
 void dpu_dsc_disable(struct dpu *dpu);
@@ -126,6 +125,8 @@ void dpu_dsi_power_off(struct dpu *dpu);
 void dpu_dsi_config(struct dpu *dpu, const struct drm_display_mode *mode);
 int dpu_dsi_video_stop(struct dpu *dpu);
 void dpu_dsi_video_start(struct dpu *dpu);
+void dpu_dsi_cmd_enable(struct dpu *dpu);
+bool dpu_dsi_idle(struct dpu *dpu);
 void dpu_dsi_cmd_trigger(struct dpu *dpu);
 void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable);
 void dpu_dsi_frame_irq_enable(struct dpu *dpu, bool enable);

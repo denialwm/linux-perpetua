@@ -56,10 +56,10 @@ static void dpu_apply(struct dpu *dpu)
 		dpu_dsi_cmd_trigger(dpu);
 }
 
-void dpu_cmd_kick(struct dpu *dpu)
+static void dpu_cmd_kick(struct dpu *dpu)
 {
-	if (dpu->soc->cmd_mode && dpu->has_pending && !dpu->armed &&
-	    !dpu->dsi_xfer_busy)
+	if (dpu->has_pending && !dpu->armed && !dpu->dsi_xfer_busy &&
+	    dpu_dsi_idle(dpu))
 		dpu_apply(dpu);
 }
 
@@ -74,20 +74,22 @@ static irqreturn_t dpu_dsi_irq(int irq, void *data)
 	if (dpu_dsi_te_rdy(status))
 		drm_crtc_handle_vblank(&dpu->crtc);
 
-	if (dpu_dsi_frame_done(status)) {
-		spin_lock(&dpu->drm.event_lock);
-		if (dpu->armed) {
-			if (dpu->armed_event)
-				drm_crtc_send_vblank_event(&dpu->crtc,
-							   dpu->armed_event);
-			dpu->armed_event = NULL;
-			dpu->armed = false;
-			drm_crtc_vblank_put(&dpu->crtc);
-			wake_up(&dpu->applied);
-		}
-		dpu_cmd_kick(dpu);
-		spin_unlock(&dpu->drm.event_lock);
+	spin_lock(&dpu->drm.event_lock);
+
+	if (dpu_dsi_frame_done(status) && dpu->armed) {
+		if (dpu->armed_event)
+			drm_crtc_send_vblank_event(&dpu->crtc,
+						   dpu->armed_event);
+		dpu->armed_event = NULL;
+		dpu->armed = false;
+		drm_crtc_vblank_put(&dpu->crtc);
+		wake_up(&dpu->applied);
 	}
+
+	if (dpu_dsi_te_rdy(status))
+		dpu_cmd_kick(dpu);
+
+	spin_unlock(&dpu->drm.event_lock);
 
 	return IRQ_HANDLED;
 }
@@ -209,7 +211,6 @@ static void dpu_queue(struct dpu *dpu, struct drm_pending_vblank_event *event)
 	dpu->pending = dpu->next;
 	dpu->pending_event = event;
 	dpu->has_pending = true;
-	dpu_cmd_kick(dpu);
 	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 }
 
@@ -363,6 +364,7 @@ static void dpu_encoder_atomic_enable(struct drm_encoder *encoder,
 	if (dpu->soc->cmd_mode) {
 		dpu_ovl_config(dpu->ovl[0], crtc_state->adjusted_mode.hdisplay,
 			       crtc_state->adjusted_mode.vdisplay);
+		dpu_dsi_cmd_enable(dpu);
 		drm_panel_prepare(dpu->panel);
 		drm_panel_enable(dpu->panel);
 		return;

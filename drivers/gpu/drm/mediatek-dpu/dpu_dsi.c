@@ -37,6 +37,7 @@
 #define DSI_CON_CTRL			0x010
 #define  DSI_RESET			BIT(0)
 #define  DSI_DUAL_EN			BIT(4)
+#define  DSI_CM_WAIT_FIFO_FULL_EN	BIT(27)
 #define DSI_MODE_CTRL			0x014
 #define  DSI_MODE			GENMASK(1, 0)
 #define  DSI_MODE_CMD			0
@@ -168,6 +169,17 @@ static void dsi_cmd_restore(struct dpu *dpu)
 
 	writel(DSI_CMDQ_WRITE_MEM, dsi + DSI_CMDQ(dpu, 0));
 	writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, 1), dsi + DSI_CMDQ_SIZE);
+}
+
+void dpu_dsi_cmd_enable(struct dpu *dpu)
+{
+	dsi_update_bits(dpu->dsi[MASTER], DSI_CON_CTRL,
+			DSI_CM_WAIT_FIFO_FULL_EN, DSI_CM_WAIT_FIFO_FULL_EN);
+}
+
+bool dpu_dsi_idle(struct dpu *dpu)
+{
+	return !(readl(dpu->dsi[MASTER] + DSI_INTSTA) & DSI_BUSY);
 }
 
 void dpu_dsi_cmd_trigger(struct dpu *dpu)
@@ -626,7 +638,6 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 		dsi_cmd_restore(dpu);
 		spin_lock_irqsave(&dpu->drm.event_lock, flags);
 		dpu->dsi_xfer_busy = false;
-		dpu_cmd_kick(dpu);
 		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 		mutex_unlock(&dpu->dsi_xfer_lock);
 	}
