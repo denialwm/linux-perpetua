@@ -181,7 +181,7 @@ void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable)
 	void __iomem *dsi = dpu->dsi[MASTER];
 
 	if (enable)
-		writel(~DSI_INT_TE_RDY, dsi + DSI_INTSTA);
+		writel(~(u32)DSI_INT_TE_RDY, dsi + DSI_INTSTA);
 	dsi_update_bits(dsi, DSI_INTEN, DSI_INT_TE_RDY,
 			enable ? DSI_INT_TE_RDY : 0);
 }
@@ -195,7 +195,7 @@ bool dpu_dsi_te_irq_ack(struct dpu *dpu)
 		return false;
 
 	/* Writing 0 clears a bit. */
-	writel(~DSI_INT_TE_RDY, dsi + DSI_INTSTA);
+	writel(~(u32)DSI_INT_TE_RDY, dsi + DSI_INTSTA);
 	return true;
 }
 
@@ -470,7 +470,7 @@ static int dsi_send(struct dpu *dpu, const struct mipi_dsi_msg *msg,
 		if (ret)
 			return ret;
 		if (dpu->soc->cmd_mode)
-			writel(~(DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY),
+			writel(~(u32)(DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY),
 			       dpu->dsi[link] + DSI_INTSTA);
 		else
 			dsi_update_bits(dpu->dsi[link], DSI_INTSTA,
@@ -519,7 +519,7 @@ static ssize_t dsi_read(struct dpu *dpu, const struct mipi_dsi_msg *msg)
 	for (i = 0; i < ARRAY_SIZE(rx) / 4; i++)
 		put_unaligned_le32(readl(dsi + DSI_RX_DATA(i)), rx + 4 * i);
 	if (dpu->soc->cmd_mode)
-		writel(~DSI_INT_LPRX_RD_RDY, dsi + DSI_INTSTA);
+		writel(~(u32)DSI_INT_LPRX_RD_RDY, dsi + DSI_INTSTA);
 	else
 		dsi_update_bits(dsi, DSI_INTSTA, DSI_INT_LPRX_RD_RDY, 0);
 	dsi_update_bits(dsi, DSI_RACK, DSI_RACK_RACK, DSI_RACK_RACK);

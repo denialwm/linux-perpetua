@@ -10,6 +10,7 @@
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_connector.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -107,11 +108,15 @@ static int ams643ag01_bl_update_status(struct backlight_device *bl)
 	struct ams643ag01 *ctx = bl_get_data(bl);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u16 brightness = backlight_get_brightness(bl);
+	const u8 bl_cmd[3] = {
+		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+		brightness >> 8,
+		brightness & 0xff,
+	};
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0x20);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
-				     brightness >> 8, brightness & 0xff);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 
 	return dsi_ctx.accum_err;
 }
