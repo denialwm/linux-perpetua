@@ -132,6 +132,9 @@
 #define SGM4154X_DPDM_ONGOING		BIT(7)
 
 #define SGM4154X_CHRG_CTRL_F		0x0f
+#define SGM4154X_VREG_FT_MASK		GENMASK(7, 6)
+#define SGM4154X_VREG_FT_DN_8MV		2
+#define SGM4154X_VREG_FT_DN_16MV	3
 #define SGM4154X_VINDPM_OS_MASK	 GENMASK(1, 0)
 
 #define SGM4154X_DEFAULT_INPUT_CUR	(500 * 1000)
@@ -178,6 +181,9 @@ enum SGM4154X_VINDPM_OS {
 	VINDPM_OS_7500MV,
 	VINDPM_OS_10500MV,
 };
+
+/* VREG_FT: what each value adds to the charge voltage */
+static const int sgm4154x_vreg_ft_uv[] = { 0, 8000, -8000, -16000 };
 
 enum sgm4154x_wdt_values {
 	SGM4154X_WDT_TIMER_DISABLE = 0,
@@ -259,6 +265,7 @@ static int sgm4154x_get_ichrg_curr(struct sgm4154x_device *sgm)
 
 static int sgm4154x_set_chrg_volt(struct sgm4154x_device *sgm, int chrg_volt)
 {
+	unsigned int ft = 0;
 	int reg_val;
 	int ret;
 
@@ -274,11 +281,41 @@ static int sgm4154x_set_chrg_volt(struct sgm4154x_device *sgm, int chrg_volt)
 	if (chrg_volt < 4352000)
 		chrg_volt = clamp(chrg_volt, SGM4154X_VREG_V_MIN_UV, 4304000);
 	reg_val = (chrg_volt - SGM4154X_VREG_V_MIN_UV) / SGM4154X_VREG_V_STEP_UV;
-	reg_val = FIELD_PREP(SGM4154X_VREG_V_MASK, reg_val);
+
+	/*
+	 * As in Motorola's driver, the voltages its phones charge to are fine
+	 * tuned: the next value, 16 or 8 mV lower. Others are rounded down.
+	 */
+	switch (chrg_volt) {
+	case 4512000:
+	case 4480000:
+	case 4450000:
+		reg_val++;
+		ft = SGM4154X_VREG_FT_DN_16MV;
+		break;
+	case 4200000:
+		reg_val++;
+		ft = SGM4154X_VREG_FT_DN_8MV;
+		break;
+	}
+
+	/* By way of the lowest fine tuning, so that no step overshoots */
 	ret = regmap_update_bits(sgm->regmap,
-				 SGM4154X_CHRG_CTRL_4,
-				 SGM4154X_VREG_V_MASK,
-				 reg_val);
+				 SGM4154X_CHRG_CTRL_F,
+				 SGM4154X_VREG_FT_MASK,
+				 FIELD_PREP(SGM4154X_VREG_FT_MASK,
+					    SGM4154X_VREG_FT_DN_16MV));
+	if (!ret)
+		ret = regmap_update_bits(sgm->regmap,
+					 SGM4154X_CHRG_CTRL_4,
+					 SGM4154X_VREG_V_MASK,
+					 FIELD_PREP(SGM4154X_VREG_V_MASK,
+						    reg_val));
+	if (!ret)
+		ret = regmap_update_bits(sgm->regmap,
+					 SGM4154X_CHRG_CTRL_F,
+					 SGM4154X_VREG_FT_MASK,
+					 FIELD_PREP(SGM4154X_VREG_FT_MASK, ft));
 	if (ret)
 		dev_err(sgm->dev, "set charge voltage error!\n");
 
@@ -287,25 +324,29 @@ static int sgm4154x_set_chrg_volt(struct sgm4154x_device *sgm, int chrg_volt)
 
 static int sgm4154x_get_chrg_volt(struct sgm4154x_device *sgm)
 {
-	u32 reg;
+	u32 reg, ft;
 	int ret, val;
 
 	ret = regmap_read(sgm->regmap, SGM4154X_CHRG_CTRL_4, &reg);
+	if (!ret)
+		ret = regmap_read(sgm->regmap, SGM4154X_CHRG_CTRL_F, &ft);
 	if (ret) {
 		dev_err(sgm->dev, "get charge voltage error!\n");
 		return ret;
 	}
 
 	val = FIELD_GET(SGM4154X_VREG_V_MASK, reg);
+	ft = FIELD_GET(SGM4154X_VREG_FT_MASK, ft);
 
 	/*
 	 * 0x01111 is a special value meaning 4352000uV, all other
 	 * values are as expected based on the offset and step values.
 	 */
 	if (val == 0x0f)
-		return 4352000;
+		return 4352000 + sgm4154x_vreg_ft_uv[ft];
 
-	return val * SGM4154X_VREG_V_STEP_UV + SGM4154X_VREG_V_MIN_UV;
+	return val * SGM4154X_VREG_V_STEP_UV + SGM4154X_VREG_V_MIN_UV +
+	       sgm4154x_vreg_ft_uv[ft];
 }
 
 static int sgm4154x_set_input_volt_lim(struct sgm4154x_device *sgm,
