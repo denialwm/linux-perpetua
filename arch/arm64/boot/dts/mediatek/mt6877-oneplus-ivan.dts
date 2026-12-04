@@ -71,6 +71,10 @@
 	};
 };
 
+&gpu {
+	status = "okay";
+};
+
 &ssusb {
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";

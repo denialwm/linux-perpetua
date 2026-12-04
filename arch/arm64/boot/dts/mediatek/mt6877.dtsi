@@ -9,6 +9,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
+#include <dt-bindings/power/mediatek,mt6877-power.h>
 
 / {
 	compatible = "mediatek,mt6877";
@@ -122,6 +123,14 @@
 		clock-output-names = "clk26m";
 	};
 
+	/* Bootloader-configured GPU clock until gpu_pll_ctrl has a driver. */
+	clk_mfg: clock-mfg {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <385000000>;
+		clock-output-names = "clk_mfg";
+	};
+
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
@@ -150,6 +159,59 @@
 			#redistributor-regions = <1>;
 			interrupt-controller;
 			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		infracfg_ao: syscon@10001000 {
+			compatible = "mediatek,mt6877-infracfg-ao", "syscon";
+			reg = <0 0x10001000 0 0x1000>;
+		};
+
+		syscon@10006000 {
+			compatible = "mediatek,mt6877-scpsys", "syscon",
+				     "simple-mfd";
+			reg = <0 0x10006000 0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6877-power-controller";
+				access-controllers = <&infracfg_ao>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				power-domain@MT6877_POWER_DOMAIN_MFG0 {
+					reg = <MT6877_POWER_DOMAIN_MFG0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6877_POWER_DOMAIN_MFG1 {
+						reg = <MT6877_POWER_DOMAIN_MFG1>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+
+						power-domain@MT6877_POWER_DOMAIN_MFG2 {
+							reg = <MT6877_POWER_DOMAIN_MFG2>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6877_POWER_DOMAIN_MFG3 {
+							reg = <MT6877_POWER_DOMAIN_MFG3>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6877_POWER_DOMAIN_MFG4 {
+							reg = <MT6877_POWER_DOMAIN_MFG4>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6877_POWER_DOMAIN_MFG5 {
+							reg = <MT6877_POWER_DOMAIN_MFG5>;
+							#power-domain-cells = <0>;
+						};
+					};
+				};
+			};
 		};
 
 		watchdog: watchdog@10007000 {
@@ -194,6 +256,23 @@
 				clock-names = "ref";
 				#phy-cells = <1>;
 			};
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6877-mali",
+				     "arm,mali-valhall-jm";
+			reg = <0 0x13000000 0 0x4000>;
+			interrupts = <GIC_SPI 455 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 454 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 453 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&clk_mfg>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_MFG2>,
+					<&spm MT6877_POWER_DOMAIN_MFG3>,
+					<&spm MT6877_POWER_DOMAIN_MFG4>,
+					<&spm MT6877_POWER_DOMAIN_MFG5>;
+			power-domain-names = "core0", "core1", "core2", "core3";
+			status = "disabled";
 		};
 
 		dpu: display-controller@14000000 {
