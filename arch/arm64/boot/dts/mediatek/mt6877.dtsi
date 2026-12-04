@@ -252,6 +252,16 @@
 			mediatek,disable-extrst;
 		};
 
+		pwrap: pwrap@10026000 {
+			compatible = "mediatek,mt6877-pwrap",
+				     "mediatek,mt8195-pwrap", "syscon";
+			reg = <0 0x10026000 0 0x1000>;
+			reg-names = "pwrap";
+			interrupts = <GIC_SPI 264 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "spi", "wrap";
+		};
+
 		ssusb: usb@11201000 {
 			compatible = "mediatek,mt6877-mtu3", "mediatek,mtu3";
 			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
