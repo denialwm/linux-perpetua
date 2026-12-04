@@ -33,6 +33,13 @@ properties:
   vddd-supply:
     description: Digital supply (1.8 V)
 
+  nxp,sense-slot:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 15
+    description:
+      I2S/TDM slot in which the amplifier sends the current and voltage it
+      senses on its speaker. The amplifier does not send them without it.
+
   '#sound-dai-cells':
     const: 0
 
