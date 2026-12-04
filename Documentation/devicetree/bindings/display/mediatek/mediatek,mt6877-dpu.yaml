@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/mediatek/mediatek,mt6877-dpu.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6877 display processor
+
+maintainers:
+  - Doctor Logix <doctor.logix@gmail.com>
+
+description:
+  The single-pipe display subsystem of the MediaTek MT6877 (Dimensity 900)
+  SoC, covering MMSYS config, mutex, OVL0, RDMA0, DSC0 and DSI0 in one
+  register block.
+
+properties:
+  compatible:
+    const: mediatek,mt6877-dpu
+
+  reg:
+    maxItems: 1
+    description: Unified display subsystem register space.
+
+  reg-names:
+    items:
+      - const: dispsys0
+
+  interrupts:
+    items:
+      - description: OVL0 frame interrupt
+      - description: DSI0 interrupt (TE and command events)
+
+  interrupt-names:
+    items:
+      - const: ovl0
+      - const: dsi0
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+patternProperties:
+  "^panel@[0-3]$":
+    type: object
+    description:
+      The MIPI DSI panel attached to DSI0.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    display-controller@14000000 {
+        compatible = "mediatek,mt6877-dpu";
+        reg = <0x14000000 0x21000>;
+        reg-names = "dispsys0";
+        interrupts = <GIC_SPI 299 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "ovl0", "dsi0";
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,ams643ag01";
+            reg = <0>;
+        };
+    };
