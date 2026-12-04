@@ -625,6 +625,69 @@ static int sgm4154x_get_state(struct sgm4154x_device *sgm,
 	return ret;
 }
 
+/* What hw_init() programs, with these charge limits, but the input current */
+static int sgm4154x_set_up(struct sgm4154x_device *sgm, int ichg, int vreg)
+{
+	int ret;
+
+	ret = sgm4154x_set_watchdog_timer(sgm, SGM4154X_WDT_TIMER_DISABLE);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_prechrg_curr(sgm, sgm->init_data.iprechg);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_chrg_volt(sgm, vreg);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_term_curr(sgm, sgm->init_data.iterm);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_ichrg_curr(sgm, ichg);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_input_volt_lim(sgm, sgm->init_data.vlim);
+	if (ret)
+		return ret;
+
+	ret = sgm4154x_set_vac_ovp(sgm);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(sgm->regmap,
+				 SGM4154X_CHRG_CTRL_D,
+				 SGM4154X_JEITA_EN,
+				 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(sgm->regmap,
+				 SGM4154X_CHRG_CTRL_A,
+				 SGM4154X_IINDPM_INT_MASK,
+				 SGM4154X_IINDPM_INT_MASK);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(sgm->regmap,
+				 SGM4154X_CHRG_CTRL_A,
+				 SGM4154X_VINDPM_INT_MASK,
+				 SGM4154X_VINDPM_INT_MASK);
+	if (ret)
+		return ret;
+
+	/*
+	 * Recharge microvolt set to 200000 by BSP driver instead of hardware
+	 * default value of 100000.
+	 */
+	ret = sgm4154x_set_recharge_volt_ua(sgm, 200000);
+
+	return ret;
+}
+
 static int sgm4154x_property_is_writeable(struct power_supply *psy,
 					  enum power_supply_property prop)
 {
@@ -850,66 +913,12 @@ static int sgm4154x_hw_init(struct power_supply *psy)
 		sgm->init_data.ilim = clamp(val, SGM4154X_IINDPM_I_MIN_UA,
 					    SGM4154X_IINDPM_I_MAX_UA);
 
-	ret = sgm4154x_set_watchdog_timer(sgm, SGM4154X_WDT_TIMER_DISABLE);
+	ret = sgm4154x_set_up(sgm, sgm->init_data.max_ichg,
+			      sgm->init_data.max_vreg);
 	if (ret)
 		return ret;
 
-	ret = sgm4154x_set_prechrg_curr(sgm, sgm->init_data.iprechg);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_chrg_volt(sgm, sgm->init_data.max_vreg);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_term_curr(sgm, sgm->init_data.iterm);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_ichrg_curr(sgm, sgm->init_data.max_ichg);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_input_volt_lim(sgm, sgm->init_data.vlim);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_input_curr_lim(sgm, sgm->init_data.ilim);
-	if (ret)
-		return ret;
-
-	ret = sgm4154x_set_vac_ovp(sgm);
-	if (ret)
-		return ret;
-
-	ret = regmap_update_bits(sgm->regmap,
-				 SGM4154X_CHRG_CTRL_D,
-				 SGM4154X_JEITA_EN,
-				 0);
-	if (ret)
-		return ret;
-
-	ret = regmap_update_bits(sgm->regmap,
-				 SGM4154X_CHRG_CTRL_A,
-				 SGM4154X_IINDPM_INT_MASK,
-				 SGM4154X_IINDPM_INT_MASK);
-	if (ret)
-		return ret;
-
-	ret = regmap_update_bits(sgm->regmap,
-				 SGM4154X_CHRG_CTRL_A,
-				 SGM4154X_VINDPM_INT_MASK,
-				 SGM4154X_VINDPM_INT_MASK);
-	if (ret)
-		return ret;
-
-	/*
-	 * Recharge microvolt set to 200000 by BSP driver instead of hardware
-	 * default value of 100000.
-	 */
-	ret = sgm4154x_set_recharge_volt_ua(sgm, 200000);
-
-	return ret;
+	return sgm4154x_set_input_curr_lim(sgm, sgm->init_data.ilim);
 }
 
 static enum power_supply_property sgm4154x_power_supply_props[] = {
