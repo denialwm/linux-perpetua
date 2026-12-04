@@ -130,6 +130,22 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&mt6360_pins>;
 
+		adc {
+			compatible = "mediatek,mt6360-adc";
+			#io-channel-cells = <1>;
+		};
+
+		mt6360_charger: charger {
+			compatible = "mediatek,mt6360-chg";
+			richtek,vinovp-microvolt = <14500000>;
+
+			usb-otg-vbus-regulator {
+				regulator-name = "usb-otg-vbus";
+				regulator-min-microvolt = <4425000>;
+				regulator-max-microvolt = <5825000>;
+			};
+		};
+
 		regulator {
 			compatible = "mediatek,mt6360-regulator";
 
@@ -167,6 +183,19 @@
 				regulator-max-microvolt = <2800000>;
 			};
 		};
+	};
+};
+
+&i2c7 {
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7_pins>;
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "ti,bq28z610";
+		reg = <0x55>;
+		power-supplies = <&mt6360_charger>;
 	};
 };
 
@@ -255,6 +284,14 @@
 		pins-bus {
 			pinmux = <PINMUX_GPIO132__FUNC_SCL5>,
 				 <PINMUX_GPIO133__FUNC_SDA5>;
+			bias-pull-up;
+		};
+	};
+
+	i2c7_pins: i2c7-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO134__FUNC_SCL7>,
+				 <PINMUX_GPIO135__FUNC_SDA7>;
 			bias-pull-up;
 		};
 	};
