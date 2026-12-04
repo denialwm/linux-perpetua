@@ -115,7 +115,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&mt6360_pins>;
 
-		regulators {
+		regulator {
 			compatible = "mediatek,mt6360-regulator";
 
 			buck1 {
