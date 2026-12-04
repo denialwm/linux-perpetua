@@ -143,6 +143,17 @@
 			qcom,client-id = <1>;
 			qcom,vmid = <15>;
 		};
+
+		/*
+		 * The QSEECOM heap (ION heap 27). TZ validates the address of
+		 * a trusted-application image against this region, so it is
+		 * handed to the SCM as its DMA pool.
+		 */
+		qseecom_mem: qseecom@9e000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x9e000000 0 0x1400000>;
+			no-map;
+		};
 	};
 
 	smp2p-adsp {
@@ -151,6 +162,12 @@
 			#qcom,smem-state-cells = <1>;
 		};
 	};
+};
+
+/* The SCM's shared buffers, trusted-application images included, live in the QSEECOM heap. */
+&scm {
+	memory-region = <&qseecom_mem>;
+	memory-region-names = "qseecom";
 };
 
 /* Barbet's firmware carveouts differ from the OnePlus memory map. */
