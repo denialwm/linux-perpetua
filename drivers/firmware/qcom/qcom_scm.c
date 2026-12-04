@@ -111,6 +111,7 @@ enum qcom_scm_qseecom_tz_owner {
 enum qcom_scm_qseecom_tz_svc {
 	QSEECOM_TZ_SVC_APP_ID_PLACEHOLDER	= 0,
 	QSEECOM_TZ_SVC_APP_MGR			= 1,
+	QSEECOM_TZ_SVC_LISTENER			= 2,
 	QSEECOM_TZ_SVC_INFO			= 6,
 };
 
@@ -2100,6 +2101,43 @@ static int qcom_scm_find_dload_address(struct device *dev, u64 *addr)
 /* Lock for QSEECOM SCM call executions */
 static DEFINE_MUTEX(qcom_scm_qseecom_call_lock);
 
+/*
+ * QSEECOM listeners: normal-world services a trusted application calls back
+ * into while one of its requests runs (secure storage, files, time, ...). A TA
+ * call then returns INCOMPLETE with the listener's ID; the request is in the
+ * shared buffer registered for that ID. The handler serves it, we answer with
+ * the listener-response command, and TZ either continues the TA or finishes
+ * the original call.
+ *
+ * Handlers run with qcom_scm_qseecom_call_lock held: they must not issue
+ * QSEECOM calls themselves.
+ */
+enum qcom_scm_qseecom_tz_cmd_listener {
+	QSEECOM_TZ_CMD_LISTENER_REGISTER		= 1,
+	QSEECOM_TZ_CMD_LISTENER_UNREGISTER		= 2,
+	QSEECOM_TZ_CMD_LISTENER_RESPONSE		= 3,
+	QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE	= 6,
+};
+
+struct qcom_scm_qseecom_listener {
+	struct list_head node;
+	u32 id;
+	int (*handler)(u32 id, void *priv);
+	void *priv;
+};
+
+static LIST_HEAD(qcom_scm_qseecom_listeners);	/* under qcom_scm_qseecom_call_lock */
+
+static struct qcom_scm_qseecom_listener *qcom_scm_qseecom_listener_find(u32 id)
+{
+	struct qcom_scm_qseecom_listener *l;
+
+	list_for_each_entry(l, &qcom_scm_qseecom_listeners, node)
+		if (l->id == id)
+			return l;
+	return NULL;
+}
+
 static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
 				   struct qcom_scm_qseecom_resp *res)
 {
@@ -2147,6 +2185,34 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
 
 	mutex_lock(&qcom_scm_qseecom_call_lock);
 	status = __qcom_scm_qseecom_call(desc, res);
+
+	while (!status && res->result == QSEECOM_RESULT_INCOMPLETE) {
+		struct qcom_scm_qseecom_listener *l;
+		struct qcom_scm_desc rsp = {};
+		u32 id = res->data;
+		int ret;
+
+		l = qcom_scm_qseecom_listener_find(id);
+		if (l)
+			ret = l->handler(id, l->priv);
+		else
+			ret = -ENOENT;
+
+		if (ret)
+			dev_warn(__scm->dev, "qseecom: listener %#x: %d\n", id, ret);
+
+		rsp.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+		rsp.svc = QSEECOM_TZ_SVC_LISTENER;
+		rsp.cmd = QSEECOM_TZ_CMD_LISTENER_RESPONSE;
+		rsp.arginfo = QCOM_SCM_ARGS(2);
+		rsp.args[0] = id;
+		rsp.args[1] = ret ? QSEECOM_RESULT_FAILURE : QSEECOM_RESULT_SUCCESS;
+		status = __qcom_scm_qseecom_call(&rsp, res);
+
+		/* Nobody served it; the TA call ends with the failure above. */
+		if (ret)
+			break;
+	}
 	mutex_unlock(&qcom_scm_qseecom_call_lock);
 
 	dev_dbg(__scm->dev, "%s: owner=%x, svc=%x, cmd=%x, result=%lld, type=%llx, data=%llx\n",
@@ -2158,15 +2224,7 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
 		return status;
 	}
 
-	/*
-	 * TODO: Handle incomplete and blocked calls:
-	 *
-	 * Incomplete and blocked calls are not supported yet. Some devices
-	 * and/or commands require those, some don't. Let's warn about them
-	 * prominently in case someone attempts to try these commands with a
-	 * device/command combination that isn't supported yet.
-	 */
-	WARN_ON(res->result == QSEECOM_RESULT_INCOMPLETE);
+	/* Blocked calls are not supported yet; warn instead of hanging. */
 	WARN_ON(res->result == QSEECOM_RESULT_BLOCKED_ON_LISTENER);
 
 	return 0;
@@ -2355,6 +2413,104 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id)
 	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
+
+/**
+ * qcom_scm_qseecom_listener_register() - Register a QSEECOM listener with the secure world.
+ * @id:      the listener ID the trusted applications use (e.g. 0x2000 = RPMB, 0xa = files)
+ * @buf:     physical address of its shared buffer (TZ-reachable, e.g. from a qcom_tzmem pool)
+ * @len:     the buffer's size
+ * @handler: serves one request (in the shared buffer, answer written back there); zero means success.
+ *           Runs in the context of the thread that made the QSEECOM call, with
+ *           qcom_scm_qseecom_call_lock held: it must not issue QSEECOM calls,
+ *           and while it waits (for userspace, say) every other QSEECOM call
+ *           on the system is blocked for that time.
+ * @priv:    passed to @handler
+ *
+ * Return: zero on success.
+ */
+int qcom_scm_qseecom_listener_register(u32 id, phys_addr_t buf, size_t len,
+				       int (*handler)(u32 id, void *priv), void *priv)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	struct qcom_scm_qseecom_listener *l;
+	int ret;
+
+	l = kzalloc(sizeof(*l), GFP_KERNEL);
+	if (!l)
+		return -ENOMEM;
+	l->id = id;
+	l->handler = handler;
+	l->priv = priv;
+
+	/*
+	 * Like the downstream driver: the SMCInvoke-era registration call
+	 * first, the legacy one if the firmware does not take it.
+	 */
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_LISTENER;
+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE;
+	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW, QCOM_SCM_VAL);
+	desc.args[0] = id;
+	desc.args[1] = buf;
+	desc.args[2] = len;
+
+	mutex_lock(&qcom_scm_qseecom_call_lock);
+	if (qcom_scm_qseecom_listener_find(id)) {
+		ret = -EBUSY;
+	} else {
+		ret = __qcom_scm_qseecom_call(&desc, &res);
+		if (!ret && res.result != QSEECOM_RESULT_SUCCESS)
+			ret = -EIO;
+		if (ret) {
+			desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER;
+			memset(&res, 0, sizeof(res));
+			ret = __qcom_scm_qseecom_call(&desc, &res);
+			if (!ret && res.result != QSEECOM_RESULT_SUCCESS)
+				ret = -EIO;
+		}
+		if (!ret)
+			list_add(&l->node, &qcom_scm_qseecom_listeners);
+	}
+	mutex_unlock(&qcom_scm_qseecom_call_lock);
+	if (ret)
+		kfree(l);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_register);
+
+/**
+ * qcom_scm_qseecom_listener_unregister() - Unregister a listener registered with qcom_scm_qseecom_listener_register().
+ * @id: its ID
+ *
+ * Return: zero on success.
+ */
+int qcom_scm_qseecom_listener_unregister(u32 id)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	struct qcom_scm_qseecom_listener *l;
+	int ret;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_LISTENER;
+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_UNREGISTER;
+	desc.arginfo = QCOM_SCM_ARGS(1);
+	desc.args[0] = id;
+
+	mutex_lock(&qcom_scm_qseecom_call_lock);
+	ret = __qcom_scm_qseecom_call(&desc, &res);
+	l = qcom_scm_qseecom_listener_find(id);
+	if (l) {
+		list_del(&l->node);
+		kfree(l);
+	}
+	mutex_unlock(&qcom_scm_qseecom_call_lock);
+	if (!ret && res.result != QSEECOM_RESULT_SUCCESS)
+		ret = -EIO;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_unregister);
 
 /**
  * qcom_scm_qseecom_app_send() - Send to and receive data from a given QSEE app.
