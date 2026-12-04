@@ -107,7 +107,12 @@ struct shannon_pci {
 	u8 tx_ch_seq[256];
 	atomic_t msi_count[SHANNON_NUM_MSI];
 	wait_queue_head_t rx_wait;
-	spinlock_t msg_lock;	/* ap2cp_msg and the doorbell */
+	spinlock_t msg_lock;	/* ap2cp_msg, the doorbell and the fields below */
+	/* the link is powered off: doorbells wait until it is back */
+	bool link_off;
+	bool db_held;
+	void (*wake)(void *ctx);
+	void *wake_ctx;
 
 	/* IPC, once the CP is online */
 	struct mutex ipc_lock;	/* ipc_up and the ports, against RX */

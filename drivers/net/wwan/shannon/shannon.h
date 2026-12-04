@@ -18,6 +18,10 @@ static inline char *shannon_fw_path(const char *fw_name, const char *file)
 extern struct pci_driver shannon_pci_driver;
 
 int shannon_pci_boot(struct pci_dev *pdev, const char *fw_name);
+void shannon_pci_set_waker(struct pci_dev *pdev, void (*wake)(void *ctx),
+			   void *ctx);
+int shannon_pci_link_release(struct pci_dev *pdev);
+void shannon_pci_link_restored(struct pci_dev *pdev);
 
 /*
  * The handover block, at a fixed place in the shared memory: the board's

@@ -9,6 +9,9 @@
  * loader brings up the modem's PCIe endpoint and raises CP2AP_WAKEUP; the
  * rest of the image goes over PCIe.
  *
+ * While the modem is online, the link is powered off whenever the CP leaves
+ * it idle (see "Link power" below).
+ *
  * The modem does not start at probe: userspace boots it, once the files it
  * needs are in place, with "devlink dev reload" (DRIVER_REINIT), which also
  * restarts it. The reload powers the modem off ("down"), then runs the
@@ -23,6 +26,8 @@
 #include <net/devlink.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -33,6 +38,7 @@
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
+#include <linux/workqueue.h>
 
 #include "shannon.h"
 
@@ -80,7 +86,273 @@ struct shannon_ctrl {
 	struct gpio_desc *cp_active;
 	struct gpio_desc *cp_wakeup;
 	struct gpio_desc *ps_hold;
+
+	/* link power, while the modem is online */
+	struct mutex link_lock;	/* the fields below and the link */
+	struct pci_dev *modem;	/* set while the link power is managed */
+	bool link_off;
+	int wake_irq;		/* CP2AP_WAKEUP */
+	struct delayed_work idle_work;
+	struct work_struct wake_work;
 };
+
+/*
+ * Link power
+ *
+ * The CP sends nothing of its own while the link is up and idle: it holds
+ * its indications, and the requests it makes, until the host has powered
+ * the link off. It then asks for the link with CP2AP_WAKEUP whenever it has
+ * something to send. So, as the stock driver does:
+ *
+ * - CP2AP_WAKEUP falls: after SHANNON_IDLE_MS, if it is still low and the
+ *   AP has nothing queued for the CP, power the link off and lower
+ *   AP2CP_WAKEUP.
+ * - CP2AP_WAKEUP rises, or the AP rings the CP while the link is off:
+ *   raise AP2CP_WAKEUP and power the link on. The CP answers an
+ *   AP2CP_WAKEUP with CP2AP_WAKEUP.
+ *
+ * Two things the CP needs on the way up: after the reset it waits for Bus
+ * Master Enable to go from 0 to 1, and the link has to stay out of L1 until
+ * then. Its endpoint keeps its configuration across PERST#, so restoring
+ * its state writes neither: ASPM is turned off before the state is saved,
+ * and Bus Master Enable is cleared and set again by hand.
+ *
+ * ASPM stays off from the first time the link is powered off: with L1 and
+ * its substates enabled again after each power on, the CP stops answering
+ * on the link after a few hundred cycles, and does not recover. The link is
+ * up for a small part of the time only, so L1 would save little.
+ */
+#define SHANNON_IDLE_MS		30
+#define SHANNON_BUSY_RETRY_MS	100
+/* the CP answers AP2CP_WAKEUP within a few ms */
+#define SHANNON_WAKE_ANSWER_MS	1000
+
+/* The link trains at 5 GT/s after a reset: take it to its target speed */
+static void shannon_link_retrain(struct shannon_ctrl *sc)
+{
+	u16 sta = 0;
+	int i;
+
+	pcie_capability_set_word(sc->rp, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
+	for (i = 0; i < 100; i++) {
+		usleep_range(1000, 1100);
+		pcie_capability_read_word(sc->rp, PCI_EXP_LNKSTA, &sta);
+		if (!(sta & PCI_EXP_LNKSTA_LT))
+			return;
+	}
+	pci_warn(sc->rp, "link retrain: still training, LNKSTA %#x\n", sta);
+}
+
+/* link_lock held */
+static void shannon_link_power_off(struct shannon_ctrl *sc)
+{
+	struct pci_dev *modem = sc->modem;
+	u16 flags;
+	int ret;
+
+	if (shannon_pci_link_release(modem)) {
+		dev_dbg(&sc->spi->dev, "TX pending, the link stays on\n");
+		mod_delayed_work(system_percpu_wq, &sc->idle_work,
+				 msecs_to_jiffies(SHANNON_BUSY_RETRY_MS));
+		return;
+	}
+
+	/*
+	 * ASPM off, for good, and kept in the saved state so that the link
+	 * stays in L0 on the way up; clock PM stays as it is.
+	 */
+	pci_enable_link_state(modem, PCIE_LINK_STATE_CLKPM);
+	pci_save_state(sc->rp);
+	pci_save_state(modem);
+
+	/* as stock: no bus mastering, no MSI, D3hot */
+	pci_cfg_access_lock(modem);
+	pci_clear_master(modem);
+	pci_read_config_word(modem, modem->msi_cap + PCI_MSI_FLAGS, &flags);
+	pci_write_config_word(modem, modem->msi_cap + PCI_MSI_FLAGS,
+			      flags & ~PCI_MSI_FLAGS_ENABLE);
+	pci_set_power_state(modem, PCI_D3hot);
+
+	gpiod_set_value_cansleep(sc->ap_wakeup, 0);
+	usleep_range(5000, 6000);
+	ret = pci_root_port_power_off_link(sc->rp);
+	if (ret)
+		pci_warn(sc->rp, "link power off: %d\n", ret);
+	sc->link_off = true;
+	dev_dbg(&sc->spi->dev, "link off\n");
+}
+
+/* link_lock held */
+static int shannon_link_power_on(struct shannon_ctrl *sc)
+{
+	struct pci_dev *modem = sc->modem;
+	int ret;
+
+	if (!sc->link_off)
+		return 0;
+
+	gpiod_set_value_cansleep(sc->ap_wakeup, 1);
+	usleep_range(5000, 6000);
+
+	/* the reset trains the link and restores the Root Port */
+	pci_cfg_access_lock(sc->rp);
+	ret = pci_bridge_secondary_bus_reset(sc->rp);
+	pci_cfg_access_unlock(sc->rp);
+	/* a failed Root Port reset is not reported: look for the modem */
+	if (!ret && !pci_device_is_present(modem))
+		ret = -ENODEV;
+	if (ret) {
+		dev_err(&sc->spi->dev,
+			"link power on: %d (CP2AP_WAKEUP %d, PHONE_ACTIVE %d, PS_HOLD %d)\n",
+			ret, gpiod_get_value_cansleep(sc->cp_wakeup),
+			gpiod_get_value_cansleep(sc->cp_active),
+			gpiod_get_value_cansleep(sc->ps_hold));
+		return ret;
+	}
+
+	pci_set_power_state(modem, PCI_D0);
+	pci_restore_state(modem);
+	/* the CP waits for a Bus Master Enable edge */
+	pci_clear_master(modem);
+	usleep_range(1000, 1100);
+	pci_set_master(modem);
+	pci_cfg_access_unlock(modem);
+
+	shannon_link_retrain(sc);
+	sc->link_off = false;
+	shannon_pci_link_restored(modem);
+	dev_dbg(&sc->spi->dev, "link on\n");
+
+	/* an AP wake the CP did not answer leaves no edge to wait for */
+	if (!gpiod_get_value_cansleep(sc->cp_wakeup))
+		mod_delayed_work(system_percpu_wq, &sc->idle_work,
+				 msecs_to_jiffies(SHANNON_IDLE_MS));
+	return 0;
+}
+
+static void shannon_idle_work(struct work_struct *work)
+{
+	struct shannon_ctrl *sc = container_of(to_delayed_work(work),
+					       struct shannon_ctrl, idle_work);
+
+	guard(mutex)(&sc->link_lock);
+	if (!sc->modem || sc->link_off ||
+	    gpiod_get_value_cansleep(sc->cp_wakeup))
+		return;
+	shannon_link_power_off(sc);
+}
+
+/* The AP has rung the CP while the link is off */
+static void shannon_wake_work(struct work_struct *work)
+{
+	struct shannon_ctrl *sc = container_of(work, struct shannon_ctrl,
+					       wake_work);
+	int val, ret;
+
+	guard(mutex)(&sc->link_lock);
+	if (!sc->modem || !sc->link_off)
+		return;
+	gpiod_set_value_cansleep(sc->ap_wakeup, 1);
+	ret = read_poll_timeout(gpiod_get_value_cansleep, val, val, 1000,
+				SHANNON_WAKE_ANSWER_MS * USEC_PER_MSEC, false,
+				sc->cp_wakeup);
+	if (ret)
+		dev_warn(&sc->spi->dev, "no CP2AP_WAKEUP after AP2CP_WAKEUP\n");
+	shannon_link_power_on(sc);
+}
+
+static void shannon_wake(void *ctx)
+{
+	struct shannon_ctrl *sc = ctx;
+
+	schedule_work(&sc->wake_work);
+}
+
+/*
+ * The CP2AP_WAKEUP interrupt is level triggered, armed for the level the
+ * line does not have, as the vendor driver does: the CP can drop the line
+ * again within milliseconds of raising it, while the link is coming up,
+ * and the GPIO controller can lose such an edge. A level is not lost: it
+ * fires once the handler has unmasked the line.
+ */
+static void shannon_wake_irq_arm(struct shannon_ctrl *sc, int level)
+{
+	/* LEVEL is logical, the trigger is the line's */
+	bool high = level ^ gpiod_is_active_low(sc->cp_wakeup);
+
+	irq_set_irq_type(sc->wake_irq,
+			 high ? IRQ_TYPE_LEVEL_LOW : IRQ_TYPE_LEVEL_HIGH);
+}
+
+/* CP2AP_WAKEUP changed: the CP asks for the link, or lets it go */
+static irqreturn_t shannon_cp_wakeup_irq(int irq, void *data)
+{
+	struct shannon_ctrl *sc = data;
+	int level;
+
+	guard(mutex)(&sc->link_lock);
+	level = gpiod_get_value_cansleep(sc->cp_wakeup);
+	shannon_wake_irq_arm(sc, level);
+	if (!sc->modem)
+		return IRQ_HANDLED;
+	if (level) {
+		cancel_delayed_work(&sc->idle_work);
+		shannon_link_power_on(sc);
+	} else if (!sc->link_off) {
+		mod_delayed_work(system_percpu_wq, &sc->idle_work,
+				 msecs_to_jiffies(SHANNON_IDLE_MS));
+	}
+	return IRQ_HANDLED;
+}
+
+static void shannon_link_pm_start(struct shannon_ctrl *sc, struct pci_dev *modem)
+{
+	int level;
+
+	/* the CP is up and waiting for the link: no delay after a reset */
+	modem->d3cold_delay = 0;
+	shannon_pci_set_waker(modem, shannon_wake, sc);
+	scoped_guard(mutex, &sc->link_lock) {
+		sc->modem = pci_dev_get(modem);
+		sc->link_off = false;
+	}
+	level = gpiod_get_value_cansleep(sc->cp_wakeup);
+	shannon_wake_irq_arm(sc, level);
+	enable_irq(sc->wake_irq);
+	/* the CP may have let the link go already */
+	if (!level)
+		mod_delayed_work(system_percpu_wq, &sc->idle_work,
+				 msecs_to_jiffies(SHANNON_IDLE_MS));
+}
+
+/* Leave the link on, for the modem to be taken off the bus */
+static void shannon_link_pm_stop(struct shannon_ctrl *sc)
+{
+	struct pci_dev *modem;
+
+	if (!sc->modem)
+		return;
+	disable_irq(sc->wake_irq);
+	/* from here on the PCI side queues no wake_work */
+	shannon_pci_set_waker(sc->modem, NULL, NULL);
+	cancel_delayed_work_sync(&sc->idle_work);
+	cancel_work_sync(&sc->wake_work);
+	scoped_guard(mutex, &sc->link_lock) {
+		if (sc->link_off && shannon_link_power_on(sc)) {
+			/*
+			 * Gone with the CP. The PCI side keeps the link off,
+			 * so the removal rings nothing.
+			 */
+			pci_cfg_access_unlock(sc->modem);
+			sc->link_off = false;
+		}
+		modem = sc->modem;
+		sc->modem = NULL;
+	}
+	/* the power on above may have queued idle_work again */
+	cancel_delayed_work_sync(&sc->idle_work);
+	pci_dev_put(modem);
+}
 
 /* Take the modem off the bus before its link goes away */
 static void shannon_pci_remove(struct shannon_ctrl *sc)
@@ -96,6 +368,7 @@ static void shannon_pci_remove(struct shannon_ctrl *sc)
 
 static void shannon_power_off(struct shannon_ctrl *sc)
 {
+	shannon_link_pm_stop(sc);
 	shannon_pci_remove(sc);
 	if (sc->rp) {
 		pm_runtime_put(&sc->rp->dev);
@@ -366,6 +639,8 @@ static int shannon_boot(struct shannon_ctrl *sc)
 		goto err_off;
 
 	ret = shannon_pci_boot(modem, sc->fw_name);
+	if (!ret)
+		shannon_link_pm_start(sc, modem);
 	pci_dev_put(modem);
 	if (ret)
 		goto err_off;
@@ -472,6 +747,23 @@ static int shannon_probe(struct spi_device *spi)
 	sc->ps_hold = devm_gpiod_get(dev, "ps-hold", GPIOD_IN);
 	if (IS_ERR(sc->ps_hold))
 		return dev_err_probe(dev, PTR_ERR(sc->ps_hold), "ps-hold GPIO\n");
+
+	ret = devm_mutex_init(dev, &sc->link_lock);
+	if (ret)
+		return ret;
+	/* cancelled when the modem is powered off, which remove does */
+	INIT_DELAYED_WORK(&sc->idle_work, shannon_idle_work);
+	INIT_WORK(&sc->wake_work, shannon_wake_work);
+	sc->wake_irq = gpiod_to_irq(sc->cp_wakeup);
+	if (sc->wake_irq < 0)
+		return dev_err_probe(dev, sc->wake_irq, "cp2ap-wakeup interrupt\n");
+	ret = devm_request_threaded_irq(dev, sc->wake_irq, NULL,
+					shannon_cp_wakeup_irq,
+					IRQF_TRIGGER_HIGH | IRQF_ONESHOT |
+					IRQF_NO_AUTOEN,
+					"shannon-cp2ap-wakeup", sc);
+	if (ret)
+		return dev_err_probe(dev, ret, "cp2ap-wakeup interrupt\n");
 
 	sc->fw_name = SHANNON_FW_NAME;
 	device_property_read_string(dev, "firmware-name", &sc->fw_name);

@@ -69,18 +69,103 @@ void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb)
 	writel(SHM_BOOT_MAGIC, shm + SHM_MAGIC);
 }
 
-/* Ring the CP: the word in ap2cp_msg, then the doorbell */
+/* the interrupt that tells the CP its link is back */
+#define SHANNON_INT_LINK_ACK	0x0e
+
+static void shannon_ring_db(struct shannon_pci *sp, u32 val)
+{
+	writel(SHANNON_DB_VALID | val, sp->bar0 + SHANNON_DB_OFFSET);
+	readl(sp->bar0 + SHANNON_DB_OFFSET);
+}
+
+/*
+ * Ring the CP: the word in ap2cp_msg, then the doorbell. While the link is
+ * off, the word waits in memory and the doorbell until the link is back,
+ * which the waker brings it. The waker is called under msg_lock, so that
+ * once shannon_pci_set_waker() has cleared it, it is not called again.
+ */
 void shannon_send_msg(struct shannon_pci *sp, u32 msg)
 {
 	unsigned long flags;
 
 	spin_lock_irqsave(&sp->msg_lock, flags);
-	writel(msg, sp->shm + SHM_AP2CP_MSG);
-	/* the word in memory before the doorbell that announces it */
-	wmb();
-	writel(SHANNON_DB_VALID, sp->bar0 + SHANNON_DB_OFFSET);
-	readl(sp->bar0 + SHANNON_DB_OFFSET);
+	if (sp->link_off) {
+		u32 old = readl(sp->shm + SHM_AP2CP_MSG);
+
+		/* the ring bits of a held word add up; a command replaces it */
+		if (sp->db_held && !(old & MSG_CMD) && !(msg & MSG_CMD))
+			msg |= old;
+		writel(msg, sp->shm + SHM_AP2CP_MSG);
+		sp->db_held = true;
+		if (sp->wake)
+			sp->wake(sp->wake_ctx);
+	} else {
+		writel(msg, sp->shm + SHM_AP2CP_MSG);
+		/* the word in memory before the doorbell that announces it */
+		wmb();
+		shannon_ring_db(sp, 0);
+	}
 	spin_unlock_irqrestore(&sp->msg_lock, flags);
+}
+
+/*
+ * The control driver powers the link off while the CP leaves it idle, and
+ * on again when the CP asks, or when the AP has something to send: WAKE
+ * is called then, in atomic context, with a spinlock held. A link that does not come back stays
+ * off here: nothing reaches BAR 0 any more.
+ */
+void shannon_pci_set_waker(struct pci_dev *pdev, void (*wake)(void *ctx),
+			   void *ctx)
+{
+	struct shannon_pci *sp = pci_get_drvdata(pdev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&sp->msg_lock, flags);
+	sp->wake = wake;
+	sp->wake_ctx = ctx;
+	spin_unlock_irqrestore(&sp->msg_lock, flags);
+}
+
+static bool shannon_ring_busy(struct shannon_ring *r)
+{
+	return shannon_ring_head(r) != shannon_ring_tail(r);
+}
+
+/*
+ * The CP has let the link go. Allow it to be powered off, unless the AP
+ * still has something for the CP: -EBUSY then. From here on, doorbells are
+ * held.
+ */
+int shannon_pci_link_release(struct pci_dev *pdev)
+{
+	struct shannon_pci *sp = pci_get_drvdata(pdev);
+	int i;
+
+	guard(spinlock_irqsave)(&sp->msg_lock);
+	if (sp->db_held)
+		return -EBUSY;
+	for (i = 0; i < SHANNON_NUM_LINKS; i++)
+		if (shannon_ring_busy(&sp->link[i].tx) ||
+		    skb_queue_len(&sp->link[i].txq))
+			return -EBUSY;
+	sp->link_off = true;
+	return 0;
+}
+
+/* The link is back: tell the CP, ring what was held and read the rings */
+void shannon_pci_link_restored(struct pci_dev *pdev)
+{
+	struct shannon_pci *sp = pci_get_drvdata(pdev);
+
+	scoped_guard(spinlock_irqsave, &sp->msg_lock) {
+		sp->link_off = false;
+		shannon_ring_db(sp, SHANNON_INT_LINK_ACK);
+		if (sp->db_held) {
+			sp->db_held = false;
+			shannon_ring_db(sp, 0);
+		}
+	}
+	schedule_work(&sp->cmd_work);
 }
 
 static void shannon_send_cmd(struct shannon_pci *sp, u32 cmd)
