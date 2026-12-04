@@ -490,6 +490,8 @@ static int dpu_kms_init(struct dpu *dpu)
 	if (ret)
 		return ret;
 	drm_plane_helper_add(&dpu->plane, &dpu_plane_helper_funcs);
+	if (dpu->soc->cmd_mode)
+		drm_plane_enable_fb_damage_clips(&dpu->plane);
 
 	ret = drm_crtc_init_with_planes(drm, &dpu->crtc, &dpu->plane, NULL,
 					&dpu_crtc_funcs, NULL);
