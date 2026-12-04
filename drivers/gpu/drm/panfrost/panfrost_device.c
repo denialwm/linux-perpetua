@@ -81,8 +81,24 @@ static int panfrost_clk_init(struct panfrost_device *pfdev)
 	if (err)
 		goto disable_bus_clock;
 
+	pfdev->park_clock = devm_clk_get_optional(pfdev->base.dev, "park");
+	if (IS_ERR(pfdev->park_clock)) {
+		err = PTR_ERR(pfdev->park_clock);
+		dev_err(pfdev->base.dev, "get park_clock failed %d\n", err);
+		goto disable_bus_ace_clock;
+	}
+
+	if (pfdev->park_clock) {
+		err = clk_prepare_enable(pfdev->park_clock);
+		if (err)
+			goto disable_bus_ace_clock;
+		pfdev->main_clock = clk_get_parent(pfdev->clock);
+	}
+
 	return 0;
 
+disable_bus_ace_clock:
+	clk_disable_unprepare(pfdev->bus_ace_clock);
 disable_bus_clock:
 	clk_disable_unprepare(pfdev->bus_clock);
 disable_clock:
@@ -93,6 +109,7 @@ disable_clock:
 
 static void panfrost_clk_fini(struct panfrost_device *pfdev)
 {
+	clk_disable_unprepare(pfdev->park_clock);
 	clk_disable_unprepare(pfdev->bus_ace_clock);
 	clk_disable_unprepare(pfdev->bus_clock);
 	clk_disable_unprepare(pfdev->clock);

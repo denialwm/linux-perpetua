@@ -139,6 +139,8 @@ struct panfrost_device {
 
 	void __iomem *iomem;
 	struct clk *clock;
+	struct clk *main_clock;
+	struct clk *park_clock;
 	struct clk *bus_clock;
 	struct clk *bus_ace_clock;
 	struct regulator_bulk_data *regulators;
