@@ -52,6 +52,7 @@ properties:
           - const: mediatek,mt8173-i2c
       - items:
           - enum:
+              - mediatek,mt6877-i2c
               - mediatek,mt6878-i2c
               - mediatek,mt6897-i2c
               - mediatek,mt6991-i2c
