@@ -18,6 +18,8 @@
 #define MT6877_TOP_AXI_PROT_EN_SET		0x2a0
 #define MT6877_TOP_AXI_PROT_EN_CLR		0x2a4
 #define MT6877_TOP_AXI_PROT_EN_STA1		0x228
+ #define MT6877_TOP_AXI_PROT_EN_CONN_STEP1	(BIT(13) | BIT(18))
+ #define MT6877_TOP_AXI_PROT_EN_CONN_STEP2	(BIT(14) | BIT(19))
  #define MT6877_TOP_AXI_PROT_EN_MFG1_STEP2	GENMASK(22, 21)
 
 #define MT6877_TOP_AXI_PROT_EN_2_SET		0x714
@@ -100,6 +102,26 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
 		.pwr_sta2nd_offs = 0xefc,
 		.sram_pdn_bits = BIT(8),
 		.sram_pdn_ack_bits = BIT(12),
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6877_POWER_DOMAIN_CONN] = {
+		.name = "conn",
+		.sta_mask = BIT(1),
+		.ctl_offs = 0xe04,
+		.pwr_sta_offs = 0xef0,
+		.pwr_sta2nd_offs = 0xef4,
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_CONN_STEP1,
+					MT6877_TOP_AXI_PROT_EN_SET,
+					MT6877_TOP_AXI_PROT_EN_CLR,
+					MT6877_TOP_AXI_PROT_EN_STA1),
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_CONN_STEP2,
+					MT6877_TOP_AXI_PROT_EN_SET,
+					MT6877_TOP_AXI_PROT_EN_CLR,
+					MT6877_TOP_AXI_PROT_EN_STA1),
+		},
 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
 };
