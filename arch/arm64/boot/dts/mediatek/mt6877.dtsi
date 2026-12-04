@@ -272,6 +272,20 @@
 			status = "disabled";
 		};
 
+		i2c5: i2c@11d00000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11d00000 0 0x1000>,
+			      <0 0x10220780 0 0x80>;
+			interrupts = <GIC_SPI 149 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_i2c>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		i2c0: i2c@11e00000 {
 			compatible = "mediatek,mt6877-i2c",
 				     "mediatek,mt8188-i2c";
