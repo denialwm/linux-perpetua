@@ -10,6 +10,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
@@ -164,6 +165,7 @@ struct sgm4154x_device {
 	struct sgm4154x_init_data init_data;
 	struct sgm4154x_state state;
 	struct regulator_dev *otg_rdev;
+	struct gpio_desc *ce_gpio;	/* optional charge enable pin */
 	struct mutex lock;
 	bool watchdog_enable;
 	struct workqueue_struct *sgm_monitor_wq;
@@ -486,15 +488,21 @@ static int sgm4154x_enable_charger(struct sgm4154x_device *sgm)
 				 SGM4154X_CHRG_CTRL_1,
 				 SGM4154X_CHRG_EN,
 				 SGM4154X_CHRG_EN);
-	if (ret)
+	if (ret) {
 		dev_err(sgm->dev, "enable charger error!\n");
+		return ret;
+	}
 
-	return ret;
+	gpiod_set_value_cansleep(sgm->ce_gpio, 1);
+
+	return 0;
 }
 
 static int sgm4154x_disable_charger(struct sgm4154x_device *sgm)
 {
 	int ret;
+
+	gpiod_set_value_cansleep(sgm->ce_gpio, 0);
 
 	ret = regmap_update_bits(sgm->regmap,
 				 SGM4154X_CHRG_CTRL_1,
@@ -1008,6 +1016,12 @@ static int sgm4154x_probe(struct i2c_client *client)
 	ret = sgm4154x_hw_chipid_detect(sgm);
 	if (ret)
 		return dev_err_probe(dev, ret, "Unable to read HW ID\n");
+
+	/* Asserted as if it were tied low: CHRG_EN alone turns charging on */
+	sgm->ce_gpio = devm_gpiod_get_optional(dev, "ce", GPIOD_OUT_HIGH);
+	if (IS_ERR(sgm->ce_gpio))
+		return dev_err_probe(dev, PTR_ERR(sgm->ce_gpio),
+				     "Failed to get the charge enable pin\n");
 
 	devm_device_init_wakeup(dev);
 
