@@ -29,13 +29,17 @@
 #define to_gs101_pcie(x)	dev_get_drvdata((x)->dev)
 
 /* ELBI registers */
+#define PCIE_IRQ0			0x000
+#define   PCIE_IRQ0_PM_TO_ACK		BIT(29)
 #define PCIE_IRQ2			0x008
 #define PCIE_IRQ2_EN			0x018
 #define   PCIE_IRQ2_MSI			BIT(17)
 #define PCIE_APP_LTSSM_ENABLE		0x054
 #define   PCIE_LTSSM_ENABLE		BIT(0)
+#define PCIE_APP_REQ_EXIT_L1_NOW	0x06c
 #define PCIE_DEVICE_TYPE		0x080
 #define   PCIE_DEVICE_TYPE_RC		0x4
+#define PCIE_XMIT_PME_TURNOFF		0x118
 #define PCIE_ELBI_LTSSM_STATE		0x2c8
 #define   PCIE_LTSSM_STATE		GENMASK(5, 0)
 #define PCIE_SOFT_RESET			0x3a4
@@ -64,9 +68,14 @@
 #define GS101_RETRAIN_WAIT_US		50000
 #define GS101_RETRAIN_POLL_US		1000
 
+/* PME_Turn_Off to PME_TO_Ack, and on to L2 */
+#define GS101_L2_POLL_US		10
+#define GS101_L2_TIMEOUT_US		20000
+
 /* LTSSM states in which the data link is up */
 #define LTSSM_RCVRY_LOCK		0x0d
 #define LTSSM_L1_IDLE			0x14
+#define LTSSM_L2_IDLE			0x15
 
 struct gs101_pcie {
 	struct dw_pcie pci;
@@ -77,6 +86,8 @@ struct gs101_pcie {
 	int irq;
 	/* the controller is clocked and its IRQ2 can be read */
 	bool irq_ready;
+	/* powered off with the link, and again by the Root Port reset */
+	bool phy_on;
 };
 
 static u32 gs101_pcie_readl(struct gs101_pcie *pcie, u32 reg)
@@ -122,6 +133,7 @@ static int gs101_pcie_phy_on(struct gs101_pcie *pcie)
 	if (ret)
 		goto err_power_off;
 
+	pcie->phy_on = true;
 	return 0;
 
 err_power_off:
@@ -133,17 +145,22 @@ err_exit:
 
 static void gs101_pcie_phy_off(struct gs101_pcie *pcie)
 {
+	if (!pcie->phy_on)
+		return;
+	pcie->phy_on = false;
 	phy_power_off(pcie->phy);
 	phy_exit(pcie->phy);
 }
 
+static u32 gs101_pcie_ltssm(struct gs101_pcie *pcie)
+{
+	return FIELD_GET(PCIE_LTSSM_STATE,
+			 gs101_pcie_readl(pcie, PCIE_ELBI_LTSSM_STATE));
+}
+
 static bool gs101_pcie_link_up(struct dw_pcie *pci)
 {
-	struct gs101_pcie *pcie = to_gs101_pcie(pci);
-	u32 state;
-
-	state = FIELD_GET(PCIE_LTSSM_STATE,
-			  gs101_pcie_readl(pcie, PCIE_ELBI_LTSSM_STATE));
+	u32 state = gs101_pcie_ltssm(to_gs101_pcie(pci));
 
 	return state >= LTSSM_RCVRY_LOCK && state <= LTSSM_L1_IDLE;
 }
@@ -341,16 +358,72 @@ static int gs101_pcie_reset_root_port(struct pci_host_bridge *bridge,
 					GS101_RETRAIN_WAIT_US, false, pci);
 		if (!ret) {
 			dev_dbg(pci->dev, "link trained (try %d)\n", i + 1);
+			/*
+			 * A device already on the bus is being woken, and may
+			 * be waiting for the link: the PCI core waits after
+			 * the reset as long as the device needs.
+			 */
+			if (pdev->subordinate &&
+			    !list_empty(&pdev->subordinate->devices))
+				return 0;
 			/* reports the speed and width */
 			return dw_pcie_wait_for_link(pci);
 		}
-		ltssm = FIELD_GET(PCIE_LTSSM_STATE,
-				  gs101_pcie_readl(pcie, PCIE_ELBI_LTSSM_STATE));
+		ltssm = gs101_pcie_ltssm(pcie);
 		dev_dbg(pci->dev, "no link, LTSSM 0x%x (try %d)\n", ltssm, i + 1);
 	}
 
 	dev_err(pci->dev, "no link after %d tries\n", GS101_RETRAIN_TRIES);
 	return -ETIMEDOUT;
+}
+
+/*
+ * Power the link off as the vendor driver does when the modem lets it go:
+ * PME_Turn_Off, wait for PME_TO_Ack and L2, stop the LTSSM, assert PERST#
+ * and power the PHY off, which stops the reference clock. The controller
+ * stays clocked, for the Root Port's config space. reset_root_port() brings
+ * the link back.
+ */
+static int gs101_pcie_power_off_root_port_link(struct pci_host_bridge *bridge,
+					       struct pci_dev *pdev)
+{
+	struct dw_pcie_rp *pp = bridge->bus->sysdata;
+	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct gs101_pcie *pcie = to_gs101_pcie(pci);
+	u32 val;
+	int ret;
+
+	if (gs101_pcie_link_up(pci)) {
+		/* leave L1 and refuse it from here on */
+		gs101_pcie_writel(pcie, 1, PCIE_APP_REQ_EXIT_L1_NOW);
+		val = gs101_pcie_readl(pcie, PCIE_APP_REQ_EXIT_L1);
+		val &= ~PCIE_APP_REQ_EXIT_L1_MODE;
+		val |= PCIE_L1_REQ_NAK_CONTROL;
+		gs101_pcie_writel(pcie, val, PCIE_APP_REQ_EXIT_L1);
+
+		gs101_pcie_writel(pcie, 1, PCIE_XMIT_PME_TURNOFF);
+		ret = read_poll_timeout(gs101_pcie_readl, val,
+					val & PCIE_IRQ0_PM_TO_ACK,
+					GS101_L2_POLL_US, GS101_L2_TIMEOUT_US,
+					false, pcie, PCIE_IRQ0);
+		gs101_pcie_writel(pcie, PCIE_IRQ0_PM_TO_ACK, PCIE_IRQ0);
+		gs101_pcie_writel(pcie, 0, PCIE_XMIT_PME_TURNOFF);
+		if (ret)
+			dev_warn(pci->dev, "no PME_TO_Ack\n");
+
+		ret = read_poll_timeout(gs101_pcie_ltssm, val,
+					val == LTSSM_L2_IDLE,
+					GS101_L2_POLL_US, GS101_L2_TIMEOUT_US,
+					false, pcie);
+		if (ret)
+			dev_warn(pci->dev, "no L2, LTSSM 0x%x\n", val);
+	}
+
+	dw_pcie_stop_link(pci);
+	gs101_pcie_link_off(pcie);
+	dev_dbg(pci->dev, "link off, LTSSM 0x%x\n", gs101_pcie_ltssm(pcie));
+
+	return 0;
 }
 
 static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
@@ -379,6 +452,8 @@ static int gs101_pcie_host_init(struct dw_pcie_rp *pp)
 		goto err_pwrctrl_off;
 
 	pp->bridge->reset_root_port = gs101_pcie_reset_root_port;
+	pp->bridge->power_off_root_port_link =
+		gs101_pcie_power_off_root_port_link;
 	gs101_pcie_no_rp_bars(pci);
 
 	return 0;
