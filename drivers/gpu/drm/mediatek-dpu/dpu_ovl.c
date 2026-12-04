@@ -21,11 +21,14 @@
 #define  OVL_BGCLR_BLACK		0xff000000
 #define OVL_SRC_CON			0x02c
 #define  OVL_SRC_CON_LAYER_EN(n)	BIT(n)
+#define OVL_L_CON(n)			(0x030 + 0x20 * (n))
 #define OVL_L_SRC_SIZE(n)		(0x038 + 0x20 * (n))
 #define OVL_L_OFFSET(n)			(0x03c + 0x20 * (n))
 #define OVL_L_PITCH(n)			(0x044 + 0x20 * (n))
 #define  OVL_L_PITCH_SRC		GENMASK(15, 0)
 #define  OVL_L_PITCH_CONST_BLEND	BIT(28)
+#define OVL_RDMA_CTRL(n)		(0x0c0 + 0x20 * (n))
+#define  OVL_RDMA_EN			BIT(0)
 #define OVL_L_ADDR(n)			(0xf40 + 0x20 * (n))
 #define OVL_L_ADDR_MSB(n)		(0xf4c + 0x20 * (n))
 #define  OVL_L_ADDR_MSB_BODY		GENMASK(3, 0)
@@ -59,17 +62,26 @@ void dpu_ovl_config(void __iomem *ovl, unsigned int width,
  * off. Layer 0 keeps the format that the bootloader set up and blends with
  * its constant alpha, ignoring the unused byte of each pixel.
  */
-void dpu_ovl_scanout(void __iomem *ovl, const struct dpu_scanout *scanout,
+void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 		     unsigned int pipe)
 {
+	void __iomem *ovl = dpu->ovl[pipe];
+
 	if (!scanout->enabled) {
 		writel(0, ovl + OVL_SRC_CON);
 		return;
 	}
 
+	if (dpu->soc->ovl_l0_con) {
+		writel(dpu->soc->ovl_l0_con, ovl + OVL_L_CON(0));
+		writel(OVL_RDMA_EN, ovl + OVL_RDMA_CTRL(0));
+		writel(0, ovl + OVL_RDMA_CTRL(1));
+	}
+
 	writel(lower_32_bits(scanout->addr[pipe]), ovl + OVL_L_ADDR(0));
-	ovl_update_bits(ovl, OVL_L_ADDR_MSB(0), OVL_L_ADDR_MSB_BODY,
-			upper_32_bits(scanout->addr[pipe]));
+	if (dpu->soc->dma_bits > 32)
+		ovl_update_bits(ovl, OVL_L_ADDR_MSB(0), OVL_L_ADDR_MSB_BODY,
+				upper_32_bits(scanout->addr[pipe]));
 	ovl_update_bits(ovl, OVL_L_PITCH(0),
 			OVL_L_PITCH_SRC | OVL_L_PITCH_CONST_BLEND,
 			FIELD_PREP(OVL_L_PITCH_SRC, scanout->pitch) |

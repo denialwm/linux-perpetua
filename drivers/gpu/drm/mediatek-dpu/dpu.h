@@ -6,6 +6,7 @@
 #ifndef __MEDIATEK_DPU_H__
 #define __MEDIATEK_DPU_H__
 
+#include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/wait.h>
 
@@ -32,9 +33,13 @@ struct phy;
  */
 struct dpu_soc {
 	unsigned int num_pipes;
+	unsigned int dma_bits;
 	unsigned int ovl_offset;
 	unsigned int dsc_offset;
 	unsigned int dsi_offset;
+	unsigned int cmdq_offset;
+	u32 ovl_l0_con;
+	bool cmd_mode;
 
 	/* The display clock and the link buffers, for their thresholds. */
 	unsigned int mmsys_mhz;
@@ -69,11 +74,14 @@ struct dpu {
 	struct phy *dsi_phy[DPU_MAX_PIPES];
 	bool dsi_powered;
 	int irq;
+	int dsi_irq;
 
 	/* The panel on the DSI links; set once, when it attaches. */
 	struct mipi_dsi_host dsi_host;
 	struct mipi_dsi_device *dsi_device;
 	struct drm_panel *panel;
+	struct mutex dsi_xfer_lock;
+	bool dsi_xfer_busy;
 	bool attached;
 
 	/*
@@ -100,12 +108,14 @@ static inline struct dpu *to_dpu(struct drm_device *drm)
 
 int dpu_bind(struct dpu *dpu, struct mipi_dsi_device *device);
 void dpu_unbind(struct dpu *dpu);
+void dpu_cmd_kick(struct dpu *dpu);
 
 void dpu_dsc_enable(struct dpu *dpu, const struct drm_dsc_config *cfg);
 void dpu_dsc_disable(struct dpu *dpu);
 
 void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode);
 void dpu_route_disable(struct dpu *dpu);
+void dpu_route_trigger(struct dpu *dpu);
 void dpu_route_clocks_on(struct dpu *dpu);
 void dpu_route_clocks_off(struct dpu *dpu);
 void dpu_route_clocks_unused_off(struct dpu *dpu);
@@ -116,10 +126,13 @@ void dpu_dsi_power_off(struct dpu *dpu);
 void dpu_dsi_config(struct dpu *dpu, const struct drm_display_mode *mode);
 int dpu_dsi_video_stop(struct dpu *dpu);
 void dpu_dsi_video_start(struct dpu *dpu);
+void dpu_dsi_cmd_trigger(struct dpu *dpu);
+void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable);
+bool dpu_dsi_te_irq_ack(struct dpu *dpu);
 
 void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 		    unsigned int height);
-void dpu_ovl_scanout(void __iomem *ovl, const struct dpu_scanout *scanout,
+void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 		     unsigned int pipe);
 void dpu_ovl_irq_enable(void __iomem *ovl, bool enable);
 u32 dpu_ovl_irq_status(void __iomem *ovl);

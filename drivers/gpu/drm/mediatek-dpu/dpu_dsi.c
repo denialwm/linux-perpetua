@@ -30,6 +30,7 @@
 #define DSI_INTSTA			0x00c
 #define  DSI_INT_LPRX_RD_RDY		BIT(0)
 #define  DSI_INT_CMD_DONE		BIT(1)
+#define  DSI_INT_TE_RDY			BIT(2)
 #define  DSI_BUSY			BIT(31)
 #define DSI_INTEN			0x008
 #define DSI_CON_CTRL			0x010
@@ -111,12 +112,13 @@
 #define DSI_BUF_ULTRA_LOW		0x430
 #define DSI_BUF_URGENT_HIGH		0x434
 #define DSI_BUF_URGENT_LOW		0x438
-#define DSI_CMDQ(n)			(0xd00 + 4 * (n))
+#define DSI_CMDQ(dpu, n)		((dpu)->soc->cmdq_offset + 4 * (n))
 #define  DSI_CMDQ_TYPE			GENMASK(7, 0)
 #define  DSI_CMDQ_SHORT			0
 #define  DSI_CMDQ_LONG			2
 #define  DSI_CMDQ_BTA			BIT(2)
 #define  DSI_CMDQ_HEADER		GENMASK(31, 8)
+#define  DSI_CMDQ_WRITE_MEM		0x002c3909
 
 #define DSI_CMDQ_WORDS			32
 #define DSI_IDLE_TIMEOUT_US		50000
@@ -157,6 +159,44 @@ static void dsi_start(struct dpu *dpu)
 
 	writel(0, dsi + DSI_START);
 	writel(DSI_START_START, dsi + DSI_START);
+}
+
+static void dsi_cmd_restore(struct dpu *dpu)
+{
+	void __iomem *dsi = dpu->dsi[MASTER];
+
+	writel(DSI_CMDQ_WRITE_MEM, dsi + DSI_CMDQ(dpu, 0));
+	writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, 1), dsi + DSI_CMDQ_SIZE);
+}
+
+void dpu_dsi_cmd_trigger(struct dpu *dpu)
+{
+	dsi_cmd_restore(dpu);
+	dpu_route_trigger(dpu);
+	dsi_start(dpu);
+}
+
+void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable)
+{
+	void __iomem *dsi = dpu->dsi[MASTER];
+
+	if (enable)
+		writel(~DSI_INT_TE_RDY, dsi + DSI_INTSTA);
+	dsi_update_bits(dsi, DSI_INTEN, DSI_INT_TE_RDY,
+			enable ? DSI_INT_TE_RDY : 0);
+}
+
+bool dpu_dsi_te_irq_ack(struct dpu *dpu)
+{
+	void __iomem *dsi = dpu->dsi[MASTER];
+	u32 status = readl(dsi + DSI_INTSTA);
+
+	if (!(status & DSI_INT_TE_RDY))
+		return false;
+
+	/* Writing 0 clears a bit. */
+	writel(~DSI_INT_TE_RDY, dsi + DSI_INTSTA);
+	return true;
 }
 
 /* Stop the video stream at the end of its frame; the links stay in LP. */
@@ -382,15 +422,15 @@ void dpu_dsi_config(struct dpu *dpu, const struct drm_display_mode *mode)
 	}
 }
 
-static void dsi_queue(void __iomem *dsi, const struct mipi_dsi_packet *packet,
-		      u32 type)
+static void dsi_queue(struct dpu *dpu, void __iomem *dsi,
+		      const struct mipi_dsi_packet *packet, u32 type)
 {
 	unsigned int words = 1, i;
 
 	writel(FIELD_PREP(DSI_CMDQ_TYPE, type) |
 	       FIELD_PREP(DSI_CMDQ_HEADER, packet->header[0] |
 			  packet->header[1] << 8 | packet->header[2] << 16),
-	       dsi + DSI_CMDQ(0));
+	       dsi + DSI_CMDQ(dpu, 0));
 
 	for (i = 0; i < packet->payload_length; i += 4) {
 		u32 word = 0;
@@ -398,12 +438,17 @@ static void dsi_queue(void __iomem *dsi, const struct mipi_dsi_packet *packet,
 
 		for (j = 0; j < 4 && i + j < packet->payload_length; j++)
 			word |= packet->payload[i + j] << (8 * j);
-		writel(word, dsi + DSI_CMDQ(words++));
+		writel(word, dsi + DSI_CMDQ(dpu, words++));
 	}
 
-	dsi_update_bits(dsi, DSI_CMDQ_SIZE,
-			DSI_CMDQ_SIZE_SIZE | DSI_CMDQ_SIZE_SEL,
-			FIELD_PREP(DSI_CMDQ_SIZE_SIZE, words) | DSI_CMDQ_SIZE_SEL);
+	if (dpu->soc->cmd_mode)
+		writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, words),
+		       dsi + DSI_CMDQ_SIZE);
+	else
+		dsi_update_bits(dsi, DSI_CMDQ_SIZE,
+				DSI_CMDQ_SIZE_SIZE | DSI_CMDQ_SIZE_SEL,
+				FIELD_PREP(DSI_CMDQ_SIZE_SIZE, words) |
+				DSI_CMDQ_SIZE_SEL);
 }
 
 /* Send one packet on @links links, started together by the master. */
@@ -424,9 +469,14 @@ static int dsi_send(struct dpu *dpu, const struct mipi_dsi_msg *msg,
 		ret = dsi_wait_idle(dpu, link);
 		if (ret)
 			return ret;
-		dsi_update_bits(dpu->dsi[link], DSI_INTSTA,
-				DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY, 0);
-		dsi_queue(dpu->dsi[link], &packet, type);
+		if (dpu->soc->cmd_mode)
+			writel(~(DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY),
+			       dpu->dsi[link] + DSI_INTSTA);
+		else
+			dsi_update_bits(dpu->dsi[link], DSI_INTSTA,
+					DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY,
+					0);
+		dsi_queue(dpu, dpu->dsi[link], &packet, type);
 	}
 
 	dsi_dual(dpu, links > 1);
@@ -468,7 +518,10 @@ static ssize_t dsi_read(struct dpu *dpu, const struct mipi_dsi_msg *msg)
 
 	for (i = 0; i < ARRAY_SIZE(rx) / 4; i++)
 		put_unaligned_le32(readl(dsi + DSI_RX_DATA(i)), rx + 4 * i);
-	dsi_update_bits(dsi, DSI_INTSTA, DSI_INT_LPRX_RD_RDY, 0);
+	if (dpu->soc->cmd_mode)
+		writel(~DSI_INT_LPRX_RD_RDY, dsi + DSI_INTSTA);
+	else
+		dsi_update_bits(dsi, DSI_INTSTA, DSI_INT_LPRX_RD_RDY, 0);
 	dsi_update_bits(dsi, DSI_RACK, DSI_RACK_RACK, DSI_RACK_RACK);
 	ret = dsi_wait_idle(dpu, MASTER);
 	if (ret)
@@ -508,23 +561,55 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 {
 	struct dpu *dpu = container_of(host, struct dpu, dsi_host);
 	unsigned int link;
-	int ret;
+	ssize_t ret;
 
 	/* Commands go out between frames only in command mode. */
 	if (FIELD_GET(DSI_MODE, readl(dpu->dsi[MASTER] + DSI_MODE_CTRL)) !=
 	    DSI_MODE_CMD)
 		return -EBUSY;
 
-	if (msg->rx_len)
-		return dsi_read(dpu, msg);
+	if (dpu->soc->cmd_mode) {
+		unsigned long flags;
 
-	ret = dsi_send(dpu, msg, dpu->soc->num_pipes,
-		       mipi_dsi_packet_format_is_long(msg->type) ?
-		       DSI_CMDQ_LONG : DSI_CMDQ_SHORT);
-	for (link = 0; !ret && link < dpu->soc->num_pipes; link++)
-		ret = dsi_wait_idle(dpu, link);
+		mutex_lock(&dpu->dsi_xfer_lock);
+		spin_lock_irqsave(&dpu->drm.event_lock, flags);
+		dpu->dsi_xfer_busy = true;
+		while (dpu->armed) {
+			spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
+			if (!wait_event_timeout(dpu->applied, !dpu->armed,
+						msecs_to_jiffies(100))) {
+				spin_lock_irqsave(&dpu->drm.event_lock, flags);
+				break;
+			}
+			spin_lock_irqsave(&dpu->drm.event_lock, flags);
+		}
+		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
+	}
 
-	return ret ?: msg->tx_len;
+	if (msg->rx_len) {
+		ret = dsi_read(dpu, msg);
+	} else {
+		ret = dsi_send(dpu, msg, dpu->soc->num_pipes,
+			       mipi_dsi_packet_format_is_long(msg->type) ?
+			       DSI_CMDQ_LONG : DSI_CMDQ_SHORT);
+		for (link = 0; !ret && link < dpu->soc->num_pipes; link++)
+			ret = dsi_wait_idle(dpu, link);
+		if (!ret)
+			ret = msg->tx_len;
+	}
+
+	if (dpu->soc->cmd_mode) {
+		unsigned long flags;
+
+		dsi_cmd_restore(dpu);
+		spin_lock_irqsave(&dpu->drm.event_lock, flags);
+		dpu->dsi_xfer_busy = false;
+		dpu_cmd_kick(dpu);
+		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
+		mutex_unlock(&dpu->dsi_xfer_lock);
+	}
+
+	return ret;
 }
 
 static int dpu_dsi_attach(struct mipi_dsi_host *host,

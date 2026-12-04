@@ -177,6 +177,12 @@ void dpu_route_disable(struct dpu *dpu)
 	}
 }
 
+/* Trigger one command-mode frame through the display mutex. */
+void dpu_route_trigger(struct dpu *dpu)
+{
+	writel(1, dpu->dispsys[0] + MUTEX_EN);
+}
+
 static void dpu_gates_write(void __iomem *base, const struct dpu_gates *gates,
 			    unsigned int num, unsigned int reg, bool path)
 {

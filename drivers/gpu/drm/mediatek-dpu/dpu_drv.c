@@ -45,12 +45,33 @@ static void dpu_apply(struct dpu *dpu)
 	unsigned int pipe;
 
 	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++)
-		dpu_ovl_scanout(dpu->ovl[pipe], &dpu->pending, pipe);
+		dpu_ovl_scanout(dpu, &dpu->pending, pipe);
 
 	dpu->has_pending = false;
 	dpu->armed = true;
 	dpu->armed_event = dpu->pending_event;
 	dpu->pending_event = NULL;
+
+	if (dpu->soc->cmd_mode)
+		dpu_dsi_cmd_trigger(dpu);
+}
+
+void dpu_cmd_kick(struct dpu *dpu)
+{
+	if (dpu->soc->cmd_mode && dpu->has_pending && !dpu->armed &&
+	    !dpu->dsi_xfer_busy)
+		dpu_apply(dpu);
+}
+
+static irqreturn_t dpu_te_irq(int irq, void *data)
+{
+	struct dpu *dpu = data;
+
+	if (!dpu_dsi_te_irq_ack(dpu))
+		return IRQ_NONE;
+
+	drm_crtc_handle_vblank(&dpu->crtc);
+	return IRQ_HANDLED;
 }
 
 static irqreturn_t dpu_irq(int irq, void *data)
@@ -62,6 +83,26 @@ static irqreturn_t dpu_irq(int irq, void *data)
 
 	if (!status)
 		return IRQ_NONE;
+
+	if (dpu->soc->cmd_mode) {
+		if (!done)
+			return IRQ_HANDLED;
+
+		spin_lock(&dpu->drm.event_lock);
+		if (dpu->armed) {
+			if (dpu->armed_event)
+				drm_crtc_send_vblank_event(&dpu->crtc,
+							   dpu->armed_event);
+			dpu->armed_event = NULL;
+			dpu->armed = false;
+			drm_crtc_vblank_put(&dpu->crtc);
+			wake_up(&dpu->applied);
+		}
+		dpu_cmd_kick(dpu);
+		spin_unlock(&dpu->drm.event_lock);
+
+		return IRQ_HANDLED;
+	}
 
 	if (start)
 		drm_crtc_handle_vblank(&dpu->crtc);
@@ -170,6 +211,7 @@ static void dpu_queue(struct dpu *dpu, struct drm_pending_vblank_event *event)
 	dpu->pending = dpu->next;
 	dpu->pending_event = event;
 	dpu->has_pending = true;
+	dpu_cmd_kick(dpu);
 	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 }
 
@@ -196,7 +238,12 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 				   struct drm_atomic_commit *state)
 {
-	dpu_route_clocks_on(to_dpu(crtc->dev));
+	struct dpu *dpu = to_dpu(crtc->dev);
+
+	if (dpu->soc->cmd_mode)
+		dpu_ovl_irq_enable(dpu->ovl[0], true);
+	else
+		dpu_route_clocks_on(dpu);
 	drm_crtc_vblank_on(crtc);
 }
 
@@ -225,11 +272,12 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 		dpu->armed_event = NULL;
 		dpu->armed = false;
 		drm_crtc_vblank_put(crtc);
+		wake_up(&dpu->applied);
 	}
 	spin_unlock_irq(&crtc->dev->event_lock);
 
 	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++)
-		dpu_ovl_scanout(dpu->ovl[pipe], &off, pipe);
+		dpu_ovl_scanout(dpu, &off, pipe);
 
 	drm_crtc_vblank_off(crtc);
 
@@ -241,15 +289,24 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 	spin_unlock_irq(&crtc->dev->event_lock);
 
 	/* The engines stop with their clocks: nothing may touch them now. */
-	synchronize_irq(dpu->irq);
-	dpu_route_clocks_off(dpu);
+	if (dpu->soc->cmd_mode) {
+		dpu_ovl_irq_enable(dpu->ovl[0], false);
+		synchronize_irq(dpu->irq);
+		synchronize_irq(dpu->dsi_irq);
+	} else {
+		synchronize_irq(dpu->irq);
+		dpu_route_clocks_off(dpu);
+	}
 }
 
 static int dpu_crtc_enable_vblank(struct drm_crtc *crtc)
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
-	dpu_ovl_irq_enable(dpu->ovl[0], true);
+	if (dpu->soc->cmd_mode)
+		dpu_dsi_te_irq_enable(dpu, true);
+	else
+		dpu_ovl_irq_enable(dpu->ovl[0], true);
 	return 0;
 }
 
@@ -257,7 +314,10 @@ static void dpu_crtc_disable_vblank(struct drm_crtc *crtc)
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
-	dpu_ovl_irq_enable(dpu->ovl[0], false);
+	if (dpu->soc->cmd_mode)
+		dpu_dsi_te_irq_enable(dpu, false);
+	else
+		dpu_ovl_irq_enable(dpu->ovl[0], false);
 }
 
 static enum drm_mode_status dpu_crtc_mode_valid(struct drm_crtc *crtc,
@@ -303,6 +363,14 @@ static void dpu_encoder_atomic_enable(struct drm_encoder *encoder,
 		drm_atomic_get_new_crtc_state(state, encoder->crtc);
 	int ret;
 
+	if (dpu->soc->cmd_mode) {
+		dpu_ovl_config(dpu->ovl[0], crtc_state->adjusted_mode.hdisplay,
+			       crtc_state->adjusted_mode.vdisplay);
+		drm_panel_prepare(dpu->panel);
+		drm_panel_enable(dpu->panel);
+		return;
+	}
+
 	ret = dpu_dsi_power_on(dpu);
 	if (ret) {
 		drm_err(&dpu->drm, "failed to power the DSI PHYs: %d\n", ret);
@@ -321,6 +389,12 @@ static void dpu_encoder_atomic_disable(struct drm_encoder *encoder,
 				       struct drm_atomic_commit *state)
 {
 	struct dpu *dpu = to_dpu(encoder->dev);
+
+	if (dpu->soc->cmd_mode) {
+		drm_panel_disable(dpu->panel);
+		drm_panel_unprepare(dpu->panel);
+		return;
+	}
 
 	drm_panel_disable(dpu->panel);
 	dpu_dsi_video_stop(dpu);
@@ -483,10 +557,12 @@ int dpu_bind(struct dpu *dpu, struct mipi_dsi_device *device)
 	if (ret)
 		return ret;
 
-	ret = dpu_dsi_video_stop(dpu);
-	if (ret)
-		return ret;
-	dpu_route_clocks_unused_off(dpu);
+	if (!dpu->soc->cmd_mode) {
+		ret = dpu_dsi_video_stop(dpu);
+		if (ret)
+			return ret;
+		dpu_route_clocks_unused_off(dpu);
+	}
 
 	ret = aperture_remove_all_conflicting_devices(dpu_driver.name);
 	if (ret)
@@ -524,17 +600,11 @@ static int dpu_probe(struct platform_device *pdev)
 
 	dpu->soc = of_device_get_match_data(dev);
 	init_waitqueue_head(&dpu->applied);
+	mutex_init(&dpu->dsi_xfer_lock);
 	platform_set_drvdata(pdev, dpu);
 
 	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++) {
 		char name[12];
-
-		snprintf(name, sizeof(name), "ovlsys%u", pipe);
-		dpu->ovlsys[pipe] = devm_platform_ioremap_resource_byname(pdev,
-									  name);
-		if (IS_ERR(dpu->ovlsys[pipe]))
-			return PTR_ERR(dpu->ovlsys[pipe]);
-		dpu->ovl[pipe] = dpu->ovlsys[pipe] + dpu->soc->ovl_offset;
 
 		snprintf(name, sizeof(name), "dispsys%u", pipe);
 		dpu->dispsys[pipe] = devm_platform_ioremap_resource_byname(pdev,
@@ -543,6 +613,20 @@ static int dpu_probe(struct platform_device *pdev)
 			return PTR_ERR(dpu->dispsys[pipe]);
 		dpu->dsc[pipe] = dpu->dispsys[pipe] + dpu->soc->dsc_offset;
 		dpu->dsi[pipe] = dpu->dispsys[pipe] + dpu->soc->dsi_offset;
+
+		if (dpu->soc->cmd_mode) {
+			dpu->ovlsys[pipe] = dpu->dispsys[pipe];
+			dpu->ovl[pipe] = dpu->dispsys[pipe] +
+					 dpu->soc->ovl_offset;
+			continue;
+		}
+
+		snprintf(name, sizeof(name), "ovlsys%u", pipe);
+		dpu->ovlsys[pipe] = devm_platform_ioremap_resource_byname(pdev,
+									  name);
+		if (IS_ERR(dpu->ovlsys[pipe]))
+			return PTR_ERR(dpu->ovlsys[pipe]);
+		dpu->ovl[pipe] = dpu->ovlsys[pipe] + dpu->soc->ovl_offset;
 
 		snprintf(name, sizeof(name), "dsi%u", pipe);
 		dpu->dsi_phy[pipe] = devm_phy_get(dev, name);
@@ -559,14 +643,15 @@ static int dpu_probe(struct platform_device *pdev)
 
 	/*
 	 * The overlays read physical memory: the bootloader leaves their
-	 * ports outside the IOMMU. An address takes 36 bits.
+	 * ports outside the IOMMU.
 	 */
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(36));
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(dpu->soc->dma_bits));
 	if (ret)
 		return ret;
 
 	/* A driver unbound before may have left them gated. */
-	dpu_route_clocks_on(dpu);
+	if (!dpu->soc->cmd_mode)
+		dpu_route_clocks_on(dpu);
 	dpu_ovl_irq_enable(dpu->ovl[0], false);
 	dpu->irq = platform_get_irq_byname(pdev, "ovl0");
 	if (dpu->irq < 0)
@@ -574,6 +659,17 @@ static int dpu_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, dpu->irq, dpu_irq, 0, dev_name(dev), dpu);
 	if (ret)
 		return ret;
+
+	if (dpu->soc->cmd_mode) {
+		dpu_dsi_te_irq_enable(dpu, false);
+		dpu->dsi_irq = platform_get_irq_byname(pdev, "dsi0");
+		if (dpu->dsi_irq < 0)
+			return dpu->dsi_irq;
+		ret = devm_request_irq(dev, dpu->dsi_irq, dpu_te_irq, 0,
+				       dev_name(dev), dpu);
+		if (ret)
+			return ret;
+	}
 
 	/* The rest waits for the panel to attach. */
 	return dpu_dsi_host_register(dpu);
@@ -595,11 +691,24 @@ static void dpu_shutdown(struct platform_device *pdev)
 		drm_atomic_helper_shutdown(&dpu->drm);
 }
 
+static const struct dpu_soc mt6877_dpu = {
+	.num_pipes = 1,
+	.dma_bits = 32,
+	.ovl_offset = 0x5000,
+	.dsc_offset = 0x12000,
+	.dsi_offset = 0x13000,
+	.cmdq_offset = 0x200,
+	.ovl_l0_con = 0x000021ff,
+	.cmd_mode = true,
+};
+
 static const struct dpu_soc mt6897_dpu = {
 	.num_pipes = 2,
+	.dma_bits = 36,
 	.ovl_offset = 0x2000,
 	.dsc_offset = 0xc000,
 	.dsi_offset = 0xd000,
+	.cmdq_offset = 0xd00,
 	.mmsys_mhz = 208,
 	.dsi_buf_size = 2426,
 	.dsi_sram_unit = 18,
@@ -609,6 +718,7 @@ static const struct dpu_soc mt6897_dpu = {
 };
 
 static const struct of_device_id dpu_of_match[] = {
+	{ .compatible = "mediatek,mt6877-dpu", .data = &mt6877_dpu },
 	{ .compatible = "mediatek,mt6897-dpu", .data = &mt6897_dpu },
 	{ }
 };
