@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * OnePlus Nord CE 2 5G (IV2201, ivan)
+ */
+
+/dts-v1/;
+
+#include "mt6877.dtsi"
+
+/ {
+	model = "OnePlus Nord CE 2 5G";
+	compatible = "oneplus,ivan", "mediatek,mt6877";
+	chassis-type = "handset";
+
+	chosen {
+		bootargs = "rdinit=/init console=tty0 panic=10 clk_ignore_unused pd_ignore_unused";
+	};
+
+	/* 8 GiB; the bootloader passes what is usable. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0x2 0x00000000>;
+	};
+};
+
+&ssusb {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,force-vbus;
+	status = "okay";
+};
+
+&u3phy {
+	status = "okay";
+};
+
+&ufshci {
+	status = "okay";
+};
