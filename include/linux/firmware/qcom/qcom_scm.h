@@ -172,6 +172,9 @@ int qcom_scm_shm_bridge_delete(u64 handle);
 int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
 int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len, u32 *app_id);
 int qcom_scm_qseecom_app_shutdown(u32 app_id);
+int qcom_scm_qseecom_listener_register(u32 id, phys_addr_t buf, size_t len,
+				       int (*handler)(u32 id, void *priv), void *priv);
+int qcom_scm_qseecom_listener_unregister(u32 id);
 int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 			      void *rsp, size_t rsp_size);
 
@@ -189,6 +192,17 @@ static inline int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len,
 }
 
 static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_listener_register(u32 id, phys_addr_t buf, size_t len,
+						     int (*handler)(u32 id, void *priv), void *priv)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_listener_unregister(u32 id)
 {
 	return -EINVAL;
 }
