@@ -34,6 +34,7 @@ verification, the unpacked header and a JSON record of the result.
 Adapted from Phonewave's devices/barbet/boot/pack-boot.py.
 """
 import ctypes
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -51,6 +52,7 @@ AVB_FOOTER = '>4sIIQQQ28x'
 ARM64_IMAGE_MAGIC = b'ARM\x64'
 IMAGE_MAGIC_OFFSET = 0x38
 LZ4_FRAME_MAGIC = b'\x04\x22\x4d\x18'
+GZIP_MAGIC = b'\x1f\x8b'
 
 
 def fail(message):
@@ -61,8 +63,8 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def align(size):
-    return (size + PAGE - 1) & ~(PAGE - 1)
+def align(size, page=PAGE):
+    return (size + page - 1) & ~(page - 1)
 
 
 class FrameInfo(ctypes.Structure):
@@ -150,9 +152,9 @@ def lz4_compress(data, preferences, path):
     return out.raw[:size]
 
 
-def parse_template(path):
+def parse_template(path, kind):
     data = path.read_bytes()
-    if len(data) < PAGE + HEADER_SIZE:
+    if len(data) < HEADER_SIZE:
         fail(f'{path}: truncated, shorter than a boot image header')
     if data[:8] != b'ANDROID!':
         fail(f'{path}: not an Android boot image (no ANDROID magic)')
@@ -162,8 +164,10 @@ def parse_template(path):
      second_addr, tags_addr, pagesize, header_version, os_version) = fields
     if header_version != 2:
         fail(f'{path}: header version {header_version}, this tool writes version 2')
-    if pagesize != PAGE:
-        fail(f'{path}: page size {pagesize}, this tool writes {PAGE}')
+    if pagesize not in (2048, 4096):
+        fail(f'{path}: unsupported page size {pagesize}')
+    if len(data) < pagesize + HEADER_SIZE:
+        fail(f'{path}: truncated, shorter than a boot image header')
     if struct.unpack_from('<I', data, 1644)[0] != HEADER_SIZE:
         fail(f'{path}: header size is not {HEADER_SIZE}')
     if struct.unpack_from('<I', data, 1632)[0]:
@@ -175,21 +179,26 @@ def parse_template(path):
     if not dtb_size:
         fail(f'{path}: the template has no DTB')
 
-    ramdisk_offset = PAGE + align(kernel_size)
-    dtb_offset = ramdisk_offset + align(ramdisk_size)
+    ramdisk_offset = pagesize + align(kernel_size, pagesize)
+    dtb_offset = ramdisk_offset + align(ramdisk_size, pagesize)
     if dtb_offset + dtb_size > len(data):
         fail(f'{path}: truncated, its DTB lies past the end of the image')
-    kernel_payload = data[PAGE:PAGE + kernel_size]
+    kernel_payload = data[pagesize:pagesize + kernel_size]
     if len(kernel_payload) != kernel_size:
         fail(f'{path}: truncated, its kernel lies past the end of the image')
-    preferences = frame_preferences(kernel_payload, path)
-    kernel = lz4_decompress(kernel_payload, path)
+    if kind == 'lz4':
+        preferences = frame_preferences(kernel_payload, path)
+        kernel = lz4_decompress(kernel_payload, path)
+    else:
+        preferences = None
+        kernel = gzip.decompress(kernel_payload)
     if (len(kernel) < IMAGE_MAGIC_OFFSET + 4 or
             kernel[IMAGE_MAGIC_OFFSET:IMAGE_MAGIC_OFFSET + 4] != ARM64_IMAGE_MAGIC):
         fail(f'{path}: the template kernel is not an arm64 Image')
 
     return {
         'data': data,
+        'pagesize': pagesize,
         'kernel_addr': kernel_addr,
         'kernel_text_offset': struct.unpack_from('<Q', kernel, 8)[0],
         'kernel_preferences': preferences,
@@ -199,24 +208,28 @@ def parse_template(path):
         'cmdline': data[64:576].split(b'\0', 1)[0].decode(),
         'board': data[48:64].split(b'\0', 1)[0].decode(),
         'dtb_addr': dtb_addr,
+        'dtb_data': data[dtb_offset:dtb_offset + dtb_size],
     }
 
 
 def template_kernel_kind(path):
     """Which packing path the template's kernel needs."""
     data = path.read_bytes()
-    if len(data) < PAGE + 8 or data[:8] != b'ANDROID!':
+    if len(data) < HEADER_SIZE or data[:8] != b'ANDROID!':
         fail(f'{path}: not an Android boot image (no ANDROID magic)')
-    kernel_size, = struct.unpack_from('<I', data, 8)
-    payload = data[PAGE:PAGE + kernel_size]
-    if len(payload) != kernel_size:
-        fail(f'{path}: truncated, its kernel lies past the end of the image')
+    kernel_size = struct.unpack_from('<I', data, 8)[0]
+    pagesize = struct.unpack_from('<I', data, 36)[0]
+    if pagesize not in (2048, 4096) or len(data) < pagesize + kernel_size:
+        fail(f'{path}: truncated or unsupported page size {pagesize}')
+    payload = data[pagesize:pagesize + kernel_size]
     if payload[:4] == LZ4_FRAME_MAGIC:
         return 'lz4'
+    if payload[:2] == GZIP_MAGIC:
+        return 'gzip'
     if (len(payload) >= IMAGE_MAGIC_OFFSET + 4 and
             payload[IMAGE_MAGIC_OFFSET:IMAGE_MAGIC_OFFSET + 4] == ARM64_IMAGE_MAGIC):
         return 'raw'
-    fail(f'{path}: the template kernel is neither an LZ4 frame nor an arm64 Image')
+    fail(f'{path}: the template kernel is not LZ4, gzip, or an arm64 Image')
 
 
 def parse_raw_layout(data, path):
@@ -377,7 +390,7 @@ def pack_raw(template, image, ramdisk, dtb, tail, output, append, evidence):
                       'bytes': record['bytes']}))
 
 
-def prepare_kernel(path, template):
+def prepare_kernel(path, template, kind):
     """Compress the Image as the template does, and adopt its placement."""
     raw = path.read_bytes()
     if (len(raw) < IMAGE_MAGIC_OFFSET + 4 or
@@ -386,10 +399,12 @@ def prepare_kernel(path, template):
     text_offset = struct.unpack_from('<Q', raw, 8)[0]
     patched = bytearray(raw)
     struct.pack_into('<Q', patched, 8, template['kernel_text_offset'])
+    if kind == 'gzip':
+        return gzip.compress(bytes(patched), compresslevel=9, mtime=0), text_offset
     return lz4_compress(bytes(patched), template['kernel_preferences'], path), text_offset
 
 
-def parse_avb(data):
+def parse_avb(data, allow_signed=False):
     footer = data[-AVB_FOOTER_SIZE:]
     if footer[:4] != b'AVBf':
         fail('the template has no AVB footer')
@@ -405,7 +420,7 @@ def parse_avb(data):
     descriptors_offset, descriptors_size = struct.unpack_from('>QQ', vbmeta, 96)
     rollback_index = struct.unpack_from('>Q', vbmeta, 112)[0]
     rollback_index_location = struct.unpack_from('>I', vbmeta, 124)[0]
-    if algorithm != 0:
+    if algorithm != 0 and not allow_signed:
         fail(f'the template uses AVB algorithm {algorithm}, not NONE')
 
     aux = vbmeta[256 + auth_size:256 + auth_size + aux_size]
@@ -447,7 +462,7 @@ def make_payload(template, kernel, ramdisk, dtb, work):
         '--ramdisk', str(ramdisk),
         '--dtb', str(dtb),
         '--header_version', '2',
-        '--pagesize', str(PAGE),
+        '--pagesize', str(template['pagesize']),
         '--base', '0',
         '--kernel_offset', hex(template['kernel_addr']),
         '--ramdisk_offset', hex(template['ramdisk_addr']),
@@ -516,31 +531,36 @@ def main():
         if not path.is_file():
             fail(f'{path}: missing')
     tail_data = tail.read_bytes() if tail else b''
-    if len(tail_data) % PAGE:
-        fail(f'{tail}: the tail is not a whole number of pages')
 
     kind = template_kernel_kind(template)
     if kind == 'raw':
+        if len(tail_data) % PAGE:
+            fail(f'{tail}: the tail is not a whole number of pages')
         pack_raw(template, image, ramdisk, dtb, tail_data, output, append,
                  evidence)
         return
-    if dtb is None:
+    if dtb is None and kind == 'lz4':
         fail('the template kernel is an LZ4 frame; pass --dtb with the built tree')
-    if dtb.read_bytes()[:4] != b'\xd0\x0d\xfe\xed':
+    if dtb is not None and dtb.read_bytes()[:4] != b'\xd0\x0d\xfe\xed':
         fail(f'{dtb}: not an FDT')
 
-    template_data = parse_template(template)
+    template_data = parse_template(template, kind)
+    pagesize = template_data['pagesize']
+    if len(tail_data) % pagesize:
+        fail(f'{tail}: the tail is not a whole number of pages')
     if append:
         template_data['cmdline'] = f"{template_data['cmdline']} {append}".strip()
         if len(template_data['cmdline']) >= 512:
             fail('command line does not fit in 512 bytes: '
                  f"{len(template_data['cmdline'])}")
-    avb = parse_avb(template_data['data'])
+    avb = parse_avb(template_data['data'], allow_signed=(kind == 'gzip'))
     partition_size = len(template_data['data'])
-    frame, image_text_offset = prepare_kernel(image, template_data)
+    frame, image_text_offset = prepare_kernel(image, template_data, kind)
+    dtb_bytes = dtb.read_bytes() if dtb is not None else template_data['dtb_data']
 
-    payload_size = (PAGE + align(len(frame)) +
-                    align(ramdisk.stat().st_size) + align(dtb.stat().st_size) +
+    payload_size = (pagesize + align(len(frame), pagesize) +
+                    align(ramdisk.stat().st_size, pagesize) +
+                    align(len(dtb_bytes), pagesize) +
                     len(tail_data))
     if payload_size + AVB_FOOTER_SIZE + 512 > partition_size:
         fail(f'{image}: kernel does not fit with the ramdisk, DTB and tail in '
@@ -549,9 +569,13 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='android-v2-', dir=output.parent))
     try:
-        kernel = work / 'kernel.lz4'
+        kernel = work / ('kernel.gz' if kind == 'gzip' else 'kernel.lz4')
         kernel.write_bytes(frame)
-        payload = make_payload(template_data, kernel, ramdisk, dtb, work)
+        dtb_file = dtb
+        if dtb_file is None:
+            dtb_file = work / 'dtb'
+            dtb_file.write_bytes(dtb_bytes)
+        payload = make_payload(template_data, kernel, ramdisk, dtb_file, work)
         if tail_data:
             with payload.open('ab') as file:
                 file.write(tail_data)
@@ -568,7 +592,7 @@ def main():
         fail(f'{output}: the packed image is not a boot image of the template size')
     if struct.unpack_from('<I', image_data, 40)[0] != 2:
         fail(f'{output}: the packed image is not header version 2')
-    if struct.unpack_from('<I', image_data, 36)[0] != PAGE:
+    if struct.unpack_from('<I', image_data, 36)[0] != pagesize:
         fail(f'{output}: the packed image page size changed')
     if image_data[64:576].split(b'\0', 1)[0].decode() != template_data['cmdline']:
         fail(f'{output}: the packed image command line changed')
@@ -594,10 +618,11 @@ def main():
             fail(f'{output}: the unpacked kernel differs')
         if (unpacked / 'ramdisk').read_bytes() != ramdisk.read_bytes():
             fail(f'{output}: the unpacked ramdisk differs')
-        if (unpacked / 'dtb').read_bytes() != dtb.read_bytes():
+        if (unpacked / 'dtb').read_bytes() != dtb_bytes:
             fail(f'{output}: the unpacked DTB differs')
-        start = (PAGE + align(len(frame)) + align(ramdisk.stat().st_size) +
-                 align(dtb.stat().st_size))
+        start = (pagesize + align(len(frame), pagesize) +
+                 align(ramdisk.stat().st_size, pagesize) +
+                 align(len(dtb_bytes), pagesize))
         if tail_data and image_data[start:start + len(tail_data)] != tail_data:
             fail(f'{output}: the tail is not after the DTB')
         if evidence:
@@ -612,13 +637,13 @@ def main():
         'image_sha256': sha(image.read_bytes()),
         'kernel_payload_sha256': sha(frame),
         'ramdisk_sha256': sha(ramdisk.read_bytes()),
-        'dtb_sha256': sha(dtb.read_bytes()),
+        'dtb_sha256': sha(dtb_bytes),
         'tail_sha256': sha(tail_data) if tail_data else None,
         'text_offset': image_text_offset,
         'patched_text_offset': template_data['kernel_text_offset'],
         'cmdline': template_data['cmdline'],
         'header_version': 2,
-        'page_size': PAGE,
+        'page_size': pagesize,
     }
     if evidence:
         (evidence / 'boot-format.json').write_text(json.dumps(record, indent=2) + '\n')
