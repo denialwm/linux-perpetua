@@ -69,6 +69,15 @@
 		reg = <0 0x80000000 0 0>;
 	};
 
+	fingerprint {
+		compatible = "fpc,fpc1020";
+		reset-gpios = <&tlmm 16 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 112 GPIO_ACTIVE_HIGH>;
+		firmware-name = "qcom/sm7250/google/barbet/fpctzappfingerprint.mbn";
+		pinctrl-0 = <&fpc_reset_default>, <&fpc_irq_default>;
+		pinctrl-names = "default";
+	};
+
 	barbet_battery {
 		compatible = "google,barbet-battery";
 		io-channels = <&pm7250b_adc 0x84>;
@@ -654,6 +663,21 @@
 &tlmm {
 	/* Secure-world peripherals: do not read their pin configuration. */
 	gpio-reserved-ranges = <0 4>, <59 4>;
+
+	fpc_reset_default: fpc-reset-default-state {
+		pins = "gpio16";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	fpc_irq_default: fpc-irq-default-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
