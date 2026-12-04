@@ -628,7 +628,13 @@ static void pci_configure_wake_irq(struct pci_dev *pdev, struct gpio_desc *wake)
 		return;
 	}
 
-	device_init_wakeup(&pdev->dev, true);
+	/*
+	 * Mark wakeup-capable without enabling wakeup by default (matching
+	 * pci_pm_init()): otherwise a Root Port arms its level-triggered WAKE#
+	 * IRQ even when its endpoint is powered off in D3cold and pulls WAKE#
+	 * low, causing an interrupt storm during s2idle.
+	 */
+	device_set_wakeup_capable(&pdev->dev, true);
 }
 
 void pci_configure_of_wake_gpio(struct pci_dev *dev)
