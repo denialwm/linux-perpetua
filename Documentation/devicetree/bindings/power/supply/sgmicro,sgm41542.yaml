@@ -20,6 +20,12 @@ properties:
   compatible:
     const: sgmicro,sgm41542
 
+  ce-gpios:
+    maxItems: 1
+    description:
+      GPIO connected to the active low charge enable (CE) pin. Without it,
+      the pin is taken to be tied low.
+
   input-current-limit-microamp:
     default: 2400000
     minimum: 100000
