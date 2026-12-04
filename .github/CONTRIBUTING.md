@@ -76,6 +76,9 @@ Its description holds:
   device, each marked works, partly works or does not work, with a line on
   what is missing where it partly works
 - whether the device charges on this kernel
+- the AI model used, if any (name and version), and which parts of the change
+  were not tested on the device. Using one is fine; you answer for the result
+  either way
 
 The pull request holds the kernel only. Userspace (Phonewave packages, boot
 image packing, Droidloom) lives in its own repositories and comes as separate
