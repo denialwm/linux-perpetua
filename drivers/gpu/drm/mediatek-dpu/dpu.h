@@ -35,6 +35,7 @@ struct dpu_soc {
 	unsigned int num_pipes;
 	unsigned int dma_bits;
 	unsigned int ovl_offset;
+	unsigned int ovl_2l_offset;
 	unsigned int dsc_offset;
 	unsigned int dsi_offset;
 	unsigned int cmdq_offset;
@@ -136,6 +137,7 @@ bool dpu_dsi_frame_done(u32 status);
 
 void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 		    unsigned int height);
+void dpu_ovl_disable_layers(void __iomem *ovl);
 void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 		     unsigned int pipe);
 void dpu_ovl_irq_enable(void __iomem *ovl, bool enable);

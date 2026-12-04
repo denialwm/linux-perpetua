@@ -57,6 +57,13 @@ void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 	writel(0, ovl + OVL_L_OFFSET(0));
 }
 
+void dpu_ovl_disable_layers(void __iomem *ovl)
+{
+	writel(0, ovl + OVL_SRC_CON);
+	writel(0, ovl + OVL_RDMA_CTRL(0));
+	writel(0, ovl + OVL_RDMA_CTRL(1));
+}
+
 /*
  * Point layer 0 at this pipe's stripe of the frame, or turn the layers
  * off. Layer 0 keeps the format that the bootloader set up and blends with

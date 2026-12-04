@@ -362,6 +362,9 @@ static void dpu_encoder_atomic_enable(struct drm_encoder *encoder,
 	int ret;
 
 	if (dpu->soc->cmd_mode) {
+		if (dpu->soc->ovl_2l_offset)
+			dpu_ovl_disable_layers(dpu->dispsys[0] +
+					       dpu->soc->ovl_2l_offset);
 		dpu_ovl_config(dpu->ovl[0], crtc_state->adjusted_mode.hdisplay,
 			       crtc_state->adjusted_mode.vdisplay);
 		dpu_dsi_cmd_enable(dpu);
@@ -705,6 +708,7 @@ static const struct dpu_soc mt6877_dpu = {
 	.num_pipes = 1,
 	.dma_bits = 32,
 	.ovl_offset = 0x5000,
+	.ovl_2l_offset = 0x6000,
 	.dsc_offset = 0x12000,
 	.dsi_offset = 0x13000,
 	.cmdq_offset = 0x200,
