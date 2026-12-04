@@ -606,6 +606,11 @@
 				#size-cells = <0>;
 				#power-domain-cells = <1>;
 
+				power-domain@MT6877_POWER_DOMAIN_CONN {
+					reg = <MT6877_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
 				power-domain@MT6877_POWER_DOMAIN_MFG0 {
 					reg = <MT6877_POWER_DOMAIN_MFG0>;
 					#address-cells = <1>;
@@ -792,6 +797,31 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		consys: connectivity@18000000 {
+			compatible = "mediatek,mt6877-consys";
+			reg = <0 0x18000000 0 0x80000>,
+			      <0 0x10007200 0 0x4>,
+			      <0 0x1000f800 0 0x10>;
+			reg-names = "consys", "toprgu-conn", "srclken-rc";
+			ranges = <0 0 0x18000000 0x700000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			clocks = <&clk26m>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CONN>;
+			pinctrl-names = "default", "sleep", "adie-strap";
+			pinctrl-0 = <&conn_pins>;
+			pinctrl-1 = <&conn_sleep_pins>;
+			pinctrl-2 = <&conn_adie_strap_pins>;
+			status = "disabled";
+
+			wifi: wifi@0 {
+				compatible = "mediatek,mt6877-wifi";
+				reg = <0 0x700000>;
+				interrupts = <GIC_SPI 463 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
 		};
 	};
 };

@@ -78,12 +78,34 @@
 			console-size = <0x40000>;
 			pmsg-size = <0x10000>;
 		};
+
+		consys_emi: consys-reserve-memory {
+			no-map;
+			size = <0 0x780000>;
+			alignment = <0 0x100000>;
+			alloc-ranges = <0 0x50000000 0 0x40000000>;
+		};
+
+		wifi_dma: wifi-reserve-memory {
+			compatible = "restricted-dma-pool";
+			size = <0 0xf20000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
 	};
 };
 
 &cci {
 	proc-supply = <&mt6315_6_vbuck3>;
 	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
+};
+
+&consys {
+	memory-region = <&consys_emi>;
+	vcn18-supply = <&mt6359_vcn18_ldo_reg>;
+	vcn13-supply = <&mt6359_vcn13_ldo_reg>;
+	vcn33-1-supply = <&mt6359_vcn33_1_ldo_reg>;
+	status = "okay";
 };
 
 &cpu0 {
@@ -258,6 +280,16 @@
 	regulator-always-on;
 };
 
+&mt6359_vcn13_ldo_reg {
+	regulator-min-microvolt = <1300000>;
+	regulator-max-microvolt = <1300000>;
+};
+
+&mt6359_vcn33_1_ldo_reg {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+};
+
 &mt6359_vcore_buck_reg {
 	regulator-always-on;
 };
@@ -339,6 +371,55 @@
 };
 
 &pio {
+	conn_adie_strap_pins: conn-adie-strap-pins {
+		pins-strap {
+			pinmux = <PINMUX_GPIO204__FUNC_GPIO204>;
+			output-high;
+		};
+	};
+
+	conn_pins: conn-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO196__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO198__FUNC_CONN_HRST_B>,
+				 <PINMUX_GPIO199__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO201__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO202__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO203__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO204__FUNC_CONN_WF_CTRL2>,
+				 <PINMUX_GPIO205__FUNC_CONN_WF_CTRL3>,
+				 <PINMUX_GPIO206__FUNC_CONN_WF_CTRL4>;
+			drive-strength = <2>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO197__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO200__FUNC_CONN_TOP_DATA>;
+			bias-pull-up;
+			drive-strength = <2>;
+		};
+	};
+
+	conn_sleep_pins: conn-sleep-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO196__FUNC_GPIO196>,
+				 <PINMUX_GPIO198__FUNC_GPIO198>,
+				 <PINMUX_GPIO199__FUNC_GPIO199>,
+				 <PINMUX_GPIO201__FUNC_GPIO201>,
+				 <PINMUX_GPIO202__FUNC_GPIO202>,
+				 <PINMUX_GPIO203__FUNC_GPIO203>,
+				 <PINMUX_GPIO204__FUNC_GPIO204>,
+				 <PINMUX_GPIO205__FUNC_GPIO205>,
+				 <PINMUX_GPIO206__FUNC_GPIO206>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO197__FUNC_GPIO197>,
+				 <PINMUX_GPIO200__FUNC_GPIO200>;
+			bias-pull-down;
+		};
+	};
+
 	i2c0_pins: i2c0-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO64__FUNC_SCL0>,
@@ -454,5 +535,13 @@
 };
 
 &ufshci {
+	status = "okay";
+};
+
+&wifi {
+	memory-region = <&wifi_dma>;
+	firmware-name = "mediatek/ivan-wifi-nvram.bin";
+	mediatek,rom-firmware-name = "mediatek/soc5_0_ram_wmmcu_1c_1_hdr.bin";
+	mediatek,ram-firmware-name = "mediatek/WIFI_RAM_CODE_soc5_0_1c_1.bin";
 	status = "okay";
 };
