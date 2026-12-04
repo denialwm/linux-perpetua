@@ -244,6 +244,8 @@ static const struct panfrost_model gpu_models[] = {
 
 	GPU_MODEL(g78, 0x9002,
 		GPU_REV(g78, 0, 0)),
+	GPU_MODEL(g68, 0x9004,
+		GPU_REV(g68, 0, 0)),
 	{0},
 };
 
