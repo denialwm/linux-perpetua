@@ -297,6 +297,33 @@ static const struct regmap_config edt_M06_i2c_regmap_config = {
 	.write = edt_M06_i2c_write,
 };
 
+static int edt_ft5x06_ts_read_ft3518(struct edt_ft5x06_ts_data *tsdata,
+				     u8 *rdbuf)
+{
+	unsigned int dummy;
+	int error;
+
+	memset(rdbuf, 0xff, tsdata->tdata_len);
+	rdbuf[0] = 0;
+
+	/*
+	 * FT3518 locks its report buffer on the first read and only advances
+	 * to the next frame once register 0x3e is read in a second transfer.
+	 */
+	error = regmap_bulk_read(tsdata->regmap, 0x01, &rdbuf[1], 15);
+	if (error)
+		return error;
+
+	if (rdbuf[1] == 0xff && rdbuf[2] == 0x00 && rdbuf[3] == 0xff)
+		return 0;
+
+	if (rdbuf[15] == 0xff)
+		return regmap_read(tsdata->regmap, 0x3e, &dummy);
+
+	return regmap_bulk_read(tsdata->regmap, 0x10, &rdbuf[16],
+				tsdata->tdata_len - 16);
+}
+
 static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 {
 	struct edt_ft5x06_ts_data *tsdata = dev_id;
@@ -305,9 +332,13 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	int i, type, x, y, id;
 	int error;
 
-	memset(rdbuf, 0, sizeof(rdbuf));
-	error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
-				 tsdata->tdata_len);
+	if (tsdata->drop_unused) {
+		error = edt_ft5x06_ts_read_ft3518(tsdata, rdbuf);
+	} else {
+		memset(rdbuf, 0, sizeof(rdbuf));
+		error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd,
+					 rdbuf, tsdata->tdata_len);
+	}
 	if (error) {
 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
 				    error);
