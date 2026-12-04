@@ -30,6 +30,7 @@
 #define TFA9865_SYS_CTRL1_MANSCONF	BIT(2)	/* I2C configuration done */
 #define TFA9865_SYS_CTRL2		0x02
 #define TFA9865_SYS_CTRL2_AUDFS		GENMASK(3, 0)	/* sample rate */
+#define TFA9865_SYS_CTRL2_FRACTDEL	GENMASK(11, 5)	/* V/I fractional delay */
 #define TFA9865_REVISIONNUMBER		0x03
 #define TFA9865_REVISIONNUMBER_REV	GENMASK(7, 0)
 #define TFA9865_REVISIONNUMBER_FAM	GENMASK(15, 8)
@@ -41,10 +42,22 @@
 #define TFA9865_STATUS_FLAGS2		0x12
 #define TFA9865_STATUS_FLAGS2_MANSTATE	GENMASK(3, 0)	/* device manager state */
 #define TFA9865_TDM_CFG1		0x21
+#define TFA9865_TDM_CFG1_TDMDCE		BIT(3)	/* DC input channel */
+#define TFA9865_TDM_CFG1_TDMSRC0E	BIT(4)	/* sense output */
 #define TFA9865_TDM_CFG1_TDMSPKS	8	/* slot for the amplifier input */
+#define TFA9865_TDM_CFG1_TDMDCS		GENMASK(15, 12)	/* slot for the DC input */
+#define TFA9865_TDM_CFG2		0x22
+#define TFA9865_TDM_CFG2_TDMSRC0S	GENMASK(3, 0)	/* slot for the sense output */
 #define TFA9865_TDM_GAIN		0x5f
 #define TFA9865_TDM_GAIN_TDMSPKG	5	/* input attenuation */
 #define TFA9865_TDM_GAIN_TDMSPKG_MAX	31
+#define TFA9865_TDM_SRC_CFG		0x68
+#define TFA9865_TDM_SRC_CFG_MAP		GENMASK(2, 0)
+#define TFA9865_TDM_SRC_CFG_AS		GENMASK(6, 4)
+#define TFA9865_TDM_SRC_CFG_BS		GENMASK(9, 7)
+#define TFA9865_TDM_SRC_CFG_ACLIP	GENMASK(11, 10)
+#define TFA9865_SENSE_CTRL		0x87
+#define TFA9865_SENSE_CTRL_DC_FILTER	BIT(9)
 #define TFA9865_KEY1			0xa0
 #define TFA9865_KEY2			0xa1
 #define TFA9865_KEY1_SEED		0xfb
@@ -69,6 +82,8 @@ struct tfa9865 {
 	struct mutex lock;
 	bool powered;
 	bool unmuted;
+	/* Slot of the sense output, negative when not used */
+	int sense_slot;
 };
 
 /*
@@ -344,6 +359,52 @@ static int tfa9865_write_init(struct tfa9865 *tfa9865, unsigned int devrev)
 	return regmap_multi_reg_write(regmap, tfa9865_mn1_init, ARRAY_SIZE(tfa9865_mn1_init));
 }
 
+/*
+ * Send the sensed current and voltage in the given slot, one 32-bit word with
+ * the current in the upper and the voltage in the lower 16 bits, set up as the
+ * vendor configuration does. The amplifier senses only while it runs out of
+ * its low power modes.
+ */
+static int tfa9865_write_sense(struct tfa9865 *tfa9865)
+{
+	struct regmap *regmap = tfa9865->regmap;
+	unsigned int slot = tfa9865->sense_slot;
+	int ret;
+
+	if (tfa9865->sense_slot < 0)
+		return 0;
+
+	ret = regmap_update_bits(regmap, TFA9865_SYS_CTRL2, TFA9865_SYS_CTRL2_FRACTDEL,
+				 FIELD_PREP(TFA9865_SYS_CTRL2_FRACTDEL, 0x61));
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG1,
+				 TFA9865_TDM_CFG1_TDMDCE | TFA9865_TDM_CFG1_TDMSRC0E |
+				 TFA9865_TDM_CFG1_TDMDCS,
+				 TFA9865_TDM_CFG1_TDMDCE | TFA9865_TDM_CFG1_TDMSRC0E |
+				 FIELD_PREP(TFA9865_TDM_CFG1_TDMDCS, slot ^ 1));
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG2, TFA9865_TDM_CFG2_TDMSRC0S,
+				 FIELD_PREP(TFA9865_TDM_CFG2_TDMSRC0S, slot));
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(regmap, TFA9865_TDM_SRC_CFG,
+				 TFA9865_TDM_SRC_CFG_MAP | TFA9865_TDM_SRC_CFG_AS |
+				 TFA9865_TDM_SRC_CFG_BS | TFA9865_TDM_SRC_CFG_ACLIP,
+				 FIELD_PREP(TFA9865_TDM_SRC_CFG_MAP, 4) |
+				 FIELD_PREP(TFA9865_TDM_SRC_CFG_AS, 1) |
+				 FIELD_PREP(TFA9865_TDM_SRC_CFG_BS, 2) |
+				 FIELD_PREP(TFA9865_TDM_SRC_CFG_ACLIP, 2));
+	if (ret)
+		return ret;
+
+	return regmap_clear_bits(regmap, TFA9865_SENSE_CTRL, TFA9865_SENSE_CTRL_DC_FILTER);
+}
+
 static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 {
 	struct regmap *regmap = tfa9865->regmap;
@@ -379,6 +440,8 @@ static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 	regmap_write(regmap, TFA9865_KEY2, 0x005a);
 
 	ret = tfa9865_write_init(tfa9865, devrev);
+	if (!ret)
+		ret = tfa9865_write_sense(tfa9865);
 
 	/* Lock the keys again */
 	regmap_write(regmap, TFA9865_KEY2, 0);
@@ -413,6 +476,13 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 	tfa9865 = devm_kzalloc(dev, sizeof(*tfa9865), GFP_KERNEL);
 	if (!tfa9865)
 		return -ENOMEM;
+
+	tfa9865->sense_slot = -1;
+	if (!device_property_read_u32(dev, "nxp,sense-slot", &val)) {
+		if (val > 15)
+			return dev_err_probe(dev, -EINVAL, "invalid sense slot %u\n", val);
+		tfa9865->sense_slot = val;
+	}
 
 	i2c_set_clientdata(i2c, tfa9865);
 
