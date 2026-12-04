@@ -644,6 +644,10 @@ patternProperties:
     description: Shenzhen Frida LCD Co., Ltd.
   "^friendlyarm,.*":
     description: Guangzhou FriendlyARM Computer Tech Co., Ltd
+  "^fpc,.*":
+    description: Fingerprint Cards AB
+  "^fsl,.*":
+    description: Freescale Semiconductor
   "^fsl,.*":
     description: Freescale Semiconductor
   "^fujitsu,.*":
