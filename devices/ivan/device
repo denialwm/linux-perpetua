@@ -1,0 +1,5 @@
+# OnePlus Nord CE 2 5G
+name='OnePlus Nord CE 2 5G'
+vendor=mediatek
+soc=mt6877
+boot=android-v2
