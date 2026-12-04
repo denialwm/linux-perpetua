@@ -134,6 +134,7 @@ struct edt_ft5x06_ts_data {
 	int offset_y;
 	int report_rate;
 	int max_support_points;
+	bool drop_unused;
 	int point_len;
 	u8 tdata_cmd;
 	int tdata_len;
@@ -150,6 +151,7 @@ struct edt_ft5x06_ts_data {
 
 struct edt_i2c_chip_data {
 	int  max_support_points;
+	bool drop_unused;
 };
 
 static const struct regmap_config edt_ft5x06_i2c_regmap_config = {
@@ -312,6 +314,19 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 		goto out;
 	}
 
+	if (tsdata->drop_unused) {
+		u8 points = rdbuf[2] & 0x0f;
+
+		if (points > tsdata->max_support_points)
+			goto out;
+		if (!points) {
+			input_mt_drop_unused(tsdata->input);
+			input_mt_report_pointer_emulation(tsdata->input, true);
+			input_sync(tsdata->input);
+			goto out;
+		}
+	}
+
 	for (i = 0; i < tsdata->max_support_points; i++) {
 		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
 
@@ -341,6 +356,8 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 					       x, y, true);
 	}
 
+	if (tsdata->drop_unused)
+		input_mt_drop_unused(tsdata->input);
 	input_mt_report_pointer_emulation(tsdata->input, true);
 	input_sync(tsdata->input);
 
@@ -1157,6 +1174,7 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	}
 
 	tsdata->max_support_points = chip_data->max_support_points;
+	tsdata->drop_unused = chip_data->drop_unused;
 
 	tsdata->vcc = devm_regulator_get(&client->dev, "vcc");
 	if (IS_ERR(tsdata->vcc))
@@ -1457,6 +1475,7 @@ static const struct edt_i2c_chip_data edt_ft5x06_data = {
 
 static const struct edt_i2c_chip_data edt_ft3518_data = {
 	.max_support_points = 10,
+	.drop_unused = true,
 };
 
 static const struct edt_i2c_chip_data edt_ft5452_data = {
