@@ -2248,6 +2248,20 @@
 		drive-strength = <6>;
 		bias-pull-up;
 	};
+
+	qup_uart18_sleep_tx: qup-uart18-sleep-tx-state {
+		pins = "gpio26";
+		function = "qup3_se5";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart18_sleep_rx: qup-uart18-sleep-rx-state {
+		pins = "gpio27";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
 };
 
 &uart7 {
@@ -2255,6 +2269,13 @@
 };
 
 &uart18 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 27 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart18_default>, <&qup_uart18_cts_rts>;
+	pinctrl-1 = <&qup_uart18_sleep_tx>, <&qup_uart18_sleep_rx>,
+		    <&qup_uart18_cts_rts>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	/* Bluetooth half of the peach combo: a WCN7860-style Brahma controller */
