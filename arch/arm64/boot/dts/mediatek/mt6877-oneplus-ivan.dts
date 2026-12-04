@@ -13,7 +13,7 @@
 	chassis-type = "handset";
 
 	chosen {
-		bootargs = "rdinit=/init console=tty0 panic=10 clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused";
 
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6877";
@@ -36,6 +36,18 @@
 		ranges;
 
 		/*
+		 * OVL0 addresses physical memory with 32 bits, so keep
+		 * CMA allocations below 4 GiB.
+		 */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0 0x10000000>;
+			alloc-ranges = <0 0x40000000 0 0xc0000000>;
+			linux,cma-default;
+		};
+
+		/*
 		 * The bootloader reserves this region as mblock-14-pstore
 		 * and preserves it across warm resets.
 		 */
@@ -47,6 +59,15 @@
 			console-size = <0x40000>;
 			pmsg-size = <0x10000>;
 		};
+	};
+};
+
+&dpu {
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,ams643ag01";
+		reg = <0>;
 	};
 };
 
