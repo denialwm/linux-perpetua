@@ -143,6 +143,8 @@ static const struct snd_soc_dapm_widget tfa9865_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("Amp Input", SND_SOC_NOPM, 0, 0, &tdmspks_mux),
 	SND_SOC_DAPM_AIF_IN("AIFINL", "HiFi Playback", 0, SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_AIF_IN("AIFINR", "HiFi Playback", 1, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_INPUT("SENSE"),
+	SND_SOC_DAPM_AIF_OUT("AIFOUT", "HiFi Capture", 0, SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route tfa9865_dapm_routes[] = {
@@ -153,6 +155,7 @@ static const struct snd_soc_dapm_route tfa9865_dapm_routes[] = {
 	{"Amp", "Switch", "Amp Input"},
 	{"Amp Input", "Left", "AIFINL"},
 	{"Amp Input", "Right", "AIFINR"},
+	{"AIFOUT", NULL, "SENSE"},
 };
 
 static const struct snd_soc_component_driver tfa9865_component = {
@@ -227,6 +230,15 @@ static struct snd_soc_dai_driver tfa9865_dai = {
 	.name = "tfa9865-hifi",
 	.playback = {
 		.stream_name	= "HiFi Playback",
+		.formats	= SNDRV_PCM_FMTBIT_S32_LE,
+		.rates		= SNDRV_PCM_RATE_8000_48000,
+		.rate_min	= 8000,
+		.rate_max	= 48000,
+		.channels_min	= 1,
+		.channels_max	= 2,
+	},
+	.capture = {
+		.stream_name	= "HiFi Capture",
 		.formats	= SNDRV_PCM_FMTBIT_S32_LE,
 		.rates		= SNDRV_PCM_RATE_8000_48000,
 		.rate_min	= 8000,
