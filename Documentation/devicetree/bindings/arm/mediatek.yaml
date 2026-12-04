@@ -74,6 +74,10 @@ properties:
           - const: mediatek,mt6797
       - items:
           - enum:
+              - oneplus,ivan
+          - const: mediatek,mt6877
+      - items:
+          - enum:
               - lenovo,tb373fu
           - const: mediatek,mt6897
       - items:
