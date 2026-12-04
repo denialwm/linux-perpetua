@@ -155,6 +155,7 @@ static const struct mtk_clk_desc mt6877_mcu_desc = {
 #define MFGPLL_CON3_ISO_EN		BIT(1)
 #define MFGPLL_DDS_SHIFT		14
 
+#define TOPCKGEN_CLK_CFG_20		0x120
 #define TOPCKGEN_CLK_CFG_20_SET		0x124
 #define TOPCKGEN_CLK_CFG_20_CLR		0x128
 #define TOPCKGEN_MFG_INTERNAL2_SEL	BIT(18)
@@ -162,13 +163,15 @@ static const struct mtk_clk_desc mt6877_mcu_desc = {
 
 #define MFGPLL_MIN_RATE			(187500UL * KILO)
 #define MFGPLL_MAX_RATE			(1900000UL * KILO)
-#define MFGPLL_POSDIV8_MAX		(475000UL * KILO)
+#define MFGPLL_POSDIV4_MIN		(375000UL * KILO)
 #define MFGPLL_POSDIV4_MAX		(950000UL * KILO)
 
 struct mt6877_mfg_clk {
+	struct clk_hw pll_hw;
 	struct clk_hw hw;
 	void __iomem *base;
 	struct regmap *topckgen;
+	unsigned long ref_rate;
 	spinlock_t lock;
 };
 
@@ -185,7 +188,7 @@ static void mt6877_mfg_calc(unsigned long rate, unsigned long parent_rate,
 	rate = clamp(rate, MFGPLL_MIN_RATE, MFGPLL_MAX_RATE);
 	if (rate > MFGPLL_POSDIV4_MAX)
 		*posdiv_pow = 1;
-	else if (rate > MFGPLL_POSDIV8_MAX)
+	else if (rate >= MFGPLL_POSDIV4_MIN)
 		*posdiv_pow = 2;
 	else
 		*posdiv_pow = 3;
@@ -195,10 +198,8 @@ static void mt6877_mfg_calc(unsigned long rate, unsigned long parent_rate,
 	*pcw = div64_u64(num, parent_rate) & MFGPLL_CON1_PCW_MASK;
 }
 
-static unsigned long mt6877_mfg_recalc_rate(struct clk_hw *hw,
-					    unsigned long parent_rate)
+static unsigned long mt6877_mfg_read_rate(struct mt6877_mfg_clk *mfg)
 {
-	struct mt6877_mfg_clk *mfg = to_mt6877_mfg_clk(hw);
 	u32 con1 = readl(mfg->base + MFGPLL1_CON1);
 	u32 posdiv_pow = (con1 & MFGPLL_CON1_POSDIV_MASK) >>
 			 MFGPLL_CON1_POSDIV_SHIFT;
@@ -207,18 +208,71 @@ static unsigned long mt6877_mfg_recalc_rate(struct clk_hw *hw,
 	if (posdiv_pow > 4)
 		posdiv_pow = 4;
 
-	return div64_u64((u64)parent_rate * pcw,
+	return div64_u64((u64)mfg->ref_rate * pcw,
 			 BIT(posdiv_pow + MFGPLL_DDS_SHIFT));
+}
+
+static unsigned long mt6877_mfgpll1_recalc_rate(struct clk_hw *hw,
+						unsigned long parent_rate)
+{
+	struct mt6877_mfg_clk *mfg = container_of(hw, struct mt6877_mfg_clk,
+						  pll_hw);
+
+	return mt6877_mfg_read_rate(mfg);
+}
+
+static const struct clk_ops mt6877_mfgpll1_clk_ops = {
+	.recalc_rate = mt6877_mfgpll1_recalc_rate,
+};
+
+static unsigned long mt6877_mfg_recalc_rate(struct clk_hw *hw,
+					    unsigned long parent_rate)
+{
+	return mt6877_mfg_read_rate(to_mt6877_mfg_clk(hw));
 }
 
 static int mt6877_mfg_determine_rate(struct clk_hw *hw,
 				     struct clk_rate_request *req)
 {
+	struct mt6877_mfg_clk *mfg = to_mt6877_mfg_clk(hw);
 	u32 pcw, posdiv_pow;
 
-	mt6877_mfg_calc(req->rate, req->best_parent_rate, &pcw, &posdiv_pow);
-	req->rate = div64_u64((u64)req->best_parent_rate * pcw,
+	mt6877_mfg_calc(req->rate, mfg->ref_rate, &pcw, &posdiv_pow);
+	req->rate = div64_u64((u64)mfg->ref_rate * pcw,
 			      BIT(posdiv_pow + MFGPLL_DDS_SHIFT));
+	return 0;
+}
+
+static u8 mt6877_mfg_get_parent(struct clk_hw *hw)
+{
+	struct mt6877_mfg_clk *mfg = to_mt6877_mfg_clk(hw);
+	u32 val = 0;
+
+	regmap_read(mfg->topckgen, TOPCKGEN_CLK_CFG_20, &val);
+	return (val & TOPCKGEN_MFG_INTERNAL2_SEL) ? 0 : 1;
+}
+
+static int mt6877_mfg_set_parent(struct clk_hw *hw, u8 index)
+{
+	struct mt6877_mfg_clk *mfg = to_mt6877_mfg_clk(hw);
+	unsigned long flags;
+
+	spin_lock_irqsave(&mfg->lock, flags);
+
+	if (index == 0) {
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_SET,
+			     TOPCKGEN_MFG_INTERNAL2_SEL);
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
+			     TOPCKGEN_MFG_INTERNAL1_SEL);
+	} else {
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
+			     TOPCKGEN_MFG_INTERNAL1_SEL);
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
+			     TOPCKGEN_MFG_INTERNAL2_SEL);
+	}
+
+	spin_unlock_irqrestore(&mfg->lock, flags);
+
 	return 0;
 }
 
@@ -227,41 +281,49 @@ static int mt6877_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct mt6877_mfg_clk *mfg = to_mt6877_mfg_clk(hw);
 	unsigned long flags;
-	u32 pcw, posdiv_pow, con0, con3, pll;
+	u32 pcw, posdiv_pow, con0, con3, pll, cfg20 = 0;
+	bool on_main;
 
-	mt6877_mfg_calc(rate, parent_rate, &pcw, &posdiv_pow);
+	mt6877_mfg_calc(rate, mfg->ref_rate, &pcw, &posdiv_pow);
 	pll = MFGPLL_CON1_PCW_CHG |
 	      (posdiv_pow << MFGPLL_CON1_POSDIV_SHIFT) | pcw;
 
 	spin_lock_irqsave(&mfg->lock, flags);
 
-	/* Ensure parking PLL (MFGPLL4) is enabled before switching to it. */
-	con0 = readl(mfg->base + MFGPLL4_CON0);
-	if (!(con0 & MFGPLL_CON0_EN)) {
-		con3 = readl(mfg->base + MFGPLL4_CON3);
-		writel(con3 | MFGPLL_CON3_PWR_ON, mfg->base + MFGPLL4_CON3);
-		udelay(1);
-		writel((con3 | MFGPLL_CON3_PWR_ON) & ~MFGPLL_CON3_ISO_EN,
-		       mfg->base + MFGPLL4_CON3);
-		udelay(1);
-		writel(con0 | MFGPLL_CON0_EN, mfg->base + MFGPLL4_CON0);
-		udelay(20);
-	}
+	regmap_read(mfg->topckgen, TOPCKGEN_CLK_CFG_20, &cfg20);
+	on_main = !!(cfg20 & TOPCKGEN_MFG_INTERNAL2_SEL);
 
-	/* Park GPU clock on MFGPLL4 while updating MFGPLL1. */
-	regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_SET,
-		     TOPCKGEN_MFG_INTERNAL1_SEL);
-	regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
-		     TOPCKGEN_MFG_INTERNAL2_SEL);
+	if (on_main) {
+		/* Ensure parking PLL (MFGPLL4) is enabled before switching to it. */
+		con0 = readl(mfg->base + MFGPLL4_CON0);
+		if (!(con0 & MFGPLL_CON0_EN)) {
+			con3 = readl(mfg->base + MFGPLL4_CON3);
+			writel(con3 | MFGPLL_CON3_PWR_ON, mfg->base + MFGPLL4_CON3);
+			udelay(1);
+			writel((con3 | MFGPLL_CON3_PWR_ON) & ~MFGPLL_CON3_ISO_EN,
+			       mfg->base + MFGPLL4_CON3);
+			udelay(1);
+			writel(con0 | MFGPLL_CON0_EN, mfg->base + MFGPLL4_CON0);
+			udelay(20);
+		}
+
+		/* Park GPU clock on MFGPLL4 while updating MFGPLL1. */
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_SET,
+			     TOPCKGEN_MFG_INTERNAL1_SEL);
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
+			     TOPCKGEN_MFG_INTERNAL2_SEL);
+	}
 
 	writel(pll, mfg->base + MFGPLL1_CON1);
 	udelay(20);
 
-	/* Switch GPU clock back to MFGPLL1. */
-	regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_SET,
-		     TOPCKGEN_MFG_INTERNAL2_SEL);
-	regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
-		     TOPCKGEN_MFG_INTERNAL1_SEL);
+	if (on_main) {
+		/* Switch GPU clock back to MFGPLL1. */
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_SET,
+			     TOPCKGEN_MFG_INTERNAL2_SEL);
+		regmap_write(mfg->topckgen, TOPCKGEN_CLK_CFG_20_CLR,
+			     TOPCKGEN_MFG_INTERNAL1_SEL);
+	}
 
 	spin_unlock_irqrestore(&mfg->lock, flags);
 
@@ -271,6 +333,8 @@ static int mt6877_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 static const struct clk_ops mt6877_mfg_clk_ops = {
 	.recalc_rate = mt6877_mfg_recalc_rate,
 	.determine_rate = mt6877_mfg_determine_rate,
+	.get_parent = mt6877_mfg_get_parent,
+	.set_parent = mt6877_mfg_set_parent,
 	.set_rate = mt6877_mfg_set_rate,
 };
 
@@ -279,7 +343,15 @@ static int clk_mt6877_gpu_pll_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct clk_hw_onecell_data *clk_data;
 	struct mt6877_mfg_clk *mfg;
-	static const char * const parent_names[] = { "clk26m" };
+	static const char * const pll_parent_names[] = { "clk26m" };
+	static const char * const parent_names[] = { "mfgpll1", "clk26m" };
+	struct clk_init_data pll_init = {
+		.name = "mfgpll1",
+		.ops = &mt6877_mfgpll1_clk_ops,
+		.parent_names = pll_parent_names,
+		.num_parents = ARRAY_SIZE(pll_parent_names),
+		.flags = CLK_IS_CRITICAL,
+	};
 	struct clk_init_data init = {
 		.name = "mfg_ck",
 		.ops = &mt6877_mfg_clk_ops,
@@ -304,6 +376,14 @@ static int clk_mt6877_gpu_pll_probe(struct platform_device *pdev)
 				     "failed to find topckgen syscon\n");
 
 	spin_lock_init(&mfg->lock);
+	mfg->ref_rate = 26000000UL;
+	mfg->pll_hw.init = &pll_init;
+
+	ret = devm_clk_hw_register(dev, &mfg->pll_hw);
+	if (ret)
+		return ret;
+
+	mfg->ref_rate = clk_hw_get_rate(clk_hw_get_parent(&mfg->pll_hw)) ?: 26000000UL;
 	mfg->hw.init = &init;
 
 	ret = devm_clk_hw_register(dev, &mfg->hw);
