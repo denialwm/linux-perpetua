@@ -1891,6 +1891,14 @@ config REGULATOR_VQMMC_IPQ4019
 	  This driver provides support for the VQMMC LDO I/0
 	  voltage regulator of the IPQ4019 SD/EMMC controller.
 
+config REGULATOR_FAN53870
+	tristate "ON Semiconductor FAN53870 camera LDOs"
+	depends on I2C && OF
+	select REGMAP_I2C
+	help
+	  This driver supports the seven I2C-programmable LDOs of the ON
+	  Semiconductor FAN53870 camera power management IC.
+
 config REGULATOR_WL2866D
 	tristate "Will Semiconductor WL2866D camera LDOs"
 	depends on I2C && OF

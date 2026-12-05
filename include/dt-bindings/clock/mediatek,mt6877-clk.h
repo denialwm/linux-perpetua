@@ -15,7 +15,9 @@
 #define CLK_APMIXED_APLL1		5
 #define CLK_APMIXED_APLL2		6
 #define CLK_APMIXED_MSDCPLL		7
-#define CLK_APMIXED_NR_CLK		8
+#define CLK_APMIXED_MMPLL		8
+#define CLK_APMIXED_TVDPLL		9
+#define CLK_APMIXED_NR_CLK		10
 
 /* TOPCKGEN */
 #define CLK_TOP_MAINPLL_D4_D4		0
@@ -70,7 +72,35 @@
 #define CLK_TOP_UNIVPLL_D4_D4		49
 #define CLK_TOP_UNIVPLL_D4_D2		50
 #define CLK_TOP_DPMAIF_MAIN_SEL		51
-#define CLK_TOP_NR_CLK			52
+#define CLK_TOP_MAINPLL_D4		52
+#define CLK_TOP_UNIVPLL_D4		53
+#define CLK_TOP_UNIVPLL_D5		54
+#define CLK_TOP_UNIVPLL_D6		55
+#define CLK_TOP_UNIVPLL_D6_D4		56
+#define CLK_TOP_UNIVPLL_D6_D8		57
+#define CLK_TOP_UNIVPLL_D6_D16		58
+#define CLK_TOP_UNIVPLL_192M_D4		59
+#define CLK_TOP_UNIVPLL_192M_D8		60
+#define CLK_TOP_UNIVPLL_192M_D16	61
+#define CLK_TOP_UNIVPLL_192M_D32	62
+#define CLK_TOP_MMPLL_D5_D2		63
+#define CLK_TOP_MMPLL_D6		64
+#define CLK_TOP_MMPLL_D7		65
+#define CLK_TOP_TVDPLL_D2		66
+#define CLK_TOP_F26M_D2			67
+#define CLK_TOP_CAM_SEL			68
+#define CLK_TOP_CCU_SEL			69
+#define CLK_TOP_CAMTG_SEL		70
+#define CLK_TOP_CAMTG2_SEL		71
+#define CLK_TOP_CAMTG3_SEL		72
+#define CLK_TOP_CAMTG4_SEL		73
+#define CLK_TOP_CAMTG5_SEL		74
+#define CLK_TOP_SENINF_SEL		75
+#define CLK_TOP_SENINF1_SEL		76
+#define CLK_TOP_SENINF2_SEL		77
+#define CLK_TOP_SENINF3_SEL		78
+#define CLK_TOP_CAMTM_SEL		79
+#define CLK_TOP_NR_CLK			80
 
 /* INFRACFG_AO */
 #define CLK_INFRA_AUDIO			0
@@ -129,6 +159,43 @@
 #define CLK_IMPS_I2C8			2
 #define CLK_IMPS_I2C9			3
 #define CLK_IMPS_NR_CLK			4
+
+/* IMP_IIC_WRAP_WS */
+#define CLK_IMPWS_I2C1			0
+#define CLK_IMPWS_I2C2			1
+#define CLK_IMPWS_I2C4			2
+#define CLK_IMPWS_NR_CLK		3
+
+/* CAMSYS_MAIN */
+#define CLK_CAM_M_LARB13		0
+#define CLK_CAM_M_LARB14		1
+#define CLK_CAM_M_CAM			2
+#define CLK_CAM_M_CAMTG			3
+#define CLK_CAM_M_SENINF		4
+#define CLK_CAM_M_CAMSV0		5
+#define CLK_CAM_M_CAMSV1		6
+#define CLK_CAM_M_CAMSV2		7
+#define CLK_CAM_M_CAMSV3		8
+#define CLK_CAM_M_CCU0			9
+#define CLK_CAM_M_CCU1			10
+#define CLK_CAM_M_MRAW0			11
+#define CLK_CAM_M_CCU_GALS		12
+#define CLK_CAM_M_CAM2MM_GALS		13
+#define CLK_CAM_M_CAMSV4		14
+#define CLK_CAM_M_PDA			15
+#define CLK_CAM_M_NR_CLK		16
+
+/* CAMSYS_RAWA */
+#define CLK_CAM_RA_LARBX		0
+#define CLK_CAM_RA_CAM			1
+#define CLK_CAM_RA_CAMTG		2
+#define CLK_CAM_RA_NR_CLK		3
+
+/* CAMSYS_RAWB */
+#define CLK_CAM_RB_LARBX		0
+#define CLK_CAM_RB_CAM			1
+#define CLK_CAM_RB_CAMTG		2
+#define CLK_CAM_RB_NR_CLK		3
 
 /* MCUSYS */
 #define CLK_MCU_ARMPLL_LL_SEL		0

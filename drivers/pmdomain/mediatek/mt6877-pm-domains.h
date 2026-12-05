@@ -23,9 +23,21 @@
  #define MT6877_TOP_AXI_PROT_EN_CONN_STEP2	(BIT(14) | BIT(19))
  #define MT6877_TOP_AXI_PROT_EN_MFG1_STEP2	GENMASK(22, 21)
 
+#define MT6877_TOP_AXI_PROT_EN_1_SET		0x2a8
+#define MT6877_TOP_AXI_PROT_EN_1_CLR		0x2ac
+#define MT6877_TOP_AXI_PROT_EN_1_STA1		0x258
+ #define MT6877_TOP_AXI_PROT_EN_1_CAM_STEP2	BIT(22)
+
+#define MT6877_TOP_AXI_PROT_EN_MM_SET		0x2d4
+#define MT6877_TOP_AXI_PROT_EN_MM_CLR		0x2d8
+#define MT6877_TOP_AXI_PROT_EN_MM_STA1		0x2ec
+ #define MT6877_TOP_AXI_PROT_EN_MM_CAM_STEP1	(BIT(0) | BIT(2))
+ #define MT6877_TOP_AXI_PROT_EN_MM_CAM_STEP2	(BIT(1) | BIT(3))
+
 #define MT6877_TOP_AXI_PROT_EN_2_SET		0x714
 #define MT6877_TOP_AXI_PROT_EN_2_CLR		0x718
 #define MT6877_TOP_AXI_PROT_EN_2_STA1		0x724
+ #define MT6877_TOP_AXI_PROT_EN_2_CAM_STEP1	BIT(0)
  #define MT6877_TOP_AXI_PROT_EN_2_AUDIO		BIT(4)
  #define MT6877_TOP_AXI_PROT_EN_2_MFG1_STEP1	GENMASK(6, 5)
 
@@ -169,6 +181,66 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6877[] = {
 					MT6877_TOP_AXI_PROT_EN_2_CLR,
 					MT6877_TOP_AXI_PROT_EN_2_STA1),
 		},
+	},
+	[MT6877_POWER_DOMAIN_CAM] = {
+		.name = "cam",
+		.sta_mask = BIT(23),
+		.ctl_offs = 0xe5c,
+		.pwr_sta_offs = 0xef0,
+		.pwr_sta2nd_offs = 0xef4,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_2_CAM_STEP1,
+					MT6877_TOP_AXI_PROT_EN_2_SET,
+					MT6877_TOP_AXI_PROT_EN_2_CLR,
+					MT6877_TOP_AXI_PROT_EN_2_STA1),
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_MM_CAM_STEP1,
+					MT6877_TOP_AXI_PROT_EN_MM_SET,
+					MT6877_TOP_AXI_PROT_EN_MM_CLR,
+					MT6877_TOP_AXI_PROT_EN_MM_STA1),
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_1_CAM_STEP2,
+					MT6877_TOP_AXI_PROT_EN_1_SET,
+					MT6877_TOP_AXI_PROT_EN_1_CLR,
+					MT6877_TOP_AXI_PROT_EN_1_STA1),
+			BUS_PROT_WR_IGN(INFRA,
+					MT6877_TOP_AXI_PROT_EN_MM_CAM_STEP2,
+					MT6877_TOP_AXI_PROT_EN_MM_SET,
+					MT6877_TOP_AXI_PROT_EN_MM_CLR,
+					MT6877_TOP_AXI_PROT_EN_MM_STA1),
+		},
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6877_POWER_DOMAIN_CAM_RAWA] = {
+		.name = "cam_rawa",
+		.sta_mask = BIT(24),
+		.ctl_offs = 0xe60,
+		.pwr_sta_offs = 0xef0,
+		.pwr_sta2nd_offs = 0xef4,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6877_POWER_DOMAIN_CAM_RAWB] = {
+		.name = "cam_rawb",
+		.sta_mask = BIT(25),
+		.ctl_offs = 0xe64,
+		.pwr_sta_offs = 0xef0,
+		.pwr_sta2nd_offs = 0xef4,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6877_POWER_DOMAIN_CSI] = {
+		.name = "csi",
+		.sta_mask = BIT(30),
+		.ctl_offs = 0xe78,
+		.pwr_sta_offs = 0xef0,
+		.pwr_sta2nd_offs = 0xef4,
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
 };
 
