@@ -66,7 +66,8 @@
 #define CLK_INFRA_AUDIO_26M		1
 #define CLK_INFRA_BTIF			2
 #define CLK_INFRA_APDMA			3
-#define CLK_INFRA_NR_CLK		4
+#define CLK_INFRA_THERM			4
+#define CLK_INFRA_NR_CLK		5
 
 /* AUDSYS */
 #define CLK_AUD_AFE			0

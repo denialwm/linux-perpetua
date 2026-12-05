@@ -590,6 +590,8 @@ static const struct mtk_gate mt6877_infra_clks[] = {
 		 &mt6877_infra0_cg_regs, 31, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(CLK_INFRA_APDMA, "infra_apdma", "clk26m",
 		 &mt6877_infra2_cg_regs, 18, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_THERM, "infra_therm", "clk26m",
+		 &mt6877_infra0_cg_regs, 10, &mtk_clk_gate_ops_setclr),
 };
 
 static const struct mtk_clk_desc mt6877_infra_desc = {
