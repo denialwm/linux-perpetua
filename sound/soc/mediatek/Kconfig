@@ -297,6 +297,16 @@ config SND_SOC_MT8192
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config SND_SOC_MT6877_MT6359
+	tristate "ASoC Audio driver for MT6877 with MT6359 codec"
+	depends on I2C && GPIOLIB
+	depends on SND_SOC_MT8192 && MTK_PMIC_WRAP
+	select SND_SOC_MT6359
+	select SND_SOC_MT6359_ACCDET
+	help
+	  This adds ASoC driver for MediaTek MT6877 boards with the MT6359
+	  PMIC codec and optional external I2S speaker amplifiers.
+
 config SND_SOC_MT8192_MT6359_RT1015_RT5682
 	tristate "ASoC Audio driver for MT8192 with MT6359 RT1015 RT5682 codec"
 	depends on I2C && GPIOLIB

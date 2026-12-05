@@ -14,6 +14,7 @@
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/reset.h>
 #include <sound/soc.h>
 
@@ -2081,9 +2082,14 @@ static int mt8192_afe_runtime_suspend(struct device *dev)
 			   INNER_LOOP_BACK_MODE_MASK_SFT,
 			   0x3f << INNER_LOOP_BACK_MODE_SFT);
 
+	/* disable clocks before marking the shared audsys regmap cache-only */
+	mt8192_afe_disable_clock(afe);
+
 	/* cache only */
 	regcache_cache_only(afe->regmap, true);
 	regcache_mark_dirty(afe->regmap);
+
+	return 0;
 
 skip_regmap:
 	mt8192_afe_disable_clock(afe);
@@ -2096,18 +2102,24 @@ static int mt8192_afe_runtime_resume(struct device *dev)
 	struct mt8192_afe_private *afe_priv = afe->platform_priv;
 	int ret;
 
+	if (afe->regmap && !afe_priv->pm_runtime_bypass_reg_ctl)
+		regcache_cache_only(afe->regmap, false);
+
 	ret = mt8192_afe_enable_clock(afe);
-	if (ret)
+	if (ret) {
+		if (afe->regmap && !afe_priv->pm_runtime_bypass_reg_ctl)
+			regcache_cache_only(afe->regmap, true);
 		return ret;
+	}
 
 	if (!afe->regmap || afe_priv->pm_runtime_bypass_reg_ctl)
 		goto skip_regmap;
 
-	regcache_cache_only(afe->regmap, false);
 	ret = regcache_sync(afe->regmap);
 	if (ret) {
-		regcache_cache_only(afe->regmap, true);
 		mt8192_afe_disable_clock(afe);
+		regcache_cache_only(afe->regmap, true);
+		return ret;
 	}
 
 	/* enable audio sys DCM for power saving */
@@ -2122,6 +2134,9 @@ static int mt8192_afe_runtime_resume(struct device *dev)
 	/* set all output port to 24bit */
 	regmap_write(afe->regmap, AFE_CONN_24BIT, 0xffffffff);
 	regmap_write(afe->regmap, AFE_CONN_24BIT_1, 0xffffffff);
+
+	/* route AFE interrupts to AP MCU */
+	regmap_write(afe->regmap, AFE_IRQ_MCU_EN, 0xffffffff);
 
 	/* enable AFE */
 	regmap_update_bits(afe->regmap, AFE_DAC_CON0, AFE_ON_MASK_SFT, 0x1);
@@ -2164,13 +2179,35 @@ static void mt8192_afe_release_reserved_mem(void *data)
 	of_reserved_mem_device_release(data);
 }
 
+struct mt8192_afe_soc_data {
+	u32 apll1_tuner_cfg;
+	u32 apll2_tuner_cfg;
+	bool optional_reset;
+};
+
+static const struct mt8192_afe_soc_data mt8192_soc_data = {
+	.apll1_tuner_cfg = 0x00000832,
+	.apll2_tuner_cfg = 0x00000634,
+};
+
+static const struct mt8192_afe_soc_data mt6877_soc_data = {
+	.apll1_tuner_cfg = 0x00000372,
+	.apll2_tuner_cfg = 0x00000374,
+	.optional_reset = true,
+};
+
 static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_base_afe *afe;
 	struct mt8192_afe_private *afe_priv;
+	const struct mt8192_afe_soc_data *soc_data;
 	struct device *dev = &pdev->dev;
 	struct reset_control *rstc;
 	int i, ret, irq_id;
+
+	soc_data = device_get_match_data(dev);
+	if (!soc_data)
+		soc_data = &mt8192_soc_data;
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (ret)
@@ -2186,6 +2223,8 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (!afe->platform_priv)
 		return -ENOMEM;
 	afe_priv = afe->platform_priv;
+	afe_priv->apll1_tuner_cfg = soc_data->apll1_tuner_cfg;
+	afe_priv->apll2_tuner_cfg = soc_data->apll2_tuner_cfg;
 
 	afe->dev = dev;
 
@@ -2207,13 +2246,18 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 	}
 
 	/* reset controller to reset audio regs before regmap cache */
-	rstc = devm_reset_control_get_exclusive(dev, "audiosys");
+	if (soc_data->optional_reset)
+		rstc = devm_reset_control_get_optional_exclusive(dev, "audiosys");
+	else
+		rstc = devm_reset_control_get_exclusive(dev, "audiosys");
 	if (IS_ERR(rstc))
 		return dev_err_probe(dev, PTR_ERR(rstc), "could not get audiosys reset\n");
 
-	ret = reset_control_reset(rstc);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to trigger audio reset\n");
+	if (rstc) {
+		ret = reset_control_reset(rstc);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to trigger audio reset\n");
+	}
 
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
@@ -2331,7 +2375,8 @@ static void mt8192_afe_pcm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt8192_afe_pcm_dt_match[] = {
-	{ .compatible = "mediatek,mt8192-audio", },
+	{ .compatible = "mediatek,mt8192-audio", .data = &mt8192_soc_data },
+	{ .compatible = "mediatek,mt6877-audio", .data = &mt6877_soc_data },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mt8192_afe_pcm_dt_match);
