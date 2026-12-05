@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config TRUSTONIC_TEE
+	tristate "Trustonic Kinibi (MobiCore) TEE driver"
+	depends on ARM64 && OF
+	help
+	  This driver provides communication with the Trustonic Kinibi
+	  (MobiCore) Trusted Execution Environment (t-base 500a), exposing
+	  /dev/mobicore (admin) and /dev/mobicore-user (client/GP TEE).
