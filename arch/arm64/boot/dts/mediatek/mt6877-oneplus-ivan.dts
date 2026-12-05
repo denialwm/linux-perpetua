@@ -493,13 +493,13 @@
 
 &mt6359_vsram_proc1_ldo_reg {
 	regulator-min-microvolt = <750000>;
-	regulator-max-microvolt = <1050000>;
+	regulator-max-microvolt = <1150000>;
 	regulator-always-on;
 };
 
 &mt6359_vsram_proc2_ldo_reg {
 	regulator-min-microvolt = <750000>;
-	regulator-max-microvolt = <1050000>;
+	regulator-max-microvolt = <1150000>;
 	regulator-always-on;
 };
 
