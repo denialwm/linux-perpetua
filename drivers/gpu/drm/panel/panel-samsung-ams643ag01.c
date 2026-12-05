@@ -54,6 +54,13 @@ static int ams643ag01_prepare(struct drm_panel *panel)
 		mipi_dsi_msleep(&dsi_ctx, 120);
 		mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
 					       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_SET_TEAR_SCANLINE,
+					     0x09, 0x60);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x27, 0xf2);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 		mipi_dsi_msleep(&dsi_ctx, 20);
 	}
