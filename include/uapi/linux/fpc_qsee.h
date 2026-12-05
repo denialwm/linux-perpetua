@@ -17,6 +17,7 @@
  * root-only and exist only while the driver is bound.
  */
 #define FPC_QSEE_PAGE_SIZE 4096
+#define FPC_QSEE_LISTENER_SIZE 20480
 
 struct fpc_qsee_cmd {
 	__u32 size;

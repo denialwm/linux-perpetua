@@ -36,7 +36,7 @@
 
 #define FPC_TA_NAME		"fpctzappfingerprint"
 #define FPC_LISTENER_ID		0xa
-#define FPC_LISTENER_SIZE	20480
+#define FPC_LISTENER_SIZE	FPC_QSEE_LISTENER_SIZE
 #define FPC_TRANSFER_SIZE	64
 #define FPC_TIMEOUT_MS		2000
 
