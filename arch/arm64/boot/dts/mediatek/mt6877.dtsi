@@ -1155,6 +1155,30 @@
 					#power-domain-cells = <0>;
 				};
 
+				power-domain@MT6877_POWER_DOMAIN_CAM {
+					reg = <MT6877_POWER_DOMAIN_CAM>;
+					clocks = <&topckgen CLK_TOP_CAM_SEL>;
+					clock-names = "cam";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6877_POWER_DOMAIN_CAM_RAWA {
+						reg = <MT6877_POWER_DOMAIN_CAM_RAWA>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@MT6877_POWER_DOMAIN_CAM_RAWB {
+						reg = <MT6877_POWER_DOMAIN_CAM_RAWB>;
+						#power-domain-cells = <0>;
+					};
+				};
+
+				power-domain@MT6877_POWER_DOMAIN_CSI {
+					reg = <MT6877_POWER_DOMAIN_CSI>;
+					#power-domain-cells = <0>;
+				};
+
 				power-domain@MT6877_POWER_DOMAIN_MFG0 {
 					reg = <MT6877_POWER_DOMAIN_MFG0>;
 					#address-cells = <1>;
@@ -1547,6 +1571,40 @@
 			status = "disabled";
 		};
 
+		i2c2: i2c@11d21000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11d21000 0 0x1000>,
+			      <0 0x10220400 0 0x80>;
+			interrupts = <GIC_SPI 146 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_ws CLK_IMPWS_I2C2>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c4: i2c@11d22000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11d22000 0 0x1000>,
+			      <0 0x10220600 0 0x80>;
+			interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_ws CLK_IMPWS_I2C4>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		imp_iic_wrap_ws: clock-controller@11d23000 {
+			compatible = "mediatek,mt6877-imp-iic-wrap-ws", "syscon";
+			reg = <0 0x11d23000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
 		i2c0: i2c@11e00000 {
 			compatible = "mediatek,mt6877-i2c",
 				     "mediatek,mt8188-i2c";
@@ -1682,6 +1740,267 @@
 				mediatek,btif = <&btif>;
 				status = "disabled";
 			};
+		};
+
+		camsys_main: clock-controller@1a000000 {
+			compatible = "mediatek,mt6877-camsys-main", "syscon";
+			reg = <0 0x1a000000 0 0x1000>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			#clock-cells = <1>;
+		};
+
+		camsys_rawa: clock-controller@1a04f000 {
+			compatible = "mediatek,mt6877-camsys-rawa", "syscon";
+			reg = <0 0x1a04f000 0 0x1000>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM_RAWA>;
+			#clock-cells = <1>;
+		};
+
+		camsys_rawb: clock-controller@1a06f000 {
+			compatible = "mediatek,mt6877-camsys-rawb", "syscon";
+			reg = <0 0x1a06f000 0 0x1000>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM_RAWB>;
+			#clock-cells = <1>;
+		};
+
+		mipi_csi0: phy@11c80000 {
+			compatible = "mediatek,mt6877-csi-rx";
+			reg = <0 0x11c80000 0 0x4000>;
+			#phy-cells = <1>;
+			phy-type = <PHY_TYPE_DPHY>;
+			dphy_settle_delay_dt = <0x20>;
+			settle_delay_ck = <0x0>;
+			status = "disabled";
+		};
+
+		mipi_csi1: phy@11c84000 {
+			compatible = "mediatek,mt6877-csi-rx";
+			reg = <0 0x11c84000 0 0x4000>;
+			#phy-cells = <1>;
+			phy-type = <PHY_TYPE_DPHY>;
+			dphy_settle_delay_dt = <0x20>;
+			settle_delay_ck = <0x0>;
+			status = "disabled";
+		};
+
+		mipi_csi2: phy@11c88000 {
+			compatible = "mediatek,mt6877-csi-rx";
+			reg = <0 0x11c88000 0 0x4000>;
+			#phy-cells = <1>;
+			phy-type = <PHY_TYPE_DPHY>;
+			dphy_settle_delay_dt = <0x20>;
+			settle_delay_ck = <0x0>;
+			status = "disabled";
+		};
+
+		mipi_csi3: phy@11c8c000 {
+			compatible = "mediatek,mt6877-csi-rx";
+			reg = <0 0x11c8c000 0 0x4000>;
+			#phy-cells = <1>;
+			phy-type = <PHY_TYPE_DPHY>;
+			dphy_settle_delay_dt = <0x20>;
+			settle_delay_ck = <0x0>;
+			status = "disabled";
+		};
+
+		seninf_core: seninf-core@1a004000 {
+			compatible = "mediatek,mt6877-seninf-core";
+			reg = <0 0x1a004000 0 0xa000>;
+			reg-names = "base";
+			power-domains = <&spm MT6877_POWER_DOMAIN_CSI>,
+					<&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_SENINF>,
+				 <&topckgen CLK_TOP_SENINF_SEL>,
+				 <&topckgen CLK_TOP_SENINF1_SEL>,
+				 <&topckgen CLK_TOP_SENINF2_SEL>,
+				 <&topckgen CLK_TOP_SENINF3_SEL>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_SENINF_CGPDN",
+				      "TOP_MUX_SENINF",
+				      "TOP_MUX_SENINF1",
+				      "TOP_MUX_SENINF2",
+				      "TOP_MUX_SENINF3",
+				      "TOP_CAMTM";
+			status = "disabled";
+
+			seninf_csi0a: seninf-csi0a {
+				compatible = "mediatek,mt6877-seninf";
+				mediatek,csi-port = "0A";
+				phys = <&mipi_csi0 PHY_TYPE_DPHY>;
+				phy-names = "csi0";
+				status = "disabled";
+			};
+
+			seninf_csi1: seninf-csi1 {
+				compatible = "mediatek,mt6877-seninf";
+				mediatek,csi-port = "1";
+				phys = <&mipi_csi1 PHY_TYPE_DPHY>;
+				phy-names = "csi1";
+				status = "disabled";
+			};
+
+			seninf_csi2: seninf-csi2 {
+				compatible = "mediatek,mt6877-seninf";
+				mediatek,csi-port = "2";
+				phys = <&mipi_csi2 PHY_TYPE_DPHY>;
+				phy-names = "csi2";
+				status = "disabled";
+			};
+
+			seninf_csi3: seninf-csi3 {
+				compatible = "mediatek,mt6877-seninf";
+				mediatek,csi-port = "3";
+				phys = <&mipi_csi3 PHY_TYPE_DPHY>;
+				phy-names = "csi3";
+				status = "disabled";
+			};
+		};
+
+		camsv1: camsv@1a090000 {
+			compatible = "mediatek,mt6877-camsv";
+			reg = <0 0x1a090000 0 0x1000>,
+			      <0 0x1a002000 0 0x1000>;
+			reg-names = "camsv", "larb";
+			interrupts = <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_CAMSV0>,
+				 <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAMSV2>,
+				 <&camsys_main CLK_CAM_M_CAMSV3>,
+				 <&camsys_main CLK_CAM_M_LARB14>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_CAM_CGPDN",
+				      "CAMSYS_CAMTG_CGPDN",
+				      "CAMSYS_CAMSV0_CGPDN",
+				      "CAMSYS_CAMSV1_CGPDN",
+				      "CAMSYS_CAMSV2_CGPDN",
+				      "CAMSYS_CAMSV3_CGPDN",
+				      "CAMSYS_LARB_CGPDN",
+				      "CAMSYS_MAIN_CAM2MM_GALS_CGPDN",
+				      "TOPCKGEN_TOP_MUX_CAMTM";
+			mediatek,cammux-id = <3>;
+			status = "disabled";
+		};
+
+		camsv2: camsv@1a091000 {
+			compatible = "mediatek,mt6877-camsv";
+			reg = <0 0x1a091000 0 0x1000>,
+			      <0 0x1a001000 0 0x1000>;
+			reg-names = "camsv", "larb";
+			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_CAMSV0>,
+				 <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAMSV2>,
+				 <&camsys_main CLK_CAM_M_CAMSV3>,
+				 <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_CAM_CGPDN",
+				      "CAMSYS_CAMTG_CGPDN",
+				      "CAMSYS_CAMSV0_CGPDN",
+				      "CAMSYS_CAMSV1_CGPDN",
+				      "CAMSYS_CAMSV2_CGPDN",
+				      "CAMSYS_CAMSV3_CGPDN",
+				      "CAMSYS_LARB_CGPDN",
+				      "CAMSYS_MAIN_CAM2MM_GALS_CGPDN",
+				      "TOPCKGEN_TOP_MUX_CAMTM";
+			mediatek,cammux-id = <4>;
+			status = "disabled";
+		};
+
+		camsv3: camsv@1a092000 {
+			compatible = "mediatek,mt6877-camsv";
+			reg = <0 0x1a092000 0 0x1000>,
+			      <0 0x1a001000 0 0x1000>;
+			reg-names = "camsv", "larb";
+			interrupts = <GIC_SPI 399 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_CAMSV0>,
+				 <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAMSV2>,
+				 <&camsys_main CLK_CAM_M_CAMSV3>,
+				 <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_CAM_CGPDN",
+				      "CAMSYS_CAMTG_CGPDN",
+				      "CAMSYS_CAMSV0_CGPDN",
+				      "CAMSYS_CAMSV1_CGPDN",
+				      "CAMSYS_CAMSV2_CGPDN",
+				      "CAMSYS_CAMSV3_CGPDN",
+				      "CAMSYS_LARB_CGPDN",
+				      "CAMSYS_MAIN_CAM2MM_GALS_CGPDN",
+				      "TOPCKGEN_TOP_MUX_CAMTM";
+			mediatek,cammux-id = <5>;
+			status = "disabled";
+		};
+
+		camsv4: camsv@1a093000 {
+			compatible = "mediatek,mt6877-camsv";
+			reg = <0 0x1a093000 0 0x1000>,
+			      <0 0x1a001000 0 0x1000>;
+			reg-names = "camsv", "larb";
+			interrupts = <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_CAMSV0>,
+				 <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAMSV2>,
+				 <&camsys_main CLK_CAM_M_CAMSV3>,
+				 <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_CAM_CGPDN",
+				      "CAMSYS_CAMTG_CGPDN",
+				      "CAMSYS_CAMSV0_CGPDN",
+				      "CAMSYS_CAMSV1_CGPDN",
+				      "CAMSYS_CAMSV2_CGPDN",
+				      "CAMSYS_CAMSV3_CGPDN",
+				      "CAMSYS_LARB_CGPDN",
+				      "CAMSYS_MAIN_CAM2MM_GALS_CGPDN",
+				      "TOPCKGEN_TOP_MUX_CAMTM";
+			mediatek,cammux-id = <6>;
+			status = "disabled";
+		};
+
+		camsv5: camsv@1a094000 {
+			compatible = "mediatek,mt6877-camsv";
+			reg = <0 0x1a094000 0 0x1000>,
+			      <0 0x1a001000 0 0x1000>;
+			reg-names = "camsv", "larb";
+			interrupts = <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&spm MT6877_POWER_DOMAIN_CAM>;
+			clocks = <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_CAMSV0>,
+				 <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAMSV2>,
+				 <&camsys_main CLK_CAM_M_CAMSV3>,
+				 <&camsys_main CLK_CAM_M_CAMSV4>,
+				 <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&topckgen CLK_TOP_CAMTM_SEL>;
+			clock-names = "CAMSYS_CAM_CGPDN",
+				      "CAMSYS_CAMTG_CGPDN",
+				      "CAMSYS_CAMSV0_CGPDN",
+				      "CAMSYS_CAMSV1_CGPDN",
+				      "CAMSYS_CAMSV2_CGPDN",
+				      "CAMSYS_CAMSV3_CGPDN",
+				      "CAMSYS_CAMSV4_CGPDN",
+				      "CAMSYS_LARB_CGPDN",
+				      "CAMSYS_MAIN_CAM2MM_GALS_CGPDN",
+				      "TOPCKGEN_TOP_MUX_CAMTM";
+			mediatek,cammux-id = <7>;
+			status = "disabled";
 		};
 	};
 };

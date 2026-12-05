@@ -69,6 +69,18 @@
 		};
 
 		/*
+		 * Dedicated CMA pool below 4 GiB for CAMSV 32-bit DMA buffers
+		 * (4x 32 MiB frames for 16MP OV64B without colliding with OVL0).
+		 */
+		camera_dma: camera-dma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0 0xa000000>;
+			alignment = <0 0x400000>;
+			alloc-ranges = <0 0x48e00000 0 0x70000000>;
+		};
+
+		/*
 		 * The bootloader reserves this region as mblock-14-pstore
 		 * and preserves it across warm resets.
 		 */
@@ -459,6 +471,353 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&nfc_pins>;
 	};
+
+	camera-pmic@35 {
+		compatible = "onnn,fan53870";
+		reg = <0x35>;
+
+		regulators {
+			cam_ldo1: ldo1 {
+				regulator-name = "cam-ldo1-ov64b-dvdd";
+				regulator-min-microvolt = <1104000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			cam_ldo2: ldo2 {
+				regulator-name = "cam-ldo2-sub-dvdd";
+				regulator-min-microvolt = <1104000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			cam_ldo3: ldo3 {
+				regulator-name = "cam-ldo3-ov64b-avdd";
+				regulator-min-microvolt = <2804000>;
+				regulator-max-microvolt = <2804000>;
+			};
+
+			cam_ldo4: ldo4 {
+				regulator-name = "cam-ldo4-imx471-avdd";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			/*
+			 * LDO5 supplies the 1.5 V VDDR rail of the Samsung
+			 * AMS643AG01 OLED panel (kept on for AOD and resume).
+			 */
+			disp_ldo5: ldo5 {
+				regulator-name = "disp-ldo5-vddr";
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <1500000>;
+				regulator-always-on;
+			};
+
+			cam_ldo6: ldo6 {
+				regulator-name = "cam-ldo6-uw-macro-avdd";
+				regulator-min-microvolt = <2804000>;
+				regulator-max-microvolt = <2804000>;
+			};
+
+			cam_ldo7: ldo7 {
+				regulator-name = "cam-ldo7-afvdd";
+				regulator-min-microvolt = <2804000>;
+				regulator-max-microvolt = <2804000>;
+			};
+		};
+	};
+};
+
+&i2c2 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	status = "okay";
+
+	main_vcm: lens@72 {
+		compatible = "onnn,lc898217";
+		reg = <0x72>;
+		vdd-supply = <&cam_ldo7>;
+		vio-supply = <&mt6359_vcamio_ldo_reg>;
+	};
+
+	camera@36 {
+		compatible = "ovti,ov64b";
+		reg = <0x36>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_ldo3>;
+		dvdd-supply = <&cam_ldo1>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 157 GPIO_ACTIVE_LOW>;
+		lens-focus = <&main_vcm>;
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			ov64b_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <849600000>;
+				remote-endpoint = <&seninf_csi3_in>;
+			};
+		};
+	};
+};
+
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>;
+	status = "okay";
+
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		vana-supply = <&cam_ldo4>;
+		vdig-supply = <&cam_ldo2>;
+		vddl-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 155 GPIO_ACTIVE_LOW>;
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <390000000>;
+				remote-endpoint = <&seninf_csi1_in>;
+			};
+		};
+	};
+
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam2_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_ldo6>;
+		dvdd-supply = <&cam_ldo2>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 159 GPIO_ACTIVE_LOW>;
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			imx355_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <360000000>;
+				remote-endpoint = <&seninf_csi2_in>;
+			};
+		};
+	};
+
+	camera@37 {
+		compatible = "galaxycore,gc02m1";
+		reg = <0x37>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam3_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_ldo6>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 161 GPIO_ACTIVE_LOW>;
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			gc02m1_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&seninf_csi0a_in>;
+			};
+		};
+	};
+};
+
+&mipi_csi0 {
+	mediatek,csi-port = "0A";
+	num-lanes = <1>;
+	status = "okay";
+};
+
+&mipi_csi1 {
+	mediatek,csi-port = "1";
+	num-lanes = <4>;
+	status = "okay";
+};
+
+&mipi_csi2 {
+	mediatek,csi-port = "2";
+	num-lanes = <4>;
+	status = "okay";
+};
+
+&mipi_csi3 {
+	mediatek,csi-port = "3";
+	num-lanes = <4>;
+	status = "okay";
+};
+
+&seninf_core {
+	status = "okay";
+};
+
+&seninf_csi0a {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf_csi0a_in: endpoint {
+				data-lanes = <1>;
+				remote-endpoint = <&gc02m1_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			seninf_csi0a_out: endpoint {
+				remote-endpoint = <&camsv4_in>;
+			};
+		};
+	};
+};
+
+&seninf_csi1 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf_csi1_in: endpoint {
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&imx471_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			seninf_csi1_out: endpoint {
+				remote-endpoint = <&camsv3_in>;
+			};
+		};
+	};
+};
+
+&seninf_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf_csi2_in: endpoint {
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&imx355_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			seninf_csi2_out: endpoint {
+				remote-endpoint = <&camsv5_in>;
+			};
+		};
+	};
+};
+
+&seninf_csi3 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf_csi3_in: endpoint {
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&ov64b_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			seninf_csi3_out: endpoint {
+				remote-endpoint = <&camsv1_in>;
+			};
+		};
+	};
+};
+
+&camsv1 {
+	memory-region = <&camera_dma>;
+	status = "okay";
+
+	port {
+		camsv1_in: endpoint {
+			remote-endpoint = <&seninf_csi3_out>;
+		};
+	};
+};
+
+&camsv5 {
+	memory-region = <&camera_dma>;
+	status = "okay";
+
+	port {
+		camsv5_in: endpoint {
+			remote-endpoint = <&seninf_csi2_out>;
+		};
+	};
+};
+
+&camsv3 {
+	memory-region = <&camera_dma>;
+	status = "okay";
+
+	port {
+		camsv3_in: endpoint {
+			remote-endpoint = <&seninf_csi1_out>;
+		};
+	};
+};
+
+&camsv4 {
+	memory-region = <&camera_dma>;
+	status = "okay";
+
+	port {
+		camsv4_in: endpoint {
+			remote-endpoint = <&seninf_csi0a_out>;
+		};
+	};
 };
 
 &mmc1 {
@@ -818,6 +1177,50 @@
 			pinmux = <PINMUX_GPIO136__FUNC_SCL8>,
 				 <PINMUX_GPIO137__FUNC_SDA8>;
 			bias-pull-up;
+		};
+	};
+
+	i2c2_pins: i2c2-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO143__FUNC_SCL2>,
+				 <PINMUX_GPIO144__FUNC_SDA2>;
+			bias-pull-up;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO145__FUNC_SCL4>,
+				 <PINMUX_GPIO146__FUNC_SDA4>;
+			bias-pull-up;
+		};
+	};
+
+	cam0_mclk_pins: cam0-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO150__FUNC_CMMCLK1>;
+			drive-strength = <4>;
+		};
+	};
+
+	cam1_mclk_pins: cam1-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO153__FUNC_CMMCLK4>;
+			drive-strength = <4>;
+		};
+	};
+
+	cam2_mclk_pins: cam2-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO149__FUNC_CMMCLK0>;
+			drive-strength = <4>;
+		};
+	};
+
+	cam3_mclk_pins: cam3-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO151__FUNC_CMMCLK2>;
+			drive-strength = <4>;
 		};
 	};
 
