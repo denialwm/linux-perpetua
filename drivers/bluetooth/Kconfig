@@ -460,6 +460,18 @@ config BT_NXPUART
 	  Say Y here to compile support for NXP Bluetooth UART device into
 	  the kernel, or say M here to compile as a module (btnxpuart).
 
+config BT_MTKSOC
+	tristate "MediaTek SoC Bluetooth driver"
+	depends on MTK_CONSYS && OF
+	select BT_MTK
+	select FW_LOADER
+	help
+	  MediaTek connectivity subsystem (consys) Bluetooth driver for
+	  integrated SoC Bluetooth cores communicating over BTIF.
+
+	  Say Y here to compile support for MediaTek SoC Bluetooth devices
+	  into the kernel or say M to compile as a module (btmtksoc).
+
 config BT_INTEL_PCIE
 	tristate "Intel HCI PCIe driver"
 	depends on PCI && ACPI
