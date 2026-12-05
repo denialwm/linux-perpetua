@@ -133,13 +133,13 @@ static int pad4_peri_load(struct hci_uart *hu, u8 baud)
 	static const struct {
 		const char *name;
 		size_t size;
-		u32 crc;
+		u32 crc[2];
 	} images[] = {
-		{ "qca/pad4/brhperifw20.mbn", 31424, 0x38c07dca },
-		{ "qca/pad4/brhperinv20.bin", 741, 0xad1a4b44 },
-		{ "qca/pad4/brhperinv20.b43", 741, 0xd0f43e20 },
-		{ "qca/pad4/brhperinv20.b45", 741, 0xd0f43e20 },
-		{ "qca/pad4/tmel_peach_20.elf", 68952, 0x1c6d3b6d },
+		{ "qca/pad4/brhperifw20.mbn", 31424, { 0x38c07dca, 0xfcd433f2 } },
+		{ "qca/pad4/brhperinv20.bin", 741, { 0xad1a4b44, 0xd125acfc } },
+		{ "qca/pad4/brhperinv20.b43", 741, { 0xd0f43e20, 0xaccbd998 } },
+		{ "qca/pad4/brhperinv20.b45", 741, { 0xd0f43e20, 0xaccbd998 } },
+		{ "qca/pad4/tmel_peach_20.elf", 68952, { 0x1c6d3b6d, 0x1c6d3b6d } },
 	};
 	static const u8 version[] = { 5, 0 }, board[] = { 10 };
 	static const u8 arbitrate[] = { 8, 0, 0 }, tme[] = { 8, 3, 0 };
@@ -162,10 +162,16 @@ static int pad4_peri_load(struct hci_uart *hu, u8 baud)
 		ret = request_firmware(&fw[i], images[i].name, &hu->hdev->dev);
 		if (ret)
 			goto out;
-		if (fw[i]->size != images[i].size ||
-		    (crc32_le(~0U, fw[i]->data, fw[i]->size) ^ ~0U) != images[i].crc) {
+		if (fw[i]->size != images[i].size) {
 			ret = -EINVAL;
 			goto out;
+		} else {
+			u32 crc = crc32_le(~0U, fw[i]->data, fw[i]->size) ^ ~0U;
+
+			if (crc != images[i].crc[0] && crc != images[i].crc[1]) {
+				ret = -EINVAL;
+				goto out;
+			}
 		}
 	}
 	nvm = kmalloc(741, GFP_KERNEL);
