@@ -14,7 +14,8 @@
 #define CLK_APMIXED_UNIVPLL		4
 #define CLK_APMIXED_APLL1		5
 #define CLK_APMIXED_APLL2		6
-#define CLK_APMIXED_NR_CLK		7
+#define CLK_APMIXED_MSDCPLL		7
+#define CLK_APMIXED_NR_CLK		8
 
 /* TOPCKGEN */
 #define CLK_TOP_MAINPLL_D4_D4		0
@@ -59,7 +60,12 @@
 #define CLK_TOP_APLL12_DIV7		39
 #define CLK_TOP_APLL12_DIV8		40
 #define CLK_TOP_APLL12_DIV9		41
-#define CLK_TOP_NR_CLK			42
+#define CLK_TOP_MAINPLL_D6_D2		42
+#define CLK_TOP_MAINPLL_D7_D2		43
+#define CLK_TOP_UNIVPLL_D6_D2		44
+#define CLK_TOP_MSDCPLL_D2		45
+#define CLK_TOP_MSDC30_1_SEL		46
+#define CLK_TOP_NR_CLK			47
 
 /* INFRACFG_AO */
 #define CLK_INFRA_AUDIO			0
@@ -68,7 +74,9 @@
 #define CLK_INFRA_APDMA			3
 #define CLK_INFRA_THERM			4
 #define CLK_INFRA_SPI5			5
-#define CLK_INFRA_NR_CLK		6
+#define CLK_INFRA_MSDC1			6
+#define CLK_INFRA_MSDC1_SRC		7
+#define CLK_INFRA_NR_CLK		8
 
 /* AUDSYS */
 #define CLK_AUD_AFE			0
@@ -99,6 +107,13 @@
 /* IMP_IIC_WRAP_N */
 #define CLK_IMPN_I2C6			0
 #define CLK_IMPN_NR_CLK			1
+
+/* IMP_IIC_WRAP_S */
+#define CLK_IMPS_I2C5			0
+#define CLK_IMPS_I2C7			1
+#define CLK_IMPS_I2C8			2
+#define CLK_IMPS_I2C9			3
+#define CLK_IMPS_NR_CLK			4
 
 /* MCUSYS */
 #define CLK_MCU_ARMPLL_LL_SEL		0

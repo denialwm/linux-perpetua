@@ -8,6 +8,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
 #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
 #include <dt-bindings/regulator/mediatek,mt6360-regulator.h>
 #include <dt-bindings/spmi/spmi.h>
@@ -391,6 +392,18 @@
 				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
 			};
+
+			mt6360_vmc: ldo3 {
+				regulator-name = "vmc";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mt6360_vmch: ldo5 {
+				regulator-name = "vmch";
+				regulator-min-microvolt = <2700000>;
+				regulator-max-microvolt = <3300000>;
+			};
 		};
 	};
 };
@@ -423,6 +436,44 @@
 		reg = <0x55>;
 		power-supplies = <&mt6360_charger>;
 	};
+};
+
+&i2c8 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c8_pins>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&pio>;
+		interrupts = <11 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&pio 13 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&pio 7 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pins>;
+	};
+};
+
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc1_pins_default>;
+	pinctrl-1 = <&mmc1_pins_uhs>;
+	cd-gpios = <&pio 3 GPIO_ACTIVE_HIGH>;
+	bus-width = <4>;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
+	no-mmc;
+	no-sdio;
+	vmmc-supply = <&mt6360_vmch>;
+	vqmmc-supply = <&mt6360_vmc>;
+	status = "okay";
 };
 
 &mt6359codec {
@@ -749,11 +800,81 @@
 		};
 	};
 
+	i2c8_pins: i2c8-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO136__FUNC_SCL8>,
+				 <PINMUX_GPIO137__FUNC_SDA8>;
+			bias-pull-up;
+		};
+	};
+
+	mmc1_pins_default: mmc1-default-pins {
+		pins-cd {
+			pinmux = <PINMUX_GPIO3__FUNC_GPIO3>;
+			input-enable;
+			bias-pull-up;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO165__FUNC_MSDC1_CLK>;
+			drive-strength = <6>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO164__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO166__FUNC_MSDC1_DAT3>,
+				 <PINMUX_GPIO167__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO168__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO169__FUNC_MSDC1_DAT0>;
+			input-enable;
+			drive-strength = <6>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	mmc1_pins_uhs: mmc1-uhs-pins {
+		pins-clk {
+			pinmux = <PINMUX_GPIO165__FUNC_MSDC1_CLK>;
+			drive-strength = <8>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO164__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO166__FUNC_MSDC1_DAT3>,
+				 <PINMUX_GPIO167__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO168__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO169__FUNC_MSDC1_DAT0>;
+			input-enable;
+			drive-strength = <8>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
 	mt6360_pins: mt6360-pins {
 		pins-irq {
 			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
 			input-enable;
 			bias-pull-up;
+		};
+	};
+
+	nfc_pins: nfc-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO11__FUNC_GPIO11>;
+			input-enable;
+			bias-disable;
+		};
+
+		pins-en {
+			pinmux = <PINMUX_GPIO13__FUNC_GPIO13>;
+			output-low;
+		};
+
+		pins-fw {
+			pinmux = <PINMUX_GPIO7__FUNC_GPIO7>;
+			output-low;
 		};
 	};
 
