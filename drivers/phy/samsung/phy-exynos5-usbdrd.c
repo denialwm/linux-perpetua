@@ -1716,7 +1716,6 @@ static int exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 	void __iomem *regs_pma = phy_drd->reg_pma;
 	void __iomem *regs_phy = phy_drd->reg_phy;
 	u32 reg;
-	int ret;
 
 	exynos5_usbdrd_usbdp_g2_v4_ctrl_pma_ready(phy_drd);
 
@@ -1738,13 +1737,15 @@ static int exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 		 SECPMACTL_PMA_INIT_SW_RST);
 	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
 
-	ret = exynos5_usbdrd_usbdp_g2_v4_pma_check_pll_lock(phy_drd);
-	if (ret)
-		return ret;
-
-	ret = exynos5_usbdrd_usbdp_g2_v4_pma_check_cdr_lock(phy_drd);
-	if (ret)
-		return ret;
+	/*
+	 * A lock timeout is only logged: the PIPE3 lanes can fail to lock at
+	 * init, as on a Pixel 6 at boot, while the high-speed link works
+	 * without them. Failing would take the controller down with them. The
+	 * lanes stay marked ready for this orientation, so that an orientation
+	 * change initializes them again.
+	 */
+	if (!exynos5_usbdrd_usbdp_g2_v4_pma_check_pll_lock(phy_drd))
+		exynos5_usbdrd_usbdp_g2_v4_pma_check_cdr_lock(phy_drd);
 
 	phy_drd->pipe3_ready = true;
 	phy_drd->pipe3_orientation = phy_drd->orientation;
