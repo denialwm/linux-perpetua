@@ -132,6 +132,13 @@ struct shannon_pci {
 	struct napi_struct pp_napi;
 	bool pp_napi_on;
 	u32 pp_dl_done;		/* the next downlink descriptor to read */
+	struct dentry *pp_debugfs;	/* the WWAN device's directory */
+	/* for debugfs: the downlink's in NAPI, the uplink's under pp_ul_lock */
+	unsigned long pp_dl_nolink;	/* packets for a channel with no running link */
+	unsigned long pp_dl_bad;	/* descriptors that failed the checks */
+	unsigned long pp_dl_bad_rear;
+	unsigned long pp_ul_stops;	/* the normal queue full, a link stopped */
+	unsigned long pp_ul_bad_rear;
 	spinlock_t pp_ul_lock;	/* the uplink queues and the fields below */
 	struct hrtimer pp_ul_timer;
 	u32 pp_ul_done[2];	/* the next uplink descriptor to write, per queue */

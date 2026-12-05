@@ -36,11 +36,13 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/debugfs.h>
 #include <linux/if_arp.h>
 #include <linux/io.h>
 #include <linux/netdevice.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/rtnetlink.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
 #include <linux/wwan.h>
@@ -176,11 +178,14 @@ static void shannon_net_rx_one(struct shannon_pci *sp, void __iomem *desc)
 	/* the CP's words are checked before they are used */
 	if (ch > SHANNON_CH_DATA0 && ch <= SHANNON_CH_DATA0 + SHANNON_MAX_CID)
 		ndev = rcu_dereference(sp->pp_links[ch - SHANNON_CH_DATA0]);
-	if (!ndev || !netif_running(ndev))
+	if (!ndev || !netif_running(ndev)) {
+		sp->pp_dl_nolink++;
 		return;
+	}
 	if (!len || len > PP_PKT || off >= PP_DL_BUFF_SIZE || off + len > PP_DL_BUFF_SIZE) {
 		dev_err_ratelimited(&sp->pdev->dev, "downlink: bad descriptor %#llx %#llx\n",
 				    w0, w1);
+		sp->pp_dl_bad++;
 		DEV_STATS_INC(ndev, rx_errors);
 		return;
 	}
@@ -198,6 +203,7 @@ static void shannon_net_rx_one(struct shannon_pci *sp, void __iomem *desc)
 	} else if (ver == 6) {
 		skb->protocol = htons(ETH_P_IPV6);
 	} else {
+		sp->pp_dl_bad++;
 		DEV_STATS_INC(ndev, rx_errors);
 		dev_kfree_skb_any(skb);
 		return;
@@ -225,6 +231,7 @@ static int shannon_net_poll(struct napi_struct *napi, int budget)
 
 	if (rear >= PP_DL_NUM_DESC) {
 		dev_err_ratelimited(&sp->pdev->dev, "downlink: rear_ptr %u out of range\n", rear);
+		sp->pp_dl_bad_rear++;
 		napi_complete(napi);
 		return 0;
 	}
@@ -396,12 +403,14 @@ static netdev_tx_t shannon_net_xmit(struct sk_buff *skb, struct net_device *ndev
 	}
 	space = shannon_net_ul_space(sp, qi);
 	if (space < 0) {
+		sp->pp_ul_bad_rear++;
 		spin_unlock_bh(&sp->pp_ul_lock);
 		dev_err_ratelimited(&sp->pdev->dev, "uplink: rear_ptr out of range\n");
 		goto drop;
 	}
 	if (!space) {
 		netif_stop_queue(ndev);
+		sp->pp_ul_stops++;
 		sp->pp_ul_full = true;
 		shannon_net_ul_arm(sp);
 		spin_unlock_bh(&sp->pp_ul_lock);
@@ -423,6 +432,7 @@ static netdev_tx_t shannon_net_xmit(struct sk_buff *skb, struct net_device *ndev
 	sp->pp_ul_done[qi] = pp_next(done, 1, PP_UL_NUM_DESC);
 	if (space == 1) {
 		netif_stop_queue(ndev);
+		sp->pp_ul_stops++;
 		sp->pp_ul_full = true;
 	}
 	shannon_net_ul_arm(sp);
@@ -522,10 +532,75 @@ static const struct wwan_ops shannon_wwan_ops = {
 	.dellink = shannon_net_dellink,
 };
 
+/* ---- debugfs ---- */
+
+static void shannon_net_show_queue(struct seq_file *s, const char *name,
+				   void __iomem *q, u32 done)
+{
+	seq_printf(s, "%s: fore %u rear %u done %u of %u\n", name,
+		   readl(q + PP_Q_FORE), readl(q + PP_Q_REAR), done, readl(q + PP_Q_NUM));
+}
+
+/* The queues' indexes and the counts of what went wrong, as stock's status */
+static int shannon_net_pktproc_show(struct seq_file *s, void *unused)
+{
+	struct shannon_pci *sp = s->private;
+	static const char * const ul_names[PP_UL_NUM_QUEUES] = {
+		"uplink 0 (high priority)", "uplink 1",
+	};
+	u32 ul_done[PP_UL_NUM_QUEUES], qi;
+	bool active, end_by_cp;
+	unsigned long stops, bad_rear;
+	u32 quota;
+
+	shannon_net_show_queue(s, "downlink", sp->pp_dl + PP_DL_Q0, READ_ONCE(sp->pp_dl_done));
+	seq_printf(s, "  no link %lu, bad descriptors %lu, bad rear %lu\n",
+		   READ_ONCE(sp->pp_dl_nolink), READ_ONCE(sp->pp_dl_bad),
+		   READ_ONCE(sp->pp_dl_bad_rear));
+
+	spin_lock_bh(&sp->pp_ul_lock);
+	memcpy(ul_done, sp->pp_ul_done, sizeof(ul_done));
+	active = sp->pp_ul_active;
+	end_by_cp = sp->pp_ul_end_by_cp;
+	quota = sp->pp_ul_quota;
+	stops = sp->pp_ul_stops;
+	bad_rear = sp->pp_ul_bad_rear;
+	spin_unlock_bh(&sp->pp_ul_lock);
+
+	for (qi = 0; qi < PP_UL_NUM_QUEUES; qi++)
+		shannon_net_show_queue(s, ul_names[qi],
+				       sp->pp_ul + PP_UL_Q0 + qi * PP_Q_INFO_LEN, ul_done[qi]);
+	seq_printf(s, "  %s, %s ends batches, quota %u, queue full %lu, bad rear %lu\n",
+		   active ? "active" : "inactive", end_by_cp ? "CP" : "AP", quota,
+		   stops, bad_rear);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(shannon_net_pktproc);
+
+static void shannon_net_debugfs_init(struct shannon_pci *sp)
+{
+	struct dentry *dir = wwan_get_debugfs_dir(&sp->pdev->dev);
+
+	if (IS_ERR_OR_NULL(dir))
+		return;
+	sp->pp_debugfs = dir;
+	debugfs_create_file("pktproc", 0400, dir, sp, &shannon_net_pktproc_fops);
+}
+
+static void shannon_net_debugfs_exit(struct shannon_pci *sp)
+{
+	if (!sp->pp_debugfs)
+		return;
+	debugfs_lookup_and_remove("pktproc", sp->pp_debugfs);
+	wwan_put_debugfs_dir(sp->pp_debugfs);
+	sp->pp_debugfs = NULL;
+}
+
 static void shannon_net_release(void *data)
 {
 	struct shannon_pci *sp = data;
 
+	shannon_net_debugfs_exit(sp);
 	wwan_unregister_ops(&sp->pdev->dev);
 	shannon_net_stop(sp);
 	netif_napi_del(&sp->pp_napi);
@@ -551,6 +626,7 @@ static int shannon_net_setup_links(struct shannon_pci *sp)
 		free_netdev(sp->pp_napi_dev);
 		return dev_err_probe(dev, ret, "WWAN links\n");
 	}
+	shannon_net_debugfs_init(sp);
 	return devm_add_action_or_reset(dev, shannon_net_release, sp);
 }
 
