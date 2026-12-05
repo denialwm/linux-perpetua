@@ -158,6 +158,16 @@
 	status = "okay";
 };
 
+&bluetooth {
+	mediatek,mcu-firmware-name = "mediatek/soc5_0_ram_mcu_1c_1_hdr.bin";
+	mediatek,bt-firmware-name = "mediatek/soc5_0_ram_bt_1c_1_hdr.bin";
+	status = "okay";
+};
+
+&btif {
+	status = "okay";
+};
+
 &cci {
 	proc-supply = <&mt6315_6_vbuck3>;
 	sram-supply = <&mt6359_vsram_proc2_ldo_reg>;
