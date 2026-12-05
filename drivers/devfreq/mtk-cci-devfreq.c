@@ -11,6 +11,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
+#include <linux/soc/mediatek/mtk-dvfs.h>
 
 struct mtk_ccifreq_platform_data {
 	int min_volt_shift;
@@ -28,6 +29,7 @@ struct mtk_ccifreq_drv {
 	struct clk *cci_clk;
 	struct clk *inter_clk;
 	int inter_voltage;
+	int pre_voltage;
 	unsigned long pre_freq;
 	/* Avoid race condition for regulators between notify and policy */
 	struct mutex reg_lock;
@@ -46,19 +48,25 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 	if (!drv->sram_reg) {
 		ret = regulator_set_voltage(drv->proc_reg, new_voltage,
 					    drv->soc_data->proc_max_volt);
+		if (!ret)
+			drv->pre_voltage = new_voltage;
 		return ret;
 	}
+
+	mtk_dvfs_voltage_lock();
 
 	pre_voltage = regulator_get_voltage(drv->proc_reg);
 	if (pre_voltage < 0) {
 		dev_err(dev, "invalid vproc value: %d\n", pre_voltage);
-		return pre_voltage;
+		ret = pre_voltage;
+		goto out_unlock;
 	}
 
 	pre_vsram = regulator_get_voltage(drv->sram_reg);
 	if (pre_vsram < 0) {
 		dev_err(dev, "invalid vsram value: %d\n", pre_vsram);
-		return pre_vsram;
+		ret = pre_vsram;
+		goto out_unlock;
 	}
 
 	new_vsram = clamp(new_voltage + soc_data->min_volt_shift,
@@ -71,7 +79,7 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 			ret = regulator_set_voltage(drv->sram_reg, vsram,
 						    soc_data->sram_max_volt);
 			if (ret)
-				return ret;
+				goto out_unlock;
 
 			if (vsram == soc_data->sram_max_volt ||
 			    new_vsram == soc_data->sram_min_volt)
@@ -84,7 +92,7 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 			if (ret) {
 				regulator_set_voltage(drv->sram_reg, pre_vsram,
 						      soc_data->sram_max_volt);
-				return ret;
+				goto out_unlock;
 			}
 		} else {
 			voltage = max(new_voltage,
@@ -92,7 +100,7 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 			ret = regulator_set_voltage(drv->proc_reg, voltage,
 						    soc_data->proc_max_volt);
 			if (ret)
-				return ret;
+				goto out_unlock;
 
 			if (voltage == new_voltage)
 				vsram = new_vsram;
@@ -105,7 +113,7 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 			if (ret) {
 				regulator_set_voltage(drv->proc_reg, pre_voltage,
 						      soc_data->proc_max_volt);
-				return ret;
+				goto out_unlock;
 			}
 		}
 
@@ -115,11 +123,17 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 		if (--retry_max < 0) {
 			dev_err(dev,
 				"over loop count, failed to set voltage\n");
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_unlock;
 		}
 	} while (voltage != new_voltage || vsram != new_vsram);
 
-	return 0;
+	drv->pre_voltage = new_voltage;
+	ret = 0;
+
+out_unlock:
+	mtk_dvfs_voltage_unlock();
+	return ret;
 }
 
 static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
@@ -153,7 +167,10 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 	voltage = dev_pm_opp_get_voltage(opp);
 	dev_pm_opp_put(opp);
 
-	pre_voltage = regulator_get_voltage(drv->proc_reg);
+	if (unlikely(drv->pre_voltage <= 0))
+		pre_voltage = regulator_get_voltage(drv->proc_reg);
+	else
+		pre_voltage = drv->pre_voltage;
 	if (pre_voltage < 0) {
 		dev_err(dev, "invalid vproc value: %d\n", pre_voltage);
 		ret = pre_voltage;
