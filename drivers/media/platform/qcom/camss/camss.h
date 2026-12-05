@@ -84,6 +84,7 @@ enum camss_version {
 	CAMSS_2290,
 	CAMSS_6150,
 	CAMSS_6350,
+	CAMSS_7250,
 	CAMSS_7280,
 	CAMSS_8x16,
 	CAMSS_8x39,
@@ -109,6 +110,8 @@ enum icc_count {
 
 struct camss_resources {
 	enum camss_version version;
+	/* DMA address bits the VFE write masters can drive. */
+	u8 dma_bits;
 	const char *pd_name;
 	const struct camss_subdev_resources *csiphy_res;
 	const struct camss_subdev_resources *tpg_res;
@@ -124,7 +127,10 @@ struct camss_resources {
 	const unsigned int vfe_num;
 };
 
+struct camss_cdm;
+
 struct camss {
+	struct camss_cdm *cdm;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;
