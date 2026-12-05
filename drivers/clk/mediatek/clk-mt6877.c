@@ -437,13 +437,17 @@ static struct platform_driver clk_mt6877_apmixed_drv = {
 static DEFINE_SPINLOCK(mt6877_clk_lock);
 
 static const struct mtk_fixed_factor mt6877_top_divs[] = {
+	FACTOR(CLK_TOP_MAINPLL_D4_D2, "mainpll_d4_d2", "mainpll", 1, 8),
 	FACTOR(CLK_TOP_MAINPLL_D4_D4, "mainpll_d4_d4", "mainpll", 1, 16),
 	FACTOR(CLK_TOP_MAINPLL_D4_D16, "mainpll_d4_d16", "mainpll", 1, 64),
 	FACTOR(CLK_TOP_MAINPLL_D5_D8, "mainpll_d5_d8", "mainpll", 1, 40),
+	FACTOR(CLK_TOP_MAINPLL_D6, "mainpll_d6", "mainpll", 1, 6),
 	FACTOR(CLK_TOP_MAINPLL_D6_D2, "mainpll_d6_d2", "mainpll", 1, 12),
 	FACTOR(CLK_TOP_MAINPLL_D7_D2, "mainpll_d7_d2", "mainpll", 1, 14),
 	FACTOR(CLK_TOP_MAINPLL_D7_D4, "mainpll_d7_d4", "mainpll", 1, 28),
 	FACTOR(CLK_TOP_MAINPLL_D7_D8, "mainpll_d7_d8", "mainpll", 1, 56),
+	FACTOR(CLK_TOP_UNIVPLL_D4_D2, "univpll_d4_d2", "univpll", 1, 8),
+	FACTOR(CLK_TOP_UNIVPLL_D4_D4, "univpll_d4_d4", "univpll", 1, 16),
 	FACTOR(CLK_TOP_UNIVPLL_D6_D2, "univpll_d6_d2", "univpll", 1, 12),
 	FACTOR(CLK_TOP_UNIVPLL_D7_D2, "univpll_d7_d2", "univpll", 1, 14),
 	FACTOR(CLK_TOP_MSDCPLL_D2, "msdcpll_d2", "msdcpll", 1, 2),
@@ -509,6 +513,14 @@ static const char * const audio_h_parents[] = {
 	"apll2_ck",
 };
 
+static const char * const dpmaif_main_parents[] = {
+	"clk26m",
+	"univpll_d4_d4",
+	"mainpll_d6",
+	"mainpll_d4_d2",
+	"univpll_d4_d2",
+};
+
 static const char * const apll_i2s_m_parents[] = {
 	"aud_1_sel",
 	"aud_2_sel",
@@ -539,6 +551,10 @@ static const struct mtk_mux mt6877_top_mtk_muxes[] = {
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_2_SEL, "aud_2_sel",
 			     aud_2_parents, 0x00d0, 0x00d4, 0x00d8,
 			     24, 1, 31, 0x0008, 20),
+	/* CLK_CFG_13 */
+	MUX_CLR_SET_UPD(CLK_TOP_DPMAIF_MAIN_SEL, "dpmaif_main_sel",
+			dpmaif_main_parents, 0x00e0, 0x00e4, 0x00e8,
+			8, 3, 0x0008, 22),
 	/* CLK_CFG_14 */
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUDIO_H_SEL, "audio_h_sel",
 			     audio_h_parents, 0x00f0, 0x00f4, 0x00f8,
@@ -598,6 +614,12 @@ static const struct mtk_gate_regs mt6877_infra2_cg_regs = {
 	.sta_ofs = 0xac,
 };
 
+static const struct mtk_gate_regs mt6877_infra3_cg_regs = {
+	.set_ofs = 0xc0,
+	.clr_ofs = 0xc4,
+	.sta_ofs = 0xc8,
+};
+
 static const struct mtk_gate mt6877_infra_clks[] = {
 	GATE_MTK(CLK_INFRA_AUDIO, "infra_audio", "clk26m",
 		 &mt6877_infra1_cg_regs, 25, &mtk_clk_gate_ops_setclr),
@@ -615,6 +637,26 @@ static const struct mtk_gate mt6877_infra_clks[] = {
 		 &mt6877_infra1_cg_regs, 4, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(CLK_INFRA_MSDC1_SRC, "infra_msdc1_src", "msdc30_1_sel",
 		 &mt6877_infra1_cg_regs, 16, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF1_AP, "infra_ccif1_ap", "clk26m",
+		 &mt6877_infra1_cg_regs, 12, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF1_MD, "infra_ccif1_md", "clk26m",
+		 &mt6877_infra1_cg_regs, 13, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF_AP, "infra_ccif_ap", "clk26m",
+		 &mt6877_infra1_cg_regs, 23, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF_MD, "infra_ccif_md", "clk26m",
+		 &mt6877_infra1_cg_regs, 26, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CLDMA_BCLK, "infra_cldma_bclk", "clk26m",
+		 &mt6877_infra2_cg_regs, 3, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF5_MD, "infra_ccif5_md", "clk26m",
+		 &mt6877_infra3_cg_regs, 10, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF2_AP, "infra_ccif2_ap", "clk26m",
+		 &mt6877_infra3_cg_regs, 16, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF2_MD, "infra_ccif2_md", "clk26m",
+		 &mt6877_infra3_cg_regs, 17, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_DPMAIF_MAIN, "infra_dpmaif_main", "dpmaif_main_sel",
+		 &mt6877_infra3_cg_regs, 26, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_CCIF4_MD, "infra_ccif4_md", "clk26m",
+		 &mt6877_infra3_cg_regs, 29, &mtk_clk_gate_ops_setclr),
 };
 
 static const struct mtk_clk_desc mt6877_infra_desc = {

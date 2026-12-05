@@ -94,6 +94,11 @@
 			alignment = <0 0x1000000>;
 			alloc-ranges = <0 0x40000000 0 0x80000000>;
 		};
+
+		/* LK writes MD1 memory layout tags here before handing off. */
+		ccci_tag_mem: ccci-tag-memory@bff70000 {
+			reg = <0 0xbff70000 0 0x10000>;
+		};
 	};
 
 	sound {
@@ -473,6 +478,14 @@
 	no-sdio;
 	vmmc-supply = <&mt6360_vmch>;
 	vqmmc-supply = <&mt6360_vmc>;
+	status = "okay";
+};
+
+&modem {
+	memory-region = <&ccci_tag_mem>;
+	mediatek,md_drdi_rf_set_idx = <0xfffffff1>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sim_pins>;
 	status = "okay";
 };
 
@@ -884,6 +897,19 @@
 				 <PINMUX_GPIO127__FUNC_SPI2_MO>,
 				 <PINMUX_GPIO128__FUNC_SPI2_CSB>,
 				 <PINMUX_GPIO129__FUNC_SPI2_MI>;
+		};
+	};
+
+	sim_pins: sim-pins {
+		pins-sim {
+			pinmux = <PINMUX_GPIO170__FUNC_MD1_SIM2_SIO>,
+				 <PINMUX_GPIO171__FUNC_MD1_SIM2_SCLK>,
+				 <PINMUX_GPIO172__FUNC_MD1_SIM2_SRST>,
+				 <PINMUX_GPIO173__FUNC_MD1_SIM1_SRST>,
+				 <PINMUX_GPIO174__FUNC_MD1_SIM1_SCLK>,
+				 <PINMUX_GPIO175__FUNC_MD1_SIM1_SIO>,
+				 <PINMUX_GPIO176__FUNC_MD_INT1_C2K_UIM0_HOT_PLUG>,
+				 <PINMUX_GPIO177__FUNC_MD_INT2_C2K_UIM1_HOT_PLUG>;
 		};
 	};
 

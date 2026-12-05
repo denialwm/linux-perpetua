@@ -1097,6 +1097,11 @@
 			#clock-cells = <1>;
 		};
 
+		infracfg_ao_mem: syscon@10002000 {
+			compatible = "mediatek,mt6877-infracfg-ao-mem", "syscon";
+			reg = <0 0x10002000 0 0x1000>;
+		};
+
 		pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6877-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
@@ -1119,7 +1124,7 @@
 			#interrupt-cells = <2>;
 		};
 
-		syscon@10006000 {
+		scpsys: syscon@10006000 {
 			compatible = "mediatek,mt6877-scpsys", "syscon",
 				     "simple-mfd";
 			reg = <0 0x10006000 0 0x1000>;
@@ -1130,6 +1135,11 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 				#power-domain-cells = <1>;
+
+				power-domain@MT6877_POWER_DOMAIN_MD {
+					reg = <MT6877_POWER_DOMAIN_MD>;
+					#power-domain-cells = <0>;
+				};
 
 				power-domain@MT6877_POWER_DOMAIN_CONN {
 					reg = <MT6877_POWER_DOMAIN_CONN>;
@@ -1229,6 +1239,46 @@
 				      "spmimst_clk_mux";
 			#address-cells = <2>;
 			#size-cells = <0>;
+		};
+
+		modem: modem@10209000 {
+			compatible = "mediatek,mt6877-ccci";
+			reg = <0 0x10209000 0 0x1000>,
+			      <0 0x1020a000 0 0x1000>,
+			      <0 0x10014000 0 0x1000>,
+			      <0 0x1022d000 0 0x1000>,
+			      <0 0x1022c000 0 0x1000>,
+			      <0 0x1022e000 0 0x1000>;
+			reg-names = "ap_ccif0", "md_ccif0",
+				    "dpmaif_ao", "dpmaif_pd",
+				    "dpmaif_md_misc", "dpmaif_sram";
+			interrupts = <GIC_SPI 110 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "md_wdt", "ccif0_irq0",
+					  "ccif0_irq1", "dpmaif";
+			clocks = <&infracfg_ao CLK_INFRA_DPMAIF_MAIN>,
+				 <&infracfg_ao CLK_INFRA_CLDMA_BCLK>,
+				 <&infracfg_ao CLK_INFRA_CCIF_AP>,
+				 <&infracfg_ao CLK_INFRA_CCIF_MD>,
+				 <&infracfg_ao CLK_INFRA_CCIF1_AP>,
+				 <&infracfg_ao CLK_INFRA_CCIF1_MD>,
+				 <&infracfg_ao CLK_INFRA_CCIF2_AP>,
+				 <&infracfg_ao CLK_INFRA_CCIF2_MD>,
+				 <&infracfg_ao CLK_INFRA_CCIF4_MD>,
+				 <&infracfg_ao CLK_INFRA_CCIF5_MD>;
+			clock-names = "dpmaif_main", "dpmaif_blk",
+				      "ccif_ap", "ccif_md",
+				      "ccif1_ap", "ccif1_md",
+				      "ccif2_ap", "ccif2_md",
+				      "ccif4_md", "ccif5_md";
+			power-domains = <&spm MT6877_POWER_DOMAIN_MD>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,infracfg = <&infracfg_ao>;
+			mediatek,infracfg-mem = <&infracfg_ao_mem>;
+			mediatek,spm = <&scpsys>;
+			status = "disabled";
 		};
 
 		ssusb: usb@11201000 {
