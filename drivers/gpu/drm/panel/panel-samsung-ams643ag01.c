@@ -6,6 +6,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 
 #include <video/mipi_display.h>
@@ -18,15 +19,130 @@
 #define AMS643AG01_MAX_BRIGHTNESS	2047
 #define AMS643AG01_DEFAULT_BRIGHTNESS	1023
 
+/*
+ * Always-on display, set by the compositor while its lock screen shows the
+ * always-on picture. Blanking then switches the panel into 60 Hz AOD mode
+ * instead of turning it off: it keeps showing the last frame from its own
+ * GRAM while the host rests, and an unblank keeps AOD mode while ambient
+ * stays set so the host can update the clock without flashing full brightness.
+ * Clearing it leaves AOD mode, at once on a lit panel or on the next unblank.
+ */
+static bool ambient;
+static int ams643ag01_set_ambient(const char *val,
+				  const struct kernel_param *kp);
+static const struct kernel_param_ops ams643ag01_ambient_ops = {
+	.set = ams643ag01_set_ambient,
+	.get = param_get_bool,
+};
+module_param_cb(ambient, &ams643ag01_ambient_ops, &ambient, 0644);
+MODULE_PARM_DESC(ambient, "Blank into AOD mode, keeping the last frame lit");
+
+static bool ambient_high;
+module_param(ambient_high, bool, 0644);
+MODULE_PARM_DESC(ambient_high, "Use 50 nit AOD high mode instead of 10 nit low mode");
+
 struct ams643ag01 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct mutex lock;
 	bool slept;
+	bool retained;
+	bool enabled;
+	bool idle;
 };
+
+/* The one panel, for the ambient parameter. */
+static struct ams643ag01 *ams643ag01_panel;
 
 static inline struct ams643ag01 *to_ams643ag01(struct drm_panel *panel)
 {
 	return container_of(panel, struct ams643ag01, panel);
+}
+
+static int ams643ag01_idle_on(struct ams643ag01 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	/* AOD runs at 60 Hz; switch frequency first as stock does. */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_msleep(&dsi_ctx, 34);
+
+	/* Stock lcm_aod_low_mode (10 nit, 0x25) or high mode (50 nit, 0x24). */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0x01);
+	if (READ_ONCE(ambient_high))
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     0x24);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     0x25);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x1d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	return dsi_ctx.accum_err;
+}
+
+static int ams643ag01_idle_off(struct ams643ag01 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	u16 brightness = min_t(u32, ctx->panel.backlight->props.brightness,
+			       AMS643AG01_MAX_BRIGHTNESS);
+	const u8 bl_cmd[3] = {
+		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+		brightness >> 8,
+		brightness & 0xff,
+	};
+
+	/* Stock lcm_aod_to_normal. */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x11, 0x0c, 0x50, 0x10);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
+				     0x20);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	/* Restore 90 Hz and normal brightness. */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x08, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_usleep_range(&dsi_ctx, 3000, 4000);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+
+	return dsi_ctx.accum_err;
+}
+
+static int ams643ag01_set_ambient(const char *val,
+				  const struct kernel_param *kp)
+{
+	struct ams643ag01 *ctx = READ_ONCE(ams643ag01_panel);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(val, &on);
+	if (ret)
+		return ret;
+	WRITE_ONCE(ambient, on);
+	if (on || !ctx)
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->enabled && ctx->idle) {
+		ret = ams643ag01_idle_off(ctx);
+		if (!ret)
+			ctx->idle = false;
+	}
+	mutex_unlock(&ctx->lock);
+
+	return ret;
 }
 
 static const struct drm_display_mode ams643ag01_mode = {
@@ -48,6 +164,12 @@ static int ams643ag01_prepare(struct drm_panel *panel)
 {
 	struct ams643ag01 *ctx = to_ams643ag01(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mutex_lock(&ctx->lock);
+	if (ctx->retained) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
 
 	if (ctx->slept) {
 		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
@@ -72,10 +194,65 @@ static int ams643ag01_prepare(struct drm_panel *panel)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_usleep_range(&dsi_ctx, 3000, 4000);
 
-	if (!dsi_ctx.accum_err)
+	if (!dsi_ctx.accum_err) {
 		ctx->slept = false;
+		ctx->idle = false;
+	}
+	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
+}
+
+static int ams643ag01_enable(struct drm_panel *panel)
+{
+	struct ams643ag01 *ctx = to_ams643ag01(panel);
+	int ret;
+
+	mutex_lock(&ctx->lock);
+	/* While ambient stays set the host only woke to draw. */
+	if (ctx->retained) {
+		ctx->retained = false;
+		if (ctx->idle && !READ_ONCE(ambient)) {
+			ret = ams643ag01_idle_off(ctx);
+			if (ret)
+				dev_err(&ctx->dsi->dev,
+					"failed to leave AOD mode: %d\n", ret);
+			else
+				ctx->idle = false;
+		}
+	}
+	ctx->enabled = true;
+	mutex_unlock(&ctx->lock);
+
+	return 0;
+}
+
+static int ams643ag01_disable(struct drm_panel *panel)
+{
+	struct ams643ag01 *ctx = to_ams643ag01(panel);
+	int ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->enabled = false;
+	if (!READ_ONCE(ambient) || system_state > SYSTEM_RUNNING) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
+	if (!ctx->idle) {
+		ret = ams643ag01_idle_on(ctx);
+		if (ret) {
+			dev_err(&ctx->dsi->dev,
+				"failed to enter AOD mode: %d\n", ret);
+			mutex_unlock(&ctx->lock);
+			return 0;
+		}
+		ctx->idle = true;
+	}
+	ctx->retained = true;
+	mutex_unlock(&ctx->lock);
+
+	return 0;
 }
 
 static int ams643ag01_unprepare(struct drm_panel *panel)
@@ -83,13 +260,22 @@ static int ams643ag01_unprepare(struct drm_panel *panel)
 	struct ams643ag01 *ctx = to_ams643ag01(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	mutex_lock(&ctx->lock);
+	if (ctx->retained) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 10);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 110);
 
-	if (!dsi_ctx.accum_err)
+	if (!dsi_ctx.accum_err) {
 		ctx->slept = true;
+		ctx->idle = false;
+	}
+	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
 }
@@ -114,6 +300,8 @@ static int ams643ag01_get_modes(struct drm_panel *panel,
 
 static const struct drm_panel_funcs ams643ag01_panel_funcs = {
 	.prepare = ams643ag01_prepare,
+	.enable = ams643ag01_enable,
+	.disable = ams643ag01_disable,
 	.unprepare = ams643ag01_unprepare,
 	.get_modes = ams643ag01_get_modes,
 };
@@ -129,9 +317,19 @@ static int ams643ag01_bl_update_status(struct backlight_device *bl)
 		brightness & 0xff,
 	};
 
+	if (!ctx->panel.prepared)
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->idle || (READ_ONCE(ambient) && backlight_is_blank(bl))) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0x20);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
 }
@@ -139,6 +337,11 @@ static int ams643ag01_bl_update_status(struct backlight_device *bl)
 static const struct backlight_ops ams643ag01_bl_ops = {
 	.update_status = ams643ag01_bl_update_status,
 };
+
+static void ams643ag01_clear_panel(void *data)
+{
+	WRITE_ONCE(ams643ag01_panel, NULL);
+}
 
 static int ams643ag01_probe(struct mipi_dsi_device *dsi)
 {
@@ -158,6 +361,7 @@ static int ams643ag01_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ctx->dsi = dsi;
+	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
@@ -172,6 +376,11 @@ static int ams643ag01_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 				     "failed to register backlight\n");
+
+	WRITE_ONCE(ams643ag01_panel, ctx);
+	ret = devm_add_action_or_reset(dev, ams643ag01_clear_panel, NULL);
+	if (ret)
+		return ret;
 
 	ret = devm_drm_panel_add(dev, &ctx->panel);
 	if (ret)
