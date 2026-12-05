@@ -1193,10 +1193,25 @@ static const struct of_device_id mtk_consys_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_consys_of_match);
 
+static int mtk_consys_suspend(struct device *dev)
+{
+	struct mtk_consys *consys = dev_get_drvdata(dev);
+
+	mutex_lock(&consys->lock);
+	if (consys->status)
+		device_set_wakeup_path(dev);
+	mutex_unlock(&consys->lock);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mtk_consys_pm_ops, mtk_consys_suspend, NULL);
+
 static struct platform_driver mtk_consys_driver = {
 	.driver = {
 		.name = "mtk-consys",
 		.of_match_table = mtk_consys_of_match,
+		.pm = pm_sleep_ptr(&mtk_consys_pm_ops),
 	},
 	.probe = mtk_consys_probe,
 };
