@@ -64,7 +64,9 @@
 /* INFRACFG_AO */
 #define CLK_INFRA_AUDIO			0
 #define CLK_INFRA_AUDIO_26M		1
-#define CLK_INFRA_NR_CLK		2
+#define CLK_INFRA_BTIF			2
+#define CLK_INFRA_APDMA			3
+#define CLK_INFRA_NR_CLK		4
 
 /* AUDSYS */
 #define CLK_AUD_AFE			0

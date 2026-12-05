@@ -563,6 +563,12 @@ static const struct mtk_clk_desc mt6877_topck_desc = {
 	.shared_io = true,
 };
 
+static const struct mtk_gate_regs mt6877_infra0_cg_regs = {
+	.set_ofs = 0x80,
+	.clr_ofs = 0x84,
+	.sta_ofs = 0x90,
+};
+
 static const struct mtk_gate_regs mt6877_infra1_cg_regs = {
 	.set_ofs = 0x88,
 	.clr_ofs = 0x8c,
@@ -580,6 +586,10 @@ static const struct mtk_gate mt6877_infra_clks[] = {
 		 &mt6877_infra1_cg_regs, 25, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(CLK_INFRA_AUDIO_26M, "infra_audio_26m", "clk26m",
 		 &mt6877_infra2_cg_regs, 4, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_BTIF, "infra_btif", "clk26m",
+		 &mt6877_infra0_cg_regs, 31, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_APDMA, "infra_apdma", "clk26m",
+		 &mt6877_infra2_cg_regs, 18, &mtk_clk_gate_ops_setclr),
 };
 
 static const struct mtk_clk_desc mt6877_infra_desc = {
