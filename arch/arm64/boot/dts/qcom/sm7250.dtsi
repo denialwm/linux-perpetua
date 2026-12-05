@@ -651,6 +651,17 @@
 			interrupt-controller;
 			#interrupt-cells = <2>;
 		};
+
+		ipa_smp2p_out: ipa-ap-to-modem {
+			qcom,entry-name = "ipa";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		ipa_smp2p_in: ipa-modem-to-ap {
+			qcom,entry-name = "ipa";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
 	};
 
 	soc: soc@0 {
@@ -1918,6 +1929,50 @@
 			};
 		};
 
+		/*
+		 * No interconnect votes on purpose: with this tree's SM7250
+		 * interconnect data the memory and imem votes hang the end
+		 * of the IPA setup, and the config path alone wedges the
+		 * SoC during probe. The votes need the downstream lito bus
+		 * data before they can come back.
+		 */
+		ipa: ipa@1e40000 {
+			compatible = "qcom,sm7250-ipa";
+
+			iommus = <&apps_smmu 0x520 0x0>,
+				 <&apps_smmu 0x522 0x0>;
+			reg = <0x0 0x01e40000 0x0 0x8000>,
+			      <0x0 0x01e50000 0x0 0x3000>,
+			      <0x0 0x01e04000 0x0 0x23000>;
+			reg-names = "ipa-reg",
+				    "ipa-shared",
+				    "gsi";
+
+			interrupts-extended = <&intc GIC_SPI 311 IRQ_TYPE_EDGE_RISING>,
+					      <&intc GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>,
+					      <&ipa_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
+					      <&ipa_smp2p_in 1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "ipa",
+					  "gsi",
+					  "ipa-clock-query",
+					  "ipa-setup-ready";
+
+			clocks = <&rpmhcc RPMH_IPA_CLK>;
+			clock-names = "core";
+
+			qcom,smem-states = <&ipa_smp2p_out 0>,
+					   <&ipa_smp2p_out 1>;
+			qcom,smem-state-names = "ipa-clock-enabled-valid",
+						"ipa-clock-enabled";
+
+			qcom,gsi-loader = "self";
+			memory-region = <&ipa_fw_mem>;
+
+			sram = <&ipa_modem_tables>;
+
+			status = "disabled";
+		};
+
 		ufs_mem_phy: phy@1d87000 {
 			compatible = "qcom,sm7250-qmp-ufs-phy";
 			reg = <0x0 0x01d87000 0x0 0xe00>;
@@ -2147,6 +2202,19 @@
 				     <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "uplow", "critical";
 			#thermal-sensor-cells = <1>;
+		};
+
+		imem: sram@146a9000 {
+			compatible = "qcom,sm7250-imem", "syscon", "simple-mfd";
+			reg = <0x0 0x146a9000 0x0 0x3000>;
+			ranges = <0 0 0x146a9000 0x3000>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			ipa_modem_tables: modem-tables@0 {
+				reg = <0x0 0x2000>;
+			};
 		};
 
 		apps_smmu: iommu@15000000 {
