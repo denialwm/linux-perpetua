@@ -119,6 +119,15 @@ struct shannon_pci {
 	bool ipc_up;
 	struct delayed_work tx_work;
 	struct shannon_port *ports[SHANNON_NUM_PORTS];
+
+	/* the packet processors (shannon_net.c) */
+	void __iomem *pp_dl;
+	void __iomem *pp_ul;
+	u32 pp_dl_done;		/* the next downlink descriptor to read */
+	u32 pp_ul_done[2];	/* the next uplink descriptor to write, per queue */
+	u32 pp_ul_quota;
+	bool pp_ul_end_by_cp;
+	bool pp_ul_active;
 };
 
 static inline u32 shannon_ring_head(struct shannon_ring *r)
@@ -145,5 +154,10 @@ void shannon_ipc_init(struct shannon_pci *sp);
 int shannon_ipc_start(struct shannon_pci *sp);
 void shannon_ipc_stop(struct shannon_pci *sp);
 void shannon_ipc_rx(struct shannon_pci *sp, u32 msg);
+
+int shannon_net_map(struct shannon_pci *sp);
+void shannon_net_init_start(struct shannon_pci *sp);
+void shannon_net_phone_start(struct shannon_pci *sp);
+void shannon_net_stop(struct shannon_pci *sp);
 
 #endif /* _SHANNON_PCI_H_ */

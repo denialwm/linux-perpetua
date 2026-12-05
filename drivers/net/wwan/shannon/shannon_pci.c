@@ -206,9 +206,7 @@ static void shannon_cmd_work(struct work_struct *work)
 	case CMD_INIT_START:
 		if (sp->last_msg == msg)
 			return;
-		/* no AP capabilities yet: no packet processor, no channel extension */
-		writel(0, sp->shm + SHM_CAP);
-		writel(0, sp->shm + SHM_CAP + 8);
+		shannon_net_init_start(sp);
 		shannon_send_cmd(sp, CMD_PIF_INIT_DONE);
 		pci_info(sp->pdev, "INIT_START <- CP, PIF_INIT_DONE -> CP\n");
 		break;
@@ -218,6 +216,7 @@ static void shannon_cmd_work(struct work_struct *work)
 				 readl(sp->shm + SHM_CAP), readl(sp->shm + SHM_CAP + 8),
 				 readl(sp->shm + SHM_CAP + 4), readl(sp->shm + SHM_CAP + 12));
 			shannon_shm_ipc_init(sp);
+			shannon_net_phone_start(sp);
 		}
 		shannon_send_cmd(sp, CMD_INIT_END);
 		if (!sp->online)
@@ -230,6 +229,7 @@ static void shannon_cmd_work(struct work_struct *work)
 		if (sp->last_msg != msg)
 			pci_err(sp->pdev, "CP crash (cmd %#x)\n", cmd);
 		sp->online = false;
+		shannon_net_stop(sp);
 		mutex_lock(&sp->ipc_lock);
 		sp->ipc_up = false;
 		mutex_unlock(&sp->ipc_lock);
@@ -567,6 +567,9 @@ static int shannon_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
 	sp->shm = devm_ioremap_wc(dev, res.start, sp->shm_size);
 	if (!sp->shm)
 		return -ENOMEM;
+	ret = shannon_net_map(sp);
+	if (ret)
+		return ret;
 	shannon_ring_init(&sp->link[SHANNON_FMT].tx, sp->shm, SHM_FMT_PTR,
 			  SHM_FMT_BUF, SHM_FMT_TXQ);
 	shannon_ring_init(&sp->link[SHANNON_FMT].rx, sp->shm, SHM_FMT_PTR + 8,
