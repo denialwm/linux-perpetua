@@ -152,6 +152,26 @@
 		min-microvolt = <3000000>;
 		max-microvolt = <3000000>;
 	};
+
+	vdd_fp: regulator-fp {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_fp";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&pio 139 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <30000>;
+	};
+
+	fingerprint {
+		compatible = "goodix,g3s";
+		reset-gpios = <&pio 21 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&pio 22 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vdd_fp>;
+		clocks = <&infracfg_ao CLK_INFRA_SPI5>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_pins>;
+	};
 };
 
 &afe {
@@ -743,6 +763,26 @@
 				 <PINMUX_GPIO127__FUNC_SPI2_MO>,
 				 <PINMUX_GPIO128__FUNC_SPI2_CSB>,
 				 <PINMUX_GPIO129__FUNC_SPI2_MI>;
+		};
+	};
+
+	fp_pins: fp-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO22__FUNC_GPIO22>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		pins-reset {
+			pinmux = <PINMUX_GPIO21__FUNC_GPIO21>;
+			output-low;
+		};
+
+		pins-spi {
+			pinmux = <PINMUX_GPIO98__FUNC_SPI5_CLK>,
+				 <PINMUX_GPIO99__FUNC_SPI5_CSB>,
+				 <PINMUX_GPIO100__FUNC_SPI5_MI>,
+				 <PINMUX_GPIO101__FUNC_SPI5_MO>;
 		};
 	};
 
