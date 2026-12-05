@@ -376,6 +376,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu1: cpu@100 {
@@ -392,6 +393,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu2: cpu@200 {
@@ -408,6 +410,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu3: cpu@300 {
@@ -424,6 +427,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu4: cpu@400 {
@@ -440,6 +444,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu5: cpu@500 {
@@ -456,6 +461,7 @@
 			dynamic-power-coefficient = <84>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_l>, <&cpu_off_l>;
 		};
 
 		cpu6: cpu@600 {
@@ -472,6 +478,7 @@
 			dynamic-power-coefficient = <335>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_b>, <&cpu_off_b>;
 		};
 
 		cpu7: cpu@700 {
@@ -488,6 +495,47 @@
 			dynamic-power-coefficient = <335>;
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+			cpu-idle-states = <&cpu_ret_b>, <&cpu_off_b>;
+		};
+
+		idle-states {
+			entry-method = "psci";
+
+			cpu_ret_l: cpu-retention-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010001>;
+				local-timer-stop;
+				entry-latency-us = <50>;
+				exit-latency-us = <100>;
+				min-residency-us = <1600>;
+			};
+
+			cpu_ret_b: cpu-retention-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010001>;
+				local-timer-stop;
+				entry-latency-us = <50>;
+				exit-latency-us = <100>;
+				min-residency-us = <1400>;
+			};
+
+			cpu_off_l: cpu-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <100>;
+				exit-latency-us = <250>;
+				min-residency-us = <2100>;
+			};
+
+			cpu_off_b: cpu-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <100>;
+				exit-latency-us = <250>;
+				min-residency-us = <1900>;
+			};
 		};
 
 		cpu-map {
@@ -527,6 +575,13 @@
 				};
 			};
 		};
+	};
+
+	clk13m: oscillator-13m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <13000000>;
+		clock-output-names = "clk13m";
 	};
 
 	clk26m: oscillator-26m {
@@ -1143,6 +1198,14 @@
 					  <&apmixedsys CLK_APMIXED_MSDCPLL>;
 			assigned-clock-rates = <180633600>, <196608000>,
 					       <384000000>;
+		};
+
+		systimer: timer@10017000 {
+			compatible = "mediatek,mt6877-timer",
+				     "mediatek,mt6765-timer";
+			reg = <0 0x10017000 0 0x1000>;
+			interrupts = <GIC_SPI 277 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk13m>;
 		};
 
 		pwrap: pwrap@10026000 {

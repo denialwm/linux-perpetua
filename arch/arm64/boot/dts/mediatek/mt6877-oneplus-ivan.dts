@@ -21,7 +21,7 @@
 	chassis-type = "handset";
 
 	chosen {
-		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused mem_sleep_default=s2idle";
 
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6877";
