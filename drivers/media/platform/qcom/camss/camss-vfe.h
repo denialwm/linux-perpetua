@@ -141,6 +141,13 @@ struct vfe_subdev_resources {
 	char *pd_name;
 	bool has_vbif;
 	char *vbif_name;
+	/* CPAS CDM change-base offset of the VFE's camera block, if any. */
+	u32 cdm_base;
+	/*
+	 * Global-reset command bits to keep set (blocks this SoC must
+	 * not reset), if any.
+	 */
+	u32 global_reset_keep;
 	const struct vfe_hw_ops *hw_ops;
 	const struct camss_formats *formats_rdi;
 	const struct camss_formats *formats_pix;
