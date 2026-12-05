@@ -80,6 +80,16 @@ config VIDEO_GC0310
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc0310.
 
+config VIDEO_GC02M1
+	tristate "GalaxyCore GC02M1 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore GC02M1
+	  2MP camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called gc02m1.
+
 config VIDEO_GC05A2
 	tristate "GalaxyCore gc05a2 sensor support"
 	select V4L2_CCI_I2C
@@ -698,6 +708,16 @@ config VIDEO_OV6211
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov6211.
 
+config VIDEO_OV64B
+	tristate "OmniVision OV64B sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV64B camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov64b.
+
 config VIDEO_OV64A40
 	tristate "OmniVision OV64A40 sensor support"
 	select V4L2_CCI_I2C
@@ -993,6 +1013,15 @@ config VIDEO_AD5820
 	help
 	  This is a driver for the AD5820 camera lens voice coil.
 	  It is used for example in Nokia N900 (RX-51).
+
+config VIDEO_LC898217
+	tristate "ON Semiconductor LC898217 lens voice coil support"
+	help
+	  This is a driver for the ON Semiconductor LC898217 closed-loop
+	  Hall voice coil motor lens actuator.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called lc898217.
 
 config VIDEO_AK7375
 	tristate "AK7375 lens voice coil support"
