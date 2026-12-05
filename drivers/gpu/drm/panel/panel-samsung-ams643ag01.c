@@ -5,9 +5,17 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/fp_illumination.h>
+#include <linux/fs.h>
+#include <linux/jiffies.h>
+#include <linux/kref.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -41,15 +49,20 @@ static bool ambient_high;
 module_param(ambient_high, bool, 0644);
 MODULE_PARM_DESC(ambient_high, "Use 50 nit AOD high mode instead of 10 nit low mode");
 
+struct ams643ag01_fp;
+
 struct ams643ag01 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct ams643ag01_fp *fp;
 	struct mutex lock;
 	bool slept;
 	bool retained;
 	bool enabled;
 	bool idle;
 };
+
+#include "panel-samsung-ams643ag01-fp.h"
 
 /* The one panel, for the ambient parameter. */
 static struct ams643ag01 *ams643ag01_panel;
@@ -137,8 +150,10 @@ static int ams643ag01_set_ambient(const char *val,
 	mutex_lock(&ctx->lock);
 	if (ctx->enabled && ctx->idle) {
 		ret = ams643ag01_idle_off(ctx);
-		if (!ret)
+		if (!ret) {
 			ctx->idle = false;
+			ams643ag01_fp_panel(ctx->fp, true);
+		}
 	}
 	mutex_unlock(&ctx->lock);
 
@@ -222,6 +237,7 @@ static int ams643ag01_enable(struct drm_panel *panel)
 		}
 	}
 	ctx->enabled = true;
+	ams643ag01_fp_panel(ctx->fp, !ctx->idle);
 	mutex_unlock(&ctx->lock);
 
 	return 0;
@@ -233,6 +249,7 @@ static int ams643ag01_disable(struct drm_panel *panel)
 	int ret;
 
 	mutex_lock(&ctx->lock);
+	ams643ag01_fp_panel(ctx->fp, false);
 	ctx->enabled = false;
 	if (!READ_ONCE(ambient) || system_state > SYSTEM_RUNNING) {
 		mutex_unlock(&ctx->lock);
@@ -326,9 +343,15 @@ static int ams643ag01_bl_update_status(struct backlight_device *bl)
 		return 0;
 	}
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-				     0x20);
-	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+	mutex_lock(&ctx->fp->lock);
+	if (!ctx->fp->active) {
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     0x20);
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd,
+						sizeof(bl_cmd));
+	}
+	mutex_unlock(&ctx->fp->lock);
 	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
@@ -367,6 +390,12 @@ static int ams643ag01_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
+
+	/* Before the backlight: its writes take the illumination lock. */
+	ret = ams643ag01_fp_init(ctx);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to register fingerprint illumination\n");
 
 	ctx->panel.backlight = devm_backlight_device_register(dev,
 							      dev_name(dev),

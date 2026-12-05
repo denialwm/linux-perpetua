@@ -43,3 +43,7 @@ Description:
                 samsung,s6e3fc3: the factory local-HBM gamma (read from
                 D8, written to 65) and circle location, the panel at
                 90 Hz while lit and the LHBM bit of WRCTRLD, 3000 ms.
+
+                samsung,ams643ag01: the factory fingerprint HBM command
+                set (WRCTRLD 0xe0 and DBV 0x0fff) with normal-mode and
+                backlight restoration on disable, 3000 ms.
