@@ -36,6 +36,12 @@ struct dpu_soc {
 	unsigned int dma_bits;
 	unsigned int ovl_offset;
 	unsigned int ovl_2l_offset;
+	unsigned int rdma_offset;
+	unsigned int postmask_offset;
+	unsigned int smi_common_offset;
+	unsigned int smi_larb0_offset;
+	unsigned int smi_sub0_offset;
+	unsigned int smi_sub1_offset;
 	unsigned int dsc_offset;
 	unsigned int dsi_offset;
 	unsigned int cmdq_offset;
@@ -109,12 +115,15 @@ static inline struct dpu *to_dpu(struct drm_device *drm)
 
 int dpu_bind(struct dpu *dpu, struct mipi_dsi_device *device);
 void dpu_unbind(struct dpu *dpu);
+void dpu_cmd_kick(struct dpu *dpu);
 
 void dpu_dsc_enable(struct dpu *dpu, const struct drm_dsc_config *cfg);
 void dpu_dsc_disable(struct dpu *dpu);
 
 void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode);
 void dpu_route_disable(struct dpu *dpu);
+void dpu_route_cmd_init(struct dpu *dpu);
+void dpu_route_postmask_bypass(struct dpu *dpu);
 void dpu_route_trigger(struct dpu *dpu);
 void dpu_route_clocks_on(struct dpu *dpu);
 void dpu_route_clocks_off(struct dpu *dpu);

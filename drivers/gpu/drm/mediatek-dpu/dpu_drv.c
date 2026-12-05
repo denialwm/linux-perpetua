@@ -56,7 +56,7 @@ static void dpu_apply(struct dpu *dpu)
 		dpu_dsi_cmd_trigger(dpu);
 }
 
-static void dpu_cmd_kick(struct dpu *dpu)
+void dpu_cmd_kick(struct dpu *dpu)
 {
 	if (dpu->has_pending && !dpu->armed && !dpu->dsi_xfer_busy &&
 	    dpu_dsi_idle(dpu))
@@ -86,7 +86,7 @@ static irqreturn_t dpu_dsi_irq(int irq, void *data)
 		wake_up(&dpu->applied);
 	}
 
-	if (dpu_dsi_te_rdy(status))
+	if (dpu_dsi_frame_done(status) || dpu_dsi_te_rdy(status))
 		dpu_cmd_kick(dpu);
 
 	spin_unlock(&dpu->drm.event_lock);
@@ -212,6 +212,8 @@ static void dpu_queue(struct dpu *dpu, struct drm_pending_vblank_event *event)
 	dpu->pending = dpu->next;
 	dpu->pending_event = event;
 	dpu->has_pending = true;
+	if (dpu->soc->cmd_mode)
+		dpu_cmd_kick(dpu);
 	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 }
 
@@ -366,6 +368,7 @@ static void dpu_encoder_atomic_enable(struct drm_encoder *encoder,
 		if (dpu->soc->ovl_2l_offset)
 			dpu_ovl_disable_layers(dpu->dispsys[0] +
 					       dpu->soc->ovl_2l_offset);
+		dpu_route_cmd_init(dpu);
 		dpu_ovl_config(dpu->ovl[0], crtc_state->adjusted_mode.hdisplay,
 			       crtc_state->adjusted_mode.vdisplay);
 		dpu_dsi_cmd_enable(dpu);
@@ -674,6 +677,7 @@ static int dpu_probe(struct platform_device *pdev)
 		return ret;
 
 	if (dpu->soc->cmd_mode) {
+		dpu_route_postmask_bypass(dpu);
 		dpu_dsi_te_irq_enable(dpu, false);
 		dpu_dsi_frame_irq_enable(dpu, false);
 		dpu->dsi_irq = platform_get_irq_byname(pdev, "dsi0");
@@ -710,6 +714,12 @@ static const struct dpu_soc mt6877_dpu = {
 	.dma_bits = 32,
 	.ovl_offset = 0x5000,
 	.ovl_2l_offset = 0x6000,
+	.rdma_offset = 0x7000,
+	.postmask_offset = 0xe000,
+	.smi_common_offset = 0x2000,
+	.smi_larb0_offset = 0x3000,
+	.smi_sub0_offset = 0x1b000,
+	.smi_sub1_offset = 0x1c000,
 	.dsc_offset = 0x12000,
 	.dsi_offset = 0x13000,
 	.cmdq_offset = 0x200,

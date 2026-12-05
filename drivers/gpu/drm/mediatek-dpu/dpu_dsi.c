@@ -120,6 +120,7 @@
 #define  DSI_CMDQ_LONG			2
 #define  DSI_CMDQ_BTA			BIT(2)
 #define  DSI_CMDQ_HEADER		GENMASK(31, 8)
+#define  DSI_CMDQ_WAIT_TE		0x00000020
 #define  DSI_CMDQ_WRITE_MEM		0x002c3909
 
 #define DSI_CMDQ_WORDS			32
@@ -163,12 +164,18 @@ static void dsi_start(struct dpu *dpu)
 	writel(DSI_START_START, dsi + DSI_START);
 }
 
+/*
+ * Queue an external-TE wait ahead of WRITE_MEMORY_START so DSI hardware
+ * launches each frame on the exact rising edge of TE with zero CPU IRQ
+ * latency, avoiding DSC GRAM read/write collisions at 90 Hz.
+ */
 static void dsi_cmd_restore(struct dpu *dpu)
 {
 	void __iomem *dsi = dpu->dsi[MASTER];
 
-	writel(DSI_CMDQ_WRITE_MEM, dsi + DSI_CMDQ(dpu, 0));
-	writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, 1), dsi + DSI_CMDQ_SIZE);
+	writel(DSI_CMDQ_WAIT_TE, dsi + DSI_CMDQ(dpu, 0));
+	writel(DSI_CMDQ_WRITE_MEM, dsi + DSI_CMDQ(dpu, 1));
+	writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, 2), dsi + DSI_CMDQ_SIZE);
 }
 
 void dpu_dsi_cmd_enable(struct dpu *dpu)
@@ -638,6 +645,7 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 		dsi_cmd_restore(dpu);
 		spin_lock_irqsave(&dpu->drm.event_lock, flags);
 		dpu->dsi_xfer_busy = false;
+		dpu_cmd_kick(dpu);
 		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 		mutex_unlock(&dpu->dsi_xfer_lock);
 	}
