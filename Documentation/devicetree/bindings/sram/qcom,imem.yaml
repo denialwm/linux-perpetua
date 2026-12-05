@@ -41,6 +41,7 @@ properties:
           - qcom,sm6350-imem
           - qcom,sm6375-imem
           - qcom,sm7150-imem
+          - qcom,sm7250-imem
           - qcom,sm8150-imem
           - qcom,sm8250-imem
           - qcom,sm8350-imem
