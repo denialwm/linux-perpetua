@@ -14,6 +14,8 @@
  *    http://www.glyn.com/Products/Displays
  */
 
+#include <drm/drm_panel.h>
+
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -80,6 +82,16 @@
 #define M06_REG_CMD(factory) ((factory) ? 0xf3 : 0xfc)
 #define M06_REG_ADDR(factory, addr) ((factory) ? (addr) & 0x7f : (addr) & 0x3f)
 
+#define FT3518_REG_POINTS_LB		0x3e
+#define FT3518_REG_GESTURE_EN		0xd0
+#define FT3518_REG_GESTURE_CONFIG1	0xd1
+#define FT3518_REG_GESTURE_CONFIG2	0xd2
+#define FT3518_REG_GESTURE_OUTPUT	0xd3
+#define FT3518_REG_GESTURE_CONFIG4	0xd6
+#define FT3518_GESTURE_DOUBLETAP_EN	BIT(4)
+#define FT3518_GESTURE_DOUBLE_TAP	0x24
+#define FT3518_GESTURE_DATA_LEN		26
+
 enum edt_pmode {
 	EDT_PMODE_NOT_SUPPORTED,
 	EDT_PMODE_HIBERNATE,
@@ -108,6 +120,8 @@ struct edt_reg_addr {
 struct edt_ft5x06_ts_data {
 	struct i2c_client *client;
 	struct input_dev *input;
+	struct input_dev *gesture_input;
+	struct drm_panel_follower panel_follower;
 	struct touchscreen_properties prop;
 	u16 num_x;
 	u16 num_y;
@@ -126,6 +140,8 @@ struct edt_ft5x06_ts_data {
 
 	struct mutex mutex;
 	bool factory_mode;
+	bool gesture;
+	bool irq_wake;
 	enum edt_pmode suspend_mode;
 	int threshold;
 	int gain;
@@ -152,6 +168,7 @@ struct edt_ft5x06_ts_data {
 struct edt_i2c_chip_data {
 	int  max_support_points;
 	bool drop_unused;
+	bool has_gesture;
 };
 
 static const struct regmap_config edt_ft5x06_i2c_regmap_config = {
@@ -324,6 +341,36 @@ static int edt_ft5x06_ts_read_ft3518(struct edt_ft5x06_ts_data *tsdata,
 				tsdata->tdata_len - 16);
 }
 
+static void edt_ft5x06_ts_gesture_isr(struct edt_ft5x06_ts_data *tsdata)
+{
+	struct device *dev = &tsdata->client->dev;
+	u8 buf[FT3518_GESTURE_DATA_LEN];
+	unsigned int val, dummy;
+	int error;
+
+	error = regmap_read(tsdata->regmap, FT3518_REG_GESTURE_EN, &val);
+	if (error || val != 0x01)
+		return;
+
+	regmap_read(tsdata->regmap, FT3518_REG_POINTS_LB, &dummy);
+
+	error = regmap_bulk_read(tsdata->regmap, FT3518_REG_GESTURE_OUTPUT,
+				 buf, sizeof(buf));
+	if (error) {
+		dev_err_ratelimited(dev, "Unable to read gesture data: %d\n",
+				    error);
+		return;
+	}
+
+	if (buf[0] == FT3518_GESTURE_DOUBLE_TAP) {
+		pm_wakeup_event(dev, 500);
+		input_report_key(tsdata->gesture_input, KEY_WAKEUP, 1);
+		input_sync(tsdata->gesture_input);
+		input_report_key(tsdata->gesture_input, KEY_WAKEUP, 0);
+		input_sync(tsdata->gesture_input);
+	}
+}
+
 static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 {
 	struct edt_ft5x06_ts_data *tsdata = dev_id;
@@ -331,6 +378,11 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	u8 rdbuf[63];
 	int i, type, x, y, id;
 	int error;
+
+	if (tsdata->gesture) {
+		edt_ft5x06_ts_gesture_isr(tsdata);
+		goto out;
+	}
 
 	if (tsdata->drop_unused) {
 		error = edt_ft5x06_ts_read_ft3518(tsdata, rdbuf);
@@ -1153,6 +1205,87 @@ static void edt_ft5x06_exit_regmap(void *arg)
 		regmap_exit(data->regmap);
 }
 
+static int edt_ft5x06_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
+	unsigned int val = 0;
+	int i;
+
+	disable_irq(tsdata->client->irq);
+
+	/* Release any finger still down as the display turns off. */
+	for (i = 0; i < tsdata->max_support_points; i++) {
+		input_mt_slot(tsdata->input, i);
+		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, false);
+	}
+	input_mt_report_pointer_emulation(tsdata->input, true);
+	input_sync(tsdata->input);
+
+	for (i = 0; i < 5; i++) {
+		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_CONFIG1,
+			     FT3518_GESTURE_DOUBLETAP_EN);
+		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_CONFIG2, 0x00);
+		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_CONFIG4, 0x00);
+		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_EN, 0x01);
+		usleep_range(1000, 1500);
+		if (!regmap_read(tsdata->regmap, FT3518_REG_GESTURE_EN, &val) &&
+		    val == 0x01)
+			break;
+	}
+
+	tsdata->gesture = (val == 0x01);
+	if (!tsdata->gesture)
+		dev_warn(&tsdata->client->dev, "failed to enter gesture mode\n");
+
+	enable_irq(tsdata->client->irq);
+	return 0;
+}
+
+static int edt_ft5x06_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
+
+	disable_irq(tsdata->client->irq);
+	if (tsdata->gesture) {
+		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_EN, 0x00);
+		tsdata->gesture = false;
+	}
+	enable_irq(tsdata->client->irq);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs edt_ft5x06_panel_follower_funcs = {
+	.panel_disabling = edt_ft5x06_panel_disabling,
+	.panel_enabled = edt_ft5x06_panel_enabled,
+};
+
+static int edt_ft5x06_gesture_init(struct edt_ft5x06_ts_data *tsdata)
+{
+	struct device *dev = &tsdata->client->dev;
+	int error;
+
+	tsdata->gesture_input = devm_input_allocate_device(dev);
+	if (!tsdata->gesture_input)
+		return -ENOMEM;
+
+	tsdata->gesture_input->name = "FocalTech FT3518 Gesture";
+	tsdata->gesture_input->phys = "input/gesture";
+	tsdata->gesture_input->id.bustype = BUS_I2C;
+	tsdata->gesture_input->dev.parent = dev;
+	input_set_capability(tsdata->gesture_input, EV_KEY, KEY_WAKEUP);
+
+	error = input_register_device(tsdata->gesture_input);
+	if (error)
+		return error;
+
+	device_init_wakeup(dev, true);
+
+	tsdata->panel_follower.funcs = &edt_ft5x06_panel_follower_funcs;
+	return devm_drm_panel_add_follower(dev, &tsdata->panel_follower);
+}
+
 static void edt_ft5x06_disable_regulators(void *arg)
 {
 	struct edt_ft5x06_ts_data *data = arg;
@@ -1374,6 +1507,12 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	if (error)
 		return error;
 
+	if (chip_data->has_gesture && drm_is_panel_follower(&client->dev)) {
+		error = edt_ft5x06_gesture_init(tsdata);
+		if (error)
+			return error;
+	}
+
 	edt_ft5x06_ts_prepare_debugfs(tsdata);
 
 	dev_dbg(&client->dev,
@@ -1398,6 +1537,12 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 	struct gpio_desc *reset_gpio = tsdata->reset_gpio;
 	int ret;
+
+	if (tsdata->gesture) {
+		tsdata->irq_wake = device_may_wakeup(dev) &&
+				   !enable_irq_wake(client->irq);
+		return 0;
+	}
 
 	if (device_may_wakeup(dev))
 		return 0;
@@ -1440,6 +1585,14 @@ static int edt_ft5x06_ts_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 	int ret = 0;
+
+	if (tsdata->irq_wake) {
+		disable_irq_wake(client->irq);
+		tsdata->irq_wake = false;
+	}
+
+	if (tsdata->gesture)
+		return 0;
 
 	if (device_may_wakeup(dev))
 		return 0;
@@ -1507,6 +1660,7 @@ static const struct edt_i2c_chip_data edt_ft5x06_data = {
 static const struct edt_i2c_chip_data edt_ft3518_data = {
 	.max_support_points = 10,
 	.drop_unused = true,
+	.has_gesture = true,
 };
 
 static const struct edt_i2c_chip_data edt_ft5452_data = {
