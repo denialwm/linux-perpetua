@@ -1123,6 +1123,32 @@
 			};
 		};
 
+		cpas_cdm: cdm@ac48000 {
+			compatible = "qcom,sm7250-cpas-cdm";
+			reg = <0x0 0x0ac48000 0x0 0x1000>;
+			interrupts = <GIC_SPI 461 IRQ_TYPE_EDGE_RISING>;
+
+			power-domains = <&camcc TITAN_TOP_GDSC>;
+			clocks = <&gcc GCC_CAMERA_AHB_CLK>,
+				 <&gcc GCC_CAMERA_HF_AXI_CLK>,
+				 <&gcc GCC_CAMERA_SF_AXI_CLK>,
+				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
+				 <&camcc CAM_CC_CPAS_AHB_CLK>,
+				 <&camcc CAM_CC_CAMNOC_AXI_CLK_SRC>,
+				 <&camcc CAM_CC_CAMNOC_AXI_CLK>;
+			clock-names = "gcc_ahb",
+				      "gcc_axi_hf",
+				      "gcc_axi_sf",
+				      "slow_ahb_src",
+				      "cpas_ahb",
+				      "camnoc_axi_src",
+				      "camnoc_axi";
+
+			iommus = <&apps_smmu 0x1000 0x0>;
+
+			status = "disabled";
+		};
+
 		camss: isp@acb3000 {
 			compatible = "qcom,sm7250-camss";
 			reg = <0x0 0x0acb3000 0x0 0x1000>,
@@ -1132,8 +1158,8 @@
 			      <0x0 0x0ace2000 0x0 0x2000>,
 			      <0x0 0x0ace4000 0x0 0x2000>,
 			      <0x0 0x0ace6000 0x0 0x2000>,
-			      <0x0 0x0acaf000 0x0 0x5200>,
-			      <0x0 0x0acb6000 0x0 0x5200>,
+			      <0x0 0x0acaf000 0x0 0x4000>,
+			      <0x0 0x0acb6000 0x0 0x4000>,
 			      <0x0 0x0acc4000 0x0 0x4000>;
 			reg-names = "csid0",
 				    "csid1",
@@ -1215,6 +1241,7 @@
 			/* No interconnect provider yet: camss skips bandwidth votes */
 
 			iommus = <&apps_smmu 0x800 0x5e0>;
+			qcom,cdm = <&cpas_cdm>;
 
 			power-domains = <&camcc IFE_0_GDSC>,
 					<&camcc IFE_1_GDSC>,
