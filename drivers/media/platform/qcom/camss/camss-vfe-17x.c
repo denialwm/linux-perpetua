@@ -12,6 +12,7 @@
 #include <linux/iopoll.h>
 
 #include "camss.h"
+#include "camss-cdm.h"
 #include "camss-vfe.h"
 
 #define VFE_GLOBAL_RESET_CMD			(0x018)
@@ -196,6 +197,11 @@ static void vfe_global_reset(struct vfe_device *vfe)
 			 GLOBAL_RESET_CMD_RDI2		|
 			 GLOBAL_RESET_CMD_RDI3;
 
+	/* Lito's VFE 1.7 reset value is 0x3f9f: PM (bit 5) and BUS_MISR
+	 * (bit 6) are deliberately not reset, unlike the generic mask.
+	 */
+	reset_bits &= ~vfe->res->global_reset_keep;
+
 	writel_relaxed(BIT(31), vfe->base + VFE_IRQ_MASK_0);
 
 	/* Make sure IRQ mask has been written before resetting */
@@ -260,12 +266,31 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 		&line->video_out.active_fmt.fmt.pix_mp;
 	u32 stride = pix->plane_fmt[0].bytesperline;
 
+	if (vfe->camss->cdm) {
+		u32 pairs[] = {
+			VFE_BUS_WM_IMAGE_ADDR(wm), addr,
+			VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm), 0,
+			VFE_BUS_WM_FRAME_INC(wm), stride * pix->height,
+			VFE_BUS_WM_CFG(wm),
+			(1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
+			VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id),
+		};
+
+		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
+				pairs, ARRAY_SIZE(pairs) / 2);
+		return;
+	}
+
 	writel_relaxed(addr, vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
 	writel_relaxed(stride * pix->height, vfe->base + VFE_BUS_WM_FRAME_INC(wm));
 }
 
 static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
+	if (vfe->camss->cdm)
+		/* The CDM block ends with the line's own reg-update write. */
+		return;
+
 	vfe->reg_update |= REG_UPDATE_RDI(line_id);
 
 	/* Enforce ordering between previous reg writes and reg update */
@@ -334,6 +359,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	status0 = readl_relaxed(vfe->base + VFE_IRQ_STATUS_0);
 	status1 = readl_relaxed(vfe->base + VFE_IRQ_STATUS_1);
 
+
 	writel_relaxed(status0, vfe->base + VFE_IRQ_CLEAR_0);
 	writel_relaxed(status1, vfe->base + VFE_IRQ_CLEAR_1);
 
@@ -344,6 +370,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 
 	/* Enforce ordering between IRQ reading and interpretation */
 	wmb();
+
 
 	writel_relaxed(CMD_GLOBAL_CLEAR, vfe->base + VFE_IRQ_CMD);
 	writel_relaxed(1, vfe->base + VFE_BUS_IRQ_CLEAR_GLOBAL);
@@ -393,6 +420,10 @@ static int vfe_enable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 	int ret;
 
+	ret = camss_cdm_pm_get(vfe->camss->cdm);
+	if (ret)
+		return ret;
+
 	mutex_lock(&vfe->stream_lock);
 
 	if (!vfe->stream_count)
@@ -423,6 +454,8 @@ error_get_output:
 	vfe->stream_count--;
 
 	mutex_unlock(&vfe->stream_lock);
+
+	camss_cdm_pm_put(vfe->camss->cdm);
 
 	return ret;
 }
