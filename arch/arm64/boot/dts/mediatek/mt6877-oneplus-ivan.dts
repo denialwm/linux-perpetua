@@ -7,6 +7,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
 #include <dt-bindings/regulator/mediatek,mt6360-regulator.h>
 #include <dt-bindings/spmi/spmi.h>
@@ -94,12 +95,67 @@
 		};
 	};
 
+	sound {
+		compatible = "mediatek,mt6877-mt6359";
+		model = "oneplus-ivan";
+		mediatek,platform = <&afe>;
+		mediatek,accdet = <&mt6359_accdet>;
+		audio-routing =
+			"Ext Spk", "Speaker",
+			"Earpiece", "Receiver",
+			"Headphone", "Headphone L",
+			"Headphone", "Headphone R",
+			"AIN0", "Main Mic",
+			"AIN1", "Headset Mic",
+			"AIN2", "Sub Mic";
+		pinctrl-names = "aud_clk_mosi_off",
+				"aud_clk_mosi_on",
+				"aud_dat_mosi_off",
+				"aud_dat_mosi_on",
+				"aud_dat_mosi_ch34_off",
+				"aud_dat_mosi_ch34_on",
+				"aud_dat_miso_off",
+				"aud_dat_miso_on",
+				"aud_dat_miso_ch34_off",
+				"aud_dat_miso_ch34_on",
+				"aud_gpio_i2s0_off",
+				"aud_gpio_i2s0_on",
+				"aud_gpio_i2s3_off",
+				"aud_gpio_i2s3_on";
+		pinctrl-0 = <&aud_clk_mosi_off>;
+		pinctrl-1 = <&aud_clk_mosi_on>;
+		pinctrl-2 = <&aud_dat_mosi_off>;
+		pinctrl-3 = <&aud_dat_mosi_on>;
+		pinctrl-4 = <&aud_dat_mosi_ch34_off>;
+		pinctrl-5 = <&aud_dat_mosi_ch34_on>;
+		pinctrl-6 = <&aud_dat_miso_off>;
+		pinctrl-7 = <&aud_dat_miso_on>;
+		pinctrl-8 = <&aud_dat_miso_ch34_off>;
+		pinctrl-9 = <&aud_dat_miso_ch34_on>;
+		pinctrl-10 = <&aud_gpio_i2s0_off>;
+		pinctrl-11 = <&aud_gpio_i2s0_on>;
+		pinctrl-12 = <&aud_gpio_i2s3_off>;
+		pinctrl-13 = <&aud_gpio_i2s3_on>;
+
+		dai-link-0 {
+			link-name = "I2S3";
+
+			codec {
+				sound-dai = <&tfa9873>;
+			};
+		};
+	};
+
 	vibrator {
 		compatible = "regulator-haptic";
 		haptic-supply = <&mt6359_vibr_ldo_reg>;
 		min-microvolt = <3000000>;
 		max-microvolt = <3000000>;
 	};
+};
+
+&afe {
+	status = "okay";
 };
 
 &cci {
@@ -243,6 +299,32 @@
 			};
 		};
 
+		led {
+			compatible = "mediatek,mt6360-led";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@4 {
+				reg = <4>;
+				function = LED_FUNCTION_FLASH;
+				color = <LED_COLOR_ID_WHITE>;
+				function-enumerator = <1>;
+				led-max-microamp = <400000>;
+				flash-max-microamp = <1500000>;
+				flash-max-timeout-us = <1248000>;
+			};
+
+			led@5 {
+				reg = <5>;
+				function = LED_FUNCTION_FLASH;
+				color = <LED_COLOR_ID_WHITE>;
+				function-enumerator = <2>;
+				led-max-microamp = <400000>;
+				flash-max-microamp = <1500000>;
+				flash-max-timeout-us = <1248000>;
+			};
+		};
+
 		regulator {
 			compatible = "mediatek,mt6360-regulator";
 
@@ -283,6 +365,23 @@
 	};
 };
 
+&i2c6 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	status = "okay";
+
+	tfa9873: amplifier@34 {
+		compatible = "nxp,tfa9873";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		vddd-supply = <&mt6359_vio18_ldo_reg>;
+		reset-gpios = <&pio 107 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tfa9873_pins>;
+	};
+};
+
 &i2c7 {
 	clock-frequency = <100000>;
 	pinctrl-names = "default";
@@ -296,7 +395,17 @@
 	};
 };
 
+&mt6359codec {
+	mediatek,mic-type-0 = <3>; /* DCC */
+	mediatek,mic-type-1 = <3>; /* DCC */
+	mediatek,mic-type-2 = <3>; /* DCC */
+};
+
 &mt6359_va09_ldo_reg {
+	regulator-always-on;
+};
+
+&mt6359_vaud18_ldo_reg {
 	regulator-always-on;
 };
 
@@ -399,6 +508,128 @@
 };
 
 &pio {
+	aud_clk_mosi_off: aud-clk-mosi-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO50__FUNC_GPIO50>,
+				 <PINMUX_GPIO51__FUNC_GPIO51>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_clk_mosi_on: aud-clk-mosi-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO50__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO51__FUNC_AUD_SYNC_MOSI>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso_off: aud-dat-miso-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO57__FUNC_GPIO57>,
+				 <PINMUX_GPIO58__FUNC_GPIO58>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_miso_on: aud-dat-miso-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO57__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO58__FUNC_AUD_DAT_MISO1>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso_ch34_off: aud-dat-miso-ch34-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO59__FUNC_GPIO59>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_miso_ch34_on: aud-dat-miso-ch34-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO59__FUNC_AUD_DAT_MISO2>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_off: aud-dat-mosi-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO52__FUNC_GPIO52>,
+				 <PINMUX_GPIO53__FUNC_GPIO53>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_mosi_on: aud-dat-mosi-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO52__FUNC_AUD_DAT_MOSI0>,
+				 <PINMUX_GPIO53__FUNC_AUD_DAT_MOSI1>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_ch34_off: aud-dat-mosi-ch34-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO54__FUNC_GPIO54>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_mosi_ch34_on: aud-dat-mosi-ch34-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO54__FUNC_AUD_DAT_MOSI2>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_gpio_i2s0_off: aud-gpio-i2s0-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO105__FUNC_GPIO105>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s0_on: aud-gpio-i2s0-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO105__FUNC_I2S0_DI>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_gpio_i2s3_off: aud-gpio-i2s3-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO103__FUNC_GPIO103>,
+				 <PINMUX_GPIO104__FUNC_GPIO104>,
+				 <PINMUX_GPIO106__FUNC_GPIO106>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s3_on: aud-gpio-i2s3-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO103__FUNC_I2S3_BCK>,
+				 <PINMUX_GPIO104__FUNC_I2S3_LRCK>,
+				 <PINMUX_GPIO106__FUNC_I2S3_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
 	conn_adie_strap_pins: conn-adie-strap-pins {
 		pins-strap {
 			pinmux = <PINMUX_GPIO204__FUNC_GPIO204>;
@@ -472,6 +703,14 @@
 		};
 	};
 
+	i2c6_pins: i2c6-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO36__FUNC_SCL6>,
+				 <PINMUX_GPIO37__FUNC_SDA6>;
+			bias-pull-up;
+		};
+	};
+
 	i2c7_pins: i2c7-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO134__FUNC_SCL7>,
@@ -494,6 +733,13 @@
 				 <PINMUX_GPIO127__FUNC_SPI2_MO>,
 				 <PINMUX_GPIO128__FUNC_SPI2_CSB>,
 				 <PINMUX_GPIO129__FUNC_SPI2_MI>;
+		};
+	};
+
+	tfa9873_pins: tfa9873-pins {
+		pins-reset {
+			pinmux = <PINMUX_GPIO107__FUNC_GPIO107>;
+			output-low;
 		};
 	};
 
@@ -524,6 +770,21 @@
 	vs1-ldo2-supply = <&mt6359_vs1_buck_reg>;
 	vs2-ldo1-supply = <&mt6359_vs2_buck_reg>;
 	vs2-ldo2-supply = <&mt6359_vs2_buck_reg>;
+
+	mt6359_accdet: accdet {
+		compatible = "mediatek,mt6359-accdet";
+		mediatek,mic-vol = <8>;
+		mediatek,plugout-debounce = <1>;
+		mediatek,mic-mode = <2>;
+		mediatek,eint-use-ap = <0>;
+		mediatek,eint-num = <0>;
+		mediatek,eint-detect-mode = <5>;
+		mediatek,eint-use-ext-res = <0>;
+		mediatek,pwm-deb-setting = <0x500 0x500 1 0x1f0 0x1325
+					    0x800 0x3d4 0x44 0 7 5 9 9
+					    0xd 0xe>;
+		mediatek,three-key-thr = <0 82 170 306>;
+	};
 
 	keys {
 		compatible = "mediatek,mt6359-keys";
