@@ -11,6 +11,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/spinlock.h>
@@ -18,15 +19,18 @@
 
 #include <dt-bindings/clock/mediatek,mt6877-clk.h>
 
+#include "clk-gate.h"
 #include "clk-mtk.h"
+#include "clk-mux.h"
 #include "clk-pll.h"
 
 #define MT6877_PLL_FMAX			(3800UL * MHZ)
 #define MT6877_PLL_FMIN			(1500UL * MHZ)
 #define MT6877_INTEGER_BITS		8
 
-#define PLL(_id, _name, _reg, _pwr_reg, _en_mask, _flags,		\
-	    _rst_bar_mask, _pcwbits, _pd_reg, _pd_shift, _pcw_reg) {	\
+#define PLL_B(_id, _name, _reg, _pwr_reg, _en_mask, _flags,		\
+	      _rst_bar_mask, _pcwbits, _pd_reg, _pd_shift,		\
+	      _tuner_reg, _tuner_en_reg, _tuner_en_bit, _pcw_reg) {	\
 		.id = _id,						\
 		.name = _name,						\
 		.reg = _reg,						\
@@ -40,10 +44,19 @@
 		.pcwibits = MT6877_INTEGER_BITS,			\
 		.pd_reg = _pd_reg,					\
 		.pd_shift = _pd_shift,					\
+		.tuner_reg = _tuner_reg,				\
+		.tuner_en_reg = _tuner_en_reg,				\
+		.tuner_en_bit = _tuner_en_bit,				\
 		.pcw_reg = _pcw_reg,					\
 		.pcw_shift = 0,						\
 		.pll_en_bit = 0,					\
 	}
+
+#define PLL(_id, _name, _reg, _pwr_reg, _en_mask, _flags,		\
+	    _rst_bar_mask, _pcwbits, _pd_reg, _pd_shift, _pcw_reg)	\
+	PLL_B(_id, _name, _reg, _pwr_reg, _en_mask, _flags,		\
+	      _rst_bar_mask, _pcwbits, _pd_reg, _pd_shift,		\
+	      0, 0, 0, _pcw_reg)
 
 static const struct mtk_pll_data mt6877_apmixed_plls[] = {
 	PLL(CLK_APMIXED_ARMPLL_LL, "armpll_ll", 0x0208, 0x0214, 0,
@@ -56,6 +69,10 @@ static const struct mtk_pll_data mt6877_apmixed_plls[] = {
 	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x0354, 24, 0x0354),
 	PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x0308, 0x0314, 0xff000000,
 	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x030c, 24, 0x030c),
+	PLL_B(CLK_APMIXED_APLL1, "apll1", 0x0328, 0x0338, 0,
+	      0, 0, 32, 0x032c, 24, 0, 0x000c, 0, 0x0330),
+	PLL_B(CLK_APMIXED_APLL2, "apll2", 0x033c, 0x034c, 0,
+	      0, 0, 32, 0x0340, 24, 0, 0x000c, 5, 0x0344),
 };
 
 static int clk_mt6877_apmixed_probe(struct platform_device *pdev)
@@ -415,18 +432,281 @@ static struct platform_driver clk_mt6877_apmixed_drv = {
 	},
 };
 
-static const struct of_device_id of_match_clk_mt6877_mcu[] = {
+static DEFINE_SPINLOCK(mt6877_clk_lock);
+
+static const struct mtk_fixed_factor mt6877_top_divs[] = {
+	FACTOR(CLK_TOP_MAINPLL_D4_D4, "mainpll_d4_d4", "mainpll", 1, 16),
+	FACTOR(CLK_TOP_MAINPLL_D4_D16, "mainpll_d4_d16", "mainpll", 1, 64),
+	FACTOR(CLK_TOP_MAINPLL_D5_D8, "mainpll_d5_d8", "mainpll", 1, 40),
+	FACTOR(CLK_TOP_MAINPLL_D7_D4, "mainpll_d7_d4", "mainpll", 1, 28),
+	FACTOR(CLK_TOP_MAINPLL_D7_D8, "mainpll_d7_d8", "mainpll", 1, 56),
+	FACTOR(CLK_TOP_UNIVPLL_D7_D2, "univpll_d7_d2", "univpll", 1, 14),
+	FACTOR(CLK_TOP_APLL1, "apll1_ck", "apll1", 1, 1),
+	FACTOR(CLK_TOP_APLL1_D2, "apll1_d2", "apll1", 1, 2),
+	FACTOR(CLK_TOP_APLL1_D4, "apll1_d4", "apll1", 1, 4),
+	FACTOR(CLK_TOP_APLL1_D8, "apll1_d8", "apll1", 1, 8),
+	FACTOR(CLK_TOP_APLL2, "apll2_ck", "apll2", 1, 1),
+	FACTOR(CLK_TOP_APLL2_D2, "apll2_d2", "apll2", 1, 2),
+	FACTOR(CLK_TOP_APLL2_D4, "apll2_d4", "apll2", 1, 4),
+	FACTOR(CLK_TOP_APLL2_D8, "apll2_d8", "apll2", 1, 8),
+};
+
+static const char * const audio_parents[] = {
+	"clk26m",
+	"mainpll_d5_d8",
+	"mainpll_d7_d8",
+	"mainpll_d4_d16",
+};
+
+static const char * const aud_intbus_parents[] = {
+	"clk26m",
+	"mainpll_d4_d4",
+	"mainpll_d7_d4",
+};
+
+static const char * const aud_engen1_parents[] = {
+	"clk26m",
+	"apll1_d2",
+	"apll1_d4",
+	"apll1_d8",
+};
+
+static const char * const aud_engen2_parents[] = {
+	"clk26m",
+	"apll2_d2",
+	"apll2_d4",
+	"apll2_d8",
+};
+
+static const char * const aud_1_parents[] = {
+	"clk26m",
+	"apll1_ck",
+};
+
+static const char * const aud_2_parents[] = {
+	"clk26m",
+	"apll2_ck",
+};
+
+static const char * const audio_h_parents[] = {
+	"clk26m",
+	"univpll_d7_d2",
+	"apll1_ck",
+	"apll2_ck",
+};
+
+static const char * const apll_i2s_m_parents[] = {
+	"aud_1_sel",
+	"aud_2_sel",
+};
+
+static const struct mtk_mux mt6877_top_mtk_muxes[] = {
+	/* CLK_CFG_7 */
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUDIO_SEL, "audio_sel",
+			     audio_parents, 0x0080, 0x0084, 0x0088,
+			     8, 2, 15, 0x0004, 29),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_INTBUS_SEL, "aud_intbus_sel",
+			     aud_intbus_parents, 0x0080, 0x0084, 0x0088,
+			     16, 2, 23, 0x0004, 30),
+	/* CLK_CFG_11 */
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_ENGEN1_SEL, "aud_engen1_sel",
+			     aud_engen1_parents, 0x00c0, 0x00c4, 0x00c8,
+			     16, 2, 23, 0x0008, 15),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_ENGEN2_SEL, "aud_engen2_sel",
+			     aud_engen2_parents, 0x00c0, 0x00c4, 0x00c8,
+			     24, 2, 31, 0x0008, 16),
+	/* CLK_CFG_12 */
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_1_SEL, "aud_1_sel",
+			     aud_1_parents, 0x00d0, 0x00d4, 0x00d8,
+			     16, 1, 23, 0x0008, 19),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_2_SEL, "aud_2_sel",
+			     aud_2_parents, 0x00d0, 0x00d4, 0x00d8,
+			     24, 1, 31, 0x0008, 20),
+	/* CLK_CFG_14 */
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUDIO_H_SEL, "audio_h_sel",
+			     audio_h_parents, 0x00f0, 0x00f4, 0x00f8,
+			     16, 2, 23, 0x0008, 27),
+};
+
+static const struct mtk_composite mt6877_top_composites[] = {
+	MUX(CLK_TOP_APLL_I2S0_M_SEL, "apll_i2s0_m_sel", apll_i2s_m_parents, 0x0320, 16, 1),
+	MUX(CLK_TOP_APLL_I2S1_M_SEL, "apll_i2s1_m_sel", apll_i2s_m_parents, 0x0320, 17, 1),
+	MUX(CLK_TOP_APLL_I2S2_M_SEL, "apll_i2s2_m_sel", apll_i2s_m_parents, 0x0320, 18, 1),
+	MUX(CLK_TOP_APLL_I2S3_M_SEL, "apll_i2s3_m_sel", apll_i2s_m_parents, 0x0320, 19, 1),
+	MUX(CLK_TOP_APLL_I2S4_M_SEL, "apll_i2s4_m_sel", apll_i2s_m_parents, 0x0320, 20, 1),
+	MUX(CLK_TOP_APLL_I2S5_M_SEL, "apll_i2s5_m_sel", apll_i2s_m_parents, 0x0320, 21, 1),
+	MUX(CLK_TOP_APLL_I2S6_M_SEL, "apll_i2s6_m_sel", apll_i2s_m_parents, 0x0320, 22, 1),
+	MUX(CLK_TOP_APLL_I2S7_M_SEL, "apll_i2s7_m_sel", apll_i2s_m_parents, 0x0320, 23, 1),
+	MUX(CLK_TOP_APLL_I2S8_M_SEL, "apll_i2s8_m_sel", apll_i2s_m_parents, 0x0320, 24, 1),
+	MUX(CLK_TOP_APLL_I2S9_M_SEL, "apll_i2s9_m_sel", apll_i2s_m_parents, 0x0320, 25, 1),
+	DIV_GATE(CLK_TOP_APLL12_DIV0, "apll12_div0", "apll_i2s0_m_sel", 0x0320, 0, 0x0328, 8, 0),
+	DIV_GATE(CLK_TOP_APLL12_DIV1, "apll12_div1", "apll_i2s1_m_sel", 0x0320, 1, 0x0328, 8, 8),
+	DIV_GATE(CLK_TOP_APLL12_DIV2, "apll12_div2", "apll_i2s2_m_sel", 0x0320, 2, 0x0328, 8, 16),
+	DIV_GATE(CLK_TOP_APLL12_DIV3, "apll12_div3", "apll_i2s3_m_sel", 0x0320, 3, 0x0328, 8, 24),
+	DIV_GATE(CLK_TOP_APLL12_DIV4, "apll12_div4", "apll_i2s4_m_sel", 0x0320, 4, 0x0334, 8, 0),
+	DIV_GATE(CLK_TOP_APLL12_DIVB, "apll12_divb", "apll12_div4", 0x0320, 5, 0x0334, 8, 8),
+	DIV_GATE(CLK_TOP_APLL12_DIV5, "apll12_div5", "apll_i2s5_m_sel", 0x0320, 6, 0x0334, 8, 16),
+	DIV_GATE(CLK_TOP_APLL12_DIV6, "apll12_div6", "apll_i2s6_m_sel", 0x0320, 7, 0x0334, 8, 24),
+	DIV_GATE(CLK_TOP_APLL12_DIV7, "apll12_div7", "apll_i2s7_m_sel", 0x0320, 8, 0x0338, 8, 0),
+	DIV_GATE(CLK_TOP_APLL12_DIV8, "apll12_div8", "apll_i2s8_m_sel", 0x0320, 9, 0x0338, 8, 8),
+	DIV_GATE(CLK_TOP_APLL12_DIV9, "apll12_div9", "apll_i2s9_m_sel", 0x0320, 10, 0x0338, 8, 16),
+};
+
+static const struct mtk_clk_desc mt6877_topck_desc = {
+	.factor_clks = mt6877_top_divs,
+	.num_factor_clks = ARRAY_SIZE(mt6877_top_divs),
+	.mux_clks = mt6877_top_mtk_muxes,
+	.num_mux_clks = ARRAY_SIZE(mt6877_top_mtk_muxes),
+	.composite_clks = mt6877_top_composites,
+	.num_composite_clks = ARRAY_SIZE(mt6877_top_composites),
+	.clk_lock = &mt6877_clk_lock,
+	.shared_io = true,
+};
+
+static const struct mtk_gate_regs mt6877_infra1_cg_regs = {
+	.set_ofs = 0x88,
+	.clr_ofs = 0x8c,
+	.sta_ofs = 0x94,
+};
+
+static const struct mtk_gate_regs mt6877_infra2_cg_regs = {
+	.set_ofs = 0xa4,
+	.clr_ofs = 0xa8,
+	.sta_ofs = 0xac,
+};
+
+static const struct mtk_gate mt6877_infra_clks[] = {
+	GATE_MTK(CLK_INFRA_AUDIO, "infra_audio", "clk26m",
+		 &mt6877_infra1_cg_regs, 25, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_INFRA_AUDIO_26M, "infra_audio_26m", "clk26m",
+		 &mt6877_infra2_cg_regs, 4, &mtk_clk_gate_ops_setclr),
+};
+
+static const struct mtk_clk_desc mt6877_infra_desc = {
+	.clks = mt6877_infra_clks,
+	.num_clks = ARRAY_SIZE(mt6877_infra_clks),
+};
+
+static const struct mtk_gate_regs mt6877_aud0_cg_regs = {
+	.set_ofs = 0x0,
+	.clr_ofs = 0x0,
+	.sta_ofs = 0x0,
+};
+
+static const struct mtk_gate_regs mt6877_aud1_cg_regs = {
+	.set_ofs = 0x4,
+	.clr_ofs = 0x4,
+	.sta_ofs = 0x4,
+};
+
+#define GATE_AUD0(_id, _name, _parent, _shift)				\
+	GATE_MTK(_id, _name, _parent, &mt6877_aud0_cg_regs, _shift,	\
+		 &mtk_clk_gate_ops_no_setclr)
+
+#define GATE_AUD1(_id, _name, _parent, _shift)				\
+	GATE_MTK(_id, _name, _parent, &mt6877_aud1_cg_regs, _shift,	\
+		 &mtk_clk_gate_ops_no_setclr)
+
+static const struct mtk_gate mt6877_aud_clks[] = {
+	/* AUD0 */
+	GATE_AUD0(CLK_AUD_AFE, "aud_afe", "audio_sel", 2),
+	GATE_AUD0(CLK_AUD_22M, "aud_22m", "aud_engen1_sel", 8),
+	GATE_AUD0(CLK_AUD_24M, "aud_24m", "aud_engen2_sel", 9),
+	GATE_AUD0(CLK_AUD_APLL2_TUNER, "aud_apll2_tuner", "aud_engen2_sel", 18),
+	GATE_AUD0(CLK_AUD_APLL_TUNER, "aud_apll_tuner", "aud_engen1_sel", 19),
+	GATE_AUD0(CLK_AUD_TDM, "aud_tdm", "aud_1_sel", 20),
+	GATE_AUD0(CLK_AUD_ADC, "aud_adc", "audio_sel", 24),
+	GATE_AUD0(CLK_AUD_DAC, "aud_dac", "audio_sel", 25),
+	GATE_AUD0(CLK_AUD_DAC_PREDIS, "aud_dac_predis", "audio_sel", 26),
+	GATE_AUD0(CLK_AUD_TML, "aud_tml", "audio_sel", 27),
+	GATE_AUD0(CLK_AUD_NLE, "aud_nle", "audio_sel", 28),
+	/* AUD1 */
+	GATE_AUD1(CLK_AUD_CONNSYS_I2S_ASRC, "aud_connsys_i2s_asrc", "audio_sel", 12),
+	GATE_AUD1(CLK_AUD_GENERAL1_ASRC, "aud_general1_asrc", "audio_sel", 13),
+	GATE_AUD1(CLK_AUD_GENERAL2_ASRC, "aud_general2_asrc", "audio_sel", 14),
+	GATE_AUD1(CLK_AUD_DAC_HIRES, "aud_dac_hires", "audio_h_sel", 15),
+	GATE_AUD1(CLK_AUD_ADC_HIRES, "aud_adc_hires", "audio_h_sel", 16),
+	GATE_AUD1(CLK_AUD_ADC_HIRES_TML, "aud_adc_hires_tml", "audio_h_sel", 17),
+	GATE_AUD1(CLK_AUD_ADDA6_ADC, "aud_adda6_adc", "audio_sel", 20),
+	GATE_AUD1(CLK_AUD_ADDA6_ADC_HIRES, "aud_adda6_adc_hires", "audio_h_sel", 21),
+	GATE_AUD1(CLK_AUD_3RD_DAC, "aud_3rd_dac", "audio_sel", 28),
+	GATE_AUD1(CLK_AUD_3RD_DAC_PREDIS, "aud_3rd_dac_predis", "audio_sel", 29),
+	GATE_AUD1(CLK_AUD_3RD_DAC_TML, "aud_3rd_dac_tml", "audio_sel", 30),
+	GATE_AUD1(CLK_AUD_3RD_DAC_HIRES, "aud_3rd_dac_hires", "audio_h_sel", 31),
+};
+
+static const struct mtk_clk_desc mt6877_aud_desc = {
+	.clks = mt6877_aud_clks,
+	.num_clks = ARRAY_SIZE(mt6877_aud_clks),
+};
+
+static int clk_mt6877_aud_probe(struct platform_device *pdev)
+{
+	int ret;
+
+	ret = mtk_clk_simple_probe(pdev);
+	if (ret)
+		return ret;
+
+	ret = devm_of_platform_populate(&pdev->dev);
+	if (ret)
+		mtk_clk_simple_remove(pdev);
+
+	return ret;
+}
+
+static void clk_mt6877_aud_remove(struct platform_device *pdev)
+{
+	of_platform_depopulate(&pdev->dev);
+	mtk_clk_simple_remove(pdev);
+}
+
+static const struct mtk_gate_regs mt6877_impn_cg_regs = {
+	.set_ofs = 0xe08,
+	.clr_ofs = 0xe04,
+	.sta_ofs = 0xe00,
+};
+
+static const struct mtk_gate mt6877_impn_clks[] = {
+	GATE_MTK(CLK_IMPN_I2C6, "impn_i2c6", "clk_i2c",
+		 &mt6877_impn_cg_regs, 0, &mtk_clk_gate_ops_setclr),
+};
+
+static const struct mtk_clk_desc mt6877_impn_desc = {
+	.clks = mt6877_impn_clks,
+	.num_clks = ARRAY_SIZE(mt6877_impn_clks),
+};
+
+static const struct of_device_id of_match_clk_mt6877_simple[] = {
 	{ .compatible = "mediatek,mt6877-mcusys", .data = &mt6877_mcu_desc },
+	{ .compatible = "mediatek,mt6877-topckgen", .data = &mt6877_topck_desc },
+	{ .compatible = "mediatek,mt6877-infracfg-ao", .data = &mt6877_infra_desc },
+	{ .compatible = "mediatek,mt6877-imp-iic-wrap-n", .data = &mt6877_impn_desc },
 	{ /* sentinel */ }
 };
-MODULE_DEVICE_TABLE(of, of_match_clk_mt6877_mcu);
+MODULE_DEVICE_TABLE(of, of_match_clk_mt6877_simple);
 
-static struct platform_driver clk_mt6877_mcu_drv = {
+static struct platform_driver clk_mt6877_simple_drv = {
 	.probe = mtk_clk_simple_probe,
 	.remove = mtk_clk_simple_remove,
 	.driver = {
-		.name = "clk-mt6877-mcu",
-		.of_match_table = of_match_clk_mt6877_mcu,
+		.name = "clk-mt6877-simple",
+		.of_match_table = of_match_clk_mt6877_simple,
+	},
+};
+
+static const struct of_device_id of_match_clk_mt6877_aud[] = {
+	{ .compatible = "mediatek,mt6877-audsys", .data = &mt6877_aud_desc },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, of_match_clk_mt6877_aud);
+
+static struct platform_driver clk_mt6877_aud_drv = {
+	.probe = clk_mt6877_aud_probe,
+	.remove = clk_mt6877_aud_remove,
+	.driver = {
+		.name = "clk-mt6877-aud",
+		.of_match_table = of_match_clk_mt6877_aud,
 	},
 };
 
@@ -446,7 +726,8 @@ static struct platform_driver clk_mt6877_gpu_pll_drv = {
 
 static struct platform_driver * const clk_mt6877_drivers[] = {
 	&clk_mt6877_apmixed_drv,
-	&clk_mt6877_mcu_drv,
+	&clk_mt6877_simple_drv,
+	&clk_mt6877_aud_drv,
 	&clk_mt6877_gpu_pll_drv,
 };
 
