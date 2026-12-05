@@ -22,6 +22,13 @@
  * With the channel-extension capability, the data channel of PDP context n
  * is 180 + n.
  *
+ * Each PDP context that carries data is a WWAN link of its own, with the
+ * SIT cid as its link id, made by userspace once the data call is up. All
+ * links share the downlink queue, which one NAPI instance reads on every
+ * interrupt from the CP, and the normal uplink queue: a packet is copied
+ * into the next slot, and a short timer gives the CP what was written since
+ * it last ran, with one doorbell for the batch.
+ *
  * The layout and the meaning of the words are facts of the CP's IPC, from
  * the Pixel 6 stock device tree and Samsung's cpif driver (GPL-2.0), read
  * for them; no code is taken from it.
@@ -29,9 +36,14 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/if_arp.h>
 #include <linux/io.h>
+#include <linux/netdevice.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/rtnetlink.h>
 #include <linux/sizes.h>
+#include <linux/skbuff.h>
+#include <linux/wwan.h>
 
 #include "shannon_pci.h"
 
@@ -62,11 +74,20 @@
 #define PP_Q_INFO_LEN		0x14
 #define PP_DL_Q0		0x4
 
-/* a downlink descriptor's first 8 bytes: the buffer, and control bits */
+/* a downlink descriptor's first 8 bytes: the buffer, control and status */
 #define PP_DL_ADDR		GENMASK_ULL(35, 0)
 #define PP_DL_CTRL		GENMASK_ULL(47, 40)
 #define PP_DL_CTRL_HEAD		BIT(7)
 #define PP_DL_CTRL_RINGEND	BIT(3)
+#define PP_DL_STATUS		GENMASK_ULL(55, 48)
+#define PP_DL_ST_TCPCF		BIT(2)	/* TCP/UDP checksum failed */
+#define PP_DL_ST_IPCSF		BIT(3)	/* IP header checksum failed */
+#define PP_DL_ST_IGNR		BIT(4)	/* the checksums were not checked */
+#define PP_DL_ST_TCPC		BIT(5)	/* TCP/UDP checksum checked */
+#define PP_DL_ST_IPCS		BIT(6)	/* IP header checksum checked */
+/* its second 8 bytes: length, filter result, information, channel, flags */
+#define PP_DL_LEN		GENMASK_ULL(15, 0)
+#define PP_DL_CH		GENMASK_ULL(55, 48)
 
 /* uplink region */
 #define PP_UL_DESC_OFF		0x1000
@@ -77,6 +98,31 @@
 #define PP_UL_DESC_LEN		32
 #define PP_UL_Q_BUFF_SIZE	(PP_UL_BUFF_SIZE / PP_UL_NUM_QUEUES)
 #define PP_UL_NUM_DESC		(PP_UL_Q_BUFF_SIZE / PP_PKT)
+
+/*
+ * An uplink descriptor: data size, total size (both 20 bits), the CP's
+ * address of the slot (36 bits), the end-of-batch bit, and the channel.
+ */
+#define PP_UL_D_DATA		0x00
+#define PP_UL_D_TOTAL		0x04
+#define PP_UL_D_ADDR		0x08
+#define PP_UL_D_LAST		0x10
+#define PP_UL_D_CTRL		0x14
+#define PP_UL_D_RSVD		0x18
+#define PP_UL_SIZE		GENMASK(19, 0)
+#define PP_UL_LAST		BIT(0)
+#define PP_UL_LCID		GENMASK(15, 8)
+/* the CP wants this much more in data_size than the packet holds */
+#define PP_UL_PAD		76
+#define PP_UL_MAX_PKT		(PP_PKT - PP_UL_PAD)
+#define PP_UL_Q_HIPRIO		0
+#define PP_UL_Q_NORM		1
+/* how long uplink packets wait for others before the doorbell, as stock */
+#define PP_UL_PERIOD_NS		NSEC_PER_MSEC
+
+#define SHANNON_CH_DATA0	180
+/* the doorbell word for new uplink data: the RAW link's send bit */
+#define MSG_SEND_DATA		BIT(0)
 
 /* the uplink info's first two words: the AP's, then the CP's */
 #define PP_UL_INFO_NUM_QUEUES	GENMASK(3, 0)
@@ -93,6 +139,420 @@ static_assert(PP_DL_NUM_DESC * PP_DL_DESC_LEN <= PP_DL_DESC_SIZE);
 static_assert(PP_DL_DESC_OFF + PP_DL_DESC_SIZE == PP_DL_BUFF_OFF);
 static_assert(PP_UL_NUM_QUEUES * PP_UL_NUM_DESC * PP_UL_DESC_LEN <= PP_UL_DESC_SIZE);
 static_assert(PP_UL_DESC_OFF + PP_UL_DESC_SIZE == PP_UL_BUFF_OFF);
+static_assert(PP_UL_D_RSVD + 8 == PP_UL_DESC_LEN);
+
+struct shannon_net_link {
+	struct shannon_pci *sp;
+	u32 cid;
+};
+
+static u32 pp_next(u32 i, u32 n, u32 num)
+{
+	i += n;
+	return i >= num ? i - num : i;
+}
+
+/* ---- downlink ---- */
+
+static bool shannon_net_csum_ok(u8 status)
+{
+	if (status & (PP_DL_ST_IGNR | PP_DL_ST_IPCSF | PP_DL_ST_TCPCF))
+		return false;
+	return (status & (PP_DL_ST_IPCS | PP_DL_ST_TCPC)) == (PP_DL_ST_IPCS | PP_DL_ST_TCPC);
+}
+
+/* One downlink descriptor: its packet goes to the link of its channel. */
+static void shannon_net_rx_one(struct shannon_pci *sp, void __iomem *desc)
+{
+	u64 w0 = readq_relaxed(desc);
+	u64 w1 = readq_relaxed(desc + 8);
+	u64 off = FIELD_GET(PP_DL_ADDR, w0) - (PP_CP_BASE + PP_DL_BUFF_OFF);
+	u32 len = FIELD_GET(PP_DL_LEN, w1);
+	u32 ch = FIELD_GET(PP_DL_CH, w1);
+	struct net_device *ndev = NULL;
+	struct sk_buff *skb;
+	u8 ver;
+
+	/* the CP's words are checked before they are used */
+	if (ch > SHANNON_CH_DATA0 && ch <= SHANNON_CH_DATA0 + SHANNON_MAX_CID)
+		ndev = rcu_dereference(sp->pp_links[ch - SHANNON_CH_DATA0]);
+	if (!ndev || !netif_running(ndev))
+		return;
+	if (!len || len > PP_PKT || off >= PP_DL_BUFF_SIZE || off + len > PP_DL_BUFF_SIZE) {
+		dev_err_ratelimited(&sp->pdev->dev, "downlink: bad descriptor %#llx %#llx\n",
+				    w0, w1);
+		DEV_STATS_INC(ndev, rx_errors);
+		return;
+	}
+
+	skb = napi_alloc_skb(&sp->pp_napi, len);
+	if (!skb) {
+		DEV_STATS_INC(ndev, rx_dropped);
+		return;
+	}
+	memcpy_fromio(skb_put(skb, len), sp->pp_dl + PP_DL_BUFF_OFF + off, len);
+
+	ver = skb->data[0] >> 4;
+	if (ver == 4) {
+		skb->protocol = htons(ETH_P_IP);
+	} else if (ver == 6) {
+		skb->protocol = htons(ETH_P_IPV6);
+	} else {
+		DEV_STATS_INC(ndev, rx_errors);
+		dev_kfree_skb_any(skb);
+		return;
+	}
+	if (shannon_net_csum_ok(FIELD_GET(PP_DL_STATUS, w0)))
+		skb->ip_summed = CHECKSUM_UNNECESSARY;
+	skb->dev = ndev;
+	skb_reset_mac_header(skb);
+	skb_reset_network_header(skb);
+	dev_sw_netstats_rx_add(ndev, len);
+	napi_gro_receive(&sp->pp_napi, skb);
+}
+
+/*
+ * Read the downlink queue from where the AP stopped to the CP's rear_ptr,
+ * then give the slots back.
+ */
+static int shannon_net_poll(struct napi_struct *napi, int budget)
+{
+	struct shannon_pci *sp = container_of(napi, struct shannon_pci, pp_napi);
+	void __iomem *q = sp->pp_dl + PP_DL_Q0;
+	u32 done = sp->pp_dl_done;
+	u32 rear = readl(q + PP_Q_REAR);
+	int n = 0;
+
+	if (rear >= PP_DL_NUM_DESC) {
+		dev_err_ratelimited(&sp->pdev->dev, "downlink: rear_ptr %u out of range\n", rear);
+		napi_complete(napi);
+		return 0;
+	}
+
+	rcu_read_lock();
+	while (n < budget && done != rear) {
+		shannon_net_rx_one(sp, sp->pp_dl + PP_DL_DESC_OFF + done * PP_DL_DESC_LEN);
+		done = pp_next(done, 1, PP_DL_NUM_DESC);
+		n++;
+	}
+	rcu_read_unlock();
+
+	if (n) {
+		sp->pp_dl_done = done;
+		/* every slot but the one before done is the CP's again */
+		writel(pp_next(done, PP_DL_NUM_DESC - 1, PP_DL_NUM_DESC), q + PP_Q_FORE);
+	}
+	if (n < budget)
+		napi_complete_done(napi, n);
+	return n;
+}
+
+/* An interrupt from the CP: there may be downlink packets */
+void shannon_net_kick(struct shannon_pci *sp)
+{
+	napi_schedule(&sp->pp_napi);
+}
+
+/* ---- uplink ---- */
+
+static void __iomem *pp_ul_desc(struct shannon_pci *sp, u32 qi, u32 i)
+{
+	return sp->pp_ul + PP_UL_DESC_OFF + (qi * PP_UL_NUM_DESC + i) * PP_UL_DESC_LEN;
+}
+
+/* The free slots of uplink queue QI, with pp_ul_lock held; -1: CP gone bad */
+static int shannon_net_ul_space(struct shannon_pci *sp, u32 qi)
+{
+	void __iomem *q = sp->pp_ul + PP_UL_Q0 + qi * PP_Q_INFO_LEN;
+	u32 rear = readl(q + PP_Q_REAR);
+	u32 done = sp->pp_ul_done[qi];
+
+	if (rear >= PP_UL_NUM_DESC)
+		return -1;
+	return pp_next(rear, PP_UL_NUM_DESC - 1 - done, PP_UL_NUM_DESC);
+}
+
+static void shannon_net_wake_links(struct shannon_pci *sp, bool carrier)
+{
+	struct net_device *ndev;
+	int i;
+
+	rcu_read_lock();
+	for (i = 1; i <= SHANNON_MAX_CID; i++) {
+		ndev = rcu_dereference(sp->pp_links[i]);
+		if (!ndev)
+			continue;
+		if (carrier)
+			netif_carrier_on(ndev);
+		netif_wake_queue(ndev);
+	}
+	rcu_read_unlock();
+}
+
+/*
+ * The CP has the AP mark batch ends: the last descriptor of every QUOTA,
+ * and of the batch.
+ */
+static void shannon_net_ul_mark_end(struct shannon_pci *sp, u32 qi, u32 i)
+{
+	writel_relaxed(PP_UL_LAST,
+		       pp_ul_desc(sp, qi, i % PP_UL_NUM_DESC) + PP_UL_D_LAST);
+}
+
+static void shannon_net_ul_mark_ends(struct shannon_pci *sp, u32 qi, u32 fore, u32 done)
+{
+	u32 count = pp_next(done, PP_UL_NUM_DESC - fore, PP_UL_NUM_DESC);
+	u32 k;
+
+	for (k = sp->pp_ul_quota; k < count; k += sp->pp_ul_quota)
+		shannon_net_ul_mark_end(sp, qi, fore + k - 1);
+	shannon_net_ul_mark_end(sp, qi, fore + count - 1);
+}
+
+/* Give the CP what was written since the last run, with one doorbell */
+static enum hrtimer_restart shannon_net_ul_timer(struct hrtimer *t)
+{
+	struct shannon_pci *sp = container_of(t, struct shannon_pci, pp_ul_timer);
+	bool ring = false, wake = false, again = false;
+	u32 qi;
+
+	spin_lock(&sp->pp_ul_lock);
+	if (!sp->pp_ul_active) {
+		spin_unlock(&sp->pp_ul_lock);
+		return HRTIMER_NORESTART;
+	}
+	for (qi = 0; qi < PP_UL_NUM_QUEUES; qi++) {
+		u32 fore = sp->pp_ul_fore[qi];
+		u32 done = sp->pp_ul_done[qi];
+
+		if (fore == done)
+			continue;
+		if (!sp->pp_ul_end_by_cp)
+			shannon_net_ul_mark_ends(sp, qi, fore, done);
+		/* the descriptors and the packets before the pointer that hands them over */
+		writel(done, sp->pp_ul + PP_UL_Q0 + qi * PP_Q_INFO_LEN + PP_Q_FORE);
+		sp->pp_ul_fore[qi] = done;
+		ring = true;
+	}
+	if (sp->pp_ul_full) {
+		if (shannon_net_ul_space(sp, PP_UL_Q_NORM) > 0) {
+			sp->pp_ul_full = false;
+			wake = true;
+		} else {
+			again = true;
+		}
+	}
+	spin_unlock(&sp->pp_ul_lock);
+
+	if (ring)
+		shannon_send_msg(sp, MSG_VALID | MSG_SEND_DATA);
+	if (wake)
+		shannon_net_wake_links(sp, false);
+	if (!again)
+		return HRTIMER_NORESTART;
+	hrtimer_forward_now(t, ns_to_ktime(PP_UL_PERIOD_NS));
+	return HRTIMER_RESTART;
+}
+
+/* Called with pp_ul_lock held */
+static void shannon_net_ul_arm(struct shannon_pci *sp)
+{
+	if (!hrtimer_is_queued(&sp->pp_ul_timer))
+		hrtimer_start(&sp->pp_ul_timer, ns_to_ktime(PP_UL_PERIOD_NS),
+			      HRTIMER_MODE_REL_SOFT);
+}
+
+/* Written to the uplink but not yet given to the CP: the link must stay on */
+bool shannon_net_ul_busy(struct shannon_pci *sp)
+{
+	u32 qi;
+
+	guard(spinlock_irqsave)(&sp->pp_ul_lock);
+	if (!sp->pp_ul_active)
+		return false;
+	for (qi = 0; qi < PP_UL_NUM_QUEUES; qi++)
+		if (sp->pp_ul_fore[qi] != sp->pp_ul_done[qi])
+			return true;
+	return false;
+}
+
+static netdev_tx_t shannon_net_xmit(struct sk_buff *skb, struct net_device *ndev)
+{
+	struct shannon_net_link *link = wwan_netdev_drvpriv(ndev);
+	struct shannon_pci *sp = link->sp;
+	const u32 qi = PP_UL_Q_NORM;
+	void __iomem *desc;
+	u32 len = skb->len;
+	u32 done;
+	int space;
+
+	if (len > PP_UL_MAX_PKT || skb_linearize(skb))
+		goto drop;
+
+	spin_lock_bh(&sp->pp_ul_lock);
+	if (!sp->pp_ul_active) {
+		spin_unlock_bh(&sp->pp_ul_lock);
+		goto drop;
+	}
+	space = shannon_net_ul_space(sp, qi);
+	if (space < 0) {
+		spin_unlock_bh(&sp->pp_ul_lock);
+		dev_err_ratelimited(&sp->pdev->dev, "uplink: rear_ptr out of range\n");
+		goto drop;
+	}
+	if (!space) {
+		netif_stop_queue(ndev);
+		sp->pp_ul_full = true;
+		shannon_net_ul_arm(sp);
+		spin_unlock_bh(&sp->pp_ul_lock);
+		return NETDEV_TX_BUSY;
+	}
+
+	done = sp->pp_ul_done[qi];
+	memcpy_toio(sp->pp_ul + PP_UL_BUFF_OFF + qi * PP_UL_Q_BUFF_SIZE + done * PP_PKT,
+		    skb->data, len);
+	desc = pp_ul_desc(sp, qi, done);
+	writel_relaxed(FIELD_PREP(PP_UL_SIZE, len + PP_UL_PAD), desc + PP_UL_D_DATA);
+	writel_relaxed(FIELD_PREP(PP_UL_SIZE, len + PP_UL_PAD), desc + PP_UL_D_TOTAL);
+	writeq_relaxed(PP_CP_BASE + PP_UL_CP_OFFSET + PP_UL_BUFF_OFF +
+		       qi * PP_UL_Q_BUFF_SIZE + (u64)done * PP_PKT, desc + PP_UL_D_ADDR);
+	writel_relaxed(0, desc + PP_UL_D_LAST);
+	writel_relaxed(FIELD_PREP(PP_UL_LCID, SHANNON_CH_DATA0 + link->cid),
+		       desc + PP_UL_D_CTRL);
+	writeq_relaxed(0, desc + PP_UL_D_RSVD);
+	sp->pp_ul_done[qi] = pp_next(done, 1, PP_UL_NUM_DESC);
+	if (space == 1) {
+		netif_stop_queue(ndev);
+		sp->pp_ul_full = true;
+	}
+	shannon_net_ul_arm(sp);
+	spin_unlock_bh(&sp->pp_ul_lock);
+
+	dev_sw_netstats_tx_add(ndev, 1, len);
+	dev_consume_skb_any(skb);
+	return NETDEV_TX_OK;
+
+drop:
+	DEV_STATS_INC(ndev, tx_dropped);
+	dev_kfree_skb_any(skb);
+	return NETDEV_TX_OK;
+}
+
+/* ---- links ---- */
+
+static int shannon_net_open(struct net_device *ndev)
+{
+	struct shannon_net_link *link = wwan_netdev_drvpriv(ndev);
+
+	if (READ_ONCE(link->sp->pp_ul_active))
+		netif_carrier_on(ndev);
+	netif_start_queue(ndev);
+	return 0;
+}
+
+static int shannon_net_close(struct net_device *ndev)
+{
+	netif_stop_queue(ndev);
+	return 0;
+}
+
+static const struct net_device_ops shannon_net_ops = {
+	.ndo_open = shannon_net_open,
+	.ndo_stop = shannon_net_close,
+	.ndo_start_xmit = shannon_net_xmit,
+};
+
+static void shannon_net_setup(struct net_device *ndev)
+{
+	ndev->header_ops = NULL;
+	ndev->type = ARPHRD_RAWIP;
+	ndev->hard_header_len = 0;
+	ndev->addr_len = 0;
+	ndev->flags = IFF_POINTOPOINT | IFF_NOARP;
+	ndev->netdev_ops = &shannon_net_ops;
+	ndev->mtu = ETH_DATA_LEN;
+	ndev->min_mtu = ETH_MIN_MTU;
+	ndev->max_mtu = PP_UL_MAX_PKT;
+	ndev->tx_queue_len = 1000;
+	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+	ndev->needs_free_netdev = true;
+}
+
+/* A link for the data call of PDP context IF_ID, under RTNL */
+static int shannon_net_newlink(void *ctx, struct net_device *ndev, u32 if_id,
+			       struct netlink_ext_ack *extack)
+{
+	struct shannon_net_link *link = wwan_netdev_drvpriv(ndev);
+	struct shannon_pci *sp = ctx;
+	int ret;
+
+	if (if_id < 1 || if_id > SHANNON_MAX_CID) {
+		NL_SET_ERR_MSG_MOD(extack, "the link id is the PDP context, 1 to 30");
+		return -EINVAL;
+	}
+	if (rtnl_dereference(sp->pp_links[if_id]))
+		return -EEXIST;
+
+	link->sp = sp;
+	link->cid = if_id;
+	netif_carrier_off(ndev);
+	ret = register_netdevice(ndev);
+	if (ret)
+		return ret;
+	rcu_assign_pointer(sp->pp_links[if_id], ndev);
+	return 0;
+}
+
+static void shannon_net_dellink(void *ctx, struct net_device *ndev,
+				struct list_head *head)
+{
+	struct shannon_net_link *link = wwan_netdev_drvpriv(ndev);
+	struct shannon_pci *sp = ctx;
+
+	RCU_INIT_POINTER(sp->pp_links[link->cid], NULL);
+	/* no downlink packet is on its way to it any more */
+	synchronize_net();
+	unregister_netdevice_queue(ndev, head);
+}
+
+static const struct wwan_ops shannon_wwan_ops = {
+	.priv_size = sizeof(struct shannon_net_link),
+	.setup = shannon_net_setup,
+	.newlink = shannon_net_newlink,
+	.dellink = shannon_net_dellink,
+};
+
+static void shannon_net_release(void *data)
+{
+	struct shannon_pci *sp = data;
+
+	wwan_unregister_ops(&sp->pdev->dev);
+	shannon_net_stop(sp);
+	netif_napi_del(&sp->pp_napi);
+	free_netdev(sp->pp_napi_dev);
+}
+
+static int shannon_net_setup_links(struct shannon_pci *sp)
+{
+	struct device *dev = &sp->pdev->dev;
+	int ret;
+
+	spin_lock_init(&sp->pp_ul_lock);
+	hrtimer_setup(&sp->pp_ul_timer, shannon_net_ul_timer, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL_SOFT);
+	sp->pp_napi_dev = alloc_netdev_dummy(0);
+	if (!sp->pp_napi_dev)
+		return -ENOMEM;
+	netif_napi_add(sp->pp_napi_dev, &sp->pp_napi, shannon_net_poll);
+
+	ret = wwan_register_ops(dev, &shannon_wwan_ops, sp, WWAN_NO_DEFAULT_LINK);
+	if (ret) {
+		netif_napi_del(&sp->pp_napi);
+		free_netdev(sp->pp_napi_dev);
+		return dev_err_probe(dev, ret, "WWAN links\n");
+	}
+	return devm_add_action_or_reset(dev, shannon_net_release, sp);
+}
 
 int shannon_net_map(struct shannon_pci *sp)
 {
@@ -117,7 +577,7 @@ int shannon_net_map(struct shannon_pci *sp)
 	sp->pp_ul = devm_ioremap_wc(dev, res.start, PP_UL_BUFF_OFF + PP_UL_BUFF_SIZE);
 	if (!sp->pp_ul)
 		return -ENOMEM;
-	return 0;
+	return shannon_net_setup_links(sp);
 }
 
 /* At INIT_START: the downlink queue, then the AP's capabilities. */
@@ -127,7 +587,8 @@ void shannon_net_init_start(struct shannon_pci *sp)
 	void __iomem *q = dl + PP_DL_Q0;
 	u32 i;
 
-	sp->pp_ul_active = false;
+	/* a restart without a crash before it */
+	shannon_net_stop(sp);
 
 	memset_io(dl, 0, PP_DL_DESC_OFF);
 	for (i = 0; i < PP_DL_NUM_DESC; i++) {
@@ -200,17 +661,55 @@ void shannon_net_phone_start(struct shannon_pci *sp)
 		writel(0, q + PP_Q_FORE);
 		writel(0, q + PP_Q_REAR);
 		sp->pp_ul_done[i] = 0;
+		sp->pp_ul_fore[i] = 0;
 	}
 	/* the queues are in place before anything is sent on them */
 	wmb();
+	spin_lock_bh(&sp->pp_ul_lock);
 	sp->pp_ul_active = true;
+	sp->pp_ul_full = false;
+	spin_unlock_bh(&sp->pp_ul_lock);
+
+	/* a second PHONE_START without INIT_START or a crash before it */
+	if (!sp->pp_napi_on) {
+		napi_enable(&sp->pp_napi);
+		sp->pp_napi_on = true;
+	}
+	local_bh_disable();
+	napi_schedule(&sp->pp_napi);
+	local_bh_enable();
+	shannon_net_wake_links(sp, true);
+
 	pci_info(sp->pdev, "data: caps AP %#x CP %#x, downlink %u, uplink %u x %u, %s ends batches, quota %u\n",
 		 SHANNON_AP_CAPS, cp_caps, PP_DL_NUM_DESC, PP_UL_NUM_QUEUES, PP_UL_NUM_DESC,
 		 sp->pp_ul_end_by_cp ? "CP" : "AP", quota);
 }
 
-/* The CP crashed or stopped: nothing may go to the uplink until it restarts. */
+/*
+ * The CP crashed or stopped: nothing may go to the uplink, and the downlink
+ * is not read, until it restarts. The links stay, without carrier.
+ */
 void shannon_net_stop(struct shannon_pci *sp)
 {
+	struct net_device *ndev;
+	int i;
+
+	spin_lock_bh(&sp->pp_ul_lock);
 	sp->pp_ul_active = false;
+	sp->pp_ul_full = false;
+	spin_unlock_bh(&sp->pp_ul_lock);
+	hrtimer_cancel(&sp->pp_ul_timer);
+
+	if (sp->pp_napi_on) {
+		napi_disable(&sp->pp_napi);
+		sp->pp_napi_on = false;
+	}
+
+	rcu_read_lock();
+	for (i = 1; i <= SHANNON_MAX_CID; i++) {
+		ndev = rcu_dereference(sp->pp_links[i]);
+		if (ndev)
+			netif_carrier_off(ndev);
+	}
+	rcu_read_unlock();
 }

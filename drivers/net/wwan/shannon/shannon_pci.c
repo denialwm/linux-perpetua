@@ -142,7 +142,7 @@ int shannon_pci_link_release(struct pci_dev *pdev)
 	int i;
 
 	guard(spinlock_irqsave)(&sp->msg_lock);
-	if (sp->db_held)
+	if (sp->db_held || shannon_net_ul_busy(sp))
 		return -EBUSY;
 	for (i = 0; i < SHANNON_NUM_LINKS; i++)
 		if (shannon_ring_busy(&sp->link[i].tx) ||
@@ -166,6 +166,9 @@ void shannon_pci_link_restored(struct pci_dev *pdev)
 		}
 	}
 	schedule_work(&sp->cmd_work);
+	local_bh_disable();
+	shannon_net_kick(sp);
+	local_bh_enable();
 }
 
 static void shannon_send_cmd(struct shannon_pci *sp, u32 cmd)
@@ -251,6 +254,8 @@ static irqreturn_t shannon_msi(int irq, void *data)
 		atomic_inc(&sp->msi_count[vec]);
 	wake_up(&sp->rx_wait);
 	schedule_work(&sp->cmd_work);
+	/* the downlink has no interrupt of its own */
+	shannon_net_kick(sp);
 	return IRQ_HANDLED;
 }
 

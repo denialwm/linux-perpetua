@@ -7,8 +7,10 @@
 #define _SHANNON_PCI_H_
 
 #include <linux/completion.h>
+#include <linux/hrtimer.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
+#include <linux/netdevice.h>
 #include <linux/pci.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -91,6 +93,9 @@ struct shannon_link {
 
 #define SHANNON_NUM_PORTS	4
 
+/* the PDP contexts that can carry data: SIT cid 1..30 */
+#define SHANNON_MAX_CID		30
+
 struct shannon_port;
 
 struct shannon_pci {
@@ -123,11 +128,20 @@ struct shannon_pci {
 	/* the packet processors (shannon_net.c) */
 	void __iomem *pp_dl;
 	void __iomem *pp_ul;
+	struct net_device *pp_napi_dev;
+	struct napi_struct pp_napi;
+	bool pp_napi_on;
 	u32 pp_dl_done;		/* the next downlink descriptor to read */
+	spinlock_t pp_ul_lock;	/* the uplink queues and the fields below */
+	struct hrtimer pp_ul_timer;
 	u32 pp_ul_done[2];	/* the next uplink descriptor to write, per queue */
+	u32 pp_ul_fore[2];	/* the last fore_ptr given to the CP, per queue */
 	u32 pp_ul_quota;
 	bool pp_ul_end_by_cp;
 	bool pp_ul_active;
+	bool pp_ul_full;	/* a link stopped its queue for want of room */
+	/* the data links by SIT cid, set under RTNL */
+	struct net_device __rcu *pp_links[SHANNON_MAX_CID + 1];
 };
 
 static inline u32 shannon_ring_head(struct shannon_ring *r)
@@ -159,5 +173,7 @@ int shannon_net_map(struct shannon_pci *sp);
 void shannon_net_init_start(struct shannon_pci *sp);
 void shannon_net_phone_start(struct shannon_pci *sp);
 void shannon_net_stop(struct shannon_pci *sp);
+void shannon_net_kick(struct shannon_pci *sp);
+bool shannon_net_ul_busy(struct shannon_pci *sp);
 
 #endif /* _SHANNON_PCI_H_ */
