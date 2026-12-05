@@ -83,14 +83,19 @@
 #define M06_REG_ADDR(factory, addr) ((factory) ? (addr) & 0x7f : (addr) & 0x3f)
 
 #define FT3518_REG_POINTS_LB		0x3e
+#define FT3518_REG_FOD_EN		0xcf
 #define FT3518_REG_GESTURE_EN		0xd0
 #define FT3518_REG_GESTURE_CONFIG1	0xd1
 #define FT3518_REG_GESTURE_CONFIG2	0xd2
 #define FT3518_REG_GESTURE_OUTPUT	0xd3
 #define FT3518_REG_GESTURE_CONFIG4	0xd6
+#define FT3518_REG_FOD_INFO		0xe1
+#define FT3518_FOD_EN			BIT(1)
 #define FT3518_GESTURE_DOUBLETAP_EN	BIT(4)
 #define FT3518_GESTURE_DOUBLE_TAP	0x24
+#define FT3518_GESTURE_FOD		0x26
 #define FT3518_GESTURE_DATA_LEN		26
+#define FT3518_FOD_INFO_LEN		9
 
 enum edt_pmode {
 	EDT_PMODE_NOT_SUPPORTED,
@@ -141,6 +146,7 @@ struct edt_ft5x06_ts_data {
 	struct mutex mutex;
 	bool factory_mode;
 	bool gesture;
+	bool fod_contact;
 	bool irq_wake;
 	enum edt_pmode suspend_mode;
 	int threshold;
@@ -341,6 +347,58 @@ static int edt_ft5x06_ts_read_ft3518(struct edt_ft5x06_ts_data *tsdata,
 				tsdata->tdata_len - 16);
 }
 
+static void edt_ft5x06_ts_fod_event(struct edt_ft5x06_ts_data *tsdata)
+{
+	struct device *dev = &tsdata->client->dev;
+	u8 fod[FT3518_FOD_INFO_LEN];
+	u16 x, y;
+	int error;
+
+	error = regmap_bulk_read(tsdata->regmap, FT3518_REG_FOD_INFO,
+				 fod, sizeof(fod));
+	if (error) {
+		dev_err_ratelimited(dev, "Unable to read FOD info: %d\n", error);
+		return;
+	}
+
+	if (fod[1] != FT3518_GESTURE_FOD)
+		return;
+
+	if (fod[8] == 0) {
+		x = get_unaligned_be16(&fod[4]);
+		y = get_unaligned_be16(&fod[6]);
+		/*
+		 * FT3518 high-resolution firmware reports 0xE1 FOD coordinates
+		 * in 4x panel-coords (e.g. 4320x9600 on 1080x2400), whereas
+		 * ordinary touch reports place integer pixels in bytes 0..3.
+		 */
+		if (x > tsdata->prop.max_x || y > tsdata->prop.max_y) {
+			x >>= 2;
+			y >>= 2;
+		}
+		if (x > tsdata->prop.max_x || y > tsdata->prop.max_y)
+			return;
+
+		if (!tsdata->fod_contact)
+			pm_wakeup_event(dev, 1000);
+
+		input_mt_slot(tsdata->input, 0);
+		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, true);
+		touchscreen_report_pos(tsdata->input, &tsdata->prop,
+				       x, y, true);
+		input_mt_report_pointer_emulation(tsdata->input, true);
+		input_sync(tsdata->input);
+		tsdata->fod_contact = true;
+	} else if (fod[8] == 1 && tsdata->fod_contact) {
+		input_mt_slot(tsdata->input, 0);
+		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER,
+					   false);
+		input_mt_report_pointer_emulation(tsdata->input, true);
+		input_sync(tsdata->input);
+		tsdata->fod_contact = false;
+	}
+}
+
 static void edt_ft5x06_ts_gesture_isr(struct edt_ft5x06_ts_data *tsdata)
 {
 	struct device *dev = &tsdata->client->dev;
@@ -368,6 +426,8 @@ static void edt_ft5x06_ts_gesture_isr(struct edt_ft5x06_ts_data *tsdata)
 		input_sync(tsdata->gesture_input);
 		input_report_key(tsdata->gesture_input, KEY_WAKEUP, 0);
 		input_sync(tsdata->gesture_input);
+	} else if (buf[0] == FT3518_GESTURE_FOD) {
+		edt_ft5x06_ts_fod_event(tsdata);
 	}
 }
 
@@ -402,6 +462,7 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 
 		if (points > tsdata->max_support_points)
 			goto out;
+		tsdata->fod_contact = false;
 		if (!points) {
 			input_mt_drop_unused(tsdata->input);
 			input_mt_report_pointer_emulation(tsdata->input, true);
@@ -1209,12 +1270,13 @@ static int edt_ft5x06_panel_disabling(struct drm_panel_follower *follower)
 {
 	struct edt_ft5x06_ts_data *tsdata =
 		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
-	unsigned int val = 0;
+	unsigned int val = 0, fod_val;
 	int i;
 
 	disable_irq(tsdata->client->irq);
 
 	/* Release any finger still down as the display turns off. */
+	tsdata->fod_contact = false;
 	for (i = 0; i < tsdata->max_support_points; i++) {
 		input_mt_slot(tsdata->input, i);
 		input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER, false);
@@ -1235,8 +1297,13 @@ static int edt_ft5x06_panel_disabling(struct drm_panel_follower *follower)
 	}
 
 	tsdata->gesture = (val == 0x01);
-	if (!tsdata->gesture)
+	if (tsdata->gesture) {
+		if (!regmap_read(tsdata->regmap, FT3518_REG_FOD_EN, &fod_val))
+			regmap_write(tsdata->regmap, FT3518_REG_FOD_EN,
+				     fod_val | FT3518_FOD_EN);
+	} else {
 		dev_warn(&tsdata->client->dev, "failed to enter gesture mode\n");
+	}
 
 	enable_irq(tsdata->client->irq);
 	return 0;
@@ -1246,9 +1313,13 @@ static int edt_ft5x06_panel_enabled(struct drm_panel_follower *follower)
 {
 	struct edt_ft5x06_ts_data *tsdata =
 		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
+	unsigned int fod_val;
 
 	disable_irq(tsdata->client->irq);
 	if (tsdata->gesture) {
+		if (!regmap_read(tsdata->regmap, FT3518_REG_FOD_EN, &fod_val))
+			regmap_write(tsdata->regmap, FT3518_REG_FOD_EN,
+				     fod_val & ~FT3518_FOD_EN);
 		regmap_write(tsdata->regmap, FT3518_REG_GESTURE_EN, 0x00);
 		tsdata->gesture = false;
 	}
