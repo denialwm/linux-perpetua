@@ -121,6 +121,19 @@ config MTK_T7XX
 
 	  If unsure, say N.
 
+config MTK_CCCI
+	tristate "MediaTek integrated SoC modem CCCI driver"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF && PM
+	select MFD_SYSCON
+	help
+	  Enables MediaTek integrated cellular modem (MD6297 / MT6877) support
+	  over CCIF0 shared-memory ringbuffers, exposing NVRAM FS (/dev/ccci_fs)
+	  and AT command (/dev/ttyC0) ports.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called mtk_ccci.
+
 endif # WWAN
 
 endmenu
