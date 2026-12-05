@@ -93,6 +93,13 @@
 			alloc-ranges = <0 0x40000000 0 0x80000000>;
 		};
 	};
+
+	vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&mt6359_vibr_ldo_reg>;
+		min-microvolt = <3000000>;
+		max-microvolt = <3000000>;
+	};
 };
 
 &cci {
@@ -151,7 +158,7 @@
 &dpu {
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "samsung,ams643ag01";
 		reg = <0>;
 	};
@@ -175,10 +182,31 @@
 		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&pio 15 GPIO_ACTIVE_LOW>;
 		vcc-supply = <&mt6360_vtp>;
+		panel = <&panel>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_pins>;
 		touchscreen-size-x = <1080>;
 		touchscreen-size-y = <2400>;
+	};
+};
+
+&i2c1 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+	status = "okay";
+
+	magnetometer@c {
+		compatible = "asahi-kasei,ak09918";
+		reg = <0x0c>;
+		vdd-supply = <&mt6359_vio28_ldo_reg>;
+		vid-supply = <&mt6359_vio18_ldo_reg>;
+	};
+
+	light-sensor@39 {
+		compatible = "ams,tcs3701";
+		reg = <0x39>;
+		proximity-near-level = <600>;
 	};
 };
 
@@ -428,6 +456,14 @@
 		};
 	};
 
+	i2c1_pins: i2c1-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO130__FUNC_SCL1>,
+				 <PINMUX_GPIO131__FUNC_SDA1>;
+			bias-pull-up;
+		};
+	};
+
 	i2c5_pins: i2c5-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO132__FUNC_SCL5>,
@@ -449,6 +485,15 @@
 			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
 			input-enable;
 			bias-pull-up;
+		};
+	};
+
+	spi2_pins: spi2-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO126__FUNC_SPI2_CLK>,
+				 <PINMUX_GPIO127__FUNC_SPI2_MO>,
+				 <PINMUX_GPIO128__FUNC_SPI2_CSB>,
+				 <PINMUX_GPIO129__FUNC_SPI2_MI>;
 		};
 	};
 
@@ -493,6 +538,23 @@
 		home {
 			linux,keycodes = <KEY_VOLUMEUP>;
 		};
+	};
+};
+
+&spi2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi2_pins>;
+	status = "okay";
+
+	imu@0 {
+		compatible = "invensense,icm42607p";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		vdd-supply = <&mt6359_vio28_ldo_reg>;
+		vddio-supply = <&mt6359_vio18_ldo_reg>;
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
 	};
 };
 
