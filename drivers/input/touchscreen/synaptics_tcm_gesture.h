@@ -3,6 +3,7 @@
 #define SYNA_TCM_GESTURE_H
 /* Fixed factory prefix: gesture byte, six info bytes, 24 coordinate bytes. */
 #define SYNA_TCM_GESTURE_BYTES 31
+#define SYNA_TCM_GESTURE_NONE 0x00
 #define SYNA_TCM_GESTURE_DTAP 0x01
 #define SYNA_TCM_GESTURE_FOD_DOWN 0x80
 #define SYNA_TCM_GESTURE_FOD_UP 0x81

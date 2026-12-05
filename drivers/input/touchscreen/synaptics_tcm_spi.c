@@ -216,7 +216,7 @@ struct syna_tcm {
 	 */
 	bool fod_layout;
 	u32 gesture_entries, gesture_exits, double_taps, fod_downs, fod_ups;
-	u32 gesture_errors;
+	u32 gesture_errors, fod_rearms;
 	u64 mode_us;
 	/* Report rate code set with the panel on, or after each reset when
 	 * there is no panel to follow; 0 = firmware default. Starts from
@@ -229,6 +229,8 @@ struct syna_tcm {
 	struct regulator *avdd;
 
 	struct work_struct reinit_work;
+	/* Re-arms fingerprint-area detection after a lift with the panel off. */
+	struct work_struct fod_rearm_work;
 	struct delayed_work resume_work;
 
 	/* Serialises the (re)initialisation of the controller. */
@@ -321,6 +323,7 @@ static const u8 syna_tcm_gesture_config[] = {
 };
 
 static int syna_tcm_apply_mode(struct syna_tcm *ts, bool screen_off);
+static int syna_tcm_config_value(struct syna_tcm *ts, u8 id, u16 value);
 static void syna_tcm_apply_report_rate(struct syna_tcm *ts);
 
 static int syna_tcm_grow(u8 **buf, unsigned int *size, unsigned int need)
@@ -749,6 +752,19 @@ static bool syna_tcm_report_gesture(struct syna_tcm *ts)
 		ts->fod_ups++;
 		syna_tcm_release_contacts(ts);
 		ts->fod_contact = false;
+		return true;
+	} else if (gesture.code == SYNA_TCM_GESTURE_NONE && ts->fod_contact &&
+		   ts->gesture_mode) {
+		/*
+		 * This firmware sends no FOD up. After a down it reports
+		 * continuously, with no gesture once the finger has lifted,
+		 * and detects the fingerprint area again only after a fresh
+		 * entry into gesture mode.
+		 */
+		ts->fod_ups++;
+		syna_tcm_release_contacts(ts);
+		ts->fod_contact = false;
+		schedule_work(&ts->fod_rearm_work);
 		return true;
 	}
 
@@ -1414,6 +1430,30 @@ static int syna_tcm_reinit(struct syna_tcm *ts)
 	return 0;
 }
 
+/* Leave and enter gesture mode again, as a screen off/on cycle does: the
+ * firmware detects the fingerprint area once per entry. The display may have
+ * come on meanwhile; then the mode it set stands.
+ */
+static void syna_tcm_fod_rearm_work(struct work_struct *work)
+{
+	struct syna_tcm *ts = container_of(work, struct syna_tcm, fod_rearm_work);
+	int error;
+
+	guard(mutex)(&ts->reset_lock);
+	if (!READ_ONCE(ts->panel_off) || READ_ONCE(ts->suspended))
+		return;
+	error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE, 0);
+	if (!error)
+		error = syna_tcm_apply_mode(ts, true);
+	if (error) {
+		dev_err(&ts->spi->dev,
+			"failed to re-arm fingerprint-area detection: %d\n", error);
+		return;
+	}
+	scoped_guard(mutex, &ts->io_lock)
+		ts->fod_rearms++;
+}
+
 static void syna_tcm_reinit_work(struct work_struct *work)
 {
 	struct syna_tcm *ts = container_of(work, struct syna_tcm, reinit_work);
@@ -1529,6 +1569,7 @@ static void syna_tcm_stop(void *data)
 	}
 
 	cancel_work_sync(&ts->reinit_work);
+	cancel_work_sync(&ts->fod_rearm_work);
 	cancel_delayed_work_sync(&ts->resume_work);
 }
 
@@ -1721,11 +1762,11 @@ static ssize_t gesture_state_show(struct device *dev,
 	struct syna_tcm *ts = dev_get_drvdata(dev);
 
 	guard(mutex)(&ts->io_lock);
-	return sysfs_emit(buf, "panel_off=%u gesture=%u reporting=%u suspended=%u wake_suspend=%u fod_contact=%u entries=%u exits=%u double_taps=%u fod_downs=%u fod_ups=%u errors=%u transition_us=%llu\n",
+	return sysfs_emit(buf, "panel_off=%u gesture=%u reporting=%u suspended=%u wake_suspend=%u fod_contact=%u entries=%u exits=%u double_taps=%u fod_downs=%u fod_ups=%u errors=%u transition_us=%llu fod_rearms=%u\n",
 		 ts->panel_off, ts->gesture_mode, ts->report_touch, ts->suspended,
 		 ts->wake_suspend, ts->fod_contact, ts->gesture_entries,
 		 ts->gesture_exits, ts->double_taps, ts->fod_downs, ts->fod_ups,
-		 ts->gesture_errors, ts->mode_us);
+		 ts->gesture_errors, ts->mode_us, ts->fod_rearms);
 }
 static DEVICE_ATTR_RO(gesture_state);
 
@@ -1874,6 +1915,7 @@ static int syna_tcm_probe(struct spi_device *spi)
 	init_completion(&ts->reset_done);
 	init_waitqueue_head(&ts->frame_wait);
 	INIT_WORK(&ts->reinit_work, syna_tcm_reinit_work);
+	INIT_WORK(&ts->fod_rearm_work, syna_tcm_fod_rearm_work);
 	INIT_DELAYED_WORK(&ts->resume_work, syna_tcm_resume_work);
 
 	error = devm_add_action_or_reset(dev, syna_tcm_free_buffers, ts);
@@ -2008,6 +2050,14 @@ static int syna_tcm_suspend(struct device *dev)
 	cancel_work_sync(&ts->reinit_work);
 
 	if (ts->has_panel && device_may_wakeup(dev)) {
+		/*
+		 * Let a re-arm queued after a lift finish first: the mode
+		 * below is applied only when gesture mode or reporting is
+		 * off, so a cancelled re-arm would leave the controller
+		 * without fingerprint-area detection until the display
+		 * comes on.
+		 */
+		flush_work(&ts->fod_rearm_work);
 		guard(mutex)(&ts->reset_lock);
 		/* Do not re-arm a sleeping controller on every system suspend. */
 		if (!ts->gesture_mode || !ts->report_touch) {
@@ -2036,6 +2086,7 @@ static int syna_tcm_suspend(struct device *dev)
 	}
 
 	cancel_work_sync(&ts->reinit_work);
+	cancel_work_sync(&ts->fod_rearm_work);
 
 	if (syna_tcm_mode(ts) == SYNA_TCM_MODE_APPLICATION &&
 	    le16_to_cpu(ts->app_info.status) == SYNA_TCM_APP_STATUS_OK) {
