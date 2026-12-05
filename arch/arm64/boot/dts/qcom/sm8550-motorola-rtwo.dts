@@ -993,6 +993,13 @@
 	status = "okay";
 };
 
+&iris {
+	/* vpu30_4v.mbn from modem_b, which stock-firmware binds. */
+	firmware-name = "qcom/sm8550/motorola/rtwo/vpu30_4v.mbn";
+
+	status = "okay";
+};
+
 &lpass_tlmm {
 	spkr_l_sd_n_active: spkr-l-sd-n-active-state {
 		pins = "gpio18";
