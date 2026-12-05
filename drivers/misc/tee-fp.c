@@ -30,9 +30,15 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
+struct tee_fp_data {
+	unsigned int settle_us;
+	bool retain_in_suspend;
+};
+
 struct tee_fp {
 	struct miscdevice misc;
 	unsigned int settle_us; /* After reset is released. */
+	bool retain_in_suspend;
 	struct mutex lock; /* Serializes control, close and removal. */
 	struct kref ref;
 	struct gpio_desc *reset, *interrupt;
@@ -43,7 +49,7 @@ struct tee_fp {
 	atomic_t sequence;
 	u32 seen, reset_sequence;
 	int irq;
-	bool opened, powered, removed;
+	bool opened, powered, removed, suspended_powered;
 };
 
 static void tee_fp_free(struct kref *ref)
@@ -243,6 +249,7 @@ static const struct file_operations tee_fp_fops = {
 static int tee_fp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct tee_fp_data *data = device_get_match_data(dev);
 	struct tee_fp *fp;
 	int ret;
 
@@ -253,7 +260,8 @@ static int tee_fp_probe(struct platform_device *pdev)
 	kref_init(&fp->ref);
 	init_waitqueue_head(&fp->wait);
 	atomic_set(&fp->sequence, 0);
-	fp->settle_us = (uintptr_t)device_get_match_data(dev);
+	fp->settle_us = data->settle_us;
+	fp->retain_in_suspend = data->retain_in_suspend;
 	fp->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(fp->reset)) {
 		ret = PTR_ERR(fp->reset);
@@ -322,26 +330,64 @@ static void tee_fp_remove(struct platform_device *pdev)
 static int tee_fp_suspend(struct device *dev)
 {
 	struct tee_fp *fp = dev_get_drvdata(dev);
-	int ret;
+	int ret = 0;
 
 	mutex_lock(&fp->lock);
-	/* Retained sensor sleep and wake-on-finger need separate validation. */
-	ret = fp->powered ? -EBUSY : 0;
+	if (fp->powered) {
+		if (!fp->retain_in_suspend) {
+			/* Retained sensor sleep and wake-on-finger need separate validation. */
+			ret = -EBUSY;
+		} else {
+			disable_irq(fp->irq);
+			clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+			fp->suspended_powered = true;
+		}
+	}
 	mutex_unlock(&fp->lock);
 	return ret;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(tee_fp_pm_ops, tee_fp_suspend, NULL);
+static int tee_fp_resume(struct device *dev)
+{
+	struct tee_fp *fp = dev_get_drvdata(dev);
+	int ret = 0;
+
+	mutex_lock(&fp->lock);
+	if (fp->suspended_powered) {
+		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+		if (!ret) {
+			enable_irq(fp->irq);
+			fp->suspended_powered = false;
+		}
+	}
+	mutex_unlock(&fp->lock);
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(tee_fp_pm_ops, tee_fp_suspend, tee_fp_resume);
+
+static const struct tee_fp_data tee_fp_goodix_g3s_data = {
+	.settle_us = 5000,
+	.retain_in_suspend = true,
+};
+
+static const struct tee_fp_data tee_fp_5ms_data = {
+	.settle_us = 5000,
+};
+
+static const struct tee_fp_data tee_fp_10ms_data = {
+	.settle_us = 10000,
+};
 
 static const struct of_device_id tee_fp_of_match[] = {
 	/*
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
-	{ .compatible = "goodix,g3s", .data = (void *)5000 },
-	{ .compatible = "goodix,g6", .data = (void *)10000 },
-	{ .compatible = "goodix,gum5228", .data = (void *)5000 },
-	{ .compatible = "jiiov,jv0307", .data = (void *)10000 },
+	{ .compatible = "goodix,g3s", .data = &tee_fp_goodix_g3s_data },
+	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
+	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_data },
+	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tee_fp_of_match);
