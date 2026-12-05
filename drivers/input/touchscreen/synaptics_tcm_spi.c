@@ -216,7 +216,9 @@ struct syna_tcm {
 	 */
 	bool fod_layout;
 	u32 gesture_entries, gesture_exits, double_taps, fod_downs, fod_ups;
-	u32 gesture_errors, fod_rearms;
+	u32 gesture_errors, fod_rearms, fod_missed;
+	/* When a re-arm was last queued for a fingerprint touch never seen. */
+	unsigned long fod_missed_at;
 	u64 mode_us;
 	/* Report rate code set with the panel on, or after each reset when
 	 * there is no panel to follow; 0 = firmware default. Starts from
@@ -753,17 +755,29 @@ static bool syna_tcm_report_gesture(struct syna_tcm *ts)
 		syna_tcm_release_contacts(ts);
 		ts->fod_contact = false;
 		return true;
-	} else if (gesture.code == SYNA_TCM_GESTURE_NONE && ts->fod_contact &&
-		   ts->gesture_mode) {
+	} else if (gesture.code == SYNA_TCM_GESTURE_NONE && ts->gesture_mode) {
 		/*
 		 * This firmware sends no FOD up. After a down it reports
 		 * continuously, with no gesture once the finger has lifted,
 		 * and detects the fingerprint area again only after a fresh
 		 * entry into gesture mode.
+		 *
+		 * The down itself may never have been seen: one that comes
+		 * while reporting is off for a mode change is dropped, and the
+		 * firmware then reports with no gesture for every touch, the
+		 * fingerprint area included. Re-arm then too, at most twice a
+		 * second, in case some touch reports no gesture while armed.
 		 */
-		ts->fod_ups++;
-		syna_tcm_release_contacts(ts);
-		ts->fod_contact = false;
+		if (ts->fod_contact) {
+			ts->fod_ups++;
+			syna_tcm_release_contacts(ts);
+			ts->fod_contact = false;
+		} else if (time_before(jiffies, ts->fod_missed_at + HZ / 2)) {
+			return true;
+		} else {
+			ts->fod_missed++;
+			ts->fod_missed_at = jiffies;
+		}
 		schedule_work(&ts->fod_rearm_work);
 		return true;
 	}
@@ -1762,11 +1776,12 @@ static ssize_t gesture_state_show(struct device *dev,
 	struct syna_tcm *ts = dev_get_drvdata(dev);
 
 	guard(mutex)(&ts->io_lock);
-	return sysfs_emit(buf, "panel_off=%u gesture=%u reporting=%u suspended=%u wake_suspend=%u fod_contact=%u entries=%u exits=%u double_taps=%u fod_downs=%u fod_ups=%u errors=%u transition_us=%llu fod_rearms=%u\n",
+	return sysfs_emit(buf, "panel_off=%u gesture=%u reporting=%u suspended=%u wake_suspend=%u fod_contact=%u entries=%u exits=%u double_taps=%u fod_downs=%u fod_ups=%u errors=%u transition_us=%llu fod_rearms=%u fod_missed=%u\n",
 		 ts->panel_off, ts->gesture_mode, ts->report_touch, ts->suspended,
 		 ts->wake_suspend, ts->fod_contact, ts->gesture_entries,
 		 ts->gesture_exits, ts->double_taps, ts->fod_downs, ts->fod_ups,
-		 ts->gesture_errors, ts->mode_us, ts->fod_rearms);
+		 ts->gesture_errors, ts->mode_us, ts->fod_rearms,
+		 ts->fod_missed);
 }
 static DEVICE_ATTR_RO(gesture_state);
 
@@ -1916,6 +1931,8 @@ static int syna_tcm_probe(struct spi_device *spi)
 	init_waitqueue_head(&ts->frame_wait);
 	INIT_WORK(&ts->reinit_work, syna_tcm_reinit_work);
 	INIT_WORK(&ts->fod_rearm_work, syna_tcm_fod_rearm_work);
+	/* jiffies start near wrap-around: do not hold back the first one. */
+	ts->fod_missed_at = jiffies - HZ;
 	INIT_DELAYED_WORK(&ts->resume_work, syna_tcm_resume_work);
 
 	error = devm_add_action_or_reset(dev, syna_tcm_free_buffers, ts);
