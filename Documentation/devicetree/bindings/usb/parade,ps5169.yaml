@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/parade,ps5169.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Parade PS5169 Type-C USB 3 and DisplayPort Redriver
+
+maintainers:
+  - melissa <124466796+kriscrossapplesauce2004@users.noreply.github.com>
+
+description:
+  A linear redriver for the four SuperSpeed lanes between a Type-C connector
+  and a USB 3 / DisplayPort combo PHY. It carries USB 3, four DisplayPort
+  lanes, or two of each, in either plug orientation.
+
+properties:
+  compatible:
+    const: parade,ps5169
+
+  reg:
+    maxItems: 1
+
+  vcc-supply:
+    description: power supply (1.8 V)
+
+  enable-gpios:
+    maxItems: 1
+
+  orientation-switch: true
+  retimer-switch: true
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: SuperSpeed output endpoint to the Type-C connector
+
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: SuperSpeed input endpoint from the combo PHY
+
+    required:
+      - port@0
+      - port@1
+
+required:
+  - compatible
+  - reg
+  - vcc-supply
+  - enable-gpios
+  - orientation-switch
+  - retimer-switch
+  - ports
+
+allOf:
+  - $ref: usb-switch.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        typec-mux@30 {
+            compatible = "parade,ps5169";
+            reg = <0x30>;
+
+            vcc-supply = <&vreg_l15b_1p8>;
+            enable-gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+
+            retimer-switch;
+            orientation-switch;
+
+            ports {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                port@0 {
+                    reg = <0>;
+
+                    redriver_ss_out: endpoint {
+                        remote-endpoint = <&typec_ss_in>;
+                    };
+                };
+
+                port@1 {
+                    reg = <1>;
+
+                    redriver_ss_in: endpoint {
+                        remote-endpoint = <&qmpphy_out>;
+                    };
+                };
+            };
+        };
+    };
+...
