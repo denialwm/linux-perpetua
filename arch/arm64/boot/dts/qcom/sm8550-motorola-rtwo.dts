@@ -130,6 +130,22 @@
 						remote-endpoint = <&usb_1_dwc3_hs>;
 					};
 				};
+
+				port@1 {
+					reg = <1>;
+
+					pmic_glink_ss_in: endpoint {
+						remote-endpoint = <&redriver_ss_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+						remote-endpoint = <&fsa4480_sbu_mux>;
+					};
+				};
 			};
 		};
 	};
@@ -853,6 +869,62 @@
 	firmware-name = "qcom/sm8550/motorola/rtwo/a740_zap.mbn";
 };
 
+&i2c_hub_2 {
+	status = "okay";
+
+	/* The SuperSpeed redriver between the connector and the combo PHY. */
+	typec-mux@30 {
+		compatible = "parade,ps5169";
+		reg = <0x30>;
+
+		vcc-supply = <&vreg_l15b_1p8>;
+		enable-gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+
+		retimer-switch;
+		orientation-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				redriver_ss_out: endpoint {
+					remote-endpoint = <&pmic_glink_ss_in>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				redriver_ss_in: endpoint {
+					remote-endpoint = <&usb_dp_qmpphy_out>;
+				};
+			};
+		};
+	};
+
+	/* Routes the DisplayPort AUX channel to the connector's SBU pins. */
+	typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&pmic_glink_sbu>;
+			};
+		};
+	};
+};
+
+&i2c_master_hub_0 {
+	status = "okay";
+};
+
 &ipa {
 	firmware-name = "qcom/sm8550/motorola/rtwo/ipa_fws.mdt";
 
@@ -878,6 +950,10 @@
 };
 
 &mdss {
+	status = "okay";
+};
+
+&mdss_dp0 {
 	status = "okay";
 };
 
@@ -1219,13 +1295,7 @@
 	status = "okay";
 };
 
-/* USB 2.0 only for now; the PS5169 SuperSpeed redriver has no driver yet. */
 &usb_1 {
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
-	maximum-speed = "high-speed";
-	qcom,select-utmi-as-pipe-clk;
-
 	status = "okay";
 };
 
@@ -1240,6 +1310,17 @@
 	phys = <&pm8550b_eusb2_repeater>;
 
 	status = "okay";
+};
+
+&usb_dp_qmpphy {
+	vdda-phy-supply = <&vreg_l3f_0p91>;
+	vdda-pll-supply = <&vreg_l3e_1p2>;
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy_out {
+	remote-endpoint = <&redriver_ss_in>;
 };
 
 &xo_board {
