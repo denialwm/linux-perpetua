@@ -338,6 +338,7 @@ static const struct of_device_id tee_fp_of_match[] = {
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
+	{ .compatible = "goodix,g3s", .data = (void *)5000 },
 	{ .compatible = "goodix,g6", .data = (void *)10000 },
 	{ .compatible = "goodix,gum5228", .data = (void *)5000 },
 	{ .compatible = "jiiov,jv0307", .data = (void *)10000 },
