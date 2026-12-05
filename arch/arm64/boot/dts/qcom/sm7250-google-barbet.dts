@@ -355,6 +355,14 @@
 	status = "okay";
 };
 
+&ipa {
+	/* The AP loads the GSI firmware; the split image is in the
+	 * vendor firmware directory, not the modem partition.
+	 */
+	firmware-name = "qcom/sm7250/google/barbet/ipa_fws.mdt";
+	status = "okay";
+};
+
 &ufs_mem_hc {
 	reset-gpios = <&tlmm 146 GPIO_ACTIVE_LOW>;
 
