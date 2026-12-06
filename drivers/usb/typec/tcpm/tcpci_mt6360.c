@@ -36,11 +36,20 @@
 /* MT6360_REG_CTDCTRL2 */
 #define MT6360_RPONESHOT_ENABLE	BIT(6)
 
+#define MT6360_TCPC_ALERT_MASK	(TCPC_ALERT_TX_SUCCESS | \
+				 TCPC_ALERT_TX_DISCARDED | \
+				 TCPC_ALERT_TX_FAILED | \
+				 TCPC_ALERT_RX_HARD_RST | \
+				 TCPC_ALERT_RX_STATUS | \
+				 TCPC_ALERT_POWER_STATUS | \
+				 TCPC_ALERT_CC_STATUS)
+
 struct mt6360_tcpc_info {
 	struct tcpci_data tdata;
 	struct tcpci *tcpci;
 	struct device *dev;
 	int irq;
+	bool irq_enabled;
 };
 
 static inline int mt6360_tcpc_write16(struct regmap *regmap,
@@ -51,6 +60,7 @@ static inline int mt6360_tcpc_write16(struct regmap *regmap,
 
 static int mt6360_tcpc_init(struct tcpci *tcpci, struct tcpci_data *tdata)
 {
+	struct mt6360_tcpc_info *mti = container_of(tdata, struct mt6360_tcpc_info, tdata);
 	struct regmap *regmap = tdata->regmap;
 	int ret;
 
@@ -63,6 +73,11 @@ static int mt6360_tcpc_init(struct tcpci *tcpci, struct tcpci_data *tdata)
 
 	/* write all alert to masked */
 	ret = mt6360_tcpc_write16(regmap, TCPC_ALERT_MASK, 0);
+	if (ret)
+		return ret;
+
+	/* clear reset-to-default fault latched by SWRESET */
+	ret = regmap_write(regmap, TCPC_FAULT_STATUS, 0xff);
 	if (ret)
 		return ret;
 
@@ -126,7 +141,15 @@ static int mt6360_tcpc_init(struct tcpci *tcpci, struct tcpci_data *tdata)
 		return ret;
 
 	/* Set shipping mode off, AUTOIDLE on */
-	return regmap_write(regmap, MT6360_REG_MODECTRL2, 0x7A);
+	ret = regmap_write(regmap, MT6360_REG_MODECTRL2, 0x7A);
+	if (ret)
+		return ret;
+
+	if (mti->irq_enabled)
+		return mt6360_tcpc_write16(regmap, TCPC_ALERT_MASK,
+					   MT6360_TCPC_ALERT_MASK);
+
+	return 0;
 }
 
 static irqreturn_t mt6360_irq(int irq, void *dev_id)
@@ -172,6 +195,16 @@ static int mt6360_tcpc_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	ret = mt6360_tcpc_write16(mti->tdata.regmap, TCPC_ALERT_MASK,
+				  MT6360_TCPC_ALERT_MASK);
+	if (ret) {
+		dev_err(mti->dev, "Failed to enable alert interrupts\n");
+		disable_irq(mti->irq);
+		tcpci_unregister_port(mti->tcpci);
+		return ret;
+	}
+	mti->irq_enabled = true;
+
 	device_init_wakeup(&pdev->dev, true);
 	platform_set_drvdata(pdev, mti);
 
@@ -182,6 +215,8 @@ static void mt6360_tcpc_remove(struct platform_device *pdev)
 {
 	struct mt6360_tcpc_info *mti = platform_get_drvdata(pdev);
 
+	mti->irq_enabled = false;
+	mt6360_tcpc_write16(mti->tdata.regmap, TCPC_ALERT_MASK, 0);
 	disable_irq(mti->irq);
 	tcpci_unregister_port(mti->tcpci);
 }
