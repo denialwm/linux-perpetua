@@ -28,6 +28,7 @@
 #include <media/v4l2-fwnode.h>
 
 #include "camss.h"
+#include "camss-cdm.h"
 
 #define CAMSS_CLOCK_MARGIN_NUMERATOR 105
 #define CAMSS_CLOCK_MARGIN_DENOMINATOR 100
@@ -6066,6 +6067,11 @@ static int camss_probe(struct platform_device *pdev)
 	if (!camss->vfe)
 		return -ENOMEM;
 
+	camss->cdm = camss_cdm_get(dev);
+	if (IS_ERR(camss->cdm))
+		return PTR_ERR(camss->cdm);
+
+
 	ret = camss_icc_get(camss);
 	if (ret < 0)
 		return ret;
@@ -6080,7 +6086,8 @@ static int camss_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_genpd_cleanup;
 
-	ret = dma_set_mask_and_coherent(dev, 0xffffffff);
+	/* The VFE write masters' DMA reach is per SoC. */
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(camss->res->dma_bits));
 	if (ret)
 		goto err_genpd_cleanup;
 
@@ -6176,6 +6183,7 @@ static void camss_remove(struct platform_device *pdev)
 
 static const struct camss_resources eliza_resources = {
 	.version = CAMSS_ELIZA,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_eliza,
 	.csid_res = csid_res_eliza,
 	.vfe_res = vfe_res_eliza,
@@ -6188,6 +6196,7 @@ static const struct camss_resources eliza_resources = {
 
 static const struct camss_resources kaanapali_resources = {
 	.version = CAMSS_KAANAPALI,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_kaanapali,
 	.tpg_res = tpg_res_x1e80100,
@@ -6203,6 +6212,7 @@ static const struct camss_resources kaanapali_resources = {
 
 static const struct camss_resources msm8916_resources = {
 	.version = CAMSS_8x16,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_8x16,
 	.csid_res = csid_res_8x16,
 	.ispif_res = &ispif_res_8x16,
@@ -6214,6 +6224,7 @@ static const struct camss_resources msm8916_resources = {
 
 static const struct camss_resources msm8939_resources = {
 	.version = CAMSS_8x39,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_8x39,
 	.csid_res = csid_res_8x39,
 	.ispif_res = &ispif_res_8x39,
@@ -6225,6 +6236,7 @@ static const struct camss_resources msm8939_resources = {
 
 static const struct camss_resources msm8953_resources = {
 	.version = CAMSS_8x53,
+	.dma_bits = 32,
 	.icc_res = icc_res_8x53,
 	.icc_path_num = ARRAY_SIZE(icc_res_8x53),
 	.csiphy_res = csiphy_res_8x96,
@@ -6238,6 +6250,7 @@ static const struct camss_resources msm8953_resources = {
 
 static const struct camss_resources msm8996_resources = {
 	.version = CAMSS_8x96,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_8x96,
 	.csid_res = csid_res_8x96,
 	.ispif_res = &ispif_res_8x96,
@@ -6249,6 +6262,7 @@ static const struct camss_resources msm8996_resources = {
 
 static const struct camss_resources qcm2290_resources = {
 	.version = CAMSS_2290,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_2290,
 	.csid_res = csid_res_2290,
 	.vfe_res = vfe_res_2290,
@@ -6261,6 +6275,7 @@ static const struct camss_resources qcm2290_resources = {
 
 static const struct camss_resources qcs8300_resources = {
 	.version = CAMSS_8300,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_8300,
 	.tpg_res = tpg_res_8775p,
@@ -6277,6 +6292,7 @@ static const struct camss_resources qcs8300_resources = {
 
 static const struct camss_resources sa8775p_resources = {
 	.version = CAMSS_8775P,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_8775p,
 	.tpg_res = tpg_res_8775p,
@@ -6293,6 +6309,7 @@ static const struct camss_resources sa8775p_resources = {
 
 static const struct camss_resources sdm660_resources = {
 	.version = CAMSS_660,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_660,
 	.csid_res = csid_res_660,
 	.ispif_res = &ispif_res_660,
@@ -6304,6 +6321,7 @@ static const struct camss_resources sdm660_resources = {
 
 static const struct camss_resources sdm670_resources = {
 	.version = CAMSS_845,
+	.dma_bits = 32,
 	.csiphy_res = csiphy_res_670,
 	.csid_res = csid_res_670,
 	.vfe_res = vfe_res_670,
@@ -6314,6 +6332,7 @@ static const struct camss_resources sdm670_resources = {
 
 static const struct camss_resources sdm845_resources = {
 	.version = CAMSS_845,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_845,
 	.csid_res = csid_res_845,
@@ -6325,6 +6344,7 @@ static const struct camss_resources sdm845_resources = {
 
 static const struct camss_resources sm6150_resources = {
 	.version = CAMSS_6150,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_sm6150,
 	.csid_res = csid_res_sm6150,
@@ -6338,6 +6358,7 @@ static const struct camss_resources sm6150_resources = {
 
 static const struct camss_resources sm6350_resources = {
 	.version = CAMSS_6350,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_sm6350,
 	.csid_res = csid_res_sm6350,
@@ -6349,8 +6370,212 @@ static const struct camss_resources sm6350_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_sm6350),
 };
 
+static const struct camss_subdev_resources csiphy_res_sm7250[] = {
+	/* CSIPHY0 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "vdda-phy", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy0", "csiphy0_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy0" },
+		.interrupt = { "csiphy0" },
+		.csiphy = {
+			.id = 0,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY1 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "vdda-phy", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy1", "csiphy1_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy1" },
+		.interrupt = { "csiphy1" },
+		.csiphy = {
+			.id = 1,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY2 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "vdda-phy", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy2", "csiphy2_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy2" },
+		.interrupt = { "csiphy2" },
+		.csiphy = {
+			.id = 2,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+	/* CSIPHY3 */
+	{
+		.regulators = {
+			{ .supply = "refgen", .init_load_uA = 0 },
+			{ .supply = "vdda-phy", .init_load_uA = 0 },
+		},
+		.clock = { "csiphy3", "csiphy3_timer" },
+		.clock_rate = { { 400000000 },
+				{ 300000000 } },
+		.reg = { "csiphy3" },
+		.interrupt = { "csiphy3" },
+		.csiphy = {
+			.id = 3,
+			.hw_ops = &csiphy_ops_3ph_1_0,
+			.formats = &csiphy_formats_sdm845
+		}
+	},
+};
+
+static const struct camss_subdev_resources csid_res_sm7250[] = {
+	/* CSID0 */
+	{
+		.regulators = {},
+		.clock = { "vfe0_csid", "vfe0_cphy_rx", "vfe0" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid0" },
+		.interrupt = { "csid0" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+	/* CSID1 */
+	{
+		.regulators = {},
+		.clock = { "vfe1_csid", "vfe1_cphy_rx", "vfe1" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid1" },
+		.interrupt = { "csid1" },
+		.csid = {
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	},
+	/* CSID lite */
+	{
+		.regulators = {},
+		.clock = { "vfe_lite_csid", "vfe_lite_cphy_rx", "vfe_lite" },
+		.clock_rate = { { 300000000, 384000000, 400000000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 } },
+		.reg = { "csid_lite" },
+		.interrupt = { "csid_lite" },
+		.csid = {
+			.is_lite = true,
+			.hw_ops = &csid_ops_gen2,
+			.parent_dev_ops = &vfe_parent_dev_ops,
+			.formats = &csid_formats_gen2
+		}
+	}
+};
+
+static const struct camss_subdev_resources vfe_res_sm7250[] = {
+	/* VFE0 */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe0",
+			   "vfe0_axi", "vfe0_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 380000000, 510000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe0" },
+		.interrupt = { "vfe0" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife0",
+			.cdm_base = 0xaf000,
+			/* VFE 1.7: PM (bit 5) and BUS_MISR (bit 6) not reset. */
+			.global_reset_keep = BIT(5) | BIT(6),
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+	/* VFE1 */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe1",
+			   "vfe1_axi", "vfe1_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 380000000, 510000000, 637000000, 760000000 },
+				{ 0 }, { 0 } },
+		.reg = { "vfe1" },
+		.interrupt = { "vfe1" },
+		.vfe = {
+			.line_num = 3,
+			.has_pd = true,
+			.pd_name = "ife1",
+			.cdm_base = 0xb6000,
+			/* VFE 1.7: PM (bit 5) and BUS_MISR (bit 6) not reset. */
+			.global_reset_keep = BIT(5) | BIT(6),
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+	/* VFE lite */
+	{
+		.regulators = {},
+		.clock = { "camnoc_axi", "cpas_ahb", "gcc_axi_hf", "vfe_lite", "vfe_lite_cphy_rx" },
+		.clock_rate = { { 0 }, { 19200000 }, { 0 },
+				{ 320000000, 404000000, 480000000, 600000000 },
+				{ 0 } },
+		.reg = { "vfe_lite" },
+		.interrupt = { "vfe_lite" },
+		.vfe = {
+			.is_lite = true,
+			.cdm_base = 0xc4000,
+			/* VFE 1.7: PM (bit 5) and BUS_MISR (bit 6) not reset. */
+			.global_reset_keep = BIT(5) | BIT(6),
+			.line_num = 4,
+			.hw_ops = &vfe_ops_170,
+			.formats_rdi = &vfe_formats_rdi_845,
+			.formats_pix = &vfe_formats_pix_845
+		}
+	},
+};
+
+static const struct camss_resources sm7250_resources = {
+	/*
+	 * Lito is VFE 1.7.5 / CSID 1.7.5 with separate CSID register blocks,
+	 * not the Titan 480 layout (CAMSS_8250) where CSID lives inside VFE.
+	 */
+	.version = CAMSS_6350,
+	/* The lito VFE only drives buffers below 2G. */
+	.dma_bits = 31,
+	.pd_name = "top",
+	.csiphy_res = csiphy_res_sm7250,
+	.csid_res = csid_res_sm7250,
+	.vfe_res = vfe_res_sm7250,
+	.icc_res = NULL,
+	.icc_path_num = 0,
+	.csiphy_num = ARRAY_SIZE(csiphy_res_sm7250),
+	.csid_num = ARRAY_SIZE(csid_res_sm7250),
+	.vfe_num = ARRAY_SIZE(vfe_res_sm7250),
+};
+
 static const struct camss_resources sm8250_resources = {
 	.version = CAMSS_8250,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_8250,
 	.csid_res = csid_res_8250,
@@ -6364,6 +6589,7 @@ static const struct camss_resources sm8250_resources = {
 
 static const struct camss_resources sc8280xp_resources = {
 	.version = CAMSS_8280XP,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_sc8280xp,
 	.csid_res = csid_res_sc8280xp,
@@ -6378,6 +6604,7 @@ static const struct camss_resources sc8280xp_resources = {
 
 static const struct camss_resources sc7280_resources = {
 	.version = CAMSS_7280,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_7280,
 	.csid_res = csid_res_7280,
@@ -6391,6 +6618,7 @@ static const struct camss_resources sc7280_resources = {
 
 static const struct camss_resources sm8550_resources = {
 	.version = CAMSS_8550,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_8550,
 	.csid_res = csid_res_8550,
@@ -6405,6 +6633,7 @@ static const struct camss_resources sm8550_resources = {
 
 static const struct camss_resources sm8650_resources = {
 	.version = CAMSS_8650,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_sm8650,
 	.csid_res = csid_res_sm8650,
@@ -6419,6 +6648,7 @@ static const struct camss_resources sm8650_resources = {
 
 static const struct camss_resources sm8750_resources = {
 	.version = CAMSS_8750,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_kaanapali,
 	.tpg_res = tpg_res_x1e80100,
@@ -6434,6 +6664,7 @@ static const struct camss_resources sm8750_resources = {
 
 static const struct camss_resources x1e80100_resources = {
 	.version = CAMSS_X1E80100,
+	.dma_bits = 32,
 	.pd_name = "top",
 	.csiphy_res = csiphy_res_x1e80100,
 	.tpg_res = tpg_res_x1e80100,
@@ -6465,6 +6696,7 @@ static const struct of_device_id camss_dt_match[] = {
 	{ .compatible = "qcom,sdm845-camss", .data = &sdm845_resources },
 	{ .compatible = "qcom,sm6150-camss", .data = &sm6150_resources },
 	{ .compatible = "qcom,sm6350-camss", .data = &sm6350_resources },
+	{ .compatible = "qcom,sm7250-camss", .data = &sm7250_resources },
 	{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },
 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
 	{ .compatible = "qcom,sm8650-camss", .data = &sm8650_resources },

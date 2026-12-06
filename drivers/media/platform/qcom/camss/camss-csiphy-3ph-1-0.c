@@ -1475,6 +1475,7 @@ static void csiphy_gen1_config_lanes(struct csiphy_device *csiphy,
 	writel_relaxed(val, csiphy->base + CSIPHY_3PH_LNn_MISC1(l));
 }
 
+
 static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
 				     u16 settle_cnt,
 				     const struct csiphy_cphy_band *band)
@@ -1570,6 +1571,7 @@ static bool csiphy_is_gen2(u32 version)
 	case CAMSS_2290:
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7250:
 	case CAMSS_7280:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
@@ -1736,6 +1738,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 		writel_relaxed(0, csiphy->base +
 			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, i));
 	}
+
 }
 
 static void csiphy_lanes_disable(struct csiphy_device *csiphy,
@@ -1754,6 +1757,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
 {
 	struct device *dev = csiphy->camss->dev;
 	struct csiphy_device_regs *regs;
+	enum camss_version ver;
 
 	regs = devm_kzalloc(dev, sizeof(*regs), GFP_KERNEL);
 	if (!regs)
@@ -1762,7 +1766,8 @@ static int csiphy_init(struct csiphy_device *csiphy)
 	csiphy->regs = regs;
 	regs->common_status_offset = 0xb0;
 
-	switch (csiphy->camss->res->version) {
+	ver = csiphy->camss->res->version;
+	switch (ver) {
 	case CAMSS_X1E80100:
 	case CAMSS_8550:
 	case CAMSS_8650:
