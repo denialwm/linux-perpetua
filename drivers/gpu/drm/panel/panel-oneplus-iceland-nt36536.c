@@ -536,8 +536,14 @@ static int erhai_xn242_init_sequence(struct panel_info *pinfo)
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 10);
 
-	/* Stock sends the picture parameter set after the display is on. */
-	drm_dsc_pps_payload_pack(&pps, &pinfo->desc->dsc);
+	/* Stock sends the picture parameter set after the display is on; each
+	 * link's receiver decodes half of the dual-DSI width (1696 px). */
+	{
+		struct drm_dsc_config pps_dsc = pinfo->desc->dsc;
+
+		pps_dsc.pic_width /= 2;
+		drm_dsc_pps_payload_pack(&pps, &pps_dsc);
+	}
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 
 	return dsi_ctx.accum_err;
