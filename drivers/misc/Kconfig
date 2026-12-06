@@ -603,4 +603,14 @@ config TEE_FP
 	  Trusty. Biometric commands use the signed trusted application;
 	  this is not a complete fingerprint HAL.
 
+config FPC_QSEE
+	tristate "FPC1020 QSEECOM fingerprint platform control"
+	depends on OF && GPIOLIB && REGULATOR
+	depends on QCOM_SCM
+	help
+	  Load and drive an FPC1020 trusted application through QSEECOM, as
+	  /dev/fpc_qsee, for sensors whose SPI bus belongs to the secure
+	  world. Biometric commands and templates stay in the secure world;
+	  the user-facing interface is libfprint/fprintd.
+
 endmenu
