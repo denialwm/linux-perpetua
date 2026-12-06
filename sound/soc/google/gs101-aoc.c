@@ -30,8 +30,9 @@
  * the modem downlink's rate converter on, the modem source bound to the
  * speaker sink, then the telephony modem started. A playback stream bound
  * to TDM_0 keeps the amplifiers' back end running meanwhile. Turning it
- * on waits 300 ms for the switch to stay on, as a sound server probing the
- * card turns devices on and straight off again.
+ * on or off waits 300 ms for the switch to stay so, as a sound server
+ * probing the card turns devices on and straight off again, and one moving
+ * a call to another output turns them off and straight on.
  *
  * Then the call's speech processing (echo canceller, noise suppression,
  * equalisers) takes stock's tuning for the output, from the vendor image's
@@ -310,7 +311,7 @@ struct aoc_stream {
  * @streams:	the entry points' streams.
  * @record:	the record entry point's stream.
  * @voice_lock:	the call's fields below and its commands.
- * @voice_work:	starts the call path once the switch stays on.
+ * @voice_work:	starts or stops the call path once the switch stays so.
  * @voice_wanted: "Voice Call Switch" is on.
  * @voice_on:	the AoC carries a call.
  * @mic_live:	the other side of a call hears the microphones.
@@ -1323,6 +1324,8 @@ static void aoc_voice_work(struct work_struct *work)
 	guard(mutex)(&aoc->voice_lock);
 	if (aoc->voice_wanted && !aoc->voice_on)
 		aoc_voice_start(aoc);
+	else if (!aoc->voice_wanted && aoc->voice_on)
+		aoc_voice_stop(aoc);
 }
 
 static int aoc_voice_get(struct snd_kcontrol *kcontrol,
@@ -1341,21 +1344,15 @@ static int aoc_voice_put(struct snd_kcontrol *kcontrol,
 	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
 	bool on = ucontrol->value.integer.value[0];
 
-	scoped_guard(mutex, &aoc->voice_lock) {
-		if (on == aoc->voice_wanted)
-			return 0;
-		aoc->voice_wanted = on;
-		if (on) {
-			schedule_delayed_work(&aoc->voice_work,
-					      AOC_VOICE_DEBOUNCE);
-			return 1;
-		}
-	}
-	/* Not under voice_lock: the work takes it */
-	cancel_delayed_work_sync(&aoc->voice_work);
 	guard(mutex)(&aoc->voice_lock);
-	if (aoc->voice_on && !aoc->voice_wanted)
-		aoc_voice_stop(aoc);
+	if (on == aoc->voice_wanted)
+		return 0;
+	aoc->voice_wanted = on;
+	/*
+	 * Either way once the switch stays: a sound server turns it off and
+	 * straight on again when it moves a call between outputs.
+	 */
+	mod_delayed_work(system_percpu_wq, &aoc->voice_work, AOC_VOICE_DEBOUNCE);
 	return 1;
 }
 
