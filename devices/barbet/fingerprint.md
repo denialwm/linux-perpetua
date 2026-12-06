@@ -1,0 +1,56 @@
+# Barbet fingerprint sensor
+
+The Pixel 5a's rear fingerprint reader is an FPC1020-family sensor whose
+SPI bus TrustZone owns. Linux never touches the sensor's bus: it resets the
+module, waits for its interrupt, and relays command frames between one
+userspace worker and the `fpctzappfingerprint` trusted application.
+
+## Kernel side (this PR)
+
+`drivers/misc/fpc-qsee.c` binds to the `fpc,fpc1020` node in the barbet
+device tree (reset on GPIO 16, interrupt on GPIO 112, the phone's own
+`fpctzappfingerprint.mbn` as firmware) and:
+
+- loads and starts the trusted application through QSEECOM
+  (`qcom_scm_qseecom_app_start()`); the image must come from the
+  QSEECOM heap, which the device tree reserves and hands to the SCM as a
+  region named `qseecom` (`memory-region-names`),
+- registers the TA's file-service listener (ID 0xa) through
+  `qcom_scm_qseecom_listener_register()`; when the TA asks for a file
+  while a call runs, the SCM call returns INCOMPLETE with that ID and the
+  kernel hands the request to the listener node,
+- exposes two misc devices:
+  - `/dev/fpc_qsee`: the TAC command channel — send a frame to the TA,
+    plus ioctls to pulse reset and wait for the sensor interrupt,
+  - `/dev/fpc_qsee_listener`: one file-service request at a time; the
+    worker reads it, answers, and the TA call continues.
+
+The QSEECOM plumbing lives in `qcom_scm.c` (app start/shutdown, listener
+register/unregister, the INCOMPLETE → listener-response loop). A listener
+ID nobody registered gets a FAILURE response, so the application's call
+fails with `-EIO` instead of stalling the secure world.
+
+The shared `qcom_scm` changes are guarded: the tzmem pool only grows to
+cover a trusted-application image on a device whose SCM node names a
+`qseecom` region; every other QSEECOM user keeps its current pool.
+
+## Userspace
+
+The worker behind `/dev/fpc_qsee*`, the libfprint entry and the sensor
+tail live in Phonewave (barbet/fingerprint-fpc).
+
+## Testing
+
+Boot a kernel with `CONFIG_FPC_QSEE` (barbet builds it in) and the
+phonewave image, then check:
+
+- `dmesg | grep fpc`: the driver probes, prints the TA build info, and
+  `... started, app id N`; no `listener` warnings.
+- `/dev/fpc_qsee` and `/dev/fpc_qsee_listener` exist.
+- The phonewave worker opens both nodes; fprintd lists the device.
+- Touching the sensor raises the interrupt; the worker captures frames.
+
+Status: capture works (8/8 frames in an enrollment session), but the
+enrollment commit is refused by the secure OS — the TA wants an
+authorization token the stock system passes through a path we have not
+reproduced yet (see the Phonewave PR for where that stands).
