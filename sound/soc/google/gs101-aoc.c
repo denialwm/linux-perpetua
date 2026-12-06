@@ -468,8 +468,15 @@ static const struct snd_pcm_hardware aoc_capture_hw = {
 	.periods_max = 64,
 };
 
+/*
+ * A back end's substream shares its front end's runtime, and so its private
+ * data: only the front end's own operations act on the stream.
+ */
 static struct aoc_stream *aoc_substream_stream(struct snd_pcm_substream *substream)
 {
+	if (snd_soc_substream_to_rtd(substream)->dai_link->no_pcm)
+		return NULL;
+
 	return substream->runtime->private_data;
 }
 
