@@ -502,9 +502,9 @@ void __init early_init_fdt_scan_reserved_mem(void)
 		return;
 
 	fdt_reserve_elfcorehdr();
-	fdt_scan_reserved_mem();
+	fdt_scan_reserved_mem_static();
 
-	/* Process header /memreserve/ fields */
+	/* Process header /memreserve/ fields before dynamic allocations */
 	for (n = 0; ; n++) {
 		res = fdt_get_mem_rsv(initial_boot_params, n, &base, &size);
 		if (res) {
@@ -515,6 +515,8 @@ void __init early_init_fdt_scan_reserved_mem(void)
 			break;
 		memblock_reserve(base, size);
 	}
+
+	fdt_alloc_reserved_mem();
 }
 
 /**

@@ -318,33 +318,33 @@ void __init fdt_scan_reserved_mem_late(void)
 
 static int __init __reserved_mem_alloc_size(unsigned long node, const char *uname);
 
+static int dynamic_nodes[MAX_RESERVED_REGIONS] __initdata;
+static int dynamic_nodes_cnt __initdata;
+
 /*
- * fdt_scan_reserved_mem() - reserve and allocate memory occupied by
- * reserved memory regions.
+ * fdt_scan_reserved_mem_static() - reserve memory occupied by statically
+ * placed reserved memory regions and collect dynamic regions.
  *
- * This function is used to scan through the FDT and mark memory occupied
- * by all static (defined by the "reg" property) reserved memory regions.
- * Then memory for all dynamic regions (defined by size & alignment) is
- * allocated, a region specific init function is called and region information
- * is stored in the reserved_mem array.
+ * This scans /reserved-memory and marks all statically-placed regions (defined
+ * by the "reg" property) in memblock. Dynamically-placed regions (defined by
+ * size & alignment) are saved for fdt_alloc_reserved_mem() so they are
+ * allocated only after FDT header /memreserve/ entries have also been reserved.
  */
-int __init fdt_scan_reserved_mem(void)
+void __init fdt_scan_reserved_mem_static(void)
 {
 	int node, child;
-	int dynamic_nodes_cnt = 0, count = 0;
-	int dynamic_nodes[MAX_RESERVED_REGIONS];
 	const void *fdt = initial_boot_params;
 
+	total_reserved_mem_cnt = 0;
+	dynamic_nodes_cnt = 0;
+
 	node = fdt_path_offset(fdt, "/reserved-memory");
-	if (node < 0) {
-		total_reserved_mem_cnt = 0;
-		return -ENODEV;
-	}
+	if (node < 0)
+		return;
 
 	if (__reserved_mem_check_root(node) != 0) {
 		pr_err("Reserved memory: unsupported node format, ignoring\n");
-		total_reserved_mem_cnt = 0;
-		return -EINVAL;
+		return;
 	}
 
 	fdt_for_each_subnode(child, fdt, node) {
@@ -358,14 +358,13 @@ int __init fdt_scan_reserved_mem(void)
 
 		err = __reserved_mem_reserve_reg(child, uname);
 		if (!err)
-			count++;
+			total_reserved_mem_cnt++;
 
 		/*
 		 * Save the nodes for the dynamically-placed regions
 		 * into an array which will be used for allocation right
-		 * after all the statically-placed regions are reserved
-		 * or marked as no-map. This is done to avoid dynamically
-		 * allocating from one of the statically-placed regions.
+		 * after all statically-placed regions and FDT header
+		 * /memreserve/ entries are reserved.
 		 */
 		if (err != -ENOENT || !of_get_flat_dt_prop(child, "size", NULL))
 			continue;
@@ -376,21 +375,25 @@ int __init fdt_scan_reserved_mem(void)
 			continue;
 		}
 
-		dynamic_nodes[dynamic_nodes_cnt] = child;
-		dynamic_nodes_cnt++;
+		dynamic_nodes[dynamic_nodes_cnt++] = child;
 	}
-	for (int i = 0; i < dynamic_nodes_cnt; i++) {
-		const char *uname;
-		int err;
+}
 
-		child = dynamic_nodes[i];
-		uname = fdt_get_name(fdt, child, NULL);
-		err = __reserved_mem_alloc_size(child, uname);
-		if (!err)
-			count++;
+/*
+ * fdt_alloc_reserved_mem() - allocate dynamically placed reserved memory
+ * regions collected by fdt_scan_reserved_mem_static().
+ */
+void __init fdt_alloc_reserved_mem(void)
+{
+	const void *fdt = initial_boot_params;
+
+	for (int i = 0; i < dynamic_nodes_cnt; i++) {
+		int child = dynamic_nodes[i];
+		const char *uname = fdt_get_name(fdt, child, NULL);
+
+		if (!__reserved_mem_alloc_size(child, uname))
+			total_reserved_mem_cnt++;
 	}
-	total_reserved_mem_cnt = count;
-	return 0;
 }
 
 /*
