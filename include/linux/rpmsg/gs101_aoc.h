@@ -68,6 +68,8 @@ u32 gs101_aoc_ring_written(struct gs101_aoc_ring *ring, unsigned int dir);
 u32 gs101_aoc_ring_taken(struct gs101_aoc_ring *ring, unsigned int dir);
 ssize_t gs101_aoc_ring_write(struct gs101_aoc_ring *ring,
 			     struct iov_iter *from, size_t len);
+ssize_t gs101_aoc_ring_put(struct gs101_aoc_ring *ring, const void *data,
+			   size_t len);
 ssize_t gs101_aoc_ring_read(struct gs101_aoc_ring *ring, struct iov_iter *to,
 			    size_t len);
 void gs101_aoc_ring_discard(struct gs101_aoc_ring *ring);
