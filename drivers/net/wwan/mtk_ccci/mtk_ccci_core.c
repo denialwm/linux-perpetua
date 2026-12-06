@@ -23,14 +23,6 @@
 
 #include "mtk_ccci.h"
 
-static bool autostart = true;
-module_param(autostart, bool, 0644);
-MODULE_PARM_DESC(autostart, "Automatically start MD1 on probe (default: true)");
-
-static bool lk_brom_sync = true;
-module_param(lk_brom_sync, bool, 0644);
-MODULE_PARM_DESC(lk_brom_sync, "Run initial LK BROM sync on first boot (set 0 on module reload)");
-
 /* LK ccci_tag_mem v2 structures */
 #define CCCI_TAG_NAME_LEN_V2		64
 #define CCB_CACHE_MIN_SIZE		(2 * 1024 * 1024)
@@ -1216,43 +1208,41 @@ static int mtk_ccci_start_locked(struct mtk_ccci *md)
 		return 0;
 
 	if (md->first_boot) {
-		if (lk_brom_sync) {
-			/*
-			 * LK powered on MD1 and started MD1 BROM before Linux booted.
-			 * Sync genpd ON, poll BROM completion, then power-cycle MD1 off.
-			 */
-			ret = pm_runtime_resume_and_get(md->dev);
-			if (ret < 0) {
-				dev_err(md->dev, "initial MD1 genpd sync failed: %d\n", ret);
-				return ret;
-			}
-			md->md_powered = true;
+		/*
+		 * LK powered on MD1 and started MD1 BROM before Linux booted.
+		 * Sync genpd ON, poll BROM completion, then power-cycle MD1 off.
+		 */
+		ret = pm_runtime_resume_and_get(md->dev);
+		if (ret < 0) {
+			dev_err(md->dev, "initial MD1 genpd sync failed: %d\n", ret);
+			return ret;
+		}
+		md->md_powered = true;
 
-			ret = -ETIMEDOUT;
-			for (timeout = 0; timeout < 100; timeout++) {
-				arm_smccc_smc(MTK_SIP_KERNEL_CCCI_CONTROL,
-					      CCCI_SMC_MD_POWER_CONFIG, MD_CHECK_DONE,
-					      0, 0, 0, 0, 0, &res);
-				if (res.a0 == 0) {
-					dev_info(md->dev, "MD1 LK BROM check passed\n");
-					ret = 0;
-					break;
-				}
-				msleep(20);
-			}
-
+		ret = -ETIMEDOUT;
+		for (timeout = 0; timeout < 100; timeout++) {
 			arm_smccc_smc(MTK_SIP_KERNEL_CCCI_CONTROL,
-				      CCCI_SMC_MD_POWER_CONFIG, MD_CHECK_FLAG,
+				      CCCI_SMC_MD_POWER_CONFIG, MD_CHECK_DONE,
 				      0, 0, 0, 0, 0, &res);
-			dev_info(md->dev, "MD1 BROM flags: %lu %lu %lu %lu\n",
-				 res.a0, res.a1, res.a2, res.a3);
-			smc_boot_status(md, "BROM");
-
-			mtk_ccci_power_off_md(md);
-			if (ret) {
-				dev_err(md->dev, "MD1 BROM check timed out\n");
-				return ret;
+			if (res.a0 == 0) {
+				dev_info(md->dev, "MD1 LK BROM check passed\n");
+				ret = 0;
+				break;
 			}
+			msleep(20);
+		}
+
+		arm_smccc_smc(MTK_SIP_KERNEL_CCCI_CONTROL,
+			      CCCI_SMC_MD_POWER_CONFIG, MD_CHECK_FLAG,
+			      0, 0, 0, 0, 0, &res);
+		dev_info(md->dev, "MD1 BROM flags: %lu %lu %lu %lu\n",
+			 res.a0, res.a1, res.a2, res.a3);
+		smc_boot_status(md, "BROM");
+
+		mtk_ccci_power_off_md(md);
+		if (ret) {
+			dev_err(md->dev, "MD1 BROM check timed out\n");
+			return ret;
 		}
 
 		mtk_ccci_clear_smem(md, true);
@@ -1387,8 +1377,6 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	struct mtk_ccci *md;
 	int ret;
 
-	dev_dbg(dev, "mtk_ccci_probe enter (lk_brom_sync=%d)\n", lk_brom_sync);
-
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(40));
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set 40-bit DMA mask\n");
@@ -1481,10 +1469,9 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 
 	pm_runtime_enable(dev);
 
-	if (autostart)
-		queue_work(md->wq, &md->start_work);
+	queue_work(md->wq, &md->start_work);
 
-	dev_info(dev, "MT6877 CCCI modem driver probed (autostart=%d)\n", autostart);
+	dev_info(dev, "MT6877 CCCI modem driver probed\n");
 	return 0;
 
 err_char:
