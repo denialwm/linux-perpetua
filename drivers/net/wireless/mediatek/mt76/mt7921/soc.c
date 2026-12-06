@@ -1122,10 +1122,16 @@ static void mt7921_soc_dma_prefetch(struct mt792x_dev *dev)
 				FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, min) |
 				FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, max));
 		}
-		mt76_wr(dev, MT_DMASHDL_Q_MAP(0), 0x21112000);
-		mt76_wr(dev, MT_DMASHDL_Q_MAP(1), 0x21112000);
-		mt76_wr(dev, MT_DMASHDL_Q_MAP(2), 0x11111000);
-		mt76_wr(dev, MT_DMASHDL_Q_MAP(3), 0x11111000);
+		/*
+		 * All LMAC traffic is submitted on WFDMA TX ring 0 (DMASHDL
+		 * group 0), so map every LMAC queue back to group 0. Otherwise
+		 * AC_VO completions credit group 2 while group 0 leaks until it
+		 * hits its quota cap and stalls TX permanently.
+		 */
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(0), 0x00000000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(1), 0x00000000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(2), 0x00000000);
+		mt76_wr(dev, MT_DMASHDL_Q_MAP(3), 0x00000000);
 		mt76_wr(dev, MT_DMASHDL_SCHED_SET(0), 0x76543210);
 		mt76_wr(dev, MT_DMASHDL_SCHED_SET(1), 0xfedcba98);
 		mt76_clear(dev, MT_DMASHDL_PAGE, MT_DMASHDL_GROUP_SEQ_ORDER);
@@ -1160,10 +1166,11 @@ static void mt7921_soc_dma_prefetch(struct mt792x_dev *dev)
 			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, min) |
 			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, max));
 	}
-	mt76_wr(dev, MT_DMASHDL_Q_MAP(0), 0x21112000);
-	mt76_wr(dev, MT_DMASHDL_Q_MAP(1), 0x21112000);
-	mt76_wr(dev, MT_DMASHDL_Q_MAP(2), 0x11111000);
-	mt76_wr(dev, MT_DMASHDL_Q_MAP(3), 0x11111000);
+	/* All LMAC traffic uses WFDMA TX ring 0 (group 0). */
+	mt76_wr(dev, MT_DMASHDL_Q_MAP(0), 0x00000000);
+	mt76_wr(dev, MT_DMASHDL_Q_MAP(1), 0x00000000);
+	mt76_wr(dev, MT_DMASHDL_Q_MAP(2), 0x00000000);
+	mt76_wr(dev, MT_DMASHDL_Q_MAP(3), 0x00000000);
 	mt76_wr(dev, MT_DMASHDL_SCHED_SET(0), 0x76543210);
 	mt76_wr(dev, MT_DMASHDL_SCHED_SET(1), 0xfedcba98);
 	mt76_clear(dev, MT_DMASHDL_PAGE, MT_DMASHDL_GROUP_SEQ_ORDER);
