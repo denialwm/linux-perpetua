@@ -197,6 +197,7 @@ struct msm_dsi_host {
 	 */
 	bool boot_stream;
 	bool enabled;
+	bool in_rx;
 	/*
 	 * A refresh switch set the video timing registers double buffered:
 	 * the next full timing setup clears it, to take effect at once.
@@ -1524,8 +1525,14 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 
 	dsi_wait4video_eng_busy(msm_host);
 
-	triggered = msm_dsi_manager_cmd_xfer_trigger(
+	if (msm_host->in_rx) {
+		/* A read must fire on its own link, sync or not. */
+		msm_dsi_host_cmd_xfer_commit(&msm_host->base, dma_base, len);
+		triggered = true;
+	} else {
+		triggered = msm_dsi_manager_cmd_xfer_trigger(
 						msm_host->id, dma_base, len);
+	}
 	if (triggered) {
 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
 					msecs_to_jiffies(200));
@@ -2441,7 +2448,7 @@ int msm_dsi_host_cmd_tx(struct mipi_dsi_host *host,
 	return dsi_cmds2buf_tx(msm_host, msg);
 }
 
-int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
+static int dsi_host_cmd_rx_impl(struct mipi_dsi_host *host,
 				const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
@@ -2575,6 +2582,19 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
 		pr_warn("%s:Invalid response cmd\n", __func__);
 		ret = 0;
 	}
+
+	return ret;
+}
+
+int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
+			const struct mipi_dsi_msg *msg)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	int ret;
+
+	msm_host->in_rx = true;
+	ret = dsi_host_cmd_rx_impl(host, msg);
+	msm_host->in_rx = false;
 
 	return ret;
 }
