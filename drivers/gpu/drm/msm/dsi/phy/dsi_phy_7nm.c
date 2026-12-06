@@ -1081,7 +1081,7 @@ static void dsi_7nm_phy_load_boot_timing(struct msm_dsi_phy *phy,
 
 	if (phy->cphy_mode || !pll->boot_bitclk_rate ||
 	    abs_diff(clk_req->bitclk_rate, pll->boot_bitclk_rate) >
-	    pll->boot_bitclk_rate / 8192)
+	    pll->boot_bitclk_rate / 256)
 		return;
 
 	timing->clk_zero = t[1];
