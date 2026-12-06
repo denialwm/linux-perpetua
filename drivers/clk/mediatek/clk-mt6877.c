@@ -857,6 +857,18 @@ static const struct mtk_gate_regs mt6877_impn_cg_regs = {
 	.sta_ofs = 0xe00,
 };
 
+static const struct mtk_gate mt6877_impc_clks[] = {
+	GATE_MTK(CLK_IMPC_I2C10, "impc_i2c10", "clk_i2c",
+		 &mt6877_impn_cg_regs, 0, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(CLK_IMPC_I2C11, "impc_i2c11", "clk_i2c",
+		 &mt6877_impn_cg_regs, 1, &mtk_clk_gate_ops_setclr),
+};
+
+static const struct mtk_clk_desc mt6877_impc_desc = {
+	.clks = mt6877_impc_clks,
+	.num_clks = ARRAY_SIZE(mt6877_impc_clks),
+};
+
 static const struct mtk_gate mt6877_impn_clks[] = {
 	GATE_MTK(CLK_IMPN_I2C6, "impn_i2c6", "clk_i2c",
 		 &mt6877_impn_cg_regs, 0, &mtk_clk_gate_ops_setclr),
@@ -960,6 +972,7 @@ static const struct of_device_id of_match_clk_mt6877_simple[] = {
 	{ .compatible = "mediatek,mt6877-mcusys", .data = &mt6877_mcu_desc },
 	{ .compatible = "mediatek,mt6877-topckgen", .data = &mt6877_topck_desc },
 	{ .compatible = "mediatek,mt6877-infracfg-ao", .data = &mt6877_infra_desc },
+	{ .compatible = "mediatek,mt6877-imp-iic-wrap-c", .data = &mt6877_impc_desc },
 	{ .compatible = "mediatek,mt6877-imp-iic-wrap-n", .data = &mt6877_impn_desc },
 	{ .compatible = "mediatek,mt6877-imp-iic-wrap-s", .data = &mt6877_imps_desc },
 	{ .compatible = "mediatek,mt6877-imp-iic-wrap-ws", .data = &mt6877_impws_desc },

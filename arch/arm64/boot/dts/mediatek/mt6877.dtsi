@@ -1478,6 +1478,26 @@
 			#thermal-sensor-cells = <1>;
 		};
 
+		i2c10: i2c@11280000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11280000 0 0x1000>,
+			      <0 0x10220d00 0 0x80>;
+			interrupts = <GIC_SPI 154 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_c CLK_IMPC_I2C10>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		imp_iic_wrap_c: clock-controller@11282000 {
+			compatible = "mediatek,mt6877-imp-iic-wrap-c", "syscon";
+			reg = <0 0x11282000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
 		lvts_ap: thermal-sensor@1100b000 {
 			compatible = "mediatek,mt6877-lvts-ap";
 			reg = <0 0x1100b000 0 0xc00>;

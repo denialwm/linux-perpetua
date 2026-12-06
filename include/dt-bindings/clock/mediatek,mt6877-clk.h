@@ -149,6 +149,11 @@
 #define CLK_AUD_3RD_DAC_HIRES		22
 #define CLK_AUD_NR_CLK			23
 
+/* IMP_IIC_WRAP_C */
+#define CLK_IMPC_I2C10			0
+#define CLK_IMPC_I2C11			1
+#define CLK_IMPC_NR_CLK			2
+
 /* IMP_IIC_WRAP_N */
 #define CLK_IMPN_I2C6			0
 #define CLK_IMPN_NR_CLK			1

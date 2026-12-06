@@ -12,6 +12,7 @@
 #include <dt-bindings/pinctrl/mt6877-pinfunc.h>
 #include <dt-bindings/regulator/mediatek,mt6360-regulator.h>
 #include <dt-bindings/spmi/spmi.h>
+#include <dt-bindings/usb/pd.h>
 #include "mt6877.dtsi"
 #include "mt6359.dtsi"
 
@@ -422,6 +423,26 @@
 				regulator-max-microvolt = <3300000>;
 			};
 		};
+
+		mt6360_tcpc: tcpc {
+			compatible = "mediatek,mt6360-tcpc";
+			interrupts-extended = <&pio 5 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "PD_IRQB";
+			pinctrl-names = "default";
+			pinctrl-0 = <&mt6360_tcpc_pins>;
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				power-role = "sink";
+				data-role = "device";
+				self-powered;
+				op-sink-microwatt = <5000000>;
+				pd-revision = /bits/ 8 <0x03 0x01 0x01 0x06>;
+				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+					     PDO_FIXED(9000, 2000, 0)>;
+			};
+		};
 	};
 };
 
@@ -451,7 +472,25 @@
 	fuel-gauge@55 {
 		compatible = "ti,bq28z610";
 		reg = <0x55>;
-		power-supplies = <&mt6360_charger>;
+		power-supplies = <&mp2650_charger>;
+	};
+};
+
+&i2c10 {
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c10_pins>;
+	status = "okay";
+
+	mp2650_charger: charger@5c {
+		compatible = "mps,mp2650";
+		reg = <0x5c>;
+		otg-en-gpios = <&pio 140 GPIO_ACTIVE_HIGH>;
+		constant-charge-voltage-max-microvolt = <8875000>;
+		constant-charge-current-max-microamp = <2000000>;
+		input-current-limit-microamp = <2000000>;
+		power-supplies = <&mt6360_tcpc>, <&mt6360_charger>;
+		bc12-supply = <&mt6360_charger>;
 	};
 };
 
@@ -1180,6 +1219,14 @@
 		};
 	};
 
+	i2c10_pins: i2c10-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO191__FUNC_SCL10>,
+				 <PINMUX_GPIO192__FUNC_SDA10>;
+			bias-pull-up;
+		};
+	};
+
 	i2c2_pins: i2c2-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO143__FUNC_SCL2>,
@@ -1271,6 +1318,14 @@
 	mt6360_pins: mt6360-pins {
 		pins-irq {
 			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	mt6360_tcpc_pins: mt6360-tcpc-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO5__FUNC_GPIO5>;
 			input-enable;
 			bias-pull-up;
 		};
