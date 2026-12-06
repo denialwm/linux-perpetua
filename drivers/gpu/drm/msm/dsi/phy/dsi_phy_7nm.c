@@ -449,6 +449,14 @@ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll)
 
 	spin_lock_irqsave(&pll->pll_enable_lock, flags);
 	if (pll->pll_enable_cnt++) {
+		/*
+		 * On a bonded pair the slave PHY sets pll_enable_cnt = 1 in
+		 * dsi_7nm_phy_enable() without writing PLL_SYSTEM_MUXES, so
+		 * keep the slave muxes programmed when biased via the master.
+		 */
+		if (pll->phy->usecase == MSM_DSI_PHY_SLAVE)
+			writel(0xc0, pll->phy->pll_base +
+			       REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 		spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
 		WARN_ON(pll->pll_enable_cnt == INT_MAX);
 		return;
@@ -1300,6 +1308,13 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 
 	/* Remove power down from all blocks */
 	writel(0x7f, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+
+	/*
+	 * Program the slave PLL's system muxes once power down is cleared;
+	 * leave the master PLL untouched so its VCO configuration stays clean.
+	 */
+	if (phy->usecase == MSM_DSI_PHY_SLAVE)
+		writel(0xc0, phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
 
 	writel(lane_ctrl0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
 
