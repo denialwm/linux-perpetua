@@ -21,6 +21,19 @@
  * It records as the stock audio HAL has it record: the three mics through
  * its spatial module, which makes them a stereo stream, past a DC blocker,
  * raised 22 dB once the stream runs and turned back down to -40 dB after.
+ *
+ * Calls: the modem sends its downlink to the AoC and takes its uplink from
+ * it; the AoC carries both between the modem and the phone's speakers and
+ * microphones, with no samples through the AP. "Voice Call Switch" starts
+ * that as the stock audio HAL does when its voice entry points start: the
+ * microphones into the modem input, with the echo canceller's reference,
+ * the modem downlink's rate converter on, the modem source bound to the
+ * speaker sink, then the telephony modem started. A playback stream bound
+ * to TDM_0 keeps the amplifiers' back end running meanwhile. Turning it
+ * on waits 300 ms for the switch to stay on, as a sound server probing the
+ * card turns devices on and straight off again. The call has no volume of
+ * the AoC's: its per-source volume on the speakers' sink, which stock sets
+ * for playback, stops the AoC (watchdog) when set for the modem source.
  */
 
 #include <dt-bindings/sound/google,gs101-aoc.h>
@@ -44,6 +57,13 @@
 
 /* Commands, and what their fields take */
 #define CMD_AUDIO_OUTPUT_SOURCE		201
+#define CMD_AUDIO_OUTPUT_SET_PARAMETER	209
+#define CMD_AUDIO_INPUT_MODEM_INPUT_STOP 211
+#define CMD_AUDIO_INPUT_SET_MIC_HIGH_POWER_HW_GAIN 254
+#define CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_START 256
+#define CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_STOP 257
+#define CMD_AUDIO_OUTPUT_DSP_MODE_SET	277
+#define CMD_AUDIO_INPUT_MODEM_INPUT_START_2 324
 #define CMD_AUDIO_OUTPUT_EP_SETUP	206
 #define CMD_AUDIO_OUTPUT_BIND2		271
 #define CMD_AUDIO_INPUT_AP_INPUT_START	208
@@ -85,6 +105,19 @@
 #define AOC_RECORD_PERIOD_MS		10
 #define AOC_RECORD_PERIODS		4
 
+/* Calls */
+#define AOC_SOURCE_MODEM		8
+#define AOC_MODEM_INPUT_MIC		0
+#define AOC_BLOCK_MODEM_DL		19
+#define AOC_COMPONENT_ASRC		15
+#define AOC_KEY_ASRC_MODE		1
+#define AOC_ASRC_ON			1
+/* The microphones' gain in high power mode, as stock sets it */
+#define AOC_MIC_GAIN_CALL_CB		130
+#define AOC_MIC_GAIN_MUTED_CB		-700
+#define AOC_MIC_GAIN_IDLE_CB		0
+#define AOC_VOICE_DEBOUNCE		msecs_to_jiffies(300)
+
 struct aoc_cmd_hdr {
 	u8 type;
 	u8 cntr;
@@ -117,6 +150,17 @@ struct aoc_cmd_parameter {
 	u8 component;
 	__le32 key;
 	__le32 val;
+} __packed;
+
+struct aoc_cmd_s32 {
+	struct aoc_cmd_hdr hdr;
+	__le32 val;
+} __packed;
+
+struct aoc_cmd_modem_input {
+	struct aoc_cmd_hdr hdr;
+	u8 mic;
+	u8 ref;
 } __packed;
 
 struct aoc_cmd_record_params {
@@ -200,6 +244,12 @@ struct aoc_stream {
  * @spatial_on:	its spatial module runs.
  * @streams:	the entry points' streams.
  * @record:	the record entry point's stream.
+ * @voice_lock:	the call's fields below and its commands.
+ * @voice_work:	starts the call path once the switch stays on.
+ * @voice_wanted: "Voice Call Switch" is on.
+ * @voice_on:	the AoC carries a call.
+ * @mic_live:	the other side of a call hears the microphones.
+ * @dsp_mode:	the AoC's DSP mode, as last set.
  */
 struct gs101_aoc_audio {
 	struct device *dev;
@@ -215,6 +265,12 @@ struct gs101_aoc_audio {
 	bool spatial_on;
 	struct aoc_stream streams[AOC_EPS];
 	struct aoc_stream record;
+	struct mutex voice_lock; /* the call path and its fields */
+	struct delayed_work voice_work;
+	bool voice_wanted;
+	bool voice_on;
+	bool mic_live;
+	unsigned int dsp_mode;
 };
 
 static void aoc_reply(struct gs101_aoc_audio *aoc, void *data, int len)
@@ -849,6 +905,221 @@ static int aoc_pcm_new(struct snd_soc_component *component,
 	return 0;
 }
 
+/* ---- Calls ---- */
+
+static struct gs101_aoc_audio *aoc_of(struct snd_kcontrol *kcontrol)
+{
+	return snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+}
+
+static int aoc_cmd_hdr_only(struct gs101_aoc_audio *aoc, u16 id)
+{
+	struct aoc_cmd_hdr cmd;
+
+	return aoc_cmd(aoc, id, &cmd, sizeof(cmd));
+}
+
+static int aoc_mic_gain(struct gs101_aoc_audio *aoc, int cb)
+{
+	struct aoc_cmd_s32 cmd = { .val = cpu_to_le32(cb) };
+
+	return aoc_input_cmd(aoc, CMD_AUDIO_INPUT_SET_MIC_HIGH_POWER_HW_GAIN,
+			     &cmd, sizeof(cmd));
+}
+
+static int aoc_call_mic_gain(struct gs101_aoc_audio *aoc)
+{
+	return aoc_mic_gain(aoc, aoc->mic_live ? AOC_MIC_GAIN_CALL_CB :
+						 AOC_MIC_GAIN_MUTED_CB);
+}
+
+/* voice_lock held. Undoes as much of a start as there is. */
+static void aoc_voice_stop(struct gs101_aoc_audio *aoc)
+{
+	aoc_cmd_hdr_only(aoc, CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_STOP);
+	aoc_bind_quiet(aoc, AOC_SOURCE_MODEM, AOC_SINK_SPEAKER, false, true);
+	aoc_input_cmd_hdr(aoc, CMD_AUDIO_INPUT_MODEM_INPUT_STOP);
+	aoc_mic_gain(aoc, AOC_MIC_GAIN_IDLE_CB);
+	aoc->voice_on = false;
+}
+
+/* voice_lock held */
+static int aoc_voice_start(struct gs101_aoc_audio *aoc)
+{
+	/* The built-in microphones, and the canceller's reference from them */
+	struct aoc_cmd_modem_input input = {
+		.mic = AOC_MODEM_INPUT_MIC,
+		.ref = AOC_MODEM_INPUT_MIC,
+	};
+	struct aoc_cmd_parameter asrc = {
+		.block = AOC_BLOCK_MODEM_DL,
+		.component = AOC_COMPONENT_ASRC,
+		.key = cpu_to_le32(AOC_KEY_ASRC_MODE),
+		.val = cpu_to_le32(AOC_ASRC_ON),
+	};
+	int ret;
+
+	/* The AoC wants the modem's input running before its sink */
+	ret = aoc_input_cmd(aoc, CMD_AUDIO_INPUT_MODEM_INPUT_START_2, &input,
+			    sizeof(input));
+	if (!ret)
+		ret = aoc_cmd(aoc, CMD_AUDIO_OUTPUT_SET_PARAMETER, &asrc,
+			      sizeof(asrc));
+	if (!ret)
+		ret = aoc_bind(aoc, AOC_SOURCE_MODEM, AOC_SINK_SPEAKER, true);
+	if (!ret)
+		ret = aoc_call_mic_gain(aoc);
+	if (!ret)
+		ret = aoc_cmd_hdr_only(aoc, CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_START);
+	if (ret) {
+		dev_err(aoc->dev, "starting the call path: %d\n", ret);
+		aoc_voice_stop(aoc);
+		return ret;
+	}
+	aoc->voice_on = true;
+	return 0;
+}
+
+static void aoc_voice_work(struct work_struct *work)
+{
+	struct gs101_aoc_audio *aoc = container_of(to_delayed_work(work),
+						   struct gs101_aoc_audio,
+						   voice_work);
+
+	guard(mutex)(&aoc->voice_lock);
+	if (aoc->voice_wanted && !aoc->voice_on)
+		aoc_voice_start(aoc);
+}
+
+static int aoc_voice_get(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+
+	guard(mutex)(&aoc->voice_lock);
+	ucontrol->value.integer.value[0] = aoc->voice_wanted;
+	return 0;
+}
+
+static int aoc_voice_put(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+	bool on = ucontrol->value.integer.value[0];
+
+	scoped_guard(mutex, &aoc->voice_lock) {
+		if (on == aoc->voice_wanted)
+			return 0;
+		aoc->voice_wanted = on;
+		if (on) {
+			schedule_delayed_work(&aoc->voice_work,
+					      AOC_VOICE_DEBOUNCE);
+			return 1;
+		}
+	}
+	/* Not under voice_lock: the work takes it */
+	cancel_delayed_work_sync(&aoc->voice_work);
+	guard(mutex)(&aoc->voice_lock);
+	if (aoc->voice_on && !aoc->voice_wanted)
+		aoc_voice_stop(aoc);
+	return 1;
+}
+
+static int aoc_mic_live_get(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+
+	guard(mutex)(&aoc->voice_lock);
+	ucontrol->value.integer.value[0] = aoc->mic_live;
+	return 0;
+}
+
+/* Muting takes the microphones' gain down, as stock does */
+static int aoc_mic_live_put(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+	bool live = ucontrol->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&aoc->voice_lock);
+	if (live == aoc->mic_live)
+		return 0;
+	aoc->mic_live = live;
+	if (!aoc->voice_on)
+		return 1;
+	ret = aoc_call_mic_gain(aoc);
+	if (ret) {
+		aoc->mic_live = !live;
+		return ret;
+	}
+	return 1;
+}
+
+static const char * const aoc_dsp_modes[] = {
+	"Ambient", "Record", "Telephony",
+};
+
+static int aoc_dsp_mode_info(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_info *uinfo)
+{
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aoc_dsp_modes),
+				 aoc_dsp_modes);
+}
+
+static int aoc_dsp_mode_get(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+
+	guard(mutex)(&aoc->voice_lock);
+	ucontrol->value.enumerated.item[0] = aoc->dsp_mode;
+	return 0;
+}
+
+static int aoc_dsp_mode_put(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+	unsigned int mode = ucontrol->value.enumerated.item[0];
+	struct aoc_cmd_u8 cmd = { .val = mode };
+	int ret;
+
+	if (mode >= ARRAY_SIZE(aoc_dsp_modes))
+		return -EINVAL;
+	guard(mutex)(&aoc->voice_lock);
+	if (mode == aoc->dsp_mode)
+		return 0;
+	ret = aoc_cmd(aoc, CMD_AUDIO_OUTPUT_DSP_MODE_SET, &cmd, sizeof(cmd));
+	if (ret)
+		return ret;
+	aoc->dsp_mode = mode;
+	return 1;
+}
+
+static const struct snd_kcontrol_new aoc_controls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Switch",
+		.info = snd_ctl_boolean_mono_info,
+		.get = aoc_voice_get,
+		.put = aoc_voice_put,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Mic Switch",
+		.info = snd_ctl_boolean_mono_info,
+		.get = aoc_mic_live_get,
+		.put = aoc_mic_live_put,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "AoC DSP Mode",
+		.info = aoc_dsp_mode_info,
+		.get = aoc_dsp_mode_get,
+		.put = aoc_dsp_mode_put,
+	},
+};
+
 /* ---- Routing ---- */
 
 static int aoc_route_get(struct snd_kcontrol *kcontrol,
@@ -1060,6 +1331,8 @@ static const struct snd_soc_component_driver aoc_component = {
 	.pointer = aoc_pcm_pointer,
 	.ack = aoc_pcm_ack,
 	.pcm_new = aoc_pcm_new,
+	.controls = aoc_controls,
+	.num_controls = ARRAY_SIZE(aoc_controls),
 	.of_xlate_dai_name = aoc_of_xlate_dai_name,
 	.dapm_widgets = aoc_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(aoc_widgets),
@@ -1096,6 +1369,9 @@ static int gs101_aoc_audio_probe(struct rpmsg_device *rpdev)
 	aoc->dev = dev;
 	aoc->rpdev = rpdev;
 	mutex_init(&aoc->cmd_lock);
+	mutex_init(&aoc->voice_lock);
+	INIT_DELAYED_WORK(&aoc->voice_work, aoc_voice_work);
+	aoc->mic_live = true;
 	init_completion(&aoc->reply);
 	/* No command waits yet. */
 	complete(&aoc->reply);
@@ -1127,6 +1403,8 @@ static int gs101_aoc_audio_probe(struct rpmsg_device *rpdev)
 				     "no audio_input_control\n");
 
 	aoc_unbind_all(aoc, true);
+	/* Nor a call left from before */
+	aoc_bind_quiet(aoc, AOC_SOURCE_MODEM, AOC_SINK_SPEAKER, false, true);
 
 	/*
 	 * Not devm: the card's streams stop with commands, which need the
@@ -1154,6 +1432,10 @@ static void gs101_aoc_audio_remove(struct rpmsg_device *rpdev)
 	complete(&aoc->reply);
 
 	snd_soc_unregister_component(&rpdev->dev);
+	cancel_delayed_work_sync(&aoc->voice_work);
+	scoped_guard(mutex, &aoc->voice_lock)
+		if (aoc->voice_on)
+			aoc_voice_stop(aoc);
 	aoc_unbind_all(aoc, false);
 	gs101_aoc_queue_close(aoc->input);
 }
