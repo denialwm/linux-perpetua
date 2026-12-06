@@ -1373,7 +1373,6 @@ static int btmtksoc_probe(struct platform_device *pdev)
 	hdev->send = btmtksoc_send_frame;
 	hdev->set_bdaddr = btmtk_set_bdaddr;
 	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
-	hci_set_quirk(hdev, HCI_QUIRK_INVALID_BDADDR);
 
 	ret = hci_register_dev(hdev);
 	if (ret < 0) {
