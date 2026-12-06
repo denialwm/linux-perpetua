@@ -31,13 +31,19 @@
  * speaker sink, then the telephony modem started. A playback stream bound
  * to TDM_0 keeps the amplifiers' back end running meanwhile. Turning it
  * on waits 300 ms for the switch to stay on, as a sound server probing the
- * card turns devices on and straight off again. The call has no volume of
- * the AoC's: its per-source volume on the speakers' sink, which stock sets
- * for playback, stops the AoC (watchdog) when set for the modem source.
+ * card turns devices on and straight off again.
+ *
+ * Then the call's speech processing (echo canceller, noise suppression,
+ * equalisers) takes stock's tuning for the output, from the vendor image's
+ * tuning files, and the call's volume is a level of that tuning's volume
+ * table, as stock has it. (The per-source volume on the speakers' sink,
+ * which stock sets for playback, stops the AoC (watchdog) when set for the
+ * modem source.)
  */
 
 #include <dt-bindings/sound/google,gs101-aoc.h>
 #include <linux/completion.h>
+#include <linux/firmware.h>
 #include <linux/hrtimer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -58,6 +64,7 @@
 /* Commands, and what their fields take */
 #define CMD_AUDIO_OUTPUT_SOURCE		201
 #define CMD_AUDIO_OUTPUT_SET_PARAMETER	209
+#define CMD_AUDIO_OUTPUT_SET_PARAMETER_BULK 210
 #define CMD_AUDIO_INPUT_MODEM_INPUT_STOP 211
 #define CMD_AUDIO_INPUT_SET_MIC_HIGH_POWER_HW_GAIN 254
 #define CMD_AUDIO_OUTPUT_TELEPHONY_MODEM_START 256
@@ -118,6 +125,31 @@
 #define AOC_MIC_GAIN_IDLE_CB		0
 #define AOC_VOICE_DEBOUNCE		msecs_to_jiffies(300)
 
+/*
+ * The call's speech processing (Fortemedia's: echo canceller, noise
+ * suppression, equalisers, downlink volume), a component of the modem
+ * block, with its processing budget (MCPS) beside it. Its tuning comes in
+ * the bulk ring, one buffer at a time.
+ */
+#define AOC_COMPONENT_FM		3
+#define AOC_COMPONENT_VOICE_MCPS	31
+#define AOC_MCPS_HIGH			0	/* 450 MCPS */
+#define AOC_MCPS_LOW			1	/* 300 MCPS */
+#define AOC_FM_KEY_PARAMS		0x10
+#define AOC_FM_KEY_VOLUME_TABLE		0x11
+#define AOC_FM_KEY_VOLUME_LEVEL		0x12
+#define AOC_FM_TYPE_INFO		0
+#define AOC_FM_TYPE_TUNING		2
+#define AOC_BULK_SIZE			SZ_16K
+/* Wideband speech, the tuning stock applies to narrowband calls too */
+#define AOC_CALL_BAND			16000
+/*
+ * The call's volume: a level of the tuning's downlink volume table, which
+ * stock's tuning files give seven of, as stock's call volume does.
+ */
+#define AOC_FM_LEVELS			7
+#define AOC_FM_LEVEL_DEFAULT		4
+
 struct aoc_cmd_hdr {
 	u8 type;
 	u8 cntr;
@@ -150,6 +182,39 @@ struct aoc_cmd_parameter {
 	u8 component;
 	__le32 key;
 	__le32 val;
+} __packed;
+
+struct aoc_cmd_bulk {
+	struct aoc_cmd_hdr hdr;
+	u8 block;
+	u8 component;
+	__le32 tx_offset;
+	__le32 tx_address;
+	__le32 tx_size;
+} __packed;
+
+/* What each buffer of the speech processing's tuning begins with */
+struct aoc_fm_hdr {
+	__le16 type;
+	__le16 size;	/* with this header */
+	__le32 key;
+	__le32 len;	/* after this header */
+} __packed;
+
+/* What the processing runs on; stock leaves the rest all ones */
+struct aoc_fm_info {
+	struct aoc_fm_hdr hdr;
+	u8 unused0[6];
+	__le16 band;
+	u8 unused1[4];
+	__le16 mics;
+	u8 unused2[6];
+} __packed;
+
+struct aoc_fm_volume_table {
+	struct aoc_fm_hdr hdr;
+	__le32 levels;
+	__le32 level_size;
 } __packed;
 
 struct aoc_cmd_s32 {
@@ -250,6 +315,10 @@ struct aoc_stream {
  * @voice_on:	the AoC carries a call.
  * @mic_live:	the other side of a call hears the microphones.
  * @dsp_mode:	the AoC's DSP mode, as last set.
+ * @tuning:	the call's speech processing tuning, by output.
+ * @level:	the call's volume, a level of the tuning's table.
+ * @levels:	the levels of the table sent last; 0 before one is.
+ * @bulk:	a buffer for the bulk ring.
  */
 struct gs101_aoc_audio {
 	struct device *dev;
@@ -271,6 +340,10 @@ struct gs101_aoc_audio {
 	bool voice_on;
 	bool mic_live;
 	unsigned int dsp_mode;
+	unsigned int tuning;
+	unsigned int level;
+	unsigned int levels;
+	u8 *bulk;
 };
 
 static void aoc_reply(struct gs101_aoc_audio *aoc, void *data, int len)
@@ -940,6 +1013,254 @@ static int aoc_call_mic_gain(struct gs101_aoc_audio *aoc)
 						 AOC_MIC_GAIN_MUTED_CB);
 }
 
+/*
+ * The stock tuning files, one per output (the vendor image's
+ * /vendor/etc/aoc), each a stream of "FV_SAM" tokens: a customer section,
+ * in it modes (an output and a condition), in each mode a block of
+ * parameters per rate and direction, the downlink's followed by its volume
+ * table.
+ */
+static const struct {
+	const char *name;
+	const char *file;
+	u8 id;		/* the output, in the file */
+	u16 mics;	/* the microphones its processing takes */
+} aoc_tunings[] = {
+	{ "Handset", "google/gs101-aoc/HANDSET.dat", 0x00, 2 },
+	{ "Handsfree", "google/gs101-aoc/HANDSFREE.dat", 0x20, 3 },
+};
+
+#define FVSAM_VERSION	0xffff
+#define FVSAM_CUSTOMER	0xfefe
+#define FVSAM_MODE	0xf0f0
+#define FVSAM_PARAMS	0xf1f1
+#define FVSAM_CONDITION_CALL 0	/* not TTY, hearing aid... */
+
+struct aoc_fvsam {
+	const u8 *tx, *rx, *vol;
+	u16 tx_len, rx_len;
+	u8 levels;
+	u16 level_size;
+};
+
+static int aoc_fvsam_find(const u8 *b, size_t n, u8 dev, u8 tx_id,
+			  struct aoc_fvsam *p)
+{
+	bool customer = false, mode = false;
+	size_t i = 0;
+
+	memset(p, 0, sizeof(*p));
+	while (i + 16 <= n) {
+		if (memcmp(b + i, "FV_SAM", 6)) {
+			i++;
+			continue;
+		}
+		switch (get_unaligned_le16(b + i + 6)) {
+		case FVSAM_VERSION:
+			i += 12;
+			break;
+		case FVSAM_CUSTOMER:
+			customer = !get_unaligned_le16(b + i + 8);
+			i += 14 + (customer ? 0 : get_unaligned_le32(b + i + 10));
+			break;
+		case FVSAM_MODE:
+			mode = customer && b[i + 8] == dev &&
+			       b[i + 9] == FVSAM_CONDITION_CALL;
+			i += 12 + (customer && !mode ?
+				   get_unaligned_le16(b + i + 10) : 0);
+			break;
+		case FVSAM_PARAMS: {
+			u8 id = b[i + 8], levels = b[i + 9];
+			u16 level_size = get_unaligned_le16(b + i + 10);
+			u16 len = get_unaligned_le16(b + i + 12);
+			u16 total = get_unaligned_le16(b + i + 14);
+			const u8 *data = b + i + 16;
+
+			if (i + 16 + total > n ||
+			    len + (size_t)levels * level_size > total)
+				return -EINVAL;
+			if (mode && id == tx_id) {
+				p->tx = data;
+				p->tx_len = len;
+			} else if (mode && id == tx_id + 1) {
+				p->rx = data;
+				p->rx_len = len;
+				p->vol = data + len;
+				p->levels = levels;
+				p->level_size = level_size;
+			}
+			if (p->tx && p->rx)
+				return 0;
+			i += 16 + total;
+			break;
+		}
+		default:
+			i++;
+		}
+	}
+	return -ENOENT;
+}
+
+static int aoc_voice_param(struct gs101_aoc_audio *aoc, u8 component,
+			   u32 key, u32 val)
+{
+	struct aoc_cmd_parameter cmd = {
+		.block = AOC_BLOCK_MODEM_DL,
+		.component = component,
+		.key = cpu_to_le32(key),
+		.val = cpu_to_le32(val),
+	};
+
+	return aoc_cmd(aoc, CMD_AUDIO_OUTPUT_SET_PARAMETER, &cmd, sizeof(cmd));
+}
+
+/* @hdr and @data, back to back in one buffer of the bulk ring */
+static int aoc_fm_bulk(struct gs101_aoc_audio *aoc,
+		       struct gs101_aoc_ring *ring, const void *hdr,
+		       size_t hdr_len, const void *data, size_t len)
+{
+	struct aoc_cmd_bulk cmd = {
+		.block = AOC_BLOCK_MODEM_DL,
+		.component = AOC_COMPONENT_FM,
+		.tx_size = cpu_to_le32(hdr_len + len),
+	};
+	ssize_t written;
+
+	if (hdr_len + len > AOC_BULK_SIZE)
+		return -E2BIG;
+
+	memset(aoc->bulk, 0, AOC_BULK_SIZE);
+	memcpy(aoc->bulk, hdr, hdr_len);
+	if (len)
+		memcpy(aoc->bulk + hdr_len, data, len);
+
+	/*
+	 * As stock, a whole ring's worth each time, over the last: the
+	 * buffer starts where the command says, at the ring's start.
+	 */
+	written = gs101_aoc_ring_put(ring, aoc->bulk, AOC_BULK_SIZE);
+	if (written < 0)
+		return written;
+
+	return aoc_cmd(aoc, CMD_AUDIO_OUTPUT_SET_PARAMETER_BULK, &cmd,
+		       sizeof(cmd));
+}
+
+static int aoc_fm_tuning(struct gs101_aoc_audio *aoc,
+			 struct gs101_aoc_ring *ring, const u8 *data, u16 len)
+{
+	struct aoc_fm_hdr hdr = {
+		.type = cpu_to_le16(AOC_FM_TYPE_TUNING),
+		.size = cpu_to_le16(sizeof(hdr) + len),
+		.key = cpu_to_le32(AOC_FM_KEY_PARAMS),
+		.len = cpu_to_le32(len),
+	};
+
+	return aoc_fm_bulk(aoc, ring, &hdr, sizeof(hdr), data, len);
+}
+
+/*
+ * voice_lock held. The stock audio HAL's sequence at a call's start and at
+ * each change of output: the full budget and the quietest level while the
+ * processing is reloaded, what it runs on, the uplink's and downlink's
+ * tuning, the volume table and a level of it, then the budget it needs.
+ */
+static int aoc_voice_tune(struct gs101_aoc_audio *aoc)
+{
+	unsigned int t = aoc->tuning;
+	u16 mics = aoc_tunings[t].mics;
+	const struct firmware *fw;
+	struct gs101_aoc_ring *ring;
+	struct aoc_fm_info info;
+	struct aoc_fm_volume_table table;
+	struct aoc_fvsam p;
+	bool low_mcps;
+	u32 vol_len;
+	int ret;
+
+	ring = gs101_aoc_ring_get(aoc->rpdev, "audio_bulk_tx");
+	if (IS_ERR(ring))
+		return PTR_ERR(ring);
+	/* Whole buffers come back to its start */
+	if (gs101_aoc_ring_size(ring, GS101_AOC_RING_DOWN) != AOC_BULK_SIZE)
+		return -ENODEV;
+
+	ret = request_firmware(&fw, aoc_tunings[t].file, aoc->dev);
+	if (ret)
+		return ret;
+
+	/* 16 kHz: the second rate of the four, 4 ids each */
+	ret = aoc_fvsam_find(fw->data, fw->size, aoc_tunings[t].id, 1 * 4, &p);
+	if (ret) {
+		dev_err(aoc->dev, "%s has no call tuning\n", aoc_tunings[t].file);
+		goto out;
+	}
+
+	ret = aoc_voice_param(aoc, AOC_COMPONENT_VOICE_MCPS, AOC_MCPS_HIGH, 0);
+	if (ret)
+		goto out;
+	/* Refused before a first volume table, as stock finds too */
+	aoc_cmd_on(aoc, aoc->rpdev->ept, CMD_AUDIO_OUTPUT_SET_PARAMETER,
+		   &(struct aoc_cmd_parameter){
+			.block = AOC_BLOCK_MODEM_DL,
+			.component = AOC_COMPONENT_FM,
+			.key = cpu_to_le32(AOC_FM_KEY_VOLUME_LEVEL),
+		   }, sizeof(struct aoc_cmd_parameter), true);
+
+	memset(&info, 0xff, sizeof(info));
+	info.hdr = (struct aoc_fm_hdr){
+		.type = cpu_to_le16(AOC_FM_TYPE_INFO),
+		.size = cpu_to_le16(sizeof(info)),
+		.key = cpu_to_le32(AOC_FM_KEY_PARAMS),
+		.len = cpu_to_le32(sizeof(info) - sizeof(info.hdr)),
+	};
+	info.band = cpu_to_le16(AOC_CALL_BAND);
+	info.mics = cpu_to_le16(mics);
+	ret = aoc_fm_bulk(aoc, ring, &info, sizeof(info), NULL, 0);
+	if (!ret)
+		ret = aoc_fm_tuning(aoc, ring, p.tx, p.tx_len);
+	if (!ret)
+		ret = aoc_fm_tuning(aoc, ring, p.rx, p.rx_len);
+	if (ret)
+		goto out;
+
+	aoc->levels = 0;
+	if (p.levels) {
+		vol_len = p.levels * p.level_size;
+		table = (struct aoc_fm_volume_table){
+			.hdr = {
+				.type = cpu_to_le16(AOC_FM_TYPE_INFO),
+				.size = cpu_to_le16(sizeof(table) + vol_len),
+				.key = cpu_to_le32(AOC_FM_KEY_VOLUME_TABLE),
+				.len = cpu_to_le32(vol_len + sizeof(table) -
+						   sizeof(table.hdr)),
+			},
+			.levels = cpu_to_le32(p.levels),
+			.level_size = cpu_to_le32(p.level_size),
+		};
+		ret = aoc_fm_bulk(aoc, ring, &table, sizeof(table), p.vol,
+				  vol_len);
+		if (!ret)
+			ret = aoc_voice_param(aoc, AOC_COMPONENT_FM,
+					      AOC_FM_KEY_VOLUME_LEVEL,
+					      min_t(unsigned int, aoc->level,
+						    p.levels - 1));
+		if (ret)
+			goto out;
+		aoc->levels = p.levels;
+	}
+
+	/* Stock: the full budget for three mics or more, at 16 kHz */
+	low_mcps = mics < 3;
+	ret = aoc_voice_param(aoc, AOC_COMPONENT_VOICE_MCPS,
+			      low_mcps ? AOC_MCPS_LOW : AOC_MCPS_HIGH, 0);
+	if (!ret)
+		dev_dbg(aoc->dev, "call tuning: %s\n", aoc_tunings[t].name);
+out:
+	release_firmware(fw);
+	return ret;
+}
+
 /* voice_lock held. Undoes as much of a start as there is. */
 static void aoc_voice_stop(struct gs101_aoc_audio *aoc)
 {
@@ -948,6 +1269,7 @@ static void aoc_voice_stop(struct gs101_aoc_audio *aoc)
 	aoc_input_cmd_hdr(aoc, CMD_AUDIO_INPUT_MODEM_INPUT_STOP);
 	aoc_mic_gain(aoc, AOC_MIC_GAIN_IDLE_CB);
 	aoc->voice_on = false;
+	aoc->levels = 0;
 }
 
 /* voice_lock held */
@@ -984,6 +1306,11 @@ static int aoc_voice_start(struct gs101_aoc_audio *aoc)
 		return ret;
 	}
 	aoc->voice_on = true;
+
+	/* Without its tuning the processing runs on defaults: still a call */
+	ret = aoc_voice_tune(aoc);
+	if (ret)
+		dev_warn(aoc->dev, "call tuning: %d\n", ret);
 	return 0;
 }
 
@@ -1064,6 +1391,92 @@ static int aoc_mic_live_put(struct snd_kcontrol *kcontrol,
 	return 1;
 }
 
+static int aoc_tuning_info(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_info *uinfo)
+{
+	static const char * const names[] = { "Handset", "Handsfree" };
+
+	BUILD_BUG_ON(ARRAY_SIZE(names) != ARRAY_SIZE(aoc_tunings));
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(names), names);
+}
+
+static int aoc_tuning_get(struct snd_kcontrol *kcontrol,
+			  struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+
+	guard(mutex)(&aoc->voice_lock);
+	ucontrol->value.enumerated.item[0] = aoc->tuning;
+	return 0;
+}
+
+/* A call takes the new output's tuning straight away */
+static int aoc_tuning_put(struct snd_kcontrol *kcontrol,
+			  struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+	unsigned int t = ucontrol->value.enumerated.item[0];
+	int ret;
+
+	if (t >= ARRAY_SIZE(aoc_tunings))
+		return -EINVAL;
+	guard(mutex)(&aoc->voice_lock);
+	if (t == aoc->tuning)
+		return 0;
+	aoc->tuning = t;
+	if (aoc->voice_on) {
+		ret = aoc_voice_tune(aoc);
+		if (ret)
+			dev_warn(aoc->dev, "call tuning: %d\n", ret);
+	}
+	return 1;
+}
+
+static int aoc_level_info(struct snd_kcontrol *kcontrol,
+			  struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = AOC_FM_LEVELS - 1;
+	return 0;
+}
+
+static int aoc_level_get(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+
+	guard(mutex)(&aoc->voice_lock);
+	ucontrol->value.integer.value[0] = aoc->level;
+	return 0;
+}
+
+/* Kept for the next call; a call with its table takes it now */
+static int aoc_level_put(struct snd_kcontrol *kcontrol,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_aoc_audio *aoc = aoc_of(kcontrol);
+	long level = ucontrol->value.integer.value[0];
+	int ret;
+
+	if (level < 0 || level >= AOC_FM_LEVELS)
+		return -EINVAL;
+	guard(mutex)(&aoc->voice_lock);
+	if (level == aoc->level)
+		return 0;
+	aoc->level = level;
+	if (aoc->voice_on && aoc->levels) {
+		ret = aoc_voice_param(aoc, AOC_COMPONENT_FM,
+				      AOC_FM_KEY_VOLUME_LEVEL,
+				      min_t(unsigned int, level,
+					    aoc->levels - 1));
+		if (ret)
+			return ret;
+	}
+	return 1;
+}
+
 static const char * const aoc_dsp_modes[] = {
 	"Ambient", "Record", "Telephony",
 };
@@ -1124,6 +1537,19 @@ static const struct snd_kcontrol_new aoc_controls[] = {
 		.info = aoc_dsp_mode_info,
 		.get = aoc_dsp_mode_get,
 		.put = aoc_dsp_mode_put,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Tuning",
+		.info = aoc_tuning_info,
+		.get = aoc_tuning_get,
+		.put = aoc_tuning_put,
+	}, {
+		/* Not "Voice Call Volume": a mixer would pair it with the switch */
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Call Downlink Volume",
+		.info = aoc_level_info,
+		.get = aoc_level_get,
+		.put = aoc_level_put,
 	},
 };
 
@@ -1373,8 +1799,13 @@ static int gs101_aoc_audio_probe(struct rpmsg_device *rpdev)
 	if (!aoc)
 		return -ENOMEM;
 
+	aoc->bulk = devm_kmalloc(dev, AOC_BULK_SIZE, GFP_KERNEL);
+	if (!aoc->bulk)
+		return -ENOMEM;
+
 	aoc->dev = dev;
 	aoc->rpdev = rpdev;
+	aoc->level = AOC_FM_LEVEL_DEFAULT;
 	mutex_init(&aoc->cmd_lock);
 	mutex_init(&aoc->voice_lock);
 	INIT_DELAYED_WORK(&aoc->voice_work, aoc_voice_work);
@@ -1465,4 +1896,6 @@ static struct rpmsg_driver gs101_aoc_audio_driver = {
 module_rpmsg_driver(gs101_aoc_audio_driver);
 
 MODULE_DESCRIPTION("gs101 Always-on Compute (AoC) audio");
+MODULE_FIRMWARE("google/gs101-aoc/HANDSET.dat");
+MODULE_FIRMWARE("google/gs101-aoc/HANDSFREE.dat");
 MODULE_LICENSE("GPL");
