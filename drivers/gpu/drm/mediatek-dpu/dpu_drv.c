@@ -8,10 +8,12 @@
  * the panel on its DSI links.
  */
 
+#include <linux/align.h>
 #include <linux/aperture.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/math.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
@@ -35,9 +37,46 @@
 
 #include "dpu.h"
 
+#define DPU_AFBC_BLOCK_W	32
+#define DPU_AFBC_BLOCK_H	8
+#define DPU_AFBC_HDR_BYTES	16
+#define DPU_AFBC_HDR_ALIGN	64
+
+#define DPU_AFBC_MOD DRM_FORMAT_MOD_ARM_AFBC( \
+	AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 | \
+	AFBC_FORMAT_MOD_YTR | \
+	AFBC_FORMAT_MOD_SPLIT | \
+	AFBC_FORMAT_MOD_SPARSE)
+
 static const u32 dpu_formats[] = {
 	DRM_FORMAT_XRGB8888,
 };
+
+static const u32 dpu_primary_formats[] = {
+	DRM_FORMAT_XRGB8888,
+	DRM_FORMAT_XBGR8888,
+};
+
+static const u32 dpu_overlay_formats[] = {
+	DRM_FORMAT_ARGB8888,
+	DRM_FORMAT_ABGR8888,
+};
+
+static const u64 dpu_afbc_modifiers[] = {
+	DPU_AFBC_MOD,
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID,
+};
+
+static const u64 dpu_linear_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID,
+};
+
+static unsigned int dpu_plane_layer(struct dpu *dpu, struct drm_plane *plane)
+{
+	return plane == &dpu->overlay ? 1 : 0;
+}
 
 /* Take over a finished update: the frame that starts next shows it. */
 static void dpu_apply(struct dpu *dpu)
@@ -52,13 +91,18 @@ static void dpu_apply(struct dpu *dpu)
 	dpu->armed_event = dpu->pending_event;
 	dpu->pending_event = NULL;
 
-	if (dpu->soc->cmd_mode)
+	if (dpu->soc->cmd_mode) {
+		bool te_pending = dpu_dsi_te_pending(dpu);
+
+		dpu->transmitting = true;
+		dpu->armed_seq = dpu->te_count + (te_pending ? 1 : 0);
 		dpu_dsi_cmd_trigger(dpu);
+	}
 }
 
 void dpu_cmd_kick(struct dpu *dpu)
 {
-	if (dpu->has_pending && !dpu->armed && !dpu->dsi_xfer_busy &&
+	if (dpu->has_pending && !dpu->transmitting && !dpu->dsi_xfer_busy &&
 	    dpu_dsi_idle(dpu))
 		dpu_apply(dpu);
 }
@@ -66,27 +110,59 @@ void dpu_cmd_kick(struct dpu *dpu)
 static irqreturn_t dpu_dsi_irq(int irq, void *data)
 {
 	struct dpu *dpu = data;
-	u32 status = dpu_dsi_irq_status(dpu);
+	u32 status;
+	bool te, done;
+	u64 te_seq;
+
+	spin_lock(&dpu->drm.event_lock);
+	status = dpu_dsi_irq_status(dpu);
+	te = dpu_dsi_te_rdy(status);
+	done = dpu_dsi_frame_done(status);
+	if (te)
+		dpu->te_count++;
+	te_seq = dpu->te_count;
+	spin_unlock(&dpu->drm.event_lock);
 
 	if (!status)
 		return IRQ_NONE;
 
-	if (dpu_dsi_te_rdy(status))
+	if (te)
 		drm_crtc_handle_vblank(&dpu->crtc);
 
 	spin_lock(&dpu->drm.event_lock);
 
-	if (dpu_dsi_frame_done(status) && dpu->armed) {
+	if (done) {
+		if (dpu->armed) {
+			if (dpu->armed_event)
+				drm_crtc_send_vblank_event(&dpu->crtc,
+							   dpu->armed_event);
+			dpu->armed_event = NULL;
+			dpu->armed = false;
+			drm_crtc_vblank_put(&dpu->crtc);
+		}
+		if (dpu->transmitting) {
+			dpu->transmitting = false;
+			wake_up(&dpu->applied);
+		}
+	}
+
+	/*
+	 * Complete the flip on the TE edge that latches this frame onto the
+	 * panel: the previous frame already finished at its FRAME_DONE before
+	 * this TE, so the old framebuffer is safe to release now while the new
+	 * one stays pinned until the next commit completes. Keep transmitting
+	 * set until FRAME_DONE so OVL registers are never overwritten mid-frame.
+	 */
+	if (te && dpu->armed && te_seq != dpu->armed_seq) {
 		if (dpu->armed_event)
 			drm_crtc_send_vblank_event(&dpu->crtc,
 						   dpu->armed_event);
 		dpu->armed_event = NULL;
 		dpu->armed = false;
 		drm_crtc_vblank_put(&dpu->crtc);
-		wake_up(&dpu->applied);
 	}
 
-	if (dpu_dsi_frame_done(status) || dpu_dsi_te_rdy(status))
+	if (done || te)
 		dpu_cmd_kick(dpu);
 
 	spin_unlock(&dpu->drm.event_lock);
@@ -138,19 +214,53 @@ static irqreturn_t dpu_irq(int irq, void *data)
 static int dpu_plane_atomic_check(struct drm_plane *plane,
 				  struct drm_atomic_commit *state)
 {
+	struct dpu *dpu = to_dpu(plane->dev);
 	struct drm_plane_state *plane_state =
 		drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc_state *crtc_state = NULL;
+	bool is_overlay = plane == &dpu->overlay;
+	struct drm_framebuffer *fb;
+	int ret;
 
 	if (plane_state->crtc)
 		crtc_state = drm_atomic_get_new_crtc_state(state,
 							   plane_state->crtc);
 
-	/* The overlays cannot scale or position: the plane fills the CRTC. */
-	return drm_atomic_helper_check_plane_state(plane_state, crtc_state,
-						   DRM_PLANE_NO_SCALING,
-						   DRM_PLANE_NO_SCALING,
-						   false, true);
+	/* Primary plane fills the CRTC; overlay may position without scaling. */
+	ret = drm_atomic_helper_check_plane_state(plane_state, crtc_state,
+						  DRM_PLANE_NO_SCALING,
+						  DRM_PLANE_NO_SCALING,
+						  is_overlay, true);
+	if (ret || !plane_state->visible)
+		return ret;
+
+	fb = plane_state->fb;
+	if (fb->modifier == DPU_AFBC_MOD) {
+		unsigned int w_blocks, h_blocks;
+		size_t hdr_size, body_size;
+
+		if (!dpu->soc->afbc || dpu->soc->num_pipes != 1)
+			return -EINVAL;
+		if (plane_state->src.x1 != 0 || plane_state->src.y1 != 0 ||
+		    (plane_state->src.x2 >> 16) != fb->width ||
+		    (plane_state->src.y2 >> 16) != fb->height)
+			return -EINVAL;
+
+		w_blocks = DIV_ROUND_UP(fb->width, DPU_AFBC_BLOCK_W);
+		h_blocks = DIV_ROUND_UP(fb->height, DPU_AFBC_BLOCK_H);
+		hdr_size = ALIGN((size_t)w_blocks * h_blocks *
+				 DPU_AFBC_HDR_BYTES, DPU_AFBC_HDR_ALIGN);
+		body_size = (size_t)w_blocks * h_blocks *
+			    DPU_AFBC_BLOCK_W * DPU_AFBC_BLOCK_H *
+			    fb->format->cpp[0];
+		if ((size_t)fb->offsets[0] + hdr_size + body_size >
+		    fb->obj[0]->size)
+			return -EINVAL;
+	} else if (fb->modifier != DRM_FORMAT_MOD_LINEAR) {
+		return -EINVAL;
+	}
+
+	return 0;
 }
 
 static void dpu_plane_atomic_update(struct drm_plane *plane,
@@ -159,16 +269,58 @@ static void dpu_plane_atomic_update(struct drm_plane *plane,
 	struct dpu *dpu = to_dpu(plane->dev);
 	struct drm_plane_state *plane_state =
 		drm_atomic_get_new_plane_state(state, plane);
+	struct dpu_layer *layer = &dpu->next.layers[dpu_plane_layer(dpu, plane)];
 	struct drm_framebuffer *fb = plane_state->fb;
 	unsigned int width = drm_rect_width(&plane_state->dst);
-	unsigned int stripe = width / dpu->soc->num_pipes;
-	dma_addr_t addr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+	unsigned int height = drm_rect_height(&plane_state->dst);
 	unsigned int pipe;
 
-	dpu->next.enabled = plane_state->visible;
-	dpu->next.pitch = fb->pitches[0];
-	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++) {
-		dpu->next.addr[pipe] = addr + pipe * stripe * fb->format->cpp[0];
+	if (!plane_state->visible) {
+		layer->enabled = false;
+		return;
+	}
+
+	layer->enabled = true;
+	layer->format = fb->format->format;
+	layer->x = plane_state->dst.x1;
+	layer->y = plane_state->dst.y1;
+	layer->width = width;
+	layer->height = height;
+
+	if (fb->modifier == DPU_AFBC_MOD) {
+		unsigned int w_blocks = DIV_ROUND_UP(fb->width,
+						     DPU_AFBC_BLOCK_W);
+		unsigned int h_blocks = DIV_ROUND_UP(fb->height,
+						     DPU_AFBC_BLOCK_H);
+		size_t hdr_size = ALIGN((size_t)w_blocks * h_blocks *
+					DPU_AFBC_HDR_BYTES,
+					DPU_AFBC_HDR_ALIGN);
+		struct drm_gem_dma_object *dma_obj =
+			drm_fb_dma_get_gem_obj(fb, 0);
+		dma_addr_t base = dma_obj->dma_addr + fb->offsets[0];
+
+		layer->afbc = true;
+		layer->aligned_width = w_blocks * DPU_AFBC_BLOCK_W;
+		layer->aligned_height = h_blocks * DPU_AFBC_BLOCK_H;
+		layer->hdr_pitch = w_blocks * DPU_AFBC_HDR_BYTES;
+		layer->pitch = w_blocks * DPU_AFBC_BLOCK_W *
+			       DPU_AFBC_BLOCK_H * fb->format->cpp[0];
+		layer->hdr_addr[0] = base;
+		layer->addr[0] = base + hdr_size;
+	} else {
+		unsigned int stripe = width / dpu->soc->num_pipes;
+		dma_addr_t addr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+
+		layer->afbc = false;
+		layer->aligned_width = width;
+		layer->aligned_height = height;
+		layer->hdr_pitch = 0;
+		layer->pitch = fb->pitches[0];
+		for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++) {
+			layer->hdr_addr[pipe] = 0;
+			layer->addr[pipe] = addr +
+				pipe * stripe * fb->format->cpp[0];
+		}
 	}
 }
 
@@ -177,7 +329,22 @@ static void dpu_plane_atomic_disable(struct drm_plane *plane,
 {
 	struct dpu *dpu = to_dpu(plane->dev);
 
-	dpu->next.enabled = false;
+	dpu->next.layers[dpu_plane_layer(dpu, plane)].enabled = false;
+}
+
+static bool dpu_plane_format_mod_supported(struct drm_plane *plane,
+					   u32 format, u64 modifier)
+{
+	struct dpu *dpu = to_dpu(plane->dev);
+
+	if (modifier == DRM_FORMAT_MOD_LINEAR)
+		return true;
+	if (dpu->soc->afbc && modifier == DPU_AFBC_MOD &&
+	    (format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_XBGR8888 ||
+	     format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_ABGR8888))
+		return true;
+
+	return false;
 }
 
 static const struct drm_plane_helper_funcs dpu_plane_helper_funcs = {
@@ -194,6 +361,7 @@ static const struct drm_plane_funcs dpu_plane_funcs = {
 	.reset = drm_atomic_helper_plane_reset,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
+	.format_mod_supported = dpu_plane_format_mod_supported,
 };
 
 /* Queue @dpu->next for the next frame; the caller holds a vblank reference. */
@@ -274,6 +442,9 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 		dpu->armed_event = NULL;
 		dpu->armed = false;
 		drm_crtc_vblank_put(crtc);
+	}
+	if (dpu->transmitting) {
+		dpu->transmitting = false;
 		wake_up(&dpu->applied);
 	}
 	spin_unlock_irq(&crtc->dev->event_lock);
@@ -494,8 +665,15 @@ static int dpu_kms_init(struct dpu *dpu)
 	drm->mode_config.helper_private = &dpu_mode_config_helpers;
 
 	ret = drm_universal_plane_init(drm, &dpu->plane, 0, &dpu_plane_funcs,
-				       dpu_formats, ARRAY_SIZE(dpu_formats),
-				       NULL, DRM_PLANE_TYPE_PRIMARY, NULL);
+				       dpu->soc->ovl_l0_con ?
+						dpu_primary_formats :
+						dpu_formats,
+				       dpu->soc->ovl_l0_con ?
+						ARRAY_SIZE(dpu_primary_formats) :
+						ARRAY_SIZE(dpu_formats),
+				       dpu->soc->afbc ? dpu_afbc_modifiers :
+							dpu_linear_modifiers,
+				       DRM_PLANE_TYPE_PRIMARY, NULL);
 	if (ret)
 		return ret;
 	drm_plane_helper_add(&dpu->plane, &dpu_plane_helper_funcs);
@@ -507,6 +685,23 @@ static int dpu_kms_init(struct dpu *dpu)
 	if (ret)
 		return ret;
 	drm_crtc_helper_add(&dpu->crtc, &dpu_crtc_helper_funcs);
+
+	if (dpu->soc->ovl_l1_con) {
+		ret = drm_universal_plane_init(drm, &dpu->overlay,
+					       drm_crtc_mask(&dpu->crtc),
+					       &dpu_plane_funcs,
+					       dpu_overlay_formats,
+					       ARRAY_SIZE(dpu_overlay_formats),
+					       dpu->soc->afbc ?
+							dpu_afbc_modifiers :
+							dpu_linear_modifiers,
+					       DRM_PLANE_TYPE_OVERLAY, NULL);
+		if (ret)
+			return ret;
+		drm_plane_helper_add(&dpu->overlay, &dpu_plane_helper_funcs);
+		if (dpu->soc->cmd_mode)
+			drm_plane_enable_fb_damage_clips(&dpu->overlay);
+	}
 
 	ret = drm_encoder_init(drm, &dpu->encoder, &dpu_encoder_funcs,
 			       DRM_MODE_ENCODER_DSI, NULL);
@@ -724,6 +919,8 @@ static const struct dpu_soc mt6877_dpu = {
 	.dsi_offset = 0x13000,
 	.cmdq_offset = 0x200,
 	.ovl_l0_con = 0x000021ff,
+	.ovl_l1_con = 0x038031ff,
+	.afbc = true,
 	.cmd_mode = true,
 };
 

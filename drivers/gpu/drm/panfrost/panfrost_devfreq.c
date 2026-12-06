@@ -86,7 +86,7 @@ static int panfrost_devfreq_get_dev_status(struct device *dev,
 
 static struct devfreq_dev_profile panfrost_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 50, /* ~3 frames */
+	.polling_ms = 16, /* ~1.5 frames at 90 Hz */
 	.target = panfrost_devfreq_target,
 	.get_dev_status = panfrost_devfreq_get_dev_status,
 };
@@ -217,7 +217,7 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 	 * Setup default thresholds for the simple_ondemand governor.
 	 * The values are chosen based on experiments.
 	 */
-	pfdevfreq->gov_data.upthreshold = 45;
+	pfdevfreq->gov_data.upthreshold = 35;
 	pfdevfreq->gov_data.downdifferential = 5;
 
 	devfreq = devm_devfreq_add_device(dev, &panfrost_devfreq_profile,

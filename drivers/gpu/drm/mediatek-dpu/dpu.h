@@ -23,6 +23,7 @@ struct drm_dsc_config;
 struct phy;
 
 #define DPU_MAX_PIPES	2
+#define DPU_MAX_LAYERS	2
 /* The engines take sizes of up to 13 bits. */
 #define DPU_MAX_STRIPE	8191
 
@@ -46,6 +47,8 @@ struct dpu_soc {
 	unsigned int dsi_offset;
 	unsigned int cmdq_offset;
 	u32 ovl_l0_con;
+	u32 ovl_l1_con;
+	bool afbc;
 	bool cmd_mode;
 
 	/* The display clock and the link buffers, for their thresholds. */
@@ -57,16 +60,31 @@ struct dpu_soc {
 	unsigned int dsi_urgent_low_us;
 };
 
+struct dpu_layer {
+	bool enabled;
+	bool afbc;
+	u32 format;
+	dma_addr_t addr[DPU_MAX_PIPES];
+	dma_addr_t hdr_addr[DPU_MAX_PIPES];
+	u32 pitch;
+	u32 hdr_pitch;
+	u32 width;
+	u32 height;
+	u32 aligned_width;
+	u32 aligned_height;
+	u32 x;
+	u32 y;
+};
+
 /* What the OVLs scan out, as one update for all pipes. */
 struct dpu_scanout {
-	bool enabled;
-	dma_addr_t addr[DPU_MAX_PIPES];
-	u32 pitch;
+	struct dpu_layer layers[DPU_MAX_LAYERS];
 };
 
 struct dpu {
 	struct drm_device drm;
 	struct drm_plane plane;
+	struct drm_plane overlay;
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
@@ -103,6 +121,9 @@ struct dpu {
 	bool has_pending;
 	struct drm_pending_vblank_event *pending_event;
 	bool armed;
+	bool transmitting;
+	u64 te_count;
+	u64 armed_seq;
 	struct drm_pending_vblank_event *armed_event;
 	wait_queue_head_t applied;
 	unsigned int late_updates;
@@ -137,6 +158,7 @@ int dpu_dsi_video_stop(struct dpu *dpu);
 void dpu_dsi_video_start(struct dpu *dpu);
 void dpu_dsi_cmd_enable(struct dpu *dpu);
 bool dpu_dsi_idle(struct dpu *dpu);
+bool dpu_dsi_te_pending(struct dpu *dpu);
 void dpu_dsi_cmd_trigger(struct dpu *dpu);
 void dpu_dsi_te_irq_enable(struct dpu *dpu, bool enable);
 void dpu_dsi_frame_irq_enable(struct dpu *dpu, bool enable);

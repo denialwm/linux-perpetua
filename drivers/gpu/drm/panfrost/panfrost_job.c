@@ -34,6 +34,7 @@ const char * const panfrost_engine_names[] = {
 
 struct panfrost_queue_state {
 	struct drm_gpu_scheduler sched;
+	struct workqueue_struct *submit_wq;
 	u64 fence_context;
 	u64 emit_seqno;
 };
@@ -898,10 +899,19 @@ int panfrost_jm_init(struct panfrost_device *pfdev)
 
 	for (j = 0; j < NUM_JOB_SLOTS; j++) {
 		js->queue[j].fence_context = dma_fence_context_alloc(1);
+		js->queue[j].submit_wq = alloc_ordered_workqueue(
+			panfrost_engine_names[j], WQ_HIGHPRI | WQ_MEM_RECLAIM);
+		if (!js->queue[j].submit_wq) {
+			ret = -ENOMEM;
+			goto err_sched;
+		}
+		args.submit_wq = js->queue[j].submit_wq;
 		args.name = panfrost_engine_names[j];
 
 		ret = drm_sched_init(&js->queue[j].sched, &args);
 		if (ret) {
+			destroy_workqueue(js->queue[j].submit_wq);
+			js->queue[j].submit_wq = NULL;
 			dev_err(pfdev->base.dev, "Failed to create scheduler: %d.", ret);
 			goto err_sched;
 		}
@@ -913,8 +923,10 @@ int panfrost_jm_init(struct panfrost_device *pfdev)
 	return 0;
 
 err_sched:
-	for (j--; j >= 0; j--)
+	for (j--; j >= 0; j--) {
 		drm_sched_fini(&js->queue[j].sched);
+		destroy_workqueue(js->queue[j].submit_wq);
+	}
 
 	destroy_workqueue(pfdev->reset.wq);
 	return ret;
@@ -929,6 +941,7 @@ void panfrost_jm_fini(struct panfrost_device *pfdev)
 
 	for (j = 0; j < NUM_JOB_SLOTS; j++) {
 		drm_sched_fini(&js->queue[j].sched);
+		destroy_workqueue(js->queue[j].submit_wq);
 	}
 
 	cancel_work_sync(&pfdev->reset.work);

@@ -189,6 +189,11 @@ bool dpu_dsi_idle(struct dpu *dpu)
 	return !(readl(dpu->dsi[MASTER] + DSI_INTSTA) & DSI_BUSY);
 }
 
+bool dpu_dsi_te_pending(struct dpu *dpu)
+{
+	return !!(readl(dpu->dsi[MASTER] + DSI_INTSTA) & DSI_INT_TE_RDY);
+}
+
 void dpu_dsi_cmd_trigger(struct dpu *dpu)
 {
 	void __iomem *dsi = dpu->dsi[MASTER];
@@ -615,9 +620,10 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 		mutex_lock(&dpu->dsi_xfer_lock);
 		spin_lock_irqsave(&dpu->drm.event_lock, flags);
 		dpu->dsi_xfer_busy = true;
-		while (dpu->armed) {
+		while (dpu->transmitting) {
 			spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
-			if (!wait_event_timeout(dpu->applied, !dpu->armed,
+			if (!wait_event_timeout(dpu->applied,
+						!dpu->transmitting,
 						msecs_to_jiffies(100))) {
 				spin_lock_irqsave(&dpu->drm.event_lock, flags);
 				break;
