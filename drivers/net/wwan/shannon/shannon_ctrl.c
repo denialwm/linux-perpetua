@@ -91,9 +91,11 @@ struct shannon_ctrl {
 	struct mutex link_lock;	/* the fields below and the link */
 	struct pci_dev *modem;	/* set while the link power is managed */
 	bool link_off;
+	bool link_lost;		/* did not come back: the CP has stopped */
 	int wake_irq;		/* CP2AP_WAKEUP */
 	struct delayed_work idle_work;
 	struct work_struct wake_work;
+	struct work_struct lost_work;
 };
 
 /*
@@ -121,6 +123,11 @@ struct shannon_ctrl {
  * its substates enabled again after each power on, the CP stops answering
  * on the link after a few hundred cycles, and does not recover. The link is
  * up for a small part of the time only, so L1 would save little.
+ *
+ * A link that does not come back means a CP that has stopped: it is not
+ * tried again, as each try takes the Root Port through all its retrains.
+ * The modem is powered off instead, which takes its ports away, for
+ * userspace to boot it again.
  */
 #define SHANNON_IDLE_MS		30
 #define SHANNON_BUSY_RETRY_MS	100
@@ -190,6 +197,8 @@ static int shannon_link_power_on(struct shannon_ctrl *sc)
 
 	if (!sc->link_off)
 		return 0;
+	if (sc->link_lost)
+		return -ENODEV;
 
 	gpiod_set_value_cansleep(sc->ap_wakeup, 1);
 	usleep_range(5000, 6000);
@@ -207,6 +216,8 @@ static int shannon_link_power_on(struct shannon_ctrl *sc)
 			ret, gpiod_get_value_cansleep(sc->cp_wakeup),
 			gpiod_get_value_cansleep(sc->cp_active),
 			gpiod_get_value_cansleep(sc->ps_hold));
+		sc->link_lost = true;
+		schedule_work(&sc->lost_work);
 		return ret;
 	}
 
@@ -315,6 +326,7 @@ static void shannon_link_pm_start(struct shannon_ctrl *sc, struct pci_dev *modem
 	scoped_guard(mutex, &sc->link_lock) {
 		sc->modem = pci_dev_get(modem);
 		sc->link_off = false;
+		sc->link_lost = false;
 	}
 	level = gpiod_get_value_cansleep(sc->cp_wakeup);
 	shannon_wake_irq_arm(sc, level);
@@ -395,6 +407,20 @@ static void shannon_power_on(struct shannon_ctrl *sc)
 	gpiod_set_value_cansleep(sc->reset, 0);
 	msleep(50);
 	sc->powered = true;
+}
+
+/* The link did not come back: power the modem off */
+static void shannon_lost_work(struct work_struct *work)
+{
+	struct shannon_ctrl *sc = container_of(work, struct shannon_ctrl,
+					       lost_work);
+
+	guard(mutex)(&sc->lock);
+	scoped_guard(mutex, &sc->link_lock)
+		if (!sc->modem || !sc->link_lost)
+			return;
+	dev_err(&sc->spi->dev, "modem lost on its link, powering it off\n");
+	shannon_power_off(sc);
 }
 
 /* Read the BOOT section of the image into a buffer of its own size */
@@ -754,6 +780,7 @@ static int shannon_probe(struct spi_device *spi)
 	/* cancelled when the modem is powered off, which remove does */
 	INIT_DELAYED_WORK(&sc->idle_work, shannon_idle_work);
 	INIT_WORK(&sc->wake_work, shannon_wake_work);
+	INIT_WORK(&sc->lost_work, shannon_lost_work);
 	sc->wake_irq = gpiod_to_irq(sc->cp_wakeup);
 	if (sc->wake_irq < 0)
 		return dev_err_probe(dev, sc->wake_irq, "cp2ap-wakeup interrupt\n");
@@ -801,8 +828,10 @@ static void shannon_remove(struct spi_device *spi)
 	struct shannon_ctrl *sc = spi_get_drvdata(spi);
 
 	devlink_unregister(sc->devlink);
-	guard(mutex)(&sc->lock);
-	shannon_power_off(sc);
+	scoped_guard(mutex, &sc->lock)
+		shannon_power_off(sc);
+	/* powered off, nothing queues it again */
+	cancel_work_sync(&sc->lost_work);
 }
 
 /* The modem holds the link: it has to be off before the host goes down */
@@ -810,8 +839,9 @@ static void shannon_shutdown(struct spi_device *spi)
 {
 	struct shannon_ctrl *sc = spi_get_drvdata(spi);
 
-	guard(mutex)(&sc->lock);
-	shannon_power_off(sc);
+	scoped_guard(mutex, &sc->lock)
+		shannon_power_off(sc);
+	cancel_work_sync(&sc->lost_work);
 }
 
 static const struct of_device_id shannon_of_match[] = {
