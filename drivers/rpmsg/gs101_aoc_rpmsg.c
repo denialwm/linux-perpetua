@@ -680,6 +680,51 @@ ssize_t gs101_aoc_ring_write(struct gs101_aoc_ring *ring,
 EXPORT_SYMBOL_GPL(gs101_aoc_ring_write);
 
 /**
+ * gs101_aoc_ring_put() - write a buffer over what the AoC read before.
+ * @ring:	the ring.
+ * @data:	what to write.
+ * @len:	how much; at most the ring's size.
+ *
+ * Some rings carry one buffer at a time, which the AoC reads where a
+ * command tells it to and never takes (audio_bulk_tx): the AP writes on
+ * from its write pointer whatever the ring holds, as the AoC's own driver
+ * does with every ring.
+ *
+ * Return: the bytes written, or a negative error.
+ */
+ssize_t gs101_aoc_ring_put(struct gs101_aoc_ring *ring, const void *data,
+			   size_t len)
+{
+	struct aoc_region *r = &ring->hdr->regions[AOC_DOWN];
+	const struct aoc_queue *q = &ring->q[AOC_DOWN];
+	void *buf = ring->edge->ipc + q->offset;
+	u32 wp, first;
+
+	if (!q->size)
+		return -EOPNOTSUPP;
+	if (!READ_ONCE(ring->edge->up))
+		return -ENODEV;
+	if (len > q->size)
+		return -E2BIG;
+
+	wp = READ_ONCE(r->wp);
+	if (wp >= q->size)
+		return -EIO;
+
+	first = min_t(size_t, len, q->size - wp);
+	memcpy(buf + wp, data, first);
+	memcpy(buf, data + first, len - first);
+
+	/* The bytes are in place before the AoC can see them. */
+	wmb();
+	WRITE_ONCE(r->wp, (wp + len) % q->size);
+	WRITE_ONCE(r->tx, READ_ONCE(r->tx) + len);
+
+	return len;
+}
+EXPORT_SYMBOL_GPL(gs101_aoc_ring_put);
+
+/**
  * gs101_aoc_ring_read() - read from the ring the AoC writes.
  * @ring:	the ring.
  * @to:		where to.
