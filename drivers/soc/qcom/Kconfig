@@ -227,7 +227,8 @@ config QCOM_OPLUS_PROJECT
 	help
 	  Say yes here to read the project number, PCB version and RF variant
 	  that OnePlus bootloaders leave in SMEM, for the modem's storage
-	  service.
+	  service, and to give userspace the SMEM item newer OnePlus modems
+	  read their feature map from.
 
 config QCOM_SOCINFO
 	tristate "Qualcomm socinfo driver"
