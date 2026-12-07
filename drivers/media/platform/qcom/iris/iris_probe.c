@@ -503,6 +503,10 @@ static const struct dev_pm_ops iris_pm_ops = {
 
 static const struct of_device_id iris_dt_match[] = {
 	{
+		.compatible = "qcom,eliza-iris",
+		.data = &eliza_data,
+	},
+	{
 		.compatible = "qcom,kaanapali-iris",
 		.data = &kaanapali_data,
 	},
