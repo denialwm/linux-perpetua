@@ -942,6 +942,13 @@
 	status = "okay";
 };
 
+&iris {
+	/* modem_b's image/, beside the ADSP and the zap shader. */
+	firmware-name = "qcom/eliza/motorola/roadstr/vpu30_2v.mbn";
+
+	status = "okay";
+};
+
 &lpass_tlmm {
 	lpi_i2s0_default: lpi-i2s0-default-state {
 		clk-pins {
