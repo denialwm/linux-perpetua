@@ -22,4 +22,11 @@
 #define GS101_AOC_TDM_0_RX	8
 #define GS101_AOC_INTERNAL_MIC_TX	9
 
+/*
+ * Front end with no stream: while it runs, the speaker amplifiers send the
+ * AoC their voltage and current on TDM_0, the reference of its echo
+ * canceller.
+ */
+#define GS101_AOC_FEEDBACK_TX	10
+
 #endif
