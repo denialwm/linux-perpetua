@@ -34,6 +34,12 @@
  * probing the card turns devices on and straight off again, and one moving
  * a call to another output turns them off and straight on.
  *
+ * On the loudspeaker the echo canceller needs what the amplifiers play, as
+ * their voltage and current monitors measure it: they send that back on
+ * TDM_0 while the "Speaker Feedback" front end runs, a stream with no data
+ * for the AP, as stock's hostless capture. Without it the far side hears
+ * itself.
+ *
  * Then the call's speech processing (echo canceller, noise suppression,
  * equalisers) takes stock's tuning for the output, from the vendor image's
  * tuning files, and the call's volume is a level of that tuning's volume
@@ -543,6 +549,25 @@ static const struct snd_pcm_hardware aoc_capture_hw = {
 };
 
 /*
+ * The feedback front end moves no data: the AoC keeps the amplifiers'
+ * feedback. Its pointer stays put, so nothing waits on it but the holder.
+ */
+static const struct snd_pcm_hardware aoc_feedback_hw = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.formats = SNDRV_PCM_FMTBIT_S32_LE,
+	.rates = SNDRV_PCM_RATE_48000,
+	.rate_min = 48000,
+	.rate_max = 48000,
+	.channels_min = 2,
+	.channels_max = 2,
+	.buffer_bytes_max = PAGE_SIZE,
+	.period_bytes_min = 64,
+	.period_bytes_max = PAGE_SIZE / 2,
+	.periods_min = 2,
+	.periods_max = 4,
+};
+
+/*
  * A back end's substream shares its front end's runtime, and so its private
  * data: only the front end's own operations act on the stream.
  */
@@ -719,6 +744,13 @@ static int aoc_pcm_open(struct snd_soc_component *component,
 	if (cpu->id == GS101_AOC_EP1_TX &&
 	    substream->stream == SNDRV_PCM_STREAM_CAPTURE)
 		return aoc_record_open(aoc, substream);
+
+	/* No private data: every other operation leaves it be. */
+	if (cpu->id == GS101_AOC_FEEDBACK_TX &&
+	    substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		runtime->hw = aoc_feedback_hw;
+		return 0;
+	}
 
 	if (cpu->id >= AOC_EPS || substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
 		return -EINVAL;
@@ -1617,6 +1649,9 @@ static const struct snd_soc_dapm_widget aoc_widgets[] = {
 	SND_SOC_DAPM_MIXER("EP1 TX Mixer", SND_SOC_NOPM, 0, 0,
 			   aoc_ep1_tx_mixer, ARRAY_SIZE(aoc_ep1_tx_mixer)),
 	SND_SOC_DAPM_AIF_OUT("EP1 TX", "EP1 Capture", 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_OUT("TDM_0_TX", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_OUT("Feedback TX", "Feedback Capture", 0,
+			     SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route aoc_routes[] = {
@@ -1634,6 +1669,9 @@ static const struct snd_soc_dapm_route aoc_routes[] = {
 	{ "INTERNAL_MIC_TX", NULL, "INTERNAL_MIC_TX Capture" },
 	{ "EP1 TX Mixer", "INTERNAL_MIC_TX", "INTERNAL_MIC_TX" },
 	{ "EP1 TX", NULL, "EP1 TX Mixer" },
+	/* The amplifiers' feedback, into the AoC */
+	{ "TDM_0_TX", NULL, "TDM_0_TX Capture" },
+	{ "Feedback TX", NULL, "TDM_0_TX" },
 };
 
 /* ---- DAIs ---- */
@@ -1715,6 +1753,14 @@ static struct snd_soc_dai_driver aoc_dais[] = {
 			.channels_min = 1,
 			.channels_max = 4,
 		},
+		/* The same interface's other direction: the feedback */
+		.capture = {
+			.stream_name = "TDM_0_TX Capture",
+			.formats = SNDRV_PCM_FMTBIT_S32_LE,
+			.rates = SNDRV_PCM_RATE_48000,
+			.channels_min = 1,
+			.channels_max = 4,
+		},
 	},
 	{
 		.name = "INTERNAL_MIC_TX",
@@ -1728,6 +1774,17 @@ static struct snd_soc_dai_driver aoc_dais[] = {
 			.channels_max = 2,
 		},
 		.ops = &aoc_mic_ops,
+	},
+	{
+		.name = "Feedback TX",
+		.id = GS101_AOC_FEEDBACK_TX,
+		.capture = {
+			.stream_name = "Feedback Capture",
+			.formats = SNDRV_PCM_FMTBIT_S32_LE,
+			.rates = SNDRV_PCM_RATE_48000,
+			.channels_min = 2,
+			.channels_max = 2,
+		},
 	},
 };
 
