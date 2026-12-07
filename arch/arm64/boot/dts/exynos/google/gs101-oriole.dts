@@ -140,7 +140,18 @@
 			};
 		};
 
-		/* Both amplifiers: the bottom speaker and the earpiece */
+		dai-link-feedback {
+			link-name = "Speaker Feedback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_FEEDBACK_TX>;
+			};
+		};
+
+		/*
+		 * Both amplifiers: the earpiece and the bottom speaker. They
+		 * play from TDM_0 and send their feedback back on it.
+		 */
 		dai-link-tdm-0-rx {
 			link-name = "TDM_0_RX";
 
