@@ -7,6 +7,13 @@
 
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+
+/*
+ * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 95 °C, at which
+ * the phone has run its cores throttled under load without reaching the
+ * 120 °C hot trip.
+ */
+#define KAANAPALI_CPU_PASSIVE_MC 95000
 #include "kaanapali.dtsi"
 #include "pmh0101.dtsi"
 #include "pmh0104-kaanapali.dtsi"
@@ -448,10 +455,18 @@
 
 &{/} {
 	chosen {
+		/*
+		 * The init_boot every phone shares carries the boot userspace.
+		 * The display and the GPU are separate DRM devices, as the
+		 * shells that run on this phone expect.
+		 */
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig msm.separate_gpu_kms=1";
+
 		fdt-handoff {
 			stock-compatible = "qcom,canoe";
 			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,infiniti";
 			stock-bootargs = "oplusboot.prjname=24863";
+			keep-initrd;
 		};
 	};
 };
