@@ -6,8 +6,15 @@
  * Each dai-link child is a link: one whose cpu is an AoC entry point and
  * which has no codec is a front end, a stream of the card's own; the others
  * are back ends, the AoC's interfaces to the codecs.
+ *
+ * The speaker amplifiers on TDM_0 each play their slot and send their
+ * voltage and current monitors back, as stock places them: the voltages in
+ * slots 0 and 1, the currents in 2 and 3. The AoC's echo canceller takes
+ * slot 0 for its reference, so a call on one amplifier alone puts that
+ * one's voltage there: "Echo Reference Amplifier".
  */
 
+#include <dt-bindings/sound/google,gs101-aoc.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -21,6 +28,87 @@
 #define GS101_RATE		48000
 /* The codecs' clock 0, from the AoC's bit clock: CS35L41_CLKID_SCLK */
 #define GS101_CODEC_SCLK	0
+
+struct gs101_card {
+	struct snd_soc_card card;
+	/* TDM_0's back end, once probed */
+	struct snd_soc_pcm_runtime *tdm;
+	/* The amplifier, by its place among the codecs, in slot 0 */
+	unsigned int echo_ref;
+};
+
+static struct gs101_card *to_gs101_card(struct snd_soc_card *card)
+{
+	return container_of(card, struct gs101_card, card);
+}
+
+/*
+ * Amplifier i sends its voltage in slot i and its current in slot i + 2,
+ * but the echo reference's voltage and the first's swap slots.
+ */
+static int gs101_feedback_slots(struct gs101_card *priv)
+{
+	struct snd_soc_dai *codec;
+	unsigned int tx[2];
+	int i, ret;
+
+	if (!priv->tdm)
+		return 0;
+
+	for_each_rtd_codec_dais(priv->tdm, i, codec) {
+		if (i == priv->echo_ref)
+			tx[0] = 0;
+		else if (i == 0)
+			tx[0] = priv->echo_ref;
+		else
+			tx[0] = i;
+		tx[1] = i + 2;
+
+		ret = snd_soc_dai_set_channel_map(codec, ARRAY_SIZE(tx), tx,
+						  0, NULL);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
+	}
+
+	return 0;
+}
+
+static const char * const gs101_echo_ref_texts[] = { "First", "Second" };
+
+static SOC_ENUM_SINGLE_EXT_DECL(gs101_echo_ref_enum, gs101_echo_ref_texts);
+
+static int gs101_echo_ref_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_card *priv = to_gs101_card(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.enumerated.item[0] = priv->echo_ref;
+	return 0;
+}
+
+static int gs101_echo_ref_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct gs101_card *priv = to_gs101_card(snd_kcontrol_chip(kcontrol));
+	unsigned int ref = ucontrol->value.enumerated.item[0];
+	int ret;
+
+	if (ref >= ARRAY_SIZE(gs101_echo_ref_texts))
+		return -EINVAL;
+	if (priv->tdm && ref >= priv->tdm->dai_link->num_codecs)
+		return -EINVAL;
+	if (ref == priv->echo_ref)
+		return 0;
+
+	priv->echo_ref = ref;
+	ret = gs101_feedback_slots(priv);
+	return ret ? ret : 1;
+}
+
+static const struct snd_kcontrol_new gs101_controls[] = {
+	SOC_ENUM_EXT("Echo Reference Amplifier", gs101_echo_ref_enum,
+		     gs101_echo_ref_get, gs101_echo_ref_put),
+};
 
 static int gs101_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				    struct snd_pcm_hw_params *params)
@@ -129,11 +217,19 @@ static int gs101_parse_link(struct device *dev, struct device_node *np,
 
 static int gs101_be_init(struct snd_soc_pcm_runtime *rtd)
 {
+	struct gs101_card *priv = to_gs101_card(rtd->card);
 	struct snd_soc_dai *codec;
 	int i, ret;
 
 	if (!rtd->dai_link->no_pcm)
 		return 0;
+
+	if (snd_soc_rtd_to_cpu(rtd, 0)->id == GS101_AOC_TDM_0_RX) {
+		priv->tdm = rtd;
+		ret = gs101_feedback_slots(priv);
+		if (ret)
+			return ret;
+	}
 
 	/* Each amplifier plays the slot of its place among the codecs. */
 	for_each_rtd_codec_dais(rtd, i, codec) {
@@ -194,14 +290,18 @@ static int gs101_parse_of(struct snd_soc_card *card)
 static int gs101_snd_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct gs101_card *priv;
 	struct snd_soc_card *card;
 	int ret;
 
-	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
-	if (!card)
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
 		return -ENOMEM;
 
+	card = &priv->card;
 	card->dev = dev;
+	card->controls = gs101_controls;
+	card->num_controls = ARRAY_SIZE(gs101_controls);
 	card->owner = THIS_MODULE;
 	card->driver_name = "gs101";
 	dev_set_drvdata(dev, card);
