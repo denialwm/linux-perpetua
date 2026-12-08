@@ -76,8 +76,274 @@
 #define TFA9865_MANSTATE_POWERDOWN	0
 #define TFA9865_MANSTATE_WAIT_SRC	1
 
+/* A mask of 0 writes the whole register. */
+struct tfa9865_reg_data {
+	u8 reg;
+	u16 mask;
+	u16 val;
+};
+
+struct tfa9865_device_config {
+	unsigned int reg_count;
+	const struct tfa9865_reg_data *reg_data;
+};
+
+/*
+ * Settings of the boards that came up before this driver, written after
+ * the initialization sequence as their original driver did. They take the
+ * device's index on the board from "tfa,devindex".
+ */
+struct tfa9865_static_config {
+	unsigned int dev_count;
+	const struct tfa9865_device_config *dev_config;
+	/* Sample formats the board's slot setup takes, 0 for any */
+	u64 formats;
+};
+
+static const struct tfa9865_reg_data tfa9865_iceland_regs_0__34_36[] = {
+	{ .reg = 0x20, .val = 0x0021 },
+	{ .reg = 0x21, .val = 0x100f },
+	{ .reg = 0x02, .val = 0x0c28 },
+	{ .reg = 0x87, .val = 0x0000 },
+	{ .reg = 0x67, .val = 0x0621 },
+	{ .reg = 0x7c, .val = 0x50f2 },
+	{ .reg = 0x63, .val = 0x90d4 },
+	{ .reg = 0x62, .val = 0x05c6 },
+	{ .reg = 0x5a, .val = 0x2d8e },
+	{ .reg = 0x74, .val = 0x6120 },
+	{ .reg = 0x08, .val = 0x0042 },
+	{ .reg = 0x5b, .val = 0x6095 },
+	{ .reg = 0x5c, .val = 0x330b },
+	{ .reg = 0x01, .val = 0x0084 },
+	{ .reg = 0x00, .val = 0xf251 },
+};
+
+static const struct tfa9865_reg_data tfa9865_iceland_regs_0__37[] = {
+	{ .reg = 0x20, .val = 0x0021 },
+	{ .reg = 0x21, .val = 0x100f },
+	{ .reg = 0x02, .val = 0x0c28 },
+	{ .reg = 0x87, .val = 0x0000 },
+	{ .reg = 0x67, .val = 0x0616 },
+	{ .reg = 0x7c, .val = 0x50f2 },
+	{ .reg = 0x63, .val = 0x90d4 },
+	{ .reg = 0x62, .val = 0x05c6 },
+	{ .reg = 0x5a, .val = 0x2d8e },
+	{ .reg = 0x74, .val = 0x6120 },
+	{ .reg = 0x08, .val = 0x0042 },
+	{ .reg = 0x5b, .val = 0x6095 },
+	{ .reg = 0x5c, .val = 0x330b },
+	{ .reg = 0x01, .val = 0x0084 },
+	{ .reg = 0x76, .val = 0xd700 },
+	{ .reg = 0x5f, .val = 0x00e0 },
+	{ .reg = 0x00, .val = 0xf251 },
+};
+
+static const struct tfa9865_reg_data tfa9865_iceland_regs_22__34_36[] = {
+	{ .reg = 0x20, .val = 0x0001 },
+	{ .reg = 0x21, .val = 0x100f },
+	{ .reg = 0x02, .val = 0x0c28 },
+	{ .reg = 0x87, .val = 0x0000 },
+	{ .reg = 0x67, .val = 0x0621 },
+	{ .reg = 0x7c, .val = 0x50f2 },
+	{ .reg = 0x63, .val = 0x90d4 },
+	{ .reg = 0x62, .val = 0x05c6 },
+	{ .reg = 0x5a, .val = 0x2d8e },
+	{ .reg = 0x74, .val = 0x6120 },
+	{ .reg = 0x08, .val = 0x0042 },
+	{ .reg = 0x5b, .val = 0x6095 },
+	{ .reg = 0x5c, .val = 0x330b },
+	{ .reg = 0x01, .val = 0x0084 },
+	{ .reg = 0x00, .val = 0xf251 },
+};
+
+static const struct tfa9865_reg_data tfa9865_iceland_regs_22__37[] = {
+	{ .reg = 0x20, .val = 0x0001 },
+	{ .reg = 0x21, .val = 0x100f },
+	{ .reg = 0x02, .val = 0x0c28 },
+	{ .reg = 0x87, .val = 0x0000 },
+	{ .reg = 0x67, .val = 0x0616 },
+	{ .reg = 0x7c, .val = 0x50f2 },
+	{ .reg = 0x63, .val = 0x90d4 },
+	{ .reg = 0x62, .val = 0x05c6 },
+	{ .reg = 0x5a, .val = 0x2d8e },
+	{ .reg = 0x74, .val = 0x6120 },
+	{ .reg = 0x08, .val = 0x0042 },
+	{ .reg = 0x5b, .val = 0x6095 },
+	{ .reg = 0x5c, .val = 0x330b },
+	{ .reg = 0x01, .val = 0x0084 },
+	{ .reg = 0x76, .val = 0xd700 },
+	{ .reg = 0x5f, .val = 0x00e0 },
+	{ .reg = 0x00, .val = 0xf251 },
+};
+
+static const struct tfa9865_device_config tfa9865_iceland_devices[] = {
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_0__34_36),
+		.reg_data = tfa9865_iceland_regs_0__34_36,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_0__34_36),
+		.reg_data = tfa9865_iceland_regs_0__34_36,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_0__37),
+		.reg_data = tfa9865_iceland_regs_0__37,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_22__34_36),
+		.reg_data = tfa9865_iceland_regs_22__34_36,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_22__34_36),
+		.reg_data = tfa9865_iceland_regs_22__34_36,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9865_iceland_regs_22__37),
+		.reg_data = tfa9865_iceland_regs_22__37,
+	},
+};
+
+static const struct tfa9865_static_config tfa9865_iceland_config = {
+	.dev_count = ARRAY_SIZE(tfa9865_iceland_devices),
+	.dev_config = tfa9865_iceland_devices,
+};
+
+/*
+ * Motorola Edge 70: two TFA9864 on 32-bit I2S slots, 0x34 in the left slot
+ * and 0x35 in the right, set up as the stock container's speaker profile.
+ */
+static const struct tfa9865_reg_data tfa9864_roadstr_regs_34[] = {
+	{ .reg = 0x20, .mask = 0xf000, .val = 0x2000 },
+	{ .reg = 0x20, .mask = 0x0300, .val = 0x0300 },
+	{ .reg = 0x20, .mask = 0x0c00, .val = 0x0c00 },
+	{ .reg = 0x20, .mask = 0x00c0, .val = 0x0000 },
+	{ .reg = 0x21, .mask = 0x0010, .val = 0x0010 },
+	{ .reg = 0x21, .mask = 0x0f00, .val = 0x0000 },
+	{ .reg = 0x21, .mask = 0x0008, .val = 0x0008 },
+	{ .reg = 0x21, .mask = 0xf000, .val = 0x1000 },
+	{ .reg = 0x22, .mask = 0x000f, .val = 0x0000 },
+	{ .reg = 0x68, .mask = 0x0007, .val = 0x0004 },
+	{ .reg = 0x68, .mask = 0x0070, .val = 0x0010 },
+	{ .reg = 0x68, .mask = 0x0380, .val = 0x0100 },
+	{ .reg = 0x87, .mask = 0x0200, .val = 0x0000 },
+	{ .reg = 0x5f, .mask = 0x03e0, .val = 0x0100 },
+	{ .reg = 0x67, .mask = 0x003f, .val = 0x002e },
+	{ .reg = 0x67, .mask = 0x0fc0, .val = 0x0300 },
+	{ .reg = 0x61, .mask = 0x003f, .val = 0x0002 },
+	{ .reg = 0x61, .mask = 0x0fc0, .val = 0x0600 },
+	{ .reg = 0x7c, .mask = 0x003f, .val = 0x0032 },
+	{ .reg = 0x7c, .mask = 0x0fc0, .val = 0x0300 },
+	{ .reg = 0x63, .mask = 0x3000, .val = 0x0000 },
+	{ .reg = 0x66, .mask = 0xc000, .val = 0x0000 },
+	{ .reg = 0x62, .mask = 0x3800, .val = 0x3000 },
+	{ .reg = 0x62, .mask = 0x00f0, .val = 0x0040 },
+	{ .reg = 0x65, .mask = 0x0800, .val = 0x0000 },
+	{ .reg = 0x68, .mask = 0x0c00, .val = 0x0800 },
+	{ .reg = 0xce, .mask = 0x0008, .val = 0x0000 },
+	{ .reg = 0x5a, .mask = 0x001e, .val = 0x0014 },
+	{ .reg = 0x75, .mask = 0x03ff, .val = 0x01cc },
+	{ .reg = 0x75, .mask = 0x7c00, .val = 0x3c00 },
+	{ .reg = 0x74, .mask = 0x007c, .val = 0x0028 },
+	{ .reg = 0x76, .mask = 0xff00, .val = 0xbe00 },
+	{ .reg = 0x08, .mask = 0x00f8, .val = 0x0098 },
+	{ .reg = 0x50, .mask = 0x8000, .val = 0x8000 },
+	{ .reg = 0x5b, .mask = 0x0030, .val = 0x0010 },
+	{ .reg = 0x5b, .mask = 0x01c0, .val = 0x0080 },
+	{ .reg = 0x5a, .mask = 0x01e0, .val = 0x0180 },
+	{ .reg = 0x5a, .mask = 0x0600, .val = 0x0400 },
+	{ .reg = 0x5b, .mask = 0x000f, .val = 0x0005 },
+	{ .reg = 0x5a, .mask = 0x7800, .val = 0x1000 },
+	{ .reg = 0x5c, .mask = 0x0300, .val = 0x0300 },
+	{ .reg = 0x5b, .mask = 0x1e00, .val = 0x0000 },
+	{ .reg = 0x5c, .mask = 0x00f0, .val = 0x0000 },
+	{ .reg = 0x02, .mask = 0x000f, .val = 0x0008 },
+	{ .reg = 0x00, .mask = 0x0010, .val = 0x0010 },
+	{ .reg = 0x7c, .mask = 0xc000, .val = 0x4000 },
+	{ .reg = 0x02, .mask = 0x0fe0, .val = 0x0c20 },
+	/*
+	 * MANSCONF: I2C settings configured; without it the device manager
+	 * stays in state 1 (wait for source settings) and never locks to BCK
+	 */
+	{ .reg = 0x01, .mask = 0x0004, .val = 0x0004 },
+};
+
+static const struct tfa9865_reg_data tfa9864_roadstr_regs_35[] = {
+	{ .reg = 0x20, .mask = 0xf000, .val = 0x2000 },
+	{ .reg = 0x20, .mask = 0x0300, .val = 0x0300 },
+	{ .reg = 0x20, .mask = 0x0c00, .val = 0x0c00 },
+	{ .reg = 0x20, .mask = 0x00c0, .val = 0x0000 },
+	{ .reg = 0x21, .mask = 0x0010, .val = 0x0010 },
+	{ .reg = 0x21, .mask = 0x0f00, .val = 0x0100 },
+	{ .reg = 0x21, .mask = 0x0008, .val = 0x0008 },
+	{ .reg = 0x21, .mask = 0xf000, .val = 0x0000 },
+	{ .reg = 0x22, .mask = 0x000f, .val = 0x0001 },
+	{ .reg = 0x68, .mask = 0x0007, .val = 0x0004 },
+	{ .reg = 0x68, .mask = 0x0070, .val = 0x0010 },
+	{ .reg = 0x68, .mask = 0x0380, .val = 0x0100 },
+	{ .reg = 0x87, .mask = 0x0200, .val = 0x0000 },
+	{ .reg = 0x5f, .mask = 0x03e0, .val = 0x0100 },
+	{ .reg = 0x67, .mask = 0x003f, .val = 0x002e },
+	{ .reg = 0x67, .mask = 0x0fc0, .val = 0x0300 },
+	{ .reg = 0x61, .mask = 0x003f, .val = 0x0002 },
+	{ .reg = 0x61, .mask = 0x0fc0, .val = 0x0600 },
+	{ .reg = 0x7c, .mask = 0x003f, .val = 0x0032 },
+	{ .reg = 0x7c, .mask = 0x0fc0, .val = 0x0300 },
+	{ .reg = 0x63, .mask = 0x3000, .val = 0x0000 },
+	{ .reg = 0x66, .mask = 0xc000, .val = 0x0000 },
+	{ .reg = 0x62, .mask = 0x3800, .val = 0x3000 },
+	{ .reg = 0x62, .mask = 0x00f0, .val = 0x0040 },
+	{ .reg = 0x65, .mask = 0x0800, .val = 0x0000 },
+	{ .reg = 0x68, .mask = 0x0c00, .val = 0x0800 },
+	{ .reg = 0xce, .mask = 0x0008, .val = 0x0000 },
+	{ .reg = 0x5a, .mask = 0x001e, .val = 0x0014 },
+	{ .reg = 0x75, .mask = 0x03ff, .val = 0x01cc },
+	{ .reg = 0x75, .mask = 0x7c00, .val = 0x3c00 },
+	{ .reg = 0x74, .mask = 0x007c, .val = 0x0028 },
+	{ .reg = 0x76, .mask = 0xff00, .val = 0xbe00 },
+	{ .reg = 0x67, .mask = 0x003f, .val = 0x0026 },
+	{ .reg = 0x08, .mask = 0x00f8, .val = 0x0098 },
+	{ .reg = 0x50, .mask = 0x8000, .val = 0x8000 },
+	{ .reg = 0x5b, .mask = 0x0030, .val = 0x0010 },
+	{ .reg = 0x5b, .mask = 0x01c0, .val = 0x0080 },
+	{ .reg = 0x5a, .mask = 0x01e0, .val = 0x0180 },
+	{ .reg = 0x5a, .mask = 0x0600, .val = 0x0400 },
+	{ .reg = 0x5b, .mask = 0x000f, .val = 0x0005 },
+	{ .reg = 0x5a, .mask = 0x7800, .val = 0x1000 },
+	{ .reg = 0x5c, .mask = 0x0300, .val = 0x0300 },
+	{ .reg = 0x5b, .mask = 0x1e00, .val = 0x0000 },
+	{ .reg = 0x5c, .mask = 0x00f0, .val = 0x0000 },
+	{ .reg = 0x02, .mask = 0x000f, .val = 0x0008 },
+	{ .reg = 0x00, .mask = 0x0010, .val = 0x0010 },
+	{ .reg = 0x7c, .mask = 0xc000, .val = 0x4000 },
+	{ .reg = 0x02, .mask = 0x0fe0, .val = 0x0c20 },
+	/*
+	 * MANSCONF: I2C settings configured; without it the device manager
+	 * stays in state 1 (wait for source settings) and never locks to BCK
+	 */
+	{ .reg = 0x01, .mask = 0x0004, .val = 0x0004 },
+};
+
+static const struct tfa9865_device_config tfa9864_roadstr_devices[] = {
+	{
+		.reg_count = ARRAY_SIZE(tfa9864_roadstr_regs_34),
+		.reg_data = tfa9864_roadstr_regs_34,
+	},
+	{
+		.reg_count = ARRAY_SIZE(tfa9864_roadstr_regs_35),
+		.reg_data = tfa9864_roadstr_regs_35,
+	},
+};
+
+static const struct tfa9865_static_config tfa9864_roadstr_config = {
+	.dev_count = ARRAY_SIZE(tfa9864_roadstr_devices),
+	.dev_config = tfa9864_roadstr_devices,
+	.formats = SNDRV_PCM_FMTBIT_S32_LE,
+};
+
 struct tfa9865 {
 	struct regmap *regmap;
+	/* Settings of the board, NULL for none */
+	const struct tfa9865_device_config *board;
 	struct gpio_desc *reset_gpiod;
 	/* Protects powered and unmuted */
 	struct mutex lock;
@@ -174,6 +440,16 @@ static const struct snd_soc_dapm_route tfa9865_dapm_routes[] = {
 	{"AIFOUT", NULL, "SENSE"},
 };
 
+static const struct snd_soc_dapm_route tfa9865_board_routes[] = {
+	{"OUT", NULL, "AMPE"},
+	{"AMPE", NULL, "POWER"},
+	{"AMPE", NULL, "BOOST"},
+	{"AMPE", NULL, "Amp Input"},
+	{"Amp Input", "Left", "AIFINL"},
+	{"Amp Input", "Right", "AIFINR"},
+	{"AIFOUT", NULL, "SENSE"},
+};
+
 static const struct snd_soc_component_driver tfa9865_component = {
 	.controls		= tfa9865_controls,
 	.num_controls		= ARRAY_SIZE(tfa9865_controls),
@@ -200,12 +476,54 @@ static int tfa9865_find_sample_rate(unsigned int rate)
 	return -EINVAL;
 }
 
+#define TFA9865_TDM_CFG0		0x20
+#define TFA9865_TDM_CFG0_SLLN		GENMASK(9, 8)	/* slot length */
+#define TFA9865_TDM_CFG0_SSZ		GENMASK(11, 10)	/* sample size */
+
+static int tfa9865_board_hw_params(struct snd_soc_component *component,
+				   struct snd_pcm_hw_params *params)
+{
+	unsigned int width;
+	int sr;
+
+	switch (params_width(params)) {
+	case 16:
+		width = 0;
+		break;
+	case 24:
+		width = 2;
+		break;
+	case 32:
+		width = 3;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	sr = tfa9865_find_sample_rate(params_rate(params));
+	if (sr < 0)
+		return sr;
+
+	snd_soc_component_update_bits(component, TFA9865_TDM_CFG0,
+				      TFA9865_TDM_CFG0_SLLN | TFA9865_TDM_CFG0_SSZ,
+				      FIELD_PREP(TFA9865_TDM_CFG0_SLLN, width) |
+				      FIELD_PREP(TFA9865_TDM_CFG0_SSZ, width));
+
+	return snd_soc_component_update_bits(component, TFA9865_SYS_CTRL2,
+					     TFA9865_SYS_CTRL2_AUDFS,
+					     FIELD_PREP(TFA9865_SYS_CTRL2_AUDFS, sr));
+}
+
 static int tfa9865_hw_params(struct snd_pcm_substream *substream,
 			     struct snd_pcm_hw_params *params,
 			     struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
 	int sr;
+
+	if (tfa9865->board)
+		return tfa9865_board_hw_params(component, params);
 
 	/* Only the 32-bit I2S slots configured at reset are supported */
 	if (params_physical_width(params) != 32) {
@@ -447,6 +765,29 @@ static int tfa9865_write_sense(struct tfa9865 *tfa9865)
 	return regmap_clear_bits(regmap, TFA9865_SENSE_CTRL, TFA9865_SENSE_CTRL_DC_FILTER);
 }
 
+static int tfa9865_write_board(struct tfa9865 *tfa9865)
+{
+	const struct tfa9865_device_config *board = tfa9865->board;
+	unsigned int i;
+	int ret;
+
+	if (!board)
+		return 0;
+
+	for (i = 0; i < board->reg_count; i++) {
+		const struct tfa9865_reg_data *rd = &board->reg_data[i];
+
+		if (rd->mask)
+			ret = regmap_update_bits(tfa9865->regmap, rd->reg, rd->mask, rd->val);
+		else
+			ret = regmap_write(tfa9865->regmap, rd->reg, rd->val);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 {
 	struct regmap *regmap = tfa9865->regmap;
@@ -484,6 +825,13 @@ static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 	ret = tfa9865_write_init(tfa9865, devrev);
 	if (!ret)
 		ret = tfa9865_write_sense(tfa9865);
+	if (!ret && tfa9865->board) {
+		/* As the boards' original driver did: in power down, keys open */
+		regmap_set_bits(regmap, TFA9865_SYS_CTRL0, BIT(TFA9865_SYS_CTRL0_PWDN));
+		ret = tfa9865_wait_manstate(tfa9865, TFA9865_MANSTATE_POWERDOWN);
+		if (!ret)
+			ret = tfa9865_write_board(tfa9865);
+	}
 
 	/* Lock the keys again */
 	regmap_write(regmap, TFA9865_KEY2, 0);
@@ -500,9 +848,10 @@ static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 	regmap_set_bits(regmap, TFA9865_CLK_GATING_CTRL, TFA9865_CLK_GATING_CTRL_MANAOOSC);
 
 	/* Input attenuation used by the vendor configuration */
-	regmap_update_bits(regmap, TFA9865_TDM_GAIN,
-			   TFA9865_TDM_GAIN_TDMSPKG_MAX << TFA9865_TDM_GAIN_TDMSPKG,
-			   5 << TFA9865_TDM_GAIN_TDMSPKG);
+	if (!tfa9865->board)
+		regmap_update_bits(regmap, TFA9865_TDM_GAIN,
+				   TFA9865_TDM_GAIN_TDMSPKG_MAX << TFA9865_TDM_GAIN_TDMSPKG,
+				   5 << TFA9865_TDM_GAIN_TDMSPKG);
 
 	/* Configuration done, let the device manager start on power up */
 	return regmap_set_bits(regmap, TFA9865_SYS_CTRL1, TFA9865_SYS_CTRL1_MANSCONF);
@@ -511,6 +860,8 @@ static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 static int tfa9865_i2c_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
+	const struct tfa9865_static_config *config;
+	struct snd_soc_dai_driver *dai = &tfa9865_dai;
 	struct tfa9865 *tfa9865;
 	unsigned int val, devrev;
 	int ret;
@@ -524,6 +875,27 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 		if (val > 15)
 			return dev_err_probe(dev, -EINVAL, "invalid sense slot %u\n", val);
 		tfa9865->sense_slot = val;
+	}
+
+	config = device_get_match_data(dev);
+	if (config) {
+		u32 devindex = 0;
+
+		device_property_read_u32(dev, "tfa,devindex", &devindex);
+		if (devindex >= config->dev_count)
+			return dev_err_probe(dev, -EINVAL, "devindex %u out of range\n", devindex);
+		tfa9865->board = &config->dev_config[devindex];
+
+		/* The boards' original driver required this supply */
+		ret = devm_regulator_get_enable(dev, "vddio");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable vddio supply\n");
+
+		dai = devm_kmemdup(dev, &tfa9865_dai, sizeof(*dai), GFP_KERNEL);
+		if (!dai)
+			return -ENOMEM;
+		dai->playback.formats = config->formats ?:
+			SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE;
 	}
 
 	i2c_set_clientdata(i2c, tfa9865);
@@ -571,11 +943,25 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize\n");
 
-	return devm_snd_soc_register_component(dev, &tfa9865_component, &tfa9865_dai, 1);
+	if (tfa9865->board) {
+		struct snd_soc_component_driver *component;
+
+		component = devm_kmemdup(dev, &tfa9865_component, sizeof(*component), GFP_KERNEL);
+		if (!component)
+			return -ENOMEM;
+		component->dapm_routes = tfa9865_board_routes;
+		component->num_dapm_routes = ARRAY_SIZE(tfa9865_board_routes);
+
+		return devm_snd_soc_register_component(dev, component, dai, 1);
+	}
+
+	return devm_snd_soc_register_component(dev, &tfa9865_component, dai, 1);
 }
 
 static const struct of_device_id tfa9865_of_match[] = {
 	{ .compatible = "nxp,tfa9865" },
+	{ .compatible = "goodix,tfa9865-iceland", .data = &tfa9865_iceland_config },
+	{ .compatible = "goodix,tfa9864-roadstr", .data = &tfa9864_roadstr_config },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tfa9865_of_match);
