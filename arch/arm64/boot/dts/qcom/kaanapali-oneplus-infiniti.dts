@@ -217,6 +217,11 @@
 	};
 };
 
+/* The ADSP firmware's segments span 80 MiB, as the stock carve-out does */
+&adspslpi_mem {
+	reg = <0x0 0xa1400000 0x0 0x5000000>;
+};
+
 &apps_rsc {
 	regulators-0 {
 		compatible = "qcom,pmh0101-rpmh-regulators";
@@ -755,6 +760,13 @@
 		power-source = <1>;
 		bias-disable;
 	};
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/kaanapali/oneplus/infiniti/adsp.mdt",
+			"qcom/kaanapali/oneplus/infiniti/adsp_dtb.mdt";
+
+	status = "okay";
 };
 
 &spi19 {
