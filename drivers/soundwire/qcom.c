@@ -221,6 +221,8 @@ struct qcom_swrm_ctrl {
 	u32 slave_status;
 	u32 wr_fifo_depth;
 	bool clock_stop_not_supported;
+	bool sleep_suspended;
+	bool irq_disabled;
 };
 
 struct qcom_swrm_data {
@@ -1836,8 +1838,53 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+static int swrm_suspend(struct device *dev)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	int ret;
+
+	if (pm_runtime_status_suspended(dev))
+		return 0;
+
+	if (!ctrl->bus.stream_refcount) {
+		ret = swrm_runtime_suspend(dev);
+		if (!ret)
+			ctrl->sleep_suspended = true;
+		return ret;
+	}
+
+	/*
+	 * A SoundWire stream is intentionally kept alive across system sleep
+	 * (e.g., LPASS Island voice activation). Keep the bus running, but
+	 * mask the CPU interrupt so no stray IRQ accesses MMIO while LPASS
+	 * core clocks are suspended.
+	 */
+	disable_irq(ctrl->irq);
+	ctrl->irq_disabled = true;
+
+	return 0;
+}
+
+static int swrm_resume(struct device *dev)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+
+	if (ctrl->sleep_suspended) {
+		ctrl->sleep_suspended = false;
+		return swrm_runtime_resume(dev);
+	}
+
+	if (ctrl->irq_disabled) {
+		ctrl->irq_disabled = false;
+		enable_irq(ctrl->irq);
+	}
+
+	return 0;
+}
+
 static const struct dev_pm_ops swrm_dev_pm_ops = {
-	SET_RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(swrm_suspend, swrm_resume)
+	RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
 };
 
 static const struct of_device_id qcom_swrm_of_match[] = {
@@ -1858,7 +1905,7 @@ static struct platform_driver qcom_swrm_driver = {
 	.driver = {
 		.name	= "qcom-soundwire",
 		.of_match_table = qcom_swrm_of_match,
-		.pm = &swrm_dev_pm_ops,
+		.pm = pm_ptr(&swrm_dev_pm_ops),
 	}
 };
 module_platform_driver(qcom_swrm_driver);
