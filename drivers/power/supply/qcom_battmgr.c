@@ -439,6 +439,16 @@ struct qcom_battmgr_oplus {
 	u32 gauge[OPLUS_GAUGE_WORDS];
 	unsigned long gauge_read;
 	bool gauge_valid;
+	/*
+	 * The board's input limits for its connector's thermal zones: state N
+	 * caps the input at the Nth entry, and an entry of 0 suspends the input
+	 * and holds the charge. @input_cut is set while the host's vote
+	 * suspends the input for it.
+	 */
+	u32 *input_levels_ua;
+	unsigned int input_num_levels;
+	unsigned long input_state;
+	bool input_cut;
 };
 
 /*
@@ -1024,6 +1034,12 @@ static bool qcom_battmgr_charge_held(struct qcom_battmgr *battmgr)
  */
 static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
 {
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+
+	/* A connector too hot for any input holds the charge as well. */
+	if (oplus->input_state && !oplus->input_levels_ua[oplus->input_state - 1])
+		return true;
+
 	switch (battmgr->oplus.behaviour) {
 	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
 		return battmgr->oplus.threshold_hold;
@@ -2398,6 +2414,11 @@ static int qcom_battmgr_usb_set_property(struct power_supply *psy,
 			mutex_unlock(&battmgr->lock);
 			return 0;
 		}
+		/* So does a connector too hot for any input. */
+		if (battmgr->oplus.input_cut) {
+			mutex_unlock(&battmgr->lock);
+			return -EBUSY;
+		}
 		ret = 0;
 		/* A limit alone keeps a suspended input suspended. */
 		if (battmgr->oplus.input_suspended && limit && limit != U32_MAX)
@@ -3513,8 +3534,9 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	}
 
 	if (qcom_battmgr_oplus_host_charging(battmgr)) {
-		/* A restarted firmware dropped the host's suspend vote. */
+		/* A restarted firmware dropped the host's suspend votes. */
 		battmgr->oplus.input_suspended = false;
+		battmgr->oplus.input_cut = false;
 
 		/*
 		 * A charger plugged in before the service came up sent its
@@ -3918,6 +3940,152 @@ out:
 }
 
 /*
+ * Called with @battmgr->lock held. Caps @limit_ma, in mA, by the
+ * connector's cooling state; 0 for no input. A state of no input suspends it, and the state below
+ * lifts that vote again before the input ramps, as a limit alone keeps a
+ * suspended input suspended.
+ */
+static int qcom_battmgr_oplus_cool_input(struct qcom_battmgr *battmgr, u32 *limit_ma)
+{
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	u32 cap_ua;
+	int ret;
+
+	if (!oplus->input_state) {
+		cap_ua = U32_MAX;
+	} else {
+		cap_ua = oplus->input_levels_ua[oplus->input_state - 1];
+		*limit_ma = min(*limit_ma, cap_ua / 1000);
+	}
+
+	if (!cap_ua) {
+		*limit_ma = 0;
+		if (oplus->input_cut)
+			return 0;
+		ret = qcom_battmgr_oplus_set_input_limit(battmgr, 0);
+		if (ret)
+			return ret;
+		oplus->input_cut = true;
+		dev_warn(battmgr->dev, "connector too hot: input suspended\n");
+		return 0;
+	}
+
+	if (oplus->input_cut) {
+		ret = qcom_battmgr_oplus_set_input_limit(battmgr, U32_MAX);
+		if (ret)
+			return ret;
+		oplus->input_cut = false;
+		dev_info(battmgr->dev, "connector cooled: input resumed\n");
+	}
+
+	return 0;
+}
+
+static int qcom_battmgr_input_get_max_state(struct thermal_cooling_device *cdev,
+					    unsigned long *state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	*state = battmgr->oplus.input_num_levels;
+
+	return 0;
+}
+
+static int qcom_battmgr_input_get_cur_state(struct thermal_cooling_device *cdev,
+					    unsigned long *state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	*state = READ_ONCE(battmgr->oplus.input_state);
+
+	return 0;
+}
+
+/*
+ * The charging work applies a new state: it tells the firmware whether to
+ * charge, then caps or suspends the input and ramps it again.
+ */
+static int qcom_battmgr_input_set_cur_state(struct thermal_cooling_device *cdev,
+					    unsigned long state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+	bool changed;
+
+	if (state > battmgr->oplus.input_num_levels)
+		return -EINVAL;
+
+	mutex_lock(&battmgr->lock);
+	changed = state != battmgr->oplus.input_state;
+	WRITE_ONCE(battmgr->oplus.input_state, state);
+	mutex_unlock(&battmgr->lock);
+
+	if (changed) {
+		schedule_work(&battmgr->oplus_charging_work);
+		power_supply_changed(battmgr->bat_psy);
+	}
+
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops qcom_battmgr_input_cooling_ops = {
+	.get_max_state = qcom_battmgr_input_get_max_state,
+	.get_cur_state = qcom_battmgr_input_get_cur_state,
+	.set_cur_state = qcom_battmgr_input_set_cur_state,
+};
+
+/*
+ * The heat at the USB connector comes from the current through it, which
+ * the input limit bounds and the charge current does not: on the Oplus
+ * firmwares the host charges with, a board that lists input current limits
+ * gets a cooling device that caps the input, down to suspending it.
+ */
+static int qcom_battmgr_input_limit_init(struct qcom_battmgr *battmgr)
+{
+	const char *prop = "oneplus,input-current-limits-microamp";
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	struct thermal_cooling_device *cdev;
+	struct device *dev = battmgr->dev;
+	int count, i, ret;
+
+	if (!device_property_present(dev, prop))
+		return 0;
+
+	if (!qcom_battmgr_oplus_host_charging(battmgr) || battmgr->charge_limit.num_levels)
+		return dev_err_probe(dev, -EINVAL, "unexpected %s\n", prop);
+
+	count = device_property_count_u32(dev, prop);
+	if (count <= 0)
+		return dev_err_probe(dev, count ?: -EINVAL, "invalid %s\n", prop);
+
+	oplus->input_levels_ua = devm_kcalloc(dev, count, sizeof(*oplus->input_levels_ua),
+					      GFP_KERNEL);
+	if (!oplus->input_levels_ua)
+		return -ENOMEM;
+
+	ret = device_property_read_u32_array(dev, prop, oplus->input_levels_ua, count);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read %s\n", prop);
+
+	/* Descending; only the last may suspend the input. */
+	for (i = 0; i < count; i++) {
+		if ((!oplus->input_levels_ua[i] && i != count - 1) ||
+		    (i && oplus->input_levels_ua[i] >= oplus->input_levels_ua[i - 1]))
+			return dev_err_probe(dev, -EINVAL,
+					     "%s must be descending, with 0 only last\n", prop);
+	}
+
+	oplus->input_num_levels = count;
+
+	cdev = devm_thermal_of_cooling_device_register(dev, 0, "qcom-battmgr-input",
+						       battmgr, &qcom_battmgr_input_cooling_ops);
+	if (IS_ERR(cdev))
+		return dev_err_probe(dev, PTR_ERR(cdev),
+				     "failed to register the input cooling device\n");
+
+	return 0;
+}
+
+/*
  * The firmware holds every source at 500 mA until the host raises the
  * limit. Ramp to the limit of the charger type as the stock kernel does:
  * one step at a time, stepping back once VBUS collapses or sags below
@@ -3928,12 +4096,17 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 {
 	const u32 *steps = qcom_battmgr_oplus_input_steps_ma;
 	unsigned int min_uv, i;
+	u32 cap_ma = U32_MAX;
 	u32 type, collapsed;
 	bool sagged = false;
 	u32 limit_ma;
 	int ret;
 
 	mutex_lock(&battmgr->lock);
+	/* The connector's state first: a suspended input may read offline. */
+	ret = qcom_battmgr_oplus_cool_input(battmgr, &cap_ma);
+	if (ret || !cap_ma)
+		goto out;
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
 	if (ret || !battmgr->usb.online)
 		goto out;
@@ -3978,6 +4151,7 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	default:
 		break;
 	}
+	limit_ma = min(limit_ma, cap_ma);
 	/* The steps up to the limit, then the limit itself if it falls between. */
 	for (i = 0; i < ARRAY_SIZE(qcom_battmgr_oplus_input_steps_ma) &&
 		    (i == 0 || steps[i - 1] < limit_ma); i++) {
@@ -4488,6 +4662,10 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	/* After the client, so the cooling device goes away before it. */
 	ret = qcom_battmgr_charge_limit_init(battmgr);
+	if (ret)
+		return ret;
+
+	ret = qcom_battmgr_input_limit_init(battmgr);
 	if (ret)
 		return ret;
 
