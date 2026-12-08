@@ -92,7 +92,13 @@ int iris_vpu_boot_firmware(struct iris_core *core)
 	}
 
 	if (count >= max_tries) {
-		dev_err(core->dev, "error booting up iris firmware\n");
+		dev_err(core->dev,
+			"error booting up iris firmware: ctrl status %#x, cpu status %#x, power status %#x, intr status %#x, version %#x\n",
+			ctrl_status,
+			readl(core->reg_base + WRAPPER_TZ_CPU_STATUS),
+			readl(core->reg_base + WRAPPER_CORE_POWER_STATUS),
+			readl(core->reg_base + WRAPPER_INTR_STATUS),
+			readl(core->reg_base + WRAPPER_BASE_OFFS));
 		return -ETIME;
 	}
 
