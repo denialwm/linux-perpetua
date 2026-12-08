@@ -184,6 +184,10 @@ static inline void vfe_reg_set(struct vfe_device *vfe, u32 reg, u32 set_bits)
 
 static void vfe_global_reset(struct vfe_device *vfe)
 {
+	/*
+	 * Lito's VFE 1.7 reset value is 0x3f9f: PM (bit 5) and BUS_MISR
+	 * (bit 6) are deliberately not reset, unlike the generic mask.
+	 */
 	u32 reset_bits = GLOBAL_RESET_CMD_CORE		|
 			 GLOBAL_RESET_CMD_CAMIF		|
 			 GLOBAL_RESET_CMD_BUS		|
@@ -197,11 +201,6 @@ static void vfe_global_reset(struct vfe_device *vfe)
 			 GLOBAL_RESET_CMD_RDI2		|
 			 GLOBAL_RESET_CMD_RDI3;
 
-	/* Lito's VFE 1.7 reset value is 0x3f9f: PM (bit 5) and BUS_MISR
-	 * (bit 6) are deliberately not reset, unlike the generic mask.
-	 */
-	reset_bits &= ~vfe->res->global_reset_keep;
-
 	writel_relaxed(BIT(31), vfe->base + VFE_IRQ_MASK_0);
 
 	/* Make sure IRQ mask has been written before resetting */
@@ -210,8 +209,25 @@ static void vfe_global_reset(struct vfe_device *vfe)
 	writel_relaxed(reset_bits, vfe->base + VFE_GLOBAL_RESET_CMD);
 }
 
+static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id);
+
+static u32 vfe_cam_base(const struct vfe_device *vfe)
+{
+	switch (vfe->id) {
+	case 0:
+		return 0xaf000;
+	case 1:
+		return 0xb6000;
+	default:
+		return 0xc4000;
+	}
+}
+
 static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 {
+	struct v4l2_pix_format_mplane *pix =
+		&line->video_out.active_fmt.fmt.pix_mp;
+	struct camss_buffer *first;
 	u32 val;
 
 	/*Set Debug Registers*/
@@ -248,15 +264,34 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 	writel_relaxed(val, vfe->base + VFE_BUS_WM_STRIDE(wm));
 
 	/*
-	 * With a CDM, vfe_wm_update() programs the image address and enables
-	 * the write master in the same block. Enabling it here would start a
-	 * fetch from the reset address 0 and fault the SMMU.
+	 * Program and commit the first queued buffer before enabling the
+	 * write master. The lito VFE starts fetching as soon as the WM is
+	 * enabled, so enabling it with the reset address (0) causes an
+	 * SMMU fault on the first frame.
 	 */
 	if (!vfe->camss->cdm) {
-		val = 1 << WM_CFG_EN |
-		      MODE_MIPI_RAW << WM_CFG_MODE;
-		writel_relaxed(val, vfe->base + VFE_BUS_WM_CFG(wm));
+		first = list_first_entry_or_null(&line->output.pending_bufs,
+						 struct camss_buffer, queue);
+		if (first) {
+			writel_relaxed(first->addr[0],
+				       vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
+			writel_relaxed(0, vfe->base +
+				       VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm));
+			writel_relaxed(pix->plane_fmt[0].bytesperline *
+				       pix->height,
+				       vfe->base + VFE_BUS_WM_FRAME_INC(wm));
+			/* Order the address writes before the update. */
+			wmb();
+			vfe_reg_update(vfe, line->id);
+			/* Order the update before enabling the write master. */
+			wmb();
+		}
+
+		writel_relaxed((1 << WM_CFG_EN) |
+			       (MODE_MIPI_RAW << WM_CFG_MODE),
+			       vfe->base + VFE_BUS_WM_CFG(wm));
 	}
+	/* With a CDM, vfe_wm_update() programs address, enable and update. */
 }
 
 static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
@@ -281,21 +316,28 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 			(1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
 		};
 
-		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
-				pairs, ARRAY_SIZE(pairs) / 2,
-				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
+		camss_cdm_write(vfe->camss->cdm, vfe_cam_base(vfe),
+				pairs, ARRAY_SIZE(pairs) / 2, true);
 		return;
 	}
 
 	writel_relaxed(addr, vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
+	writel_relaxed(0, vfe->base + VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm));
 	writel_relaxed(stride * pix->height, vfe->base + VFE_BUS_WM_FRAME_INC(wm));
+
+	/* Order the address writes before enabling the write master. */
+	wmb();
+	writel_relaxed((1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
+		       vfe->base + VFE_BUS_WM_CFG(wm));
 }
 
 static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
-	if (vfe->camss->cdm)
-		/* The CDM block ends with the line's own reg-update write. */
+	if (vfe->camss->cdm) {
+		/* The CDM block ends with the RDI0 reg-update write. */
+		vfe->reg_update |= REG_UPDATE_RDI(line_id);
 		return;
+	}
 
 	vfe->reg_update |= REG_UPDATE_RDI(line_id);
 
@@ -397,8 +439,9 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 			vfe->isr_ops.comp_done(vfe, i);
 
 	for (wm = 0; wm < MSM_VFE_IMAGE_MASTERS_NUM; wm++)
-		if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
-			vfe->isr_ops.wm_done(vfe, wm);
+		if (status0 & BIT(9))
+			if (vfe_bus_status[1] & STATUS1_WM_CLIENT_BUF_DONE(wm))
+				vfe->isr_ops.wm_done(vfe, wm);
 
 	return IRQ_HANDLED;
 }
@@ -415,6 +458,45 @@ static int vfe_halt(struct vfe_device *vfe)
 	return 0;
 }
 
+static int vfe_get_output(struct vfe_line *line)
+{
+	struct vfe_device *vfe = to_vfe(line);
+	struct vfe_output *output;
+	unsigned long flags;
+	int wm_idx;
+
+	spin_lock_irqsave(&vfe->output_lock, flags);
+
+	output = &line->output;
+	if (output->state > VFE_OUTPUT_RESERVED) {
+		dev_err(vfe->camss->dev, "Output is running\n");
+		goto error;
+	}
+
+	output->wm_num = 1;
+
+	wm_idx = vfe_reserve_wm(vfe, line->id);
+	if (wm_idx < 0) {
+		dev_err(vfe->camss->dev, "Can not reserve wm\n");
+		goto error_get_wm;
+	}
+	output->wm_idx[0] = wm_idx;
+
+	output->drop_update_idx = 0;
+
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	return 0;
+
+error_get_wm:
+	vfe_release_wm(vfe, output->wm_idx[0]);
+	output->state = VFE_OUTPUT_OFF;
+error:
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	return -EINVAL;
+}
+
 /*
  * vfe_enable - Enable streaming on VFE line
  * @line: VFE line
@@ -426,10 +508,6 @@ static int vfe_enable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 	int ret;
 
-	ret = camss_cdm_pm_get(vfe->camss->cdm);
-	if (ret)
-		return ret;
-
 	mutex_lock(&vfe->stream_lock);
 
 	if (!vfe->stream_count)
@@ -439,7 +517,7 @@ static int vfe_enable(struct vfe_line *line)
 
 	mutex_unlock(&vfe->stream_lock);
 
-	ret = vfe_get_output_v2(line);
+	ret = vfe_get_output(line);
 	if (ret < 0)
 		goto error_get_output;
 
@@ -460,8 +538,6 @@ error_get_output:
 	vfe->stream_count--;
 
 	mutex_unlock(&vfe->stream_lock);
-
-	camss_cdm_pm_put(vfe->camss->cdm);
 
 	return ret;
 }

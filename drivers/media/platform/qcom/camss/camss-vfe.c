@@ -22,7 +22,6 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
 
-#include "camss-cdm.h"
 #include "camss-vfe.h"
 #include "camss.h"
 
@@ -819,7 +818,7 @@ int vfe_put_output(struct vfe_line *line)
 	return 0;
 }
 
-static void vfe_disable_output(struct vfe_line *line)
+static int vfe_disable_output(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
 	struct vfe_output *output = &line->output;
@@ -831,6 +830,8 @@ static void vfe_disable_output(struct vfe_line *line)
 		vfe->res->hw_ops->vfe_wm_stop(vfe, output->wm_idx[i]);
 	output->gen2.active_num = 0;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	return vfe_reset(vfe);
 }
 
 /*
@@ -842,21 +843,21 @@ static void vfe_disable_output(struct vfe_line *line)
 int vfe_disable(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
-	int ret = 0;
+	int ret;
 
-	vfe_disable_output(line);
+	ret = vfe_disable_output(line);
+	if (ret)
+		goto error;
 
 	vfe_put_output(line);
 
-	camss_cdm_pm_put(vfe->camss->cdm);
-
 	mutex_lock(&vfe->stream_lock);
 
-	if (--vfe->stream_count == 0)
-		ret = vfe_reset(vfe);
+	vfe->stream_count--;
 
 	mutex_unlock(&vfe->stream_lock);
 
+error:
 	return ret;
 }
 

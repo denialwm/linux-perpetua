@@ -58,14 +58,6 @@ struct camss_cdm {
 	spinlock_t lock;
 	unsigned int slot;
 	u8 tag;
-
-	/*
-	 * Ring buffer slots whose block has been submitted but whose
-	 * completion has not been observed yet, oldest first.
-	 */
-	u8 pending[CDM_NUM_SLOTS];
-	u8 pending_head;
-	u8 pending_cnt;
 };
 
 static void camss_cdm_kick(struct camss_cdm *cdm, u32 *cmd, u32 len)
@@ -82,66 +74,14 @@ static void camss_cdm_kick(struct camss_cdm *cdm, u32 *cmd, u32 len)
 	       cdm->base + CDM_BL_FIFO_LEN);
 	writel(1, cdm->base + CDM_BL_FIFO_STORE);
 	cdm->tag++;
-
-	cdm->pending[(cdm->pending_head + cdm->pending_cnt) %
-		     CDM_NUM_SLOTS] = cdm->slot;
-	cdm->pending_cnt++;
-}
-
-static bool camss_cdm_slot_pending(const struct camss_cdm *cdm,
-				   unsigned int slot)
-{
-	unsigned int i;
-
-	for (i = 0; i < cdm->pending_cnt; i++)
-		if (cdm->pending[(cdm->pending_head + i) % CDM_NUM_SLOTS] ==
-		    slot)
-			return true;
-
-	return false;
-}
-
-/*
- * Wait until the block that occupies @slot has been fetched, so the
- * slot can be rewritten. The CDM executes blocks in order, so the
- * block in @slot cannot complete before every older pending block;
- * retire one pending block per block-done observation until @slot's
- * own block is observed done.
- */
-static int camss_cdm_wait_slot(struct camss_cdm *cdm, unsigned int slot)
-{
-	u32 status;
-	bool done;
-	int ret;
-
-	if (!camss_cdm_slot_pending(cdm, slot))
-		return 0;
-
-	do {
-		ret = readl_poll_timeout_atomic(cdm->base + CDM_IRQ_STATUS,
-						status,
-						status & CDM_IRQ_BL_DONE,
-						1, 100000);
-		if (ret)
-			return ret;
-
-		writel(status & CDM_IRQ_BL_DONE, cdm->base + CDM_IRQ_CLEAR);
-
-		done = cdm->pending[cdm->pending_head] == slot;
-		cdm->pending_head = (cdm->pending_head + 1) % CDM_NUM_SLOTS;
-		cdm->pending_cnt--;
-	} while (!done);
-
-	return 0;
 }
 
 int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
-		    unsigned int npairs, u32 commit_reg, u32 commit_val)
+		    unsigned int npairs, bool reg_update)
 {
 	unsigned long flags;
 	u32 *cmd;
 	unsigned int i;
-	int ret = 0;
 
 	if (!cdm)
 		return -ENODEV;
@@ -149,18 +89,10 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 	spin_lock_irqsave(&cdm->lock, flags);
 
 	/* The change-base must be committed as its own BL. */
-	ret = camss_cdm_wait_slot(cdm, cdm->slot);
-	if (ret)
-		goto unlock;
-
 	cmd = (u32 *)((u8 *)cdm->ring + cdm->slot * CDM_SLOT_SIZE);
 	*cmd = (CDM_CMD_CHANGE_BASE << 24) | (base & 0xffffff);
 	camss_cdm_kick(cdm, cmd, 4);
 	cdm->slot = (cdm->slot + 1) % CDM_NUM_SLOTS;
-
-	ret = camss_cdm_wait_slot(cdm, cdm->slot);
-	if (ret)
-		goto unlock;
 
 	cmd = (u32 *)((u8 *)cdm->ring + cdm->slot * CDM_SLOT_SIZE);
 	{
@@ -171,26 +103,20 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 		*cmd++ = pairs[2 * i] & 0xffffff;
 		*cmd++ = pairs[2 * i + 1];
 	}
-	if (commit_reg) {
-		/*
-		 * The commit must be its own command: the VFE latches the
-		 * shadowed register writes when it executes this command, and
-		 * a commit inside the pair list above races the writes.
-		 */
+	if (reg_update) {
+		/* VFE_REG_UPDATE_CMD: RDI0 update. */
 		*cmd++ = (CDM_CMD_REG_RANDOM << 24) | 1;
-		*cmd++ = commit_reg & 0xffffff;
-		*cmd++ = commit_val;
+		*cmd++ = 0x4ac;
+		*cmd++ = 0x2;
 	}
 	camss_cdm_kick(cdm, start, (u32)((u8 *)cmd - (u8 *)start));
 	}
 	cdm->slot = (cdm->slot + 1) % CDM_NUM_SLOTS;
 
-unlock:
 	spin_unlock_irqrestore(&cdm->lock, flags);
 
-	return ret;
+	return 0;
 }
-EXPORT_SYMBOL_GPL(camss_cdm_write);
 
 static int camss_cdm_reset(struct camss_cdm *cdm)
 {
@@ -211,43 +137,6 @@ static int camss_cdm_reset(struct camss_cdm *cdm)
 	/* The driver does not use CDM interrupts. */
 	writel(0, cdm->base + CDM_IRQ_MASK);
 	writel(CDM_CORE_EN_BIT, cdm->base + CDM_CORE_EN);
-
-	/*
-	 * The reset discards every queued block, so forget the software
-	 * ring state too. Otherwise the first write of the next stream
-	 * would wait for a block-done status the reset has wiped.
-	 */
-	cdm->slot = 0;
-	cdm->tag = 0;
-	cdm->pending_head = 0;
-	cdm->pending_cnt = 0;
-
-	return 0;
-}
-
-static int __maybe_unused camss_cdm_runtime_resume(struct device *dev)
-{
-	struct camss_cdm *cdm = dev_get_drvdata(dev);
-	int ret;
-
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(cdm->clks), cdm->clks);
-	if (ret)
-		return ret;
-
-	ret = camss_cdm_reset(cdm);
-	if (ret) {
-		clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
-		return ret;
-	}
-
-	return 0;
-}
-
-static int __maybe_unused camss_cdm_runtime_suspend(struct device *dev)
-{
-	struct camss_cdm *cdm = dev_get_drvdata(dev);
-
-	clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
 
 	return 0;
 }
@@ -278,42 +167,55 @@ static int camss_cdm_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get clocks\n");
 
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(cdm->clks), cdm->clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable clocks\n");
+
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		goto err_clocks;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		goto err_clocks;
+
 	spin_lock_init(&cdm->lock);
 
-	/*
-	 * The CDM BL base register carries only the low 24 bits of the
-	 * command ring address. A 32-bit mask lets the allocator return
-	 * something like 0xfffffa00, whose top bits are dropped and the
-	 * CDM then fetches garbage instead of the command block.
-	 */
 	ret = dma_set_mask_and_coherent(dev, 0xffffff);
 	if (ret)
-		return ret;
+		goto err_pm;
 
 	cdm->ring = dma_alloc_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS,
 				       &cdm->ring_dma, GFP_KERNEL);
-	if (!cdm->ring)
-		return -ENOMEM;
+	if (!cdm->ring) {
+		ret = -ENOMEM;
+		goto err_pm;
+	}
 
 	if (upper_32_bits(cdm->ring_dma)) {
 		dev_err(dev, "CDM command ring above 4G: %pad\n",
 			&cdm->ring_dma);
-		dma_free_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS,
-				  cdm->ring, cdm->ring_dma);
-		return -ERANGE;
+		ret = -ERANGE;
+		goto err_free;
 	}
+
+	ret = camss_cdm_reset(cdm);
+	if (ret)
+		goto err_free;
 
 	platform_set_drvdata(pdev, cdm);
 
-	ret = devm_pm_runtime_enable(dev);
-	if (ret) {
-		dma_free_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS,
-				  cdm->ring, cdm->ring_dma);
-		return ret;
-	}
-
 	dev_dbg(dev, "CDM ready\n");
 	return 0;
+
+err_free:
+	dma_free_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS, cdm->ring,
+			  cdm->ring_dma);
+err_pm:
+	pm_runtime_put_sync(dev);
+err_clocks:
+	clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
+	return ret;
 }
 
 static void camss_cdm_remove(struct platform_device *pdev)
@@ -322,6 +224,8 @@ static void camss_cdm_remove(struct platform_device *pdev)
 
 	dma_free_coherent(cdm->dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS, cdm->ring,
 			  cdm->ring_dma);
+	pm_runtime_put_sync(cdm->dev);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
 }
 
 static const struct of_device_id camss_cdm_dt_match[] = {
@@ -330,42 +234,15 @@ static const struct of_device_id camss_cdm_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, camss_cdm_dt_match);
 
-static const struct dev_pm_ops camss_cdm_pm_ops = {
-	SET_RUNTIME_PM_OPS(camss_cdm_runtime_suspend, camss_cdm_runtime_resume,
-			   NULL)
-};
-
 static struct platform_driver camss_cdm_driver = {
 	.probe = camss_cdm_probe,
 	.remove = camss_cdm_remove,
 	.driver = {
 		.name = "camss-cdm",
 		.of_match_table = camss_cdm_dt_match,
-		.pm = pm_ptr(&camss_cdm_pm_ops),
 	},
 };
 module_platform_driver(camss_cdm_driver);
-
-/*
- * Hold the CDM (clocks and power domain) while CAMSS streams.
- */
-int camss_cdm_pm_get(struct camss_cdm *cdm)
-{
-	if (!cdm)
-		return 0;
-
-	return pm_runtime_resume_and_get(cdm->dev);
-}
-EXPORT_SYMBOL_GPL(camss_cdm_pm_get);
-
-void camss_cdm_pm_put(struct camss_cdm *cdm)
-{
-	if (!cdm)
-		return;
-
-	pm_runtime_put_sync(cdm->dev);
-}
-EXPORT_SYMBOL_GPL(camss_cdm_pm_put);
 
 /*
  * Find the CDM referenced by the CAMSS node's "qcom,cdm" phandle.
@@ -392,7 +269,6 @@ struct camss_cdm *camss_cdm_get(struct device *camss_dev)
 	put_device(&pdev->dev);
 	return platform_get_drvdata(pdev);
 }
-EXPORT_SYMBOL_GPL(camss_cdm_get);
 
 MODULE_DESCRIPTION("Qualcomm CPAS CDM driver for SM7250 CAMSS");
 MODULE_LICENSE("GPL");
