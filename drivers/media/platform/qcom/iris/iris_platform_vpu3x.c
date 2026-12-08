@@ -37,9 +37,13 @@ static const struct iris_firmware_desc iris_vpu30_p1_gen2_desc = {
 	.fwname = "qcom/vpu/vpu30_p1_s7.mbn",
 };
 
+/*
+ * Eliza's firmware sizes the encoder's VPSS line buffer as VPU 3.3 does
+ * and refuses HFI_CMD_START on a smaller one.
+ */
 static const struct iris_firmware_desc iris_vpu30_p2_gen2_desc = {
 	.firmware_data = &iris_hfi_gen2_data,
-	.get_vpu_buffer_size = iris_vpu_buf_size,
+	.get_vpu_buffer_size = iris_vpu33_buf_size,
 	.fwname = "qcom/vpu/vpu30_p2.mbn",
 };
 
