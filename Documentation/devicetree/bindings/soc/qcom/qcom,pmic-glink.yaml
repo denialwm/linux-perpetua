@@ -112,6 +112,20 @@ properties:
       The boost converter that OnePlus' charger firmware drives for the
       stylus charger coil.
 
+  monitored-battery:
+    description:
+      The battery the charger firmware charges, for its design capacity.
+
+  oneplus,series-cells:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 4
+    description:
+      The number of cells in series in the battery. OnePlus' Kaanapali
+      charger firmware measures one cell through the standard battery
+      properties and both in its own gauge readings, which the host then
+      reports for the pack.
+
   oneplus,fuel-gauge:
     $ref: /schemas/types.yaml#/definitions/phandle
     description:
@@ -153,6 +167,16 @@ allOf:
     then:
       properties:
         regulator-pen-boost: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: oneplus,kaanapali-pmic-glink
+    then:
+      properties:
+        monitored-battery: false
+        oneplus,series-cells: false
 
 additionalProperties: false
 
