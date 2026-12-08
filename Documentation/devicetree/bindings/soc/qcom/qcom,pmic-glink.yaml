@@ -85,6 +85,16 @@ properties:
     minItems: 1
     maxItems: 32
 
+  oneplus,input-current-limits-microamp:
+    description:
+      Input current limits for the USB connector's thermal mitigation, in
+      descending order, for OnePlus' firmwares that leave charging to the
+      host. Cooling state 0 leaves the charger type's own limit; state N
+      limits the input current to the Nth entry. A last entry of 0
+      suspends the input and stops charging.
+    minItems: 1
+    maxItems: 32
+
   orientation-gpios:
     description: Array of input gpios for the Type-C connector orientation indication.
       The GPIO indication is used to detect the orientation of the Type-C connector.
@@ -144,7 +154,10 @@ required:
   - compatible
 
 dependencies:
-  '#cooling-cells': [ 'qcom,charge-current-limits-microamp' ]
+  '#cooling-cells':
+    oneOf:
+      - required: [ 'qcom,charge-current-limits-microamp' ]
+      - required: [ 'oneplus,input-current-limits-microamp' ]
 
 allOf:
   - if:
@@ -177,6 +190,17 @@ allOf:
       properties:
         monitored-battery: false
         oneplus,series-cells: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - oneplus,sm8750-pmic-glink
+                - oneplus,kaanapali-pmic-glink
+    then:
+      properties:
+        oneplus,input-current-limits-microamp: false
 
 additionalProperties: false
 
