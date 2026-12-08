@@ -18,6 +18,7 @@
 #include <sound/pcm.h>
 #include "audioreach.h"
 #include "q6apm.h"
+#include "q6dsp-errno.h"
 
 /* Graph Management */
 struct apm_graph_mgmt_cmd {
@@ -42,6 +43,36 @@ int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
 
 	return audioreach_send_cmd_sync(&gdev->dev, gdev, &apm->result, &apm->lock,
 					NULL, &apm->wait, pkt, rsp_opcode);
+}
+
+/*
+ * Register dynamically loadable modules with the DSP's AMDB, in-band, from the
+ * APM's GPR port. @payload is an AMDB_CMD_REGISTER_MODULES payload, checked by
+ * the caller. A module the AMDB already holds (the topology loaded again
+ * without a DSP restart) counts as registered.
+ */
+int q6apm_amdb_register_modules(struct q6apm *apm, const void *payload, size_t len)
+{
+	gpr_device_t *gdev = apm->gdev;
+	u32 status;
+	int ret;
+
+	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_cmd_pkt(len,
+					AMDB_CMD_REGISTER_MODULES, 0, gdev->svc.id,
+					AMDB_MODULE_INSTANCE_ID);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	memcpy((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, payload, len);
+
+	ret = audioreach_send_cmd_sync_status(&gdev->dev, gdev, &apm->result, &apm->lock,
+					      NULL, &apm->wait, pkt, 0, &status);
+	if (ret == -EINVAL && status == ADSP_EALREADY) {
+		dev_info(apm->dev, "AMDB: modules already registered\n");
+		ret = 0;
+	}
+
+	return ret;
 }
 
 static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, uint32_t graph_id)
@@ -1101,6 +1132,7 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 		case APM_CMD_SET_CFG:
 		case APM_CMD_REGISTER_CFG:
 		case APM_CMD_DEREGISTER_CFG:
+		case AMDB_CMD_REGISTER_MODULES:
 			apm->result.opcode = result->opcode;
 			apm->result.status = result->status;
 			if (result->status)

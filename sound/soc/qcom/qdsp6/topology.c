@@ -305,8 +305,15 @@ audioreach_get_module_array(const struct snd_soc_tplg_private *private)
 	return NULL;
 }
 
+/*
+ * The private data of a module widget is a sequence of vendor arrays. An
+ * AudioReach blob (struct audioreach_module_priv_data: a configuration,
+ * SND_SOC_AR_TPLG_MODULE_CFG_TYPE, or an AMDB registration,
+ * SND_SOC_AR_TPLG_AMDB_REG_TYPE) gives in its size the bytes of the whole
+ * array, its header included, as a tuple array does.
+ */
 static struct audioreach_module_priv_data *
-audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
+audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private, u32 type)
 {
 	int sz;
 
@@ -317,7 +324,7 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 		mod_array = (struct snd_soc_tplg_vendor_array *)((u8 *)private->array + sz);
 		array_size = le32_to_cpu(mod_array->size);
 
-		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
+		if (le32_to_cpu(mod_array->type) == type) {
 			u32 size = le32_to_cpu(mod_array->size);
 
 			/* The size covers the header and the parameter records. */
@@ -336,6 +343,92 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 	}
 
 	return NULL;
+}
+
+/*
+ * An AMDB registration is the payload of AMDB_CMD_REGISTER_MODULES as the AMDB
+ * parses it: struct amdb_module_registration, then num_modules records of
+ * struct amdb_module_reg_info, file name and tag (no terminating NUL needed),
+ * each record padded to 4 bytes but the last. Check it, and that it registers
+ * the widget's own module.
+ */
+static int audioreach_check_amdb_reg(const u8 *buf, size_t len, u32 module_id)
+{
+	const struct amdb_module_registration *reg = (const void *)buf;
+	size_t off = sizeof(*reg);
+	bool own = false;
+	u32 i;
+
+	if (len < sizeof(*reg) ||
+	    len > AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE)
+		return -EINVAL;
+
+	if (!reg->num_modules || reg->struct_version != AMDB_MODULE_REG_STRUCT_V1)
+		return -EINVAL;
+
+	for (i = 0; i < reg->num_modules; i++) {
+		const struct amdb_module_reg_info *info = (const void *)(buf + off);
+		size_t rec;
+
+		if (len - off < sizeof(*info))
+			return -EINVAL;
+
+		if (info->interface_type != AMDB_INTERFACE_TYPE_CAPI ||
+		    info->interface_version != AMDB_INTERFACE_VERSION_CAPI_V3 ||
+		    !info->file_name_len || !info->tag_len)
+			return -EINVAL;
+
+		rec = sizeof(*info) + info->file_name_len + info->tag_len;
+		if (rec > len - off)
+			return -EINVAL;
+
+		if (info->module_id == module_id)
+			own = true;
+
+		off += min(ALIGN(rec, 4), len - off);
+	}
+
+	return own ? 0 : -ENOENT;
+}
+
+/*
+ * Register the module's dynamically loaded implementation with the DSP's AMDB
+ * before any graph holding it opens. The AMDB loads the file at the first
+ * graph open that names the module, not now. Registration is not undone at
+ * unload; after a DSP restart the topology is loaded again and registers anew.
+ */
+static int audioreach_register_dynamic_module(struct q6apm *apm, struct audioreach_module *mod,
+					      const struct snd_soc_dapm_widget *w,
+					      const struct snd_soc_tplg_private *private)
+{
+	struct audioreach_module_priv_data *reg;
+	size_t len;
+	int ret;
+
+	reg = audioreach_get_module_priv_data(private, SND_SOC_AR_TPLG_AMDB_REG_TYPE);
+	if (IS_ERR_OR_NULL(reg))
+		return PTR_ERR_OR_ZERO(reg);
+
+	len = le32_to_cpu(reg->size) - sizeof(*reg);
+	ret = audioreach_check_amdb_reg((const u8 *)reg->data, len, mod->module_id);
+	if (ret) {
+		dev_err(apm->dev, "%s: AMDB registration data invalid for module 0x%08x (%d)\n",
+			w->name, mod->module_id, ret);
+		goto out;
+	}
+
+	ret = q6apm_amdb_register_modules(apm, reg->data, len);
+	if (ret) {
+		dev_err(apm->dev, "%s: AMDB registration of module 0x%08x failed (%d)\n",
+			w->name, mod->module_id, ret);
+		goto out;
+	}
+
+	dev_info(apm->dev, "%s: module 0x%08x registered with the AMDB\n",
+		 w->name, mod->module_id);
+out:
+	kfree(reg);
+	return ret;
 }
 
 #define AR_MAX_CTRL_LINK_INTENTS	4
@@ -749,7 +842,8 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	if (IS_ERR_OR_NULL(mod))
 		return mod ? PTR_ERR(mod) : -ENODEV;
 
-	mod->data = audioreach_get_module_priv_data(&tplg_w->priv);
+	mod->data = audioreach_get_module_priv_data(&tplg_w->priv,
+						    SND_SOC_AR_TPLG_MODULE_CFG_TYPE);
 	if (IS_ERR(mod->data)) {
 		int rc = PTR_ERR(mod->data);
 
@@ -770,6 +864,11 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 			return ret;
 		}
 	}
+
+	/* An unregistered dynamic module would fail its graph's open in the DSP */
+	ret = audioreach_register_dynamic_module(apm, mod, w, &tplg_w->priv);
+	if (ret)
+		mod->tplg_error = ret;
 
 	dobj = &w->dobj;
 	dobj->private = mod;
