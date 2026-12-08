@@ -13,14 +13,19 @@ struct camss_cdm;
 /*
  * Submit a register write block to the CDM. @base is the 24-bit camera-block
  * offset of the target register range (e.g. 0xaf000 for VFE0), @pairs is an
- * array of register-offset/value pairs relative to that base. The caller
- * appends any register-update write it needs as the last pair.
+ * array of register-offset/value pairs relative to that base.
+ *
+ * If @commit_reg is non-zero, a second register-write command follows the
+ * pairs in the same block and writes @commit_val to @commit_reg. The VFE
+ * shadow registers (including the write-master image address) are latched by
+ * this commit, so it must be a command of its own: a commit placed in the
+ * same pair list runs before the address write has landed.
  *
  * The submission is asynchronous; the CDM executes queued blocks in order.
  * Returns 0 on success.
  */
 int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
-		    unsigned int npairs);
+		    unsigned int npairs, u32 commit_reg, u32 commit_val);
 
 /*
  * Hold the CDM clocks and power domain while CAMSS streams.

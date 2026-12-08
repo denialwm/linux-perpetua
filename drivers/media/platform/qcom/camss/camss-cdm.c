@@ -136,7 +136,7 @@ static int camss_cdm_wait_slot(struct camss_cdm *cdm, unsigned int slot)
 }
 
 int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
-		    unsigned int npairs)
+		    unsigned int npairs, u32 commit_reg, u32 commit_val)
 {
 	unsigned long flags;
 	u32 *cmd;
@@ -170,6 +170,16 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 	for (i = 0; i < npairs; i++) {
 		*cmd++ = pairs[2 * i] & 0xffffff;
 		*cmd++ = pairs[2 * i + 1];
+	}
+	if (commit_reg) {
+		/*
+		 * The commit must be its own command: the VFE latches the
+		 * shadowed register writes when it executes this command, and
+		 * a commit inside the pair list above races the writes.
+		 */
+		*cmd++ = (CDM_CMD_REG_RANDOM << 24) | 1;
+		*cmd++ = commit_reg & 0xffffff;
+		*cmd++ = commit_val;
 	}
 	camss_cdm_kick(cdm, start, (u32)((u8 *)cmd - (u8 *)start));
 	}
@@ -270,7 +280,13 @@ static int camss_cdm_probe(struct platform_device *pdev)
 
 	spin_lock_init(&cdm->lock);
 
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	/*
+	 * The CDM BL base register carries only the low 24 bits of the
+	 * command ring address. A 32-bit mask lets the allocator return
+	 * something like 0xfffffa00, whose top bits are dropped and the
+	 * CDM then fetches garbage instead of the command block.
+	 */
+	ret = dma_set_mask_and_coherent(dev, 0xffffff);
 	if (ret)
 		return ret;
 

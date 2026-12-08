@@ -247,10 +247,16 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 	val = WM_STRIDE_DEFAULT_STRIDE;
 	writel_relaxed(val, vfe->base + VFE_BUS_WM_STRIDE(wm));
 
-	/* Enable WM */
-	val = 1 << WM_CFG_EN |
-	      MODE_MIPI_RAW << WM_CFG_MODE;
-	writel_relaxed(val, vfe->base + VFE_BUS_WM_CFG(wm));
+	/*
+	 * With a CDM, vfe_wm_update() programs the image address and enables
+	 * the write master in the same block. Enabling it here would start a
+	 * fetch from the reset address 0 and fault the SMMU.
+	 */
+	if (!vfe->camss->cdm) {
+		val = 1 << WM_CFG_EN |
+		      MODE_MIPI_RAW << WM_CFG_MODE;
+		writel_relaxed(val, vfe->base + VFE_BUS_WM_CFG(wm));
+	}
 }
 
 static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
@@ -273,11 +279,11 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 			VFE_BUS_WM_FRAME_INC(wm), stride * pix->height,
 			VFE_BUS_WM_CFG(wm),
 			(1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
-			VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id),
 		};
 
 		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
-				pairs, ARRAY_SIZE(pairs) / 2);
+				pairs, ARRAY_SIZE(pairs) / 2,
+				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
 		return;
 	}
 
