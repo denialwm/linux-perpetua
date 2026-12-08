@@ -164,7 +164,9 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define OPLUS_USB_TYPE					7
 #define OPLUS_USB_VBUS_COLLAPSE_STATUS			9
 #define OPLUS_USB_OTG_AP_ENABLE				12
+#define OPLUS_USB_CID_STATUS				16
 #define OPLUS_USB_OTG_VBUS_REGULATOR_ENABLE		19
+#define OPLUS_USB_IN_STATUS				45
 #define OPLUS_USB_OTG_BOOST_CURRENT			59
 #define OPLUS_CHG_EN					70
 #define OPLUS_SET_PDO					71
@@ -412,6 +414,12 @@ struct qcom_battmgr_oplus {
 	bool boot_reattached;
 	bool src_probed;
 	bool reattaching;
+	/*
+	 * Kaanapali: the boost the host last sent, and a fault that keeps it
+	 * off until the sink goes away.
+	 */
+	bool otg_on;
+	bool otg_fault;
 	bool input_suspended;
 	u32 value;
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
@@ -3504,9 +3512,24 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		dev_err(battmgr->dev, "failed to request power notifications\n");
 
 	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
+		u32 cid, in_status;
+
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_AP_ENABLE, 1);
 		if (ret)
 			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
+
+		/*
+		 * A sink attached before the service came up sent its OTG
+		 * notification to nobody; a boost left by an earlier kernel
+		 * stays on without one. Ask the port, and set the boost again.
+		 */
+		battmgr->oplus.otg_state =
+			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_CID_STATUS, &cid) &&
+			cid == 1 &&
+			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status) &&
+			!in_status;
+		battmgr->oplus.otg_on = true;
+		schedule_work(&battmgr->oplus_otg_work);
 
 		qcom_battmgr_kaanapali_check_limit(battmgr);
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -3736,10 +3759,66 @@ static void qcom_battmgr_oplus_cid_worker(struct work_struct *work)
 	mutex_unlock(&battmgr->lock);
 }
 
+/*
+ * The stock charger stops the boost on a heavy discharge or a low cell
+ * (oplus_chg_comm.c, the OTG checks); it reads them from its gauge.
+ */
+#define OPLUS_OTG_MAX_DISCHARGE_UA	3000000
+#define OPLUS_OTG_MIN_CELL_MV		3400
+
+/*
+ * Called with @battmgr->lock held. Whether the boost may stay on: the
+ * firmware asked for it, a sink and no source is attached, and the
+ * battery, where its gauge reads, carries the load.
+ */
+static bool qcom_battmgr_oplus_otg_wanted(struct qcom_battmgr *battmgr)
+{
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	u32 cid, in_status;
+	int ret;
+
+	if (!oplus->otg_state) {
+		oplus->otg_fault = false;
+		return false;
+	}
+
+	/* Boosting against a source would drive into it. */
+	if (qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status) || in_status)
+		return false;
+	if (qcom_battmgr_oplus_get(battmgr, OPLUS_USB_CID_STATUS, &cid) || cid != 1)
+		return false;
+
+	if (oplus->otg_fault)
+		return false;
+	if (!oplus->series_cells)
+		return true;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CURR_NOW, 0);
+	if (ret)
+		return oplus->otg_on;
+	if (-battmgr->status.current_now > OPLUS_OTG_MAX_DISCHARGE_UA ||
+	    oplus->gauge[OPLUS_GAUGE_CELL_MIN_MV] < OPLUS_OTG_MIN_CELL_MV) {
+		dev_warn(battmgr->dev, "OTG stopped: %d uA from the battery, cell at %u mV\n",
+			 -battmgr->status.current_now, oplus->gauge[OPLUS_GAUGE_CELL_MIN_MV]);
+		oplus->otg_fault = true;
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * The firmware switches the port to source on its own when a sink comes,
+ * but leaves VBUS off until the host enables the boost, and keeps it on
+ * across a restarted kernel. Enable it only for a sink, never against a
+ * source on the input, and turn it off for anything else.
+ */
 static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, oplus_otg_work);
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
 	unsigned int set_op, boost_prop, vbus_prop;
+	bool want;
 	int ret;
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -3753,22 +3832,29 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 	}
 
 	mutex_lock(&battmgr->lock);
-	if (battmgr->oplus.otg_state) {
+	/* SM8750 follows the firmware's OTG notifications as they come. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+		want = oplus->otg_state;
+	else
+		want = qcom_battmgr_oplus_otg_wanted(battmgr);
+	if (want && !oplus->otg_on) {
 		ret = qcom_battmgr_request_property(battmgr, set_op, boost_prop, 2000);
 		if (ret)
 			dev_warn(battmgr->dev, "failed to set OTG boost current: %d\n", ret);
 	}
 
-	ret = qcom_battmgr_request_property(battmgr, set_op, vbus_prop, battmgr->oplus.otg_state);
+	ret = qcom_battmgr_request_property(battmgr, set_op, vbus_prop, want);
 	if (ret) {
 		dev_err(battmgr->dev, "failed to %s OTG VBUS: %d\n",
-			battmgr->oplus.otg_state ? "enable" : "disable", ret);
+			want ? "enable" : "disable", ret);
 		goto out;
 	}
+	if (want != oplus->otg_on)
+		dev_info(battmgr->dev, "OTG boost %s\n", want ? "enabled" : "disabled");
+	oplus->otg_on = want;
 
 out:
 	mutex_unlock(&battmgr->lock);
-	return;
 }
 
 /*
@@ -4339,10 +4425,18 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		qcom_battmgr_oplus_check_floor(battmgr, online);
 
+	/* A Kaanapali boost follows a source that comes and a sink that goes. */
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    READ_ONCE(battmgr->oplus.otg_on))
+		schedule_work(&battmgr->oplus_otg_work);
+
 out:
 	schedule_delayed_work(&battmgr->oplus_poll_work,
 			      battmgr->vbat_low ? OPLUS_SM8750_POLL_LOW :
-			      battmgr->poll_online ? OPLUS_SM8750_POLL_ONLINE :
+			      battmgr->poll_online ||
+			      (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+			       READ_ONCE(battmgr->oplus.otg_on)) ?
+			      OPLUS_SM8750_POLL_ONLINE :
 						     OPLUS_SM8750_POLL_OFFLINE);
 }
 
