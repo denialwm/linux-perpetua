@@ -72,6 +72,14 @@ struct q6apm {
 	struct idr modules_idr;
 	const void *hostless_owner; /* Protected by graph_lock. */
 	bool topology_uncertain; /* Sticky until APM reinitialization after a DSP failure. */
+
+	/* One module parameter query (APM_CMD_GET_CFG) at a time */
+	struct mutex get_cfg_mutex;
+	spinlock_t get_cfg_lock;	/* the reply buffer against the GPR callback */
+	void *get_cfg_buf;
+	size_t get_cfg_cap;
+	size_t get_cfg_len;
+	u32 get_cfg_token;
 };
 
 struct audio_buffer {
@@ -159,6 +167,8 @@ struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph,
 						    uint32_t mid);
 bool q6apm_is_adsp_ready(void);
 int q6apm_amdb_register_modules(struct q6apm *apm, const void *payload, size_t len);
+int q6apm_module_params(struct q6apm *apm, u32 iid, u32 opcode, const void *params,
+			size_t len, void *rsp, size_t rsp_cap);
 
 int q6apm_enable_compress_module(struct device *dev, struct q6apm_graph *graph, bool en);
 int q6apm_remove_initial_silence(struct device *dev, struct q6apm_graph *graph, uint32_t samples);
