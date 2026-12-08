@@ -173,6 +173,25 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define BATTMGR_OPLUS_READ_BUFFER			0x10004
 #define OPLUS_SOURCE_PDOS				7
 
+/*
+ * Kaanapali: the stock charger's own gauge readings, in the same kind of
+ * buffer. The standard battery properties measure one cell of a pack of
+ * cells in series; this buffer has both cells.
+ */
+#define BATTMGR_OPLUS_GAUGE_BUFFER			0x10000
+#define OPLUS_GAUGE_TEMP				0	/* 0.1 degC */
+#define OPLUS_GAUGE_CURRENT				1	/* uA, discharge positive */
+#define OPLUS_GAUGE_CELL_MAX_UV				2
+#define OPLUS_GAUGE_SOC					3	/* 0.01 % */
+#define OPLUS_GAUGE_REMAINING				4	/* mAh */
+#define OPLUS_GAUGE_FULL				6	/* mAh */
+#define OPLUS_GAUGE_CYCLES				7
+#define OPLUS_GAUGE_SOH					8	/* % */
+#define OPLUS_GAUGE_CELL_MIN_MV				13
+#define OPLUS_GAUGE_WORDS				14
+/* The gauge reports this temperature until it has measured. */
+#define OPLUS_GAUGE_NO_TEMP				-400
+
 struct qcom_battmgr_oplus_buffer_request {
 	struct pmic_glink_hdr hdr;
 	__le32 data_size;
@@ -412,6 +431,14 @@ struct qcom_battmgr_oplus {
 	bool charging;
 	/* The source PDOs of the last READ_BUFFER reply, 0 past the last. */
 	u32 source_pdos[OPLUS_SOURCE_PDOS];
+	/*
+	 * Kaanapali boards that describe their cells in series take the
+	 * battery from the gauge buffer, read at most every OPLUS_GAUGE_AGE.
+	 */
+	unsigned int series_cells;
+	u32 gauge[OPLUS_GAUGE_WORDS];
+	unsigned long gauge_read;
+	bool gauge_valid;
 };
 
 /*
@@ -499,6 +526,9 @@ struct qcom_battmgr {
 	 * work again.
 	 */
 	bool hold_resending;
+
+	/* The design capacity of the board's battery, 0 for the firmware's. */
+	int design_uah;
 
 	struct work_struct enable_work;
 	struct delayed_work hold_work;
@@ -690,6 +720,84 @@ static int qcom_battmgr_gauge_property(struct qcom_battmgr *battmgr, int propert
 	return 0;
 }
 
+#define OPLUS_GAUGE_AGE		(HZ / 2)
+
+/*
+ * Called with @battmgr->lock held. Answers a battery property from the
+ * Kaanapali gauge buffer; returns 1 for one it does not carry. Cells in
+ * series carry the same charge, so the pack holds what a cell does. The
+ * buffer has the highest and the lowest cell voltage: the pack's is their
+ * mean times the cells, which for two is their sum.
+ */
+static int qcom_battmgr_oplus_gauge_property(struct qcom_battmgr *battmgr, int property)
+{
+	struct qcom_battmgr_oplus_buffer_request request = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(BATTMGR_OPLUS_GAUGE_BUFFER),
+		.data_size = cpu_to_le32(512),
+	};
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	const u32 *gauge = oplus->gauge;
+	int ret;
+
+	switch (property) {
+	case BATT_CAPACITY:
+	case BATT_SOH:
+	case BATT_VOLT_NOW:
+	case BATT_CURR_NOW:
+	case BATT_TEMP:
+	case BATT_CHG_COUNTER:
+	case BATT_CYCLE_COUNT:
+	case BATT_CHG_FULL:
+		break;
+	default:
+		return 1;
+	}
+
+	if (!oplus->gauge_valid || time_after(jiffies, oplus->gauge_read + OPLUS_GAUGE_AGE)) {
+		oplus->gauge_valid = false;
+		ret = qcom_battmgr_request(battmgr, &request, sizeof(request));
+		if (ret)
+			return ret;
+		if ((s32)gauge[OPLUS_GAUGE_TEMP] == OPLUS_GAUGE_NO_TEMP)
+			return -ENODATA;
+		oplus->gauge_read = jiffies;
+		oplus->gauge_valid = true;
+	}
+
+	switch (property) {
+	case BATT_CAPACITY:
+		battmgr->status.percent = DIV_ROUND_CLOSEST(gauge[OPLUS_GAUGE_SOC], 100);
+		break;
+	case BATT_SOH:
+		battmgr->status.soh_percent = gauge[OPLUS_GAUGE_SOH];
+		break;
+	case BATT_VOLT_NOW:
+		battmgr->status.voltage_now = (gauge[OPLUS_GAUGE_CELL_MAX_UV] +
+					       gauge[OPLUS_GAUGE_CELL_MIN_MV] * 1000) *
+					      oplus->series_cells / 2;
+		break;
+	case BATT_CURR_NOW:
+		battmgr->status.current_now = -(s32)gauge[OPLUS_GAUGE_CURRENT];
+		break;
+	case BATT_TEMP:
+		battmgr->status.temperature = (s32)gauge[OPLUS_GAUGE_TEMP];
+		break;
+	case BATT_CHG_COUNTER:
+		battmgr->info.charge_count = gauge[OPLUS_GAUGE_REMAINING] * 1000;
+		break;
+	case BATT_CYCLE_COUNT:
+		battmgr->info.cycle_count = gauge[OPLUS_GAUGE_CYCLES];
+		break;
+	case BATT_CHG_FULL:
+		battmgr->info.last_full_capacity = gauge[OPLUS_GAUGE_FULL] * 1000;
+		break;
+	}
+
+	return 0;
+}
+
 static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcode,
 					 int property, u32 value)
 {
@@ -705,6 +813,11 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 
 	if (battmgr->gauge && opcode == BATTMGR_BAT_PROPERTY_GET) {
 		ret = qcom_battmgr_gauge_property(battmgr, property);
+		if (ret <= 0)
+			return ret;
+	}
+	if (battmgr->oplus.series_cells && opcode == BATTMGR_BAT_PROPERTY_GET) {
+		ret = qcom_battmgr_oplus_gauge_property(battmgr, property);
 		if (ret <= 0)
 			return ret;
 	}
@@ -1149,6 +1262,10 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mAh)
 			return -ENODATA;
+		if (battmgr->design_uah) {
+			val->intval = battmgr->design_uah;
+			break;
+		}
 		val->intval = battmgr->info.design_capacity;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
@@ -2793,6 +2910,23 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		return;
 	}
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    opcode == BATTMGR_OPLUS_GAUGE_BUFFER) {
+		const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
+		unsigned int i;
+		u32 size;
+
+		size = len == sizeof(*buffer) ? le32_to_cpu(buffer->data_size) : 0;
+		if (size < sizeof(battmgr->oplus.gauge) || size > sizeof(buffer->data)) {
+			battmgr->error = -ENODATA;
+			goto out_complete;
+		}
+		for (i = 0; i < OPLUS_GAUGE_WORDS; i++)
+			battmgr->oplus.gauge[i] = le32_to_cpu(buffer->data[i]);
+		battmgr->error = 0;
+		goto out_complete;
+	}
+
 	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
 	    opcode == BATTMGR_OPLUS_READ_BUFFER) {
@@ -3809,7 +3943,9 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_VOLT_NOW, 0);
 	if (ret)
 		goto out;
-	min_uv = battmgr->status.voltage_now > 4100000 ? 4550000 : 4500000;
+	/* The stock AICL point follows the highest cell. */
+	min_uv = (battmgr->oplus.series_cells ? battmgr->oplus.gauge[OPLUS_GAUGE_CELL_MAX_UV] :
+		  battmgr->status.voltage_now) > 4100000 ? 4550000 : 4500000;
 	mutex_unlock(&battmgr->lock);
 
 	limit_ma = qcom_battmgr_oplus_input_limit_ma(battmgr, type);
@@ -4219,6 +4355,11 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	/* No end threshold: the firmware ends the charge. */
 	battmgr->oplus.end_threshold = 100;
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    !device_property_read_u32(dev, "oneplus,series-cells", &battmgr->oplus.series_cells) &&
+	    !battmgr->oplus.series_cells)
+		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
+
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
 		if (ret)
@@ -4278,6 +4419,13 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			if (IS_ERR(battmgr->bat_psy))
 				return dev_err_probe(dev, PTR_ERR(battmgr->bat_psy),
 						     "failed to register battery power supply\n");
+			if (battmgr->oplus.series_cells) {
+				struct power_supply_battery_info *info;
+
+				if (!power_supply_get_battery_info(battmgr->bat_psy, &info) &&
+				    info->charge_full_design_uah > 0)
+					battmgr->design_uah = info->charge_full_design_uah;
+			}
 			psy_desc = &sm8350_usb_psy_desc;
 		} else {
 			ret = qcom_battmgr_gauge_battery(battmgr, &psy_cfg_supply);
