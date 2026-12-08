@@ -338,6 +338,135 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 	return NULL;
 }
 
+#define AR_MAX_CTRL_LINK_INTENTS	4
+
+/*
+ * Add the control link a tuple array describes to its graph. Both modules of a
+ * link often declare it and the DSP rejects a duplicate, so it is kept once.
+ */
+static int audioreach_tplg_add_control_link(struct audioreach_graph_info *info,
+					    const struct snd_soc_tplg_vendor_array *array)
+{
+	struct audioreach_control_link link = { }, *links;
+	u32 intents[AR_MAX_CTRL_LINK_INTENTS];
+	u32 i, n = le32_to_cpu(array->num_elems);
+	u32 *ids;
+
+	for (i = 0; i < n; i++) {
+		u32 value = le32_to_cpu(array->value[i].value);
+
+		switch (le32_to_cpu(array->value[i].token)) {
+		case AR_TKN_U32_CONTROL_LINK_PEER1_MOD_IID:
+			link.peer1_instance_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER1_MOD_PORT_ID:
+			link.peer1_port_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER2_MOD_IID:
+			link.peer2_instance_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER2_MOD_PORT_ID:
+			link.peer2_port_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_INTENT0 ... AR_TKN_U32_CONTROL_LINK_INTENT3:
+			if (value && link.num_intents < ARRAY_SIZE(intents))
+				intents[link.num_intents++] = value;
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (!link.peer1_instance_id || !link.peer1_port_id ||
+	    !link.peer2_instance_id || !link.peer2_port_id || !link.num_intents)
+		return -EINVAL;
+
+	for (i = 0; i < info->num_control_links; i++) {
+		const struct audioreach_control_link *l = &info->control_links[i];
+
+		if ((l->peer1_instance_id == link.peer1_instance_id &&
+		     l->peer2_instance_id == link.peer2_instance_id) ||
+		    (l->peer1_instance_id == link.peer2_instance_id &&
+		     l->peer2_instance_id == link.peer1_instance_id))
+			return 0;
+	}
+
+	ids = kmemdup_array(intents, link.num_intents, sizeof(*intents), GFP_KERNEL);
+	if (!ids)
+		return -ENOMEM;
+
+	links = krealloc_array((void *)info->control_links, info->num_control_links + 1,
+			       sizeof(*links), GFP_KERNEL);
+	if (!links) {
+		kfree(ids);
+		return -ENOMEM;
+	}
+
+	link.intents = ids;
+	links[info->num_control_links++] = link;
+	info->control_links = links;
+
+	return 0;
+}
+
+static void audioreach_tplg_free_control_links(struct audioreach_graph_info *info)
+{
+	u32 i;
+
+	for (i = 0; i < info->num_control_links; i++)
+		kfree(info->control_links[i].intents);
+	kfree(info->control_links);
+	info->control_links = NULL;
+	info->num_control_links = 0;
+}
+
+/* The control links of a module widget: word tuple arrays with a link ID */
+static int audioreach_parse_control_links(struct q6apm *apm, struct audioreach_sub_graph *sg,
+					  const struct snd_soc_tplg_private *private)
+{
+	u32 sz = 0, priv_size = le32_to_cpu(private->size);
+	int ret;
+
+	while (priv_size - sz >= sizeof(struct snd_soc_tplg_vendor_array)) {
+		const struct snd_soc_tplg_vendor_array *array;
+		u32 size, n, i;
+
+		array = (const void *)((const u8 *)private->array + sz);
+		size = le32_to_cpu(array->size);
+		if (!size || size > priv_size - sz)
+			break;
+		sz += size;
+
+		if (le32_to_cpu(array->type) != SND_SOC_TPLG_TUPLE_TYPE_WORD)
+			continue;
+
+		n = le32_to_cpu(array->num_elems);
+		if (struct_size(array, value, n) > size)
+			return -EINVAL;
+
+		for (i = 0; i < n; i++)
+			if (le32_to_cpu(array->value[i].token) == AR_TKN_U32_CONTROL_LINK_IID)
+				break;
+		if (i == n)
+			continue;
+
+		if (!sg->info) {
+			dev_err(apm->dev, "sub-graph 0x%x: control link outside a graph\n",
+				sg->sub_graph_id);
+			return -EINVAL;
+		}
+
+		ret = audioreach_tplg_add_control_link(sg->info, array);
+		if (ret) {
+			dev_err(apm->dev, "sub-graph 0x%x: invalid control link (%d)\n",
+				sg->sub_graph_id, ret);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static struct audioreach_sub_graph *audioreach_parse_sg_tokens(struct q6apm *apm,
 							       const struct snd_soc_tplg_private *private)
 {
@@ -607,6 +736,10 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	sg = audioreach_parse_sg_tokens(apm, &tplg_w->priv);
 	if (IS_ERR(sg))
 		return PTR_ERR(sg);
+
+	ret = audioreach_parse_control_links(apm, sg, &tplg_w->priv);
+	if (ret)
+		return ret;
 
 	cont = audioreach_parse_cont_tokens(apm, sg, &tplg_w->priv);
 	if (IS_ERR(cont))
@@ -1127,6 +1260,7 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 			/* Check if there are no more sub-graphs left then remove graph info */
 			if (list_empty(&info->sg_list)) {
 				idr_remove(&apm->graph_info_idr, info->id);
+				audioreach_tplg_free_control_links(info);
 				kfree(info);
 			}
 		}
