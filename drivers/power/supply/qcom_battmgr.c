@@ -87,6 +87,11 @@ enum qcom_battmgr_variant {
 /* The OnePlus SM8750 firmware numbers its own properties from slot 24. */
 #define BATT_OPLUS_CHG_EN		24
 #define BATT_OPLUS_SET_PDO		25
+/*
+ * The OnePlus Kaanapali firmware reports from slot 67 whether it keeps a
+ * charge limit of BATTMGR_CHG_CTRL_LIMIT_EN; 25 and 26 are empty there.
+ */
+#define BATT_KAANAPALI_CHG_LIMIT_EN	67
 
 #define BATTMGR_USB_PROPERTY_GET	0x32
 #define BATTMGR_USB_PROPERTY_SET	0x33
@@ -393,8 +398,9 @@ struct qcom_battmgr_oplus {
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
 	u32 voltage_mv;
 	/*
-	 * The host's charge policy, which the OnePlus SM8750 firmware does
-	 * not keep: the charge behaviour and the charge level thresholds.
+	 * The host's charge policy, which the OnePlus SM8750 and Kaanapali
+	 * firmwares do not keep: the charge behaviour and the charge level
+	 * thresholds.
 	 * @threshold_hold is set once the level reached the end threshold
 	 * and until it falls below the start one; @charging is what the
 	 * host last told the firmware.
@@ -898,7 +904,8 @@ static bool qcom_battmgr_charge_held(struct qcom_battmgr *battmgr)
 /*
  * Called with @battmgr->lock held. Whether the host holds charging: by the
  * charge behaviour, or by the charge level thresholds in automatic mode.
- * Only the OnePlus SM8750 battery offers either, so the others never hold.
+ * Only the OnePlus SM8750 and Kaanapali batteries offer either, so the
+ * others never hold.
  * A held charge charges below the floor; a forced discharge was asked for
  * as such and stays.
  */
@@ -1029,7 +1036,8 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	int ret;
 
 	/* The host's charge policy, which needs no firmware to read. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750 ||
+	    battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 			val->intval = READ_ONCE(battmgr->oplus.behaviour);
@@ -1856,6 +1864,74 @@ static const struct power_supply_desc oplus_sm8750_bat_psy_desc = {
 	.get_property = qcom_battmgr_bat_get_property,
 	.set_property = qcom_battmgr_bat_oplus_set_property,
 	.property_is_writeable = qcom_battmgr_bat_oplus_is_writeable,
+	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
+};
+
+/*
+ * The OnePlus Kaanapali firmware stores a charge limit sent with
+ * BATTMGR_CHG_CTRL_LIMIT_EN in PMIC SDAM and loads it again at every boot,
+ * where it stops the stock OS charging too, which never clears it. The
+ * host keeps the thresholds and the charge behaviour instead, as on SM8750,
+ * and holds the charge through the Oplus charging enable.
+ */
+static const enum power_supply_property oplus_kaanapali_bat_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
+	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
+	POWER_SUPPLY_PROP_INTERNAL_RESISTANCE,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
+	POWER_SUPPLY_PROP_POWER_NOW,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int qcom_battmgr_bat_kaanapali_is_writeable(struct power_supply *psy,
+						   enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int qcom_battmgr_bat_kaanapali_set_property(struct power_supply *psy,
+						   enum power_supply_property psp,
+						   const union power_supply_propval *pval)
+{
+	if (!qcom_battmgr_bat_kaanapali_is_writeable(psy, psp))
+		return -EINVAL;
+
+	return qcom_battmgr_bat_oplus_set(power_supply_get_drvdata(psy), psp, pval);
+}
+
+static const struct power_supply_desc oplus_kaanapali_bat_psy_desc = {
+	.name = "qcom-battmgr-bat",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = oplus_kaanapali_bat_props,
+	.num_properties = ARRAY_SIZE(oplus_kaanapali_bat_props),
+	.get_property = qcom_battmgr_bat_get_property,
+	.set_property = qcom_battmgr_bat_kaanapali_set_property,
+	.property_is_writeable = qcom_battmgr_bat_kaanapali_is_writeable,
 	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
 };
 
@@ -2865,6 +2941,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		case BATT_CHG_CTRL_END_THR:
 			battmgr->info.charge_ctrl_end = le32_to_cpu(resp->intval.value);
 			break;
+		case BATT_KAANAPALI_CHG_LIMIT_EN:
+			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
+			break;
 		case BATT_CHG_CTRL_LIM_MAX:
 			battmgr->charge_limit.max_ua = le32_to_cpu(resp->intval.value);
 			break;
@@ -3238,6 +3317,22 @@ static int qcom_battmgr_charge_limit_init(struct qcom_battmgr *battmgr)
 	return 0;
 }
 
+/*
+ * Called with @battmgr->lock held. A charge limit that an earlier kernel
+ * left in the Kaanapali firmware's SDAM holds the charge in every OS until
+ * it is cleared: tell the user.
+ */
+static void qcom_battmgr_kaanapali_check_limit(struct qcom_battmgr *battmgr)
+{
+	if (qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+					  BATT_KAANAPALI_CHG_LIMIT_EN, 0))
+		return;
+
+	if (battmgr->oplus.value)
+		dev_warn(battmgr->dev,
+			 "the firmware keeps a charge limit in SDAM, which stops charging in any OS until cleared\n");
+}
+
 static void qcom_battmgr_enable_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
@@ -3257,6 +3352,8 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_AP_ENABLE, 1);
 		if (ret)
 			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
+
+		qcom_battmgr_kaanapali_check_limit(battmgr);
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 						    USB_OTG_AP_ENABLE, 1);
@@ -3306,7 +3403,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	battmgr->oplus.voltage_mv = 0;
 	mutex_unlock(&battmgr->lock);
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+	if (qcom_battmgr_oplus_host_charging(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
 
 	/*
@@ -3824,6 +3921,8 @@ static void qcom_battmgr_oplus_charging_worker(struct work_struct *work)
  * a change only when it polls by itself. The stock kernel polls its gauge
  * every 5 s while charging (oplus_mms_gauge.c, CHARGE_UPDATE_INTERVAL):
  * do the same and report a change of the status, the level or the input.
+ * The Kaanapali firmware does notify, but the host follows the charge
+ * level against its thresholds there too.
  */
 #define OPLUS_SM8750_POLL_ONLINE	(5 * HZ)
 #define OPLUS_SM8750_POLL_OFFLINE	(30 * HZ)
@@ -3926,7 +4025,9 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	if (bat_changed)
 		power_supply_changed(battmgr->bat_psy);
 
-	qcom_battmgr_oplus_check_floor(battmgr, online);
+	/* The floor is the SM8750 stock charger's. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+		qcom_battmgr_oplus_check_floor(battmgr, online);
 
 out:
 	schedule_delayed_work(&battmgr->oplus_poll_work,
@@ -4165,8 +4266,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = &oplus_sm8750_bat_psy_desc;
 		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
 			psy_desc = &qcom_sm8550_bat_psy_desc;
-		else if (battmgr->variant == OPLUS_BATTMGR_SM8550 ||
-			 battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+		else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+			psy_desc = &oplus_kaanapali_bat_psy_desc;
+		else if (battmgr->variant == OPLUS_BATTMGR_SM8550)
 			psy_desc = &sm8550_bat_psy_desc;
 		else
 			psy_desc = &sm8350_bat_psy_desc;
