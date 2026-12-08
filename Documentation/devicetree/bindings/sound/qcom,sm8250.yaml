@@ -102,6 +102,12 @@ patternProperties:
         $ref: /schemas/types.yaml#/definitions/string
         maxItems: 1
 
+      qcom,lpi-capture:
+        type: boolean
+        description:
+          Expose a private VA LPI capture link and /dev/q6apm-lpi low-power
+          island detection interface for this VA DAI link.
+
       cpu:
         description: Holds subnode which indicates cpu dai.
         type: object
