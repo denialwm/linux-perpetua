@@ -17,6 +17,7 @@
 #include "kaanapali.dtsi"
 #include "pmh0101.dtsi"
 #include "pmh0104-kaanapali.dtsi"
+#include "pmh0110-kaanapali.dtsi"
 #include "pmih0108-kaanapali.dtsi"
 #include "pmk8850.dtsi"
 
@@ -49,6 +50,19 @@
 			linux,can-disable;
 			wakeup-source;
 		};
+	};
+
+	touch_avdd_2v8: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch_avdd_2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pmh0110_d_e0_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+
+		pinctrl-0 = <&ts_avdd_en>;
+		pinctrl-names = "default";
 	};
 
 	panel_vddr: regulator-panel-vddr {
@@ -207,6 +221,16 @@
 	regulators-0 {
 		compatible = "qcom,pmh0101-rpmh-regulators";
 		qcom,pmic-id = "B_E0";
+
+		vreg_l4b_1p8: ldo4 {
+			regulator-name = "vreg_l4b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_AUTO>;
+		};
 
 		vreg_l5b_3p1: ldo5 {
 			regulator-name = "vreg_l5b_3p1";
@@ -530,7 +554,7 @@
 
 	status = "okay";
 
-	panel@0 {
+	display_panel: panel@0 {
 		compatible = "oneplus,infiniti-aa601";
 		reg = <0>;
 
@@ -724,6 +748,57 @@
 		pins = "gpio97";
 		function = "gpio";
 		drive-strength = <6>;
+		bias-disable;
+	};
+};
+
+&pmh0110_d_e0_gpios {
+	ts_avdd_en: ts-avdd-en-state {
+		pins = "gpio9";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+	};
+};
+
+&spi19 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "syna,s3910";
+		reg = <0>;
+		spi-max-frequency = <19000000>;
+
+		interrupts-extended = <&tlmm 158 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 159 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l4b_1p8>;
+		avdd-supply = <&touch_avdd_2v8>;
+
+		panel = <&display_panel>;
+
+		/* 240 Hz; the firmware starts at 125 Hz. */
+		syna,report-rate = <3>;
+
+		wakeup-source;
+
+		pinctrl-0 = <&ts_int_default>, <&ts_reset_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	ts_int_default: ts-int-default-state {
+		pins = "gpio158";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio159";
+		function = "gpio";
+		drive-strength = <8>;
 		bias-disable;
 	};
 };
