@@ -467,6 +467,14 @@ struct apm_module_param_data  {
 
 #define APM_MODULE_PARAM_DATA_SIZE	sizeof(struct apm_module_param_data)
 
+/*
+ * Largest GPR packet sent in-band, headers included. The DSP receives GPR
+ * packets into fixed pools (512 and 4096 bytes in the AudioReach engine's
+ * example configuration) and the GLINK transmit path does not wait for a
+ * larger intent, so a longer parameter list is split between packets.
+ */
+#define AR_INBAND_PKT_MAX_SIZE		4096
+
 struct apm_module_param_shared_data  {
 	uint32_t param_id;
 	uint32_t param_size;
@@ -1131,6 +1139,7 @@ int audioreach_set_media_format(struct q6apm_graph *graph,
 int audioreach_shared_memory_send_eos(struct q6apm_graph *graph);
 int audioreach_gain_set_vol_ctrl(struct q6apm *apm,
 				 const struct audioreach_module *module, int vol);
+int audioreach_check_param_list(const void *buf, size_t len, u32 iid);
 int audioreach_send_u32_param(struct q6apm_graph *graph,
 			      const struct audioreach_module *module,
 			      uint32_t param_id, uint32_t param_val);
