@@ -88,36 +88,19 @@ static void camss_cdm_kick(struct camss_cdm *cdm, u32 *cmd, u32 len)
 	cdm->pending_cnt++;
 }
 
-static bool camss_cdm_slot_pending(const struct camss_cdm *cdm,
-				   unsigned int slot)
-{
-	unsigned int i;
-
-	for (i = 0; i < cdm->pending_cnt; i++)
-		if (cdm->pending[(cdm->pending_head + i) % CDM_NUM_SLOTS] ==
-		    slot)
-			return true;
-
-	return false;
-}
-
 /*
- * Wait until the block that occupies @slot has been fetched, so the
- * slot can be rewritten. The CDM executes blocks in order, so the
- * block in @slot cannot complete before every older pending block;
- * retire one pending block per block-done observation until @slot's
- * own block is observed done.
+ * Wait until the CDM has fetched and executed every submitted block.
+ * One block-done observation retires the oldest pending block; the CDM
+ * executes blocks in order, so draining this way keeps the software
+ * ring state in step with the hardware.
  */
-static int camss_cdm_wait_slot(struct camss_cdm *cdm, unsigned int slot)
+static int camss_cdm_drain(struct camss_cdm *cdm)
 {
 	u32 status;
-	bool done;
-	int ret;
 
-	if (!camss_cdm_slot_pending(cdm, slot))
-		return 0;
+	while (cdm->pending_cnt) {
+		int ret;
 
-	do {
 		ret = readl_poll_timeout_atomic(cdm->base + CDM_IRQ_STATUS,
 						status,
 						status & CDM_IRQ_BL_DONE,
@@ -127,12 +110,27 @@ static int camss_cdm_wait_slot(struct camss_cdm *cdm, unsigned int slot)
 
 		writel(status & CDM_IRQ_BL_DONE, cdm->base + CDM_IRQ_CLEAR);
 
-		done = cdm->pending[cdm->pending_head] == slot;
 		cdm->pending_head = (cdm->pending_head + 1) % CDM_NUM_SLOTS;
 		cdm->pending_cnt--;
-	} while (!done);
+	}
 
 	return 0;
+}
+
+/*
+ * Submit a block and wait for the CDM to finish executing it before
+ * returning. Every later block then starts from a quiescent CDM: the
+ * VFE latches its shadow registers (including the write-master image
+ * address) when it sees the commit command, and a commit that is
+ * executed while earlier register writes are still in flight latches
+ * the previous values.
+ */
+static int camss_cdm_submit(struct camss_cdm *cdm, u32 *cmd, u32 len)
+{
+	camss_cdm_kick(cdm, cmd, len);
+	cdm->slot = (cdm->slot + 1) % CDM_NUM_SLOTS;
+
+	return camss_cdm_drain(cdm);
 }
 
 int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
@@ -149,16 +147,9 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 	spin_lock_irqsave(&cdm->lock, flags);
 
 	/* The change-base must be committed as its own BL. */
-	ret = camss_cdm_wait_slot(cdm, cdm->slot);
-	if (ret)
-		goto unlock;
-
 	cmd = (u32 *)((u8 *)cdm->ring + cdm->slot * CDM_SLOT_SIZE);
 	*cmd = (CDM_CMD_CHANGE_BASE << 24) | (base & 0xffffff);
-	camss_cdm_kick(cdm, cmd, 4);
-	cdm->slot = (cdm->slot + 1) % CDM_NUM_SLOTS;
-
-	ret = camss_cdm_wait_slot(cdm, cdm->slot);
+	ret = camss_cdm_submit(cdm, cmd, 4);
 	if (ret)
 		goto unlock;
 
@@ -166,24 +157,25 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 	{
 		u32 *start = cmd;
 
-	*cmd++ = (CDM_CMD_REG_RANDOM << 24) | (npairs & 0xffff);
-	for (i = 0; i < npairs; i++) {
-		*cmd++ = pairs[2 * i] & 0xffffff;
-		*cmd++ = pairs[2 * i + 1];
+		*cmd++ = (CDM_CMD_REG_RANDOM << 24) | (npairs & 0xffff);
+		for (i = 0; i < npairs; i++) {
+			*cmd++ = pairs[2 * i] & 0xffffff;
+			*cmd++ = pairs[2 * i + 1];
+		}
+		if (commit_reg) {
+			/*
+			 * The commit must be its own command: the VFE latches
+			 * the shadowed register writes when it executes this
+			 * command, and a commit inside the pair list above
+			 * races the writes.
+			 */
+			*cmd++ = (CDM_CMD_REG_RANDOM << 24) | 1;
+			*cmd++ = commit_reg & 0xffffff;
+			*cmd++ = commit_val;
+		}
+		ret = camss_cdm_submit(cdm, start,
+				       (u32)((u8 *)cmd - (u8 *)start));
 	}
-	if (commit_reg) {
-		/*
-		 * The commit must be its own command: the VFE latches the
-		 * shadowed register writes when it executes this command, and
-		 * a commit inside the pair list above races the writes.
-		 */
-		*cmd++ = (CDM_CMD_REG_RANDOM << 24) | 1;
-		*cmd++ = commit_reg & 0xffffff;
-		*cmd++ = commit_val;
-	}
-	camss_cdm_kick(cdm, start, (u32)((u8 *)cmd - (u8 *)start));
-	}
-	cdm->slot = (cdm->slot + 1) % CDM_NUM_SLOTS;
 
 unlock:
 	spin_unlock_irqrestore(&cdm->lock, flags);
@@ -306,6 +298,25 @@ static int camss_cdm_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, cdm);
 
 	ret = devm_pm_runtime_enable(dev);
+	if (ret) {
+		dma_free_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS,
+				  cdm->ring, cdm->ring_dma);
+		return ret;
+	}
+
+	/*
+	 * Hold the CDM, and with it the TITAN_TOP power domain, from probe
+	 * on. Letting the domain power off between sessions loses state
+	 * that no known register write restores: the VFE write masters
+	 * then fetch from their reset address (0), fault the SMMU and
+	 * stop issuing memory writes for the rest of the stream, which
+	 * leaves every frame black. Verified on sm7250: with the domain
+	 * held the same code streams fine, and every readable register -
+	 * VFE, CSID, CSIPHY, CDM, CAMNOC and CPAS top - is identical in
+	 * the working and broken states, so the lost state is not
+	 * software-visible.
+	 */
+	ret = pm_runtime_resume_and_get(dev);
 	if (ret) {
 		dma_free_coherent(dev, CDM_SLOT_SIZE * CDM_NUM_SLOTS,
 				  cdm->ring, cdm->ring_dma);

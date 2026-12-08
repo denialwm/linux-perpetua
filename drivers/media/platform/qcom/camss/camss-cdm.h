@@ -8,6 +8,8 @@
 
 #include <linux/types.h>
 
+#if IS_ENABLED(CONFIG_VIDEO_QCOM_CPAS_CDM)
+
 struct camss_cdm;
 
 /*
@@ -21,7 +23,8 @@ struct camss_cdm;
  * this commit, so it must be a command of its own: a commit placed in the
  * same pair list runs before the address write has landed.
  *
- * The submission is asynchronous; the CDM executes queued blocks in order.
+ * Each block is executed synchronously: the CDM has fetched and run it
+ * before the call returns, so a later block starts from a quiescent CDM.
  * Returns 0 on success.
  */
 int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
@@ -33,7 +36,42 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 int camss_cdm_pm_get(struct camss_cdm *cdm);
 void camss_cdm_pm_put(struct camss_cdm *cdm);
 
+/*
+ * Find the CDM referenced by the CAMSS node's "qcom,cdm" phandle. Returns
+ * NULL when the node has no phandle, so platforms without a CDM fall back
+ * to CPU register writes.
+ */
 struct camss_cdm *camss_cdm_get(struct device *camss_dev);
 
+#else /* !CONFIG_VIDEO_QCOM_CPAS_CDM */
+
+/*
+ * The CDM is only wired up on SoCs whose VFE needs it; without the driver
+ * the CAMSS block programs its registers over CPU MMIO.
+ */
+struct camss_cdm;
+
+static inline int camss_cdm_write(struct camss_cdm *cdm, u32 base,
+				  const u32 *pairs, unsigned int npairs,
+				  u32 commit_reg, u32 commit_val)
+{
+	return -ENODEV;
+}
+
+static inline int camss_cdm_pm_get(struct camss_cdm *cdm)
+{
+	return 0;
+}
+
+static inline void camss_cdm_pm_put(struct camss_cdm *cdm)
+{
+}
+
+static inline struct camss_cdm *camss_cdm_get(struct device *camss_dev)
+{
+	return NULL;
+}
+
+#endif /* !CONFIG_VIDEO_QCOM_CPAS_CDM */
 
 #endif /* __CAMSS_CDM_H__ */

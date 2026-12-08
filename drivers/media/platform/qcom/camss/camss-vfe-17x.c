@@ -248,9 +248,9 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 	writel_relaxed(val, vfe->base + VFE_BUS_WM_STRIDE(wm));
 
 	/*
-	 * With a CDM, vfe_wm_update() programs the image address and enables
-	 * the write master in the same block. Enabling it here would start a
-	 * fetch from the reset address 0 and fault the SMMU.
+	 * With a CDM, vfe_wm_update() commits the image address first and
+	 * then enables the write master in a later block. Enabling it here
+	 * would start a fetch from the reset address 0 and fault the SMMU.
 	 */
 	if (!vfe->camss->cdm) {
 		val = 1 << WM_CFG_EN |
@@ -277,12 +277,27 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 			VFE_BUS_WM_IMAGE_ADDR(wm), addr,
 			VFE_BUS_WM_IMAGE_ADDR_OFFSET(wm), 0,
 			VFE_BUS_WM_FRAME_INC(wm), stride * pix->height,
+		};
+		u32 enable[] = {
 			VFE_BUS_WM_CFG(wm),
 			(1 << WM_CFG_EN) | (MODE_MIPI_RAW << WM_CFG_MODE),
 		};
 
+		/*
+		 * The image address is shadowed and latched by the commit,
+		 * but the write master starts fetching as soon as WM_CFG
+		 * enables it. Commit the address first, then enable the
+		 * write master in a later block: on a freshly powered VFE
+		 * the shadow address is still 0, and a fetch before the
+		 * commit latches faults the SMMU at address 0 and takes the
+		 * write master's write path down for the rest of the
+		 * stream.
+		 */
 		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
 				pairs, ARRAY_SIZE(pairs) / 2,
+				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
+		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
+				enable, ARRAY_SIZE(enable) / 2,
 				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
 		return;
 	}
