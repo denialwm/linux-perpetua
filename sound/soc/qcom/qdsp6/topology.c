@@ -602,6 +602,7 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	struct audioreach_sub_graph *sg;
 	struct audioreach_module *mod;
 	struct snd_soc_dobj *dobj;
+	int ret;
 
 	sg = audioreach_parse_sg_tokens(apm, &tplg_w->priv);
 	if (IS_ERR(sg))
@@ -621,6 +622,20 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 
 		mod->data = NULL;
 		return rc;
+	}
+
+	if (mod->data) {
+		ret = audioreach_check_param_list(mod->data->data,
+						  le32_to_cpu(mod->data->size) - sizeof(*mod->data),
+						  mod->instance_id);
+		if (ret < 0) {
+			dev_err(component->dev,
+				"%s: configuration is not a parameter list of instance 0x%x (%d)\n",
+				w->name, mod->instance_id, ret);
+			kfree(mod->data);
+			mod->data = NULL;
+			return ret;
+		}
 	}
 
 	dobj = &w->dobj;
