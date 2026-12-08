@@ -1928,8 +1928,8 @@
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/kaanapali/iceland/cdsp.mbn",
-			"qcom/kaanapali/iceland/cdsp_dtb.mbn";
+	firmware-name = "qcom/kaanapali/oneplus/iceland/cdsp.mdt",
+			"qcom/kaanapali/oneplus/iceland/cdsp_dtb.mdt";
 
 	status = "okay";
 };
