@@ -57,6 +57,22 @@ enum ar_event_types {
  */
 #define SND_SOC_AR_TPLG_FE_BE_GRAPH_CTL_MIX	256
 #define SND_SOC_AR_TPLG_VOL_CTL			257
+/*
+ * Module parameter control: a TLV bytes control (ops and extops get/put 258,
+ * info "bytes", access tlv_read tlv_write tlv_callback) whose private data
+ * gives AR_TKN_U32_MODULE_INSTANCE_ID, the module instance it reaches while a
+ * graph holding the module is open. The TLV container is
+ * [u32 opcode][u32 length][length bytes]:
+ *  write 0x01001006 (APM_CMD_SET_CFG) + parameter list: set the parameters;
+ *  write 0x01001007 (APM_CMD_GET_CFG) + parameter list, each param_size the
+ *	room for its value: query them, the reply kept for the next read;
+ *  read: 0x02001000 (APM_CMD_RSP_GET_CFG) + [u32 status][parameter list] of
+ *	the last query, opcode and length 0 when there is none.
+ * A parameter list is the in-band APM layout: per parameter the instance ID,
+ * parameter ID, size and error code words, size bytes of value (a multiple of
+ * 4), padding to 8 bytes. Every parameter must address the control's module.
+ */
+#define SND_SOC_AR_TPLG_MODULE_PARAM_CTL	258
 
 /*
  * %AR_TKN_U32_SUB_GRAPH_INSTANCE_ID:		Sub Graph Instance Id

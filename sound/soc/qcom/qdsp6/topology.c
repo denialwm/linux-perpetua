@@ -23,6 +23,10 @@ struct snd_ar_control {
 	struct snd_soc_dapm_widget *w;
 	struct list_head node;
 	struct snd_soc_component *scomp;
+	/* Module parameter control: the reply to the last query */
+	struct mutex param_lock;
+	void *param_rsp;
+	size_t param_rsp_len;
 };
 
 static struct audioreach_graph_info *audioreach_tplg_alloc_graph_info(struct q6apm *apm,
@@ -1607,6 +1611,122 @@ static int audioreach_control_load_mix(struct snd_soc_component *scomp,
 	return 0;
 }
 
+/*
+ * Module parameter control, SND_SOC_AR_TPLG_MODULE_PARAM_CTL (the TLV container
+ * is described with the ID): set or query the parameters of one module
+ * instance while a graph holding it is open.
+ */
+static int audioreach_module_param_put(struct snd_kcontrol *kcontrol,
+				       const unsigned int __user *bytes, unsigned int size)
+{
+	struct soc_bytes_ext *sbe = (struct soc_bytes_ext *)kcontrol->private_value;
+	struct snd_ar_control *scontrol = sbe->dobj.private;
+	struct q6apm *apm = dev_get_drvdata(scontrol->scomp->dev);
+	const size_t max = AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE;
+	void *params, *rsp = NULL;
+	struct snd_ctl_tlv tlv;
+	size_t rsp_cap = 0;
+	int ret;
+
+	if (size < sizeof(tlv))
+		return -EINVAL;
+	if (copy_from_user(&tlv, bytes, sizeof(tlv)))
+		return -EFAULT;
+	if (tlv.numid != APM_CMD_SET_CFG && tlv.numid != APM_CMD_GET_CFG)
+		return -EINVAL;
+	if (tlv.length > size - sizeof(tlv) || tlv.length > max)
+		return -EINVAL;
+
+	params = memdup_user((const u8 __user *)bytes + sizeof(tlv), tlv.length);
+	if (IS_ERR(params))
+		return PTR_ERR(params);
+
+	ret = audioreach_check_param_list(params, tlv.length, scontrol->module_instance_id);
+	if (ret < 0)
+		goto out;
+
+	if (tlv.numid == APM_CMD_GET_CFG) {
+		rsp_cap = sizeof(u32) + tlv.length;
+		rsp = kzalloc(rsp_cap, GFP_KERNEL);
+		if (!rsp) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+
+	ret = q6apm_module_params(apm, scontrol->module_instance_id, tlv.numid, params,
+				  tlv.length, rsp, rsp_cap);
+	if (ret >= 0 && rsp) {
+		mutex_lock(&scontrol->param_lock);
+		kfree(scontrol->param_rsp);
+		scontrol->param_rsp = rsp;
+		scontrol->param_rsp_len = ret;
+		mutex_unlock(&scontrol->param_lock);
+		rsp = NULL;
+	}
+out:
+	kfree(rsp);
+	kfree(params);
+	return ret < 0 ? ret : 0;
+}
+
+static int audioreach_module_param_get(struct snd_kcontrol *kcontrol,
+				       unsigned int __user *bytes, unsigned int size)
+{
+	struct soc_bytes_ext *sbe = (struct soc_bytes_ext *)kcontrol->private_value;
+	struct snd_ar_control *scontrol = sbe->dobj.private;
+	struct snd_ctl_tlv tlv = { };
+	int ret = 0;
+
+	mutex_lock(&scontrol->param_lock);
+	if (scontrol->param_rsp) {
+		tlv.numid = APM_CMD_RSP_GET_CFG;
+		tlv.length = scontrol->param_rsp_len;
+	}
+
+	if (size < sizeof(tlv) + tlv.length)
+		ret = -ENOSPC;
+	else if (copy_to_user(bytes, &tlv, sizeof(tlv)) ||
+		 (tlv.length &&
+		  copy_to_user((u8 __user *)bytes + sizeof(tlv), scontrol->param_rsp, tlv.length)))
+		ret = -EFAULT;
+	mutex_unlock(&scontrol->param_lock);
+
+	return ret;
+}
+
+static int audioreach_control_load_module_param(struct snd_soc_component *scomp,
+						struct snd_ar_control *scontrol,
+						const struct snd_soc_tplg_ctl_hdr *hdr)
+{
+	const struct snd_soc_tplg_vendor_array *c_array;
+	const struct snd_soc_tplg_bytes_control *be;
+	u32 i, n;
+
+	if (le32_to_cpu(hdr->type) != SND_SOC_TPLG_TYPE_BYTES)
+		return -EINVAL;
+
+	be = container_of_const(hdr, struct snd_soc_tplg_bytes_control, hdr);
+	c_array = audioreach_get_module_array(&be->priv);
+	if (!c_array)
+		return -EINVAL;
+
+	n = le32_to_cpu(c_array->num_elems);
+	if (le32_to_cpu(c_array->size) < struct_size(c_array, value, n))
+		return -EINVAL;
+
+	for (i = 0; i < n; i++)
+		if (le32_to_cpu(c_array->value[i].token) == AR_TKN_U32_MODULE_INSTANCE_ID)
+			scontrol->module_instance_id = le32_to_cpu(c_array->value[i].value);
+
+	if (!scontrol->module_instance_id)
+		return -EINVAL;
+
+	mutex_init(&scontrol->param_lock);
+
+	return 0;
+}
+
 static int audioreach_control_load(struct snd_soc_component *scomp, int index,
 				   struct snd_kcontrol_new *kc,
 				   struct snd_soc_tplg_ctl_hdr *hdr)
@@ -1632,6 +1752,16 @@ static int audioreach_control_load(struct snd_soc_component *scomp, int index,
 		sm = (struct soc_mixer_control *)kc->private_value;
 		dobj = &sm->dobj;
 		break;
+	case SND_SOC_AR_TPLG_MODULE_PARAM_CTL:
+		ret = audioreach_control_load_module_param(scomp, scontrol, hdr);
+		if (ret) {
+			dev_err(scomp->dev, "%s: module parameter control without a module instance\n",
+				kc->name);
+			kfree(scontrol);
+			return ret;
+		}
+		dobj = &((struct soc_bytes_ext *)kc->private_value)->dobj;
+		break;
 	default:
 		dev_warn(scomp->dev, "control type not supported %d:%d:%d\n",
 			 hdr->ops.get, hdr->ops.put, hdr->ops.info);
@@ -1648,6 +1778,8 @@ static int audioreach_control_unload(struct snd_soc_component *scomp,
 {
 	struct snd_ar_control *scontrol = dobj->private;
 
+	if (scontrol)
+		kfree(scontrol->param_rsp);
 	kfree(scontrol);
 
 	return 0;
@@ -1660,9 +1792,16 @@ static const struct snd_soc_tplg_kcontrol_ops audioreach_io_ops[] = {
 		audioreach_put_vol_ctrl_audio_mixer, snd_soc_info_volsw},
 };
 
+static const struct snd_soc_tplg_bytes_ext_ops audioreach_bytes_ext_ops[] = {
+	{SND_SOC_AR_TPLG_MODULE_PARAM_CTL, audioreach_module_param_get,
+		audioreach_module_param_put},
+};
+
 static const struct snd_soc_tplg_ops audioreach_tplg_ops = {
 	.io_ops = audioreach_io_ops,
 	.io_ops_count = ARRAY_SIZE(audioreach_io_ops),
+	.bytes_ext_ops = audioreach_bytes_ext_ops,
+	.bytes_ext_ops_count = ARRAY_SIZE(audioreach_bytes_ext_ops),
 
 	.control_load	= audioreach_control_load,
 	.control_unload	= audioreach_control_unload,

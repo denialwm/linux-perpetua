@@ -75,6 +75,77 @@ int q6apm_amdb_register_modules(struct q6apm *apm, const void *payload, size_t l
 	return ret;
 }
 
+static void q6apm_put_audioreach_graph(struct kref *ref);
+
+/*
+ * Set (APM_CMD_SET_CFG) or query (APM_CMD_GET_CFG) parameters of module
+ * instance @iid in-band, while a graph holding it is open: @params is a
+ * parameter list of that instance, checked by the caller. A query's reply,
+ * the APM_CMD_RSP_GET_CFG payload (status word and parameter list), is copied
+ * to @rsp, at most @rsp_cap bytes. Returns the reply's length for a query, 0
+ * for a set, -ENODEV when no open graph holds the module.
+ */
+int q6apm_module_params(struct q6apm *apm, u32 iid, u32 opcode, const void *params,
+			size_t len, void *rsp, size_t rsp_cap)
+{
+	const bool get = opcode == APM_CMD_GET_CFG;
+	struct audioreach_graph *graph = NULL;
+	struct audioreach_module *mod;
+	struct gpr_pkt *pkt;
+	unsigned long flags;
+	u32 token = 0;
+	int ret;
+
+	if ((opcode != APM_CMD_SET_CFG && !get) || (get && (!rsp || !rsp_cap)))
+		return -EINVAL;
+
+	if (READ_ONCE(apm->topology_uncertain))
+		return -EUCLEAN;
+
+	mutex_lock(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (mod && mod->container && mod->container->sub_graph &&
+	    mod->container->sub_graph->info) {
+		graph = idr_find(&apm->graph_idr, mod->container->sub_graph->info->id);
+		if (graph && !kref_get_unless_zero(&graph->refcount))
+			graph = NULL;
+	}
+	mutex_unlock(&apm->lock);
+
+	if (!graph)
+		return -ENODEV;
+
+	if (get) {
+		mutex_lock(&apm->get_cfg_mutex);
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		token = ++apm->get_cfg_token;
+		apm->get_cfg_buf = rsp;
+		apm->get_cfg_cap = rsp_cap;
+		apm->get_cfg_len = 0;
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+	}
+
+	pkt = audioreach_alloc_apm_cmd_pkt(len, opcode, token);
+	if (IS_ERR(pkt)) {
+		ret = PTR_ERR(pkt);
+	} else {
+		memcpy((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, params, len);
+		ret = q6apm_send_cmd_sync(apm, pkt, get ? APM_CMD_RSP_GET_CFG : 0);
+		kfree(pkt);
+	}
+
+	if (get) {
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		apm->get_cfg_buf = NULL;
+		if (!ret)
+			ret = apm->get_cfg_len ? apm->get_cfg_len : -EPROTO;
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+		mutex_unlock(&apm->get_cfg_mutex);
+	}
+	kref_put(&graph->refcount, q6apm_put_audioreach_graph);
+	return ret;
+}
+
 static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, uint32_t graph_id)
 {
 	struct audioreach_graph_info *info;
@@ -1037,6 +1108,8 @@ static int apm_probe(gpr_device_t *gdev)
 
 	mutex_init(&apm->lock);
 	mutex_init(&apm->graph_lock);
+	mutex_init(&apm->get_cfg_mutex);
+	spin_lock_init(&apm->get_cfg_lock);
 	apm->dev = dev;
 	apm->gdev = gdev;
 	init_waitqueue_head(&apm->wait);
@@ -1133,6 +1206,7 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 		case APM_CMD_REGISTER_CFG:
 		case APM_CMD_DEREGISTER_CFG:
 		case AMDB_CMD_REGISTER_MODULES:
+		case APM_CMD_GET_CFG:
 			apm->result.opcode = result->opcode;
 			apm->result.status = result->status;
 			if (result->status)
@@ -1166,6 +1240,26 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 			break;
 		}
 		break;
+	case APM_CMD_RSP_GET_CFG: {
+		unsigned long flags;
+		bool mine = false;
+
+		if (!data->payload || data->payload_size < (int)sizeof(u32))
+			break;
+		/* Only the reply to the query in flight, into its buffer */
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		if (apm->get_cfg_buf && hdr->token == apm->get_cfg_token) {
+			apm->get_cfg_len = min_t(size_t, data->payload_size, apm->get_cfg_cap);
+			memcpy(apm->get_cfg_buf, data->payload, apm->get_cfg_len);
+			apm->result.opcode = hdr->opcode;
+			apm->result.status = *(const u32 *)data->payload;
+			mine = true;
+		}
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+		if (mine)
+			wake_up(&apm->wait);
+		break;
+	}
 	case APM_CMD_RSP_SHARED_MEM_MAP_REGIONS:
 		if (!data->payload || data->payload_size < (int)sizeof(*rsp))
 			break;
