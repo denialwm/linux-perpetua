@@ -4,8 +4,8 @@
 #define __IRIS_PLATFORM_ELIZA_H__
 
 /*
- * Eliza's video core is a two-pipe VPU 3.0, as on QCS8300, but its video
- * clock controller sits on CX and MX: Eliza has no MMCX or MXC.
+ * Eliza's video core is a two-pipe VPU 3.3, and its video clock controller
+ * sits on CX and MX: Eliza has no MMCX or MXC.
  */
 static const char * const eliza_opp_pd_table[] = { "cx", "mx" };
 

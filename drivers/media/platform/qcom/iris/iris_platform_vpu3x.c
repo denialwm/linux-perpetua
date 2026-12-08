@@ -130,17 +130,17 @@ const struct iris_platform_data qcs8300_data = {
 };
 
 /*
- * Shares most of QCS8300 data except:
- * - firmware_desc to the two-pipe VPU 3.0 firmware
- * - opp_pd_tbl to eliza_opp_pd_table: the codec runs on CX and MX
+ * Two-pipe VPU 3.3 on CX and MX rails, sharing SM8650's vpu_ops and resets.
  */
 const struct iris_platform_data eliza_data = {
 	.firmware_desc = &iris_vpu30_p2_gen2_desc,
-	.vpu_ops = &iris_vpu3_ops,
+	.vpu_ops = &iris_vpu33_ops,
 	.icc_tbl = iris_icc_info_vpu3x,
 	.icc_tbl_size = ARRAY_SIZE(iris_icc_info_vpu3x),
-	.clk_rst_tbl = sm8550_clk_reset_table,
-	.clk_rst_tbl_size = ARRAY_SIZE(sm8550_clk_reset_table),
+	.clk_rst_tbl = sm8650_clk_reset_table,
+	.clk_rst_tbl_size = ARRAY_SIZE(sm8650_clk_reset_table),
+	.controller_rst_tbl = sm8650_controller_reset_table,
+	.controller_rst_tbl_size = ARRAY_SIZE(sm8650_controller_reset_table),
 	.bw_tbl_dec = iris_bw_table_dec_vpu3x,
 	.bw_tbl_dec_size = ARRAY_SIZE(iris_bw_table_dec_vpu3x),
 	.pmdomain_tbl = iris_pmdomain_table_vpu3x,
