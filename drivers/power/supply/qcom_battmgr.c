@@ -457,6 +457,9 @@ struct qcom_battmgr_oplus {
 	unsigned int input_num_levels;
 	unsigned long input_state;
 	bool input_cut;
+	/* The board's input limits for a 9 V PD source and a wall charger. */
+	u32 pd_9v_max_ma;
+	u32 wall_max_ma;
 };
 
 /*
@@ -1870,6 +1873,9 @@ static bool qcom_battmgr_oplus_follow_policy(struct qcom_battmgr *battmgr)
 	if (charging == battmgr->oplus.charging)
 		return false;
 
+	/* And the input: a held charge needs no more than 5 V. */
+	schedule_work(&battmgr->oplus_charging_work);
+
 	return !qcom_battmgr_oplus_set_charging(battmgr);
 }
 
@@ -1918,7 +1924,8 @@ static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int be
 		oplus->behaviour = old;
 	mutex_unlock(&battmgr->lock);
 
-	if (resume)
+	/* The charging work follows the input as well. */
+	if (!ret || resume)
 		schedule_work(&battmgr->oplus_charging_work);
 	power_supply_changed(battmgr->bat_psy);
 
@@ -3891,7 +3898,7 @@ static u32 qcom_battmgr_oplus_input_limit_ma(struct qcom_battmgr *battmgr, u32 t
 	case POWER_SUPPLY_USB_TYPE_ACA:
 	case POWER_SUPPLY_USB_TYPE_C:
 	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
-		return 3000;
+		return battmgr->oplus.wall_max_ma;
 	default:
 		return 500;
 	}
@@ -3950,7 +3957,7 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
 	if (offer_ma <= 500)
 		return OPLUS_PD_9V_LIMIT_MA;
 
-	return min(offer_ma, OPLUS_PD_9V_MAX_MA);
+	return min(offer_ma, battmgr->oplus.pd_9v_max_ma);
 }
 
 /* A valid 5 V source reads above this even at no load. */
@@ -3965,6 +3972,22 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
  * Plug and unplug notifications can fire while VBUS is still down, so first
  * wait for the source; with the bus collapsed there is nothing to ask.
  */
+/*
+ * A held charge or a connector being cooled needs no more than 5 V: as the
+ * stock charger does, take the input down to 500 mA and ask the source for
+ * 5 V again. The input then ramps at 5 V.
+ */
+static void qcom_battmgr_oplus_pd_5v(struct qcom_battmgr *battmgr)
+{
+	mutex_lock(&battmgr->lock);
+	if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_VOLT_NOW, 0) &&
+	    battmgr->usb.voltage_now >= OPLUS_PD_9V_MIN_UV &&
+	    !qcom_battmgr_oplus_set_input_limit(battmgr, 500000) &&
+	    !qcom_battmgr_oplus_set_pdo(battmgr, 5000))
+		dev_info(battmgr->dev, "charge held or connector cooled: PD source back at 5 V\n");
+	mutex_unlock(&battmgr->lock);
+}
+
 static bool qcom_battmgr_oplus_pd_9v(struct qcom_battmgr *battmgr)
 {
 	bool raised = false, vbus = false;
@@ -4185,14 +4208,21 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	u32 cap_ma = U32_MAX;
 	u32 type, collapsed;
 	bool sagged = false;
+	bool low;
 	u32 limit_ma;
 	int ret;
 
 	mutex_lock(&battmgr->lock);
 	/* The connector's state first: a suspended input may read offline. */
 	ret = qcom_battmgr_oplus_cool_input(battmgr, &cap_ma);
-	if (ret || !cap_ma)
+	if (ret)
 		goto out;
+	if (!cap_ma) {
+		/* No input: no 9 V on a connector too hot for it either. */
+		mutex_unlock(&battmgr->lock);
+		qcom_battmgr_oplus_pd_5v(battmgr);
+		return 0;
+	}
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
 	if (ret || !battmgr->usb.online)
 		goto out;
@@ -4212,6 +4242,13 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	case POWER_SUPPLY_USB_TYPE_PD:
 	case POWER_SUPPLY_USB_TYPE_PD_DRP:
 	case POWER_SUPPLY_USB_TYPE_PD_PPS:
+		mutex_lock(&battmgr->lock);
+		low = qcom_battmgr_oplus_charge_held(battmgr) || battmgr->oplus.input_state;
+		mutex_unlock(&battmgr->lock);
+		if (low) {
+			qcom_battmgr_oplus_pd_5v(battmgr);
+			break;
+		}
 		if (qcom_battmgr_oplus_pd_9v(battmgr)) {
 			bool need_src_probe = false;
 
@@ -4758,6 +4795,21 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	ret = qcom_battmgr_charge_limit_init(battmgr);
 	if (ret)
 		return ret;
+
+	/*
+	 * The Kaanapali tablet takes 3 A from a wall charger and from a 9 V PD
+	 * source; a board may take less, as its stock charger does.
+	 */
+	battmgr->oplus.pd_9v_max_ma = OPLUS_PD_9V_MAX_MA;
+	battmgr->oplus.wall_max_ma = 3000;
+	if (qcom_battmgr_oplus_host_charging(battmgr)) {
+		u32 ua;
+
+		if (!device_property_read_u32(dev, "oneplus,pd-9v-input-limit-microamp", &ua))
+			battmgr->oplus.pd_9v_max_ma = clamp(ua / 1000, 500U, OPLUS_PD_9V_MAX_MA);
+		if (!device_property_read_u32(dev, "oneplus,wall-input-limit-microamp", &ua))
+			battmgr->oplus.wall_max_ma = clamp(ua / 1000, 500U, 3000U);
+	}
 
 	ret = qcom_battmgr_input_limit_init(battmgr);
 	if (ret)
