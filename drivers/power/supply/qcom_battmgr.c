@@ -101,6 +101,11 @@ enum qcom_battmgr_variant {
 #define USB_MOISTURE_DET_EN		8
 #define USB_MOISTURE_DET_STS		9
 #define USB_VBUS_COLLAPSE_STATUS	14
+#define USB_OTG_AP_ENABLE		17
+#define USB_CID_STATUS			21
+#define USB_TYPEC_MODE			22
+#define USB_OTG_VBUS_REGULATOR_ENABLE	24
+#define USB_OTG_BOOST_CURRENT		64
 
 #define BATTMGR_WLS_PROPERTY_GET	0x34
 #define BATTMGR_WLS_PROPERTY_SET	0x35
@@ -2450,12 +2455,9 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		switch (notification) {
 		case NOTIF_OPLUS_OTG_ENABLE:
 		case NOTIF_OPLUS_OTG_DISABLE:
-			/* Only the Kaanapali firmware leaves OTG to the host. */
-			if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
-				battmgr->oplus.otg_state =
-					notification == NOTIF_OPLUS_OTG_ENABLE;
-				schedule_work(&battmgr->oplus_otg_work);
-			}
+			battmgr->oplus.otg_state =
+				notification == NOTIF_OPLUS_OTG_ENABLE;
+			schedule_work(&battmgr->oplus_otg_work);
 			power_supply_changed(battmgr->usb_psy);
 			return;
 		case NOTIF_OPLUS_PLUGIN_IRQ:
@@ -2905,6 +2907,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->usb.usb_type = qcom_battmgr_oplus_usb_type(battmgr->oplus.value);
 			break;
 		case USB_VBUS_COLLAPSE_STATUS:
+		case USB_CID_STATUS:
 			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
 			break;
 		default:
@@ -3236,6 +3239,24 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_AP_ENABLE, 1);
 		if (ret)
 			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
+	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_OTG_AP_ENABLE, 1);
+		if (ret)
+			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
+		/*
+		 * If a plug was already inserted before boot (CID asserted),
+		 * ensure Type-C is in DRP (0) so bus-powered OTG sinks attach.
+		 */
+		battmgr->oplus.value = 0;
+		if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+						   USB_CID_STATUS, 0) &&
+		    battmgr->oplus.value) {
+			ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+							    USB_TYPEC_MODE, 0);
+			if (ret)
+				dev_warn(battmgr->dev, "failed to set Type-C DRP mode\n");
+		}
 	}
 
 	if (qcom_battmgr_oplus_host_charging(battmgr)) {
@@ -3276,20 +3297,30 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, oplus_otg_work);
+	unsigned int set_op, boost_prop, vbus_prop;
 	int ret;
+
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+		set_op = BATTMGR_USB_PROPERTY_SET;
+		boost_prop = USB_OTG_BOOST_CURRENT;
+		vbus_prop = USB_OTG_VBUS_REGULATOR_ENABLE;
+	} else {
+		set_op = BATTMGR_OPLUS_PROPERTY_SET;
+		boost_prop = OPLUS_USB_OTG_BOOST_CURRENT;
+		vbus_prop = OPLUS_USB_OTG_VBUS_REGULATOR_ENABLE;
+	}
 
 	mutex_lock(&battmgr->lock);
 	if (battmgr->oplus.otg_state) {
-		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_BOOST_CURRENT, 2000);
-		if (ret) {
-			dev_err(battmgr->dev, "failed to set OTG boost current\n");
-			goto out;
-		}
+		ret = qcom_battmgr_request_property(battmgr, set_op, boost_prop, 2000);
+		if (ret)
+			dev_warn(battmgr->dev, "failed to set OTG boost current: %d\n", ret);
 	}
 
-	ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_VBUS_REGULATOR_ENABLE, battmgr->oplus.otg_state);
+	ret = qcom_battmgr_request_property(battmgr, set_op, vbus_prop, battmgr->oplus.otg_state);
 	if (ret) {
-		dev_err(battmgr->dev, "failed to %s OTG VBUS\n", battmgr->oplus.otg_state ? "enable" : "disable");
+		dev_err(battmgr->dev, "failed to %s OTG VBUS: %d\n",
+			battmgr->oplus.otg_state ? "enable" : "disable", ret);
 		goto out;
 	}
 
