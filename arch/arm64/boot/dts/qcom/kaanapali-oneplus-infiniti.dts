@@ -413,6 +413,9 @@
 		compatible = "qcom,kaanapali-sndcard", "qcom,sm8450-sndcard";
 		model = "OnePlus-15";
 
+		pinctrl-0 = <&speaker_mi2s_active>;
+		pinctrl-names = "default";
+
 		/*
 		 * Stock biases every microphone at 2.7 V and feeds AMIC3 and
 		 * AMIC4 from MIC BIAS4 and MIC BIAS3, AMIC5 from MIC BIAS1.
@@ -426,6 +429,22 @@
 				"TX SWR_INPUT1", "ADC2_OUTPUT",
 				"TX SWR_INPUT2", "ADC3_OUTPUT",
 				"TX SWR_INPUT3", "ADC4_OUTPUT";
+
+		speaker-playback-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai PRIMARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&speaker_top>, <&speaker_bottom>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
 
 		wcd-capture-dai-link {
 			link-name = "WCD Capture";
@@ -1429,6 +1448,44 @@
 	gpio-reserved-ranges = <36 8>, <74 1>, <119 2>, <144 4>;
 };
 
+&i2c0 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Top speaker, left I2S slot as on stock */
+	speaker_top: audio-codec@34 {
+		compatible = "nxp,tfa9865";
+		reg = <0x34>;
+
+		reset-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_top_reset>;
+		pinctrl-names = "default";
+
+		nxp,sense-slot = <0>;
+		sound-name-prefix = "Top";
+		#sound-dai-cells = <0>;
+	};
+
+	/* Bottom speaker, right I2S slot */
+	speaker_bottom: audio-codec@35 {
+		compatible = "nxp,tfa9865";
+		reg = <0x35>;
+
+		reset-gpios = <&tlmm 160 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_bottom_reset>;
+		pinctrl-names = "default";
+
+		nxp,sense-slot = <1>;
+		sound-name-prefix = "Bottom";
+		#sound-dai-cells = <0>;
+	};
+};
+
 &i2c21 {
 	clock-frequency = <400000>;
 
@@ -1941,6 +1998,17 @@
 	};
 };
 
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	dai@10 {
+		reg = <PRIMARY_MI2S_RX>;
+		clocks = <&q6prmcc LPASS_CLK_ID_PRI_MI2S_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/kaanapali/oneplus/infiniti/adsp.mdt",
 			"qcom/kaanapali/oneplus/infiniti/adsp_dtb.mdt";
@@ -2079,6 +2147,50 @@
 		pins = "gpio159";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	speaker_bottom_reset: speaker-bottom-reset-state {
+		pins = "gpio160";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	speaker_mi2s_active: speaker-mi2s-active-state {
+		sck-pins {
+			pins = "gpio122";
+			function = "i2s0_sck";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio123";
+			function = "i2s0_data0";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "i2s0_data1";
+			drive-strength = <4>;
+			bias-pull-down;
+		};
+
+		ws-pins {
+			pins = "gpio125";
+			function = "i2s0_ws";
+			drive-strength = <4>;
+			bias-disable;
+		};
+	};
+
+	speaker_top_reset: speaker-top-reset-state {
+		pins = "gpio2";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 
