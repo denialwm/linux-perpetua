@@ -265,7 +265,10 @@ static int iris_hfi_gen2_handle_session_error(struct iris_inst *inst,
 		break;
 	}
 
-	dev_err(core->dev, "session error received %#x: %s\n", pkt->type, error);
+	dev_err(core->dev,
+		"session error received %#x: %s (port %#x, payload info %#x, payload %#x)\n",
+		pkt->type, error, pkt->port, pkt->payload_info,
+		pkt->size > sizeof(*pkt) ? pkt->payload[0] : 0);
 	iris_vb2_queue_error(inst);
 	iris_inst_change_state(inst, IRIS_INST_ERROR);
 
