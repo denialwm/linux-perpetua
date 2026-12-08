@@ -3591,12 +3591,10 @@
 
 			clocks = <&gcc GCC_VIDEO_AXI0_CLK>,
 				 <&videocc VIDEO_CC_MVS0C_CLK>,
-				 <&videocc VIDEO_CC_MVS0_CLK>,
-				 <&gcc GCC_VIDEO_AXI1_CLK>;
+				 <&videocc VIDEO_CC_MVS0_CLK>;
 			clock-names = "iface",
 				      "core",
-				      "vcodec0_core",
-				      "iface1";
+				      "vcodec0_core";
 
 			interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
 					 &config_noc SLAVE_VENUS_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,

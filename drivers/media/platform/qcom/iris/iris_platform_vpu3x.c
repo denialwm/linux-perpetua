@@ -133,7 +133,6 @@ const struct iris_platform_data qcs8300_data = {
  * Shares most of QCS8300 data except:
  * - firmware_desc to the two-pipe VPU 3.0 firmware
  * - opp_pd_tbl to eliza_opp_pd_table: the codec runs on CX and MX
- * - clk_tbl to eliza_clk_table, with the second AXI clock
  */
 const struct iris_platform_data eliza_data = {
 	.firmware_desc = &iris_vpu30_p2_gen2_desc,
@@ -148,8 +147,8 @@ const struct iris_platform_data eliza_data = {
 	.pmdomain_tbl_size = ARRAY_SIZE(iris_pmdomain_table_vpu3x),
 	.opp_pd_tbl = eliza_opp_pd_table,
 	.opp_pd_tbl_size = ARRAY_SIZE(eliza_opp_pd_table),
-	.clk_tbl = eliza_clk_table,
-	.clk_tbl_size = ARRAY_SIZE(eliza_clk_table),
+	.clk_tbl = sm8550_clk_table,
+	.clk_tbl_size = ARRAY_SIZE(sm8550_clk_table),
 	.opp_clk_tbl = iris_opp_clk_table_vpu3x,
 	/* Upper bound of DMA address range */
 	.dma_mask = 0xe0000000 - 1,

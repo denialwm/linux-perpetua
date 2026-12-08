@@ -220,7 +220,6 @@ int iris_vpu_power_off_controller(struct iris_core *core)
 disable_power:
 	iris_disable_unprepare_clock(core, IRIS_AHB_CLK);
 	iris_disable_unprepare_clock(core, IRIS_CTRL_CLK);
-	iris_disable_unprepare_clock(core, IRIS_AXI1_CLK);
 	iris_disable_unprepare_clock(core, IRIS_AXI_CLK);
 	iris_disable_power_domains(core, core->pmdomain_tbl->pd_devs[IRIS_CTRL_POWER_DOMAIN]);
 
@@ -264,14 +263,9 @@ int iris_vpu_power_on_controller(struct iris_core *core)
 	if (ret)
 		goto err_disable_power;
 
-	/* A second AXI port, where the platform has one. */
-	ret = iris_prepare_enable_clock(core, IRIS_AXI1_CLK);
-	if (ret && ret != -ENOENT)
-		goto err_disable_axi_clock;
-
 	ret = iris_prepare_enable_clock(core, IRIS_CTRL_CLK);
 	if (ret)
-		goto err_disable_axi1_clock;
+		goto err_disable_axi_clock;
 
 	ret = iris_prepare_enable_clock(core, IRIS_AHB_CLK);
 	if (ret && ret != -ENOENT)
@@ -281,8 +275,6 @@ int iris_vpu_power_on_controller(struct iris_core *core)
 
 err_disable_ctrl_clock:
 	iris_disable_unprepare_clock(core, IRIS_CTRL_CLK);
-err_disable_axi1_clock:
-	iris_disable_unprepare_clock(core, IRIS_AXI1_CLK);
 err_disable_axi_clock:
 	iris_disable_unprepare_clock(core, IRIS_AXI_CLK);
 err_disable_power:
