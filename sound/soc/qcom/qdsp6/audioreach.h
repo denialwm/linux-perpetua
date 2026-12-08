@@ -50,6 +50,46 @@ struct q6apm_graph;
 #define APM_CMD_GET_SPF_STATE		0x01001021
 #define APM_CMD_RSP_GET_SPF_STATE	0x02001007
 
+/* Audio Module Data Base (AMDB) service, at AMDB_MODULE_INSTANCE_ID */
+#define AMDB_CMD_REGISTER_MODULES	0x0100101E
+#define AMDB_MODULE_REG_STRUCT_V1	1
+#define AMDB_INTERFACE_TYPE_CAPI	2
+#define AMDB_INTERFACE_VERSION_CAPI_V3	3
+
+/**
+ * struct amdb_module_registration - AMDB_CMD_REGISTER_MODULES payload header
+ * @proc_domain: processor domain the modules run in (APM_PROC_DOMAIN_ID_*)
+ * @num_modules: number of struct amdb_module_reg_info records that follow
+ * @struct_version: AMDB_MODULE_REG_STRUCT_V1
+ */
+struct amdb_module_registration {
+	u32 proc_domain;
+	u32 num_modules;
+	u32 struct_version;
+} __packed;
+
+/**
+ * struct amdb_module_reg_info - one CAPI v3 module of AMDB_CMD_REGISTER_MODULES
+ * @interface_type: AMDB_INTERFACE_TYPE_CAPI
+ * @interface_version: AMDB_INTERFACE_VERSION_CAPI_V3
+ * @module_type: AMDB module type (2: generic)
+ * @module_id: module ID the graphs name
+ * @file_name_len: bytes of shared object file name that follow
+ * @tag_len: bytes of entry point tag that follow the file name
+ * @error_code: written by the DSP for out-of-band payloads only
+ *
+ * Followed by the file name, the tag and padding to 4 bytes.
+ */
+struct amdb_module_reg_info {
+	u16 interface_type;
+	u16 interface_version;
+	u32 module_type;
+	u32 module_id;
+	u16 file_name_len;
+	u16 tag_len;
+	u32 error_code;
+} __packed;
+
 #define APM_MODULE_INSTANCE_ID		0x00000001
 #define PRM_MODULE_INSTANCE_ID		0x00000002
 #define AMDB_MODULE_INSTANCE_ID		0x00000003
@@ -1084,6 +1124,8 @@ struct audioreach_module {
 	struct audioreach_container *container;
 	struct snd_soc_dapm_widget *widget;
 	struct audioreach_module_priv_data *data;
+	/* Non-zero when the topology data of the module was rejected: no graph holding it opens */
+	int tplg_error;
 };
 
 struct audioreach_module_config {
@@ -1127,6 +1169,10 @@ void audioreach_graph_free_buf(struct q6apm_graph *graph);
 int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev, struct gpr_ibasic_rsp_result_t *result,
 			     struct mutex *cmd_lock, gpr_port_t *port, wait_queue_head_t *cmd_wait,
 			     const struct gpr_pkt *pkt, uint32_t rsp_opcode);
+int audioreach_send_cmd_sync_status(struct device *dev, gpr_device_t *gdev,
+				    struct gpr_ibasic_rsp_result_t *result, struct mutex *cmd_lock,
+				    gpr_port_t *port, wait_queue_head_t *cmd_wait,
+				    const struct gpr_pkt *pkt, u32 rsp_opcode, u32 *dsp_status);
 int audioreach_graph_send_cmd_sync(struct q6apm_graph *graph, const struct gpr_pkt *pkt,
 				   uint32_t rsp_opcode);
 int audioreach_voice_set_vsid(struct q6apm_graph *graph, u32 vsid);

@@ -349,6 +349,14 @@ enum ar_event_types {
 #define AR_AUDIO_IF_CLK_INVERTED		1
 
 #define SND_SOC_AR_TPLG_MODULE_CFG_TYPE 0x01001006
+/*
+ * AMDB registration of a dynamically loaded module, in a module widget's
+ * private data with the same header: the payload of AMDB_CMD_REGISTER_MODULES
+ * (proc_domain, num_modules, struct_version = 1, then per module the 16-bit
+ * interface type 2 and version 3, module type, module ID, 16-bit file name and
+ * tag lengths, an error code word, the file name, the tag, padding to 4 bytes).
+ */
+#define SND_SOC_AR_TPLG_AMDB_REG_TYPE	0x0100101E
 struct audioreach_module_priv_data {
 	__le32 size;	/* size in bytes of the array, including all elements */
 	__le32 type;	/* SND_SOC_AR_TPLG_MODULE_CFG_TYPE */
