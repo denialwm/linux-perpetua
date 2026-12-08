@@ -1675,6 +1675,72 @@ int audioreach_shmem_register_event(struct q6apm_graph *graph, int bytes, int nu
 }
 EXPORT_SYMBOL_GPL(audioreach_shmem_register_event);
 
+int audioreach_register_module_event(struct q6apm_graph *graph, u32 module_iid,
+				     u32 event_id, bool is_register,
+				     const void *cfg, size_t cfg_size)
+{
+	struct apm_module_register_events *event;
+	struct gpr_pkt *pkt __free(kfree) = NULL;
+	size_t payload_size;
+	void *p;
+
+	if (!graph || !module_iid || (cfg_size && !cfg))
+		return -EINVAL;
+	if (cfg_size > U32_MAX - sizeof(*event))
+		return -EOVERFLOW;
+
+	payload_size = ALIGN(sizeof(*event) + cfg_size, 8);
+	pkt = audioreach_alloc_cmd_pkt(payload_size, APM_CMD_REGISTER_MODULE_EVENTS, 0,
+				       graph->port->id, module_iid);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+	event = p;
+	event->module_instance_id = module_iid;
+	event->event_id = event_id;
+	event->is_register = is_register ? 1 : 0;
+	event->event_config_payload_size = cfg_size;
+	if (cfg_size)
+		memcpy(event + 1, cfg, cfg_size);
+
+	return audioreach_graph_send_cmd_sync(graph, pkt, 0);
+}
+EXPORT_SYMBOL_GPL(audioreach_register_module_event);
+
+int audioreach_set_silence_detection(struct q6apm_graph *graph, u32 module_iid,
+				     bool enable, u32 duration_ms)
+{
+	struct apm_module_param_data *param_data;
+	struct param_id_silence_detection_t *cfg;
+	struct gpr_pkt *pkt __free(kfree) = NULL;
+	size_t payload_size;
+	void *p;
+
+	if (!graph || !module_iid)
+		return -EINVAL;
+
+	payload_size = ALIGN(APM_MODULE_PARAM_DATA_SIZE + sizeof(*cfg), 8);
+	pkt = audioreach_alloc_cmd_pkt(payload_size, APM_CMD_SET_CFG, 0,
+				       graph->port->id, module_iid);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+	param_data = p;
+	param_data->module_instance_id = module_iid;
+	param_data->param_id = PARAM_ID_SILENCE_DETECTION;
+	param_data->param_size = sizeof(*cfg);
+	param_data->error_code = 0;
+
+	cfg = p + APM_MODULE_PARAM_DATA_SIZE;
+	cfg->enable_detection = enable ? 1 : 0;
+	cfg->detection_duration_ms = duration_ms;
+
+	return audioreach_graph_send_cmd_sync(graph, pkt, 0);
+}
+EXPORT_SYMBOL_GPL(audioreach_set_silence_detection);
+
 static int audioreach_shmem_set_media_format(struct q6apm_graph *graph,
 					     const struct audioreach_module *module,
 					     const struct audioreach_module_config *mcfg)

@@ -628,6 +628,11 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 			if (graph->cb)
 				graph->cb(client_event, hdr->token, data->payload, graph->priv);
 			break;
+		default:
+			client_event = APM_CLIENT_EVENT_MODULE_EVENT;
+			if (graph->cb)
+				graph->cb(client_event, hdr->token, data->payload, graph->priv);
+			break;
 		}
 
 		break;
