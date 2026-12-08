@@ -9,7 +9,7 @@
 #include "iris_hfi_gen2_packet.h"
 
 #define UNSPECIFIED_COLOR_FORMAT 5
-#define NUM_SYS_INIT_PACKETS 8
+#define NUM_SYS_INIT_PACKETS 10
 
 #define SYS_INIT_PKT_SIZE (sizeof(struct iris_hfi_header) + \
 	NUM_SYS_INIT_PACKETS * (sizeof(struct iris_hfi_packet) + sizeof(u32)))
