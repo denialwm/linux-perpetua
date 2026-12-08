@@ -688,6 +688,23 @@ u16 qcom_adc_tm5_gen2_temp_res_scale(int temp)
 }
 EXPORT_SYMBOL(qcom_adc_tm5_gen2_temp_res_scale);
 
+/*
+ * The threshold code of a 100k thermistor in the ratiometric full scale
+ * of the ADC that measures it, as qcom_vadc7_scale_hw_calib_therm() reads
+ * it back.
+ */
+u16 qcom_adc_tm5_temp_res_scale(const struct adc5_data *data, int temp)
+{
+	s64 resistance;
+
+	resistance = qcom_vadc_map_temp_voltage(adcmap7_100k,
+						ARRAY_SIZE(adcmap7_100k), temp);
+
+	return div64_s64(resistance * data->full_scale_code_raw,
+			 resistance + R_PU_100K);
+}
+EXPORT_SYMBOL(qcom_adc_tm5_temp_res_scale);
+
 int qcom_adc5_hw_scale(enum vadc_scale_fn_type scaletype,
 		    unsigned int prescale_ratio,
 		    const struct adc5_data *data,
