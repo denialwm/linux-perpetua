@@ -385,6 +385,9 @@ struct qcom_battmgr_wireless {
 
 struct qcom_battmgr_oplus {
 	bool otg_state;
+	bool boot_reattached;
+	bool src_probed;
+	bool reattaching;
 	bool input_suspended;
 	u32 value;
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
@@ -495,7 +498,9 @@ struct qcom_battmgr {
 	struct delayed_work hold_work;
 	struct work_struct oplus_otg_work;
 	struct work_struct oplus_charging_work;
+	struct work_struct oplus_cid_work;
 	struct delayed_work oplus_poll_work;
+	struct delayed_work oplus_reattach_work;
 
 	/* What the last poll of the OnePlus SM8750 firmware saw. */
 	int poll_status;
@@ -2458,9 +2463,15 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			battmgr->oplus.otg_state =
 				notification == NOTIF_OPLUS_OTG_ENABLE;
 			schedule_work(&battmgr->oplus_otg_work);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750 &&
+			    !battmgr->oplus.otg_state)
+				schedule_work(&battmgr->oplus_cid_work);
 			power_supply_changed(battmgr->usb_psy);
 			return;
 		case NOTIF_OPLUS_PLUGIN_IRQ:
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+				schedule_work(&battmgr->oplus_cid_work);
+			fallthrough;
 		case NOTIF_OPLUS_APSD_DONE:
 		case NOTIF_OPLUS_PD_SOURCECAP_DONE:
 			if (qcom_battmgr_oplus_host_charging(battmgr))
@@ -2469,9 +2480,14 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			return;
 		case NOTIF_OPLUS_TYPEC_STATE_CHANGE:
 		case NOTIF_OPLUS_POWER_ROLE_STATUS:
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+				schedule_work(&battmgr->oplus_cid_work);
 			power_supply_changed(battmgr->usb_psy);
 			return;
 		case NOTIF_OPLUS_CID_DETECT:
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+				schedule_work(&battmgr->oplus_cid_work);
+			return;
 		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
 			return;
 		}
@@ -2506,6 +2522,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		power_supply_changed(battmgr->bat_psy);
 		break;
 	case NOTIF_USB_PROPERTY:
+		if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+			schedule_work(&battmgr->oplus_cid_work);
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
@@ -3246,16 +3264,20 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
 		/*
 		 * If a plug was already inserted before boot (CID asserted),
-		 * ensure Type-C is in DRP (0) so bus-powered OTG sinks attach.
+		 * wait for UCSI and pmic_glink_altmode PAN Enable to finish,
+		 * then briefly cycle Type-C DISABLE -> DRP so any dock
+		 * attached during early boot re-attaches cleanly with Linux
+		 * listening and DP SVID armed.
 		 */
 		battmgr->oplus.value = 0;
-		if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+		if (!battmgr->oplus.boot_reattached &&
+		    !qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
 						   USB_CID_STATUS, 0) &&
 		    battmgr->oplus.value) {
-			ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
-							    USB_TYPEC_MODE, 0);
-			if (ret)
-				dev_warn(battmgr->dev, "failed to set Type-C DRP mode\n");
+			battmgr->oplus.boot_reattached = true;
+			battmgr->oplus.src_probed = true;
+			mod_delayed_work(system_dfl_wq, &battmgr->oplus_reattach_work,
+					 2 * HZ);
 		}
 	}
 
@@ -3292,6 +3314,173 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	 * that read the supplies before the firmware came up to read again.
 	 */
 	qcom_battmgr_supplies_changed(battmgr);
+}
+
+/*
+ * Fixed Supply PDO flags (USB PD 3.x Table 6-9):
+ *   bit 29: Dual-Role Power (partner accepts attaching to our SRC mode)
+ *   bit 27: Unconstrained Power (wall-powered dock / monitor)
+ *   bit 26: USB Communications Capable (hub/dock/monitor, not a wall charger)
+ *   bit 25: Dual-Role Data
+ *
+ * Also require a >5 V fixed supply PDO (9 V / 15 V / 20 V PD pass-through)
+ * so a 5 V USB-C PD laptop on AC power does not match and drop USB gadget
+ * sessions.
+ */
+#define OPLUS_PDO_FIXED_DRP_USB	(BIT(29) | BIT(27) | BIT(26) | BIT(25))
+
+static bool qcom_battmgr_oplus_is_drp_pd_dock(const u32 *pdos)
+{
+	unsigned int i;
+
+	if ((pdos[0] >> 30) != 0 ||
+	    (pdos[0] & OPLUS_PDO_FIXED_DRP_USB) != OPLUS_PDO_FIXED_DRP_USB)
+		return false;
+
+	for (i = 1; i < OPLUS_SOURCE_PDOS && pdos[i]; i++) {
+		if ((pdos[i] >> 30) == 0 &&
+		    ((pdos[i] >> 10) & 0x3ff) * 50 > 5000)
+			return true;
+	}
+
+	return false;
+}
+
+#define OPLUS_TYPEC_REATTACH_DELAY_MS	30
+
+/*
+ * On OnePlus SM8750, the ADSP PD policy engine runs a 70 ms SNK-only SVID
+ * probe on every PD 3.0 Sink attach, which beats any OPM DR_SWAP (deferred
+ * by LPM's 125 ms idle timer) and latches VDMContractState = 2 (failed),
+ * permanently blocking DisplayPort AltMode on wall-powered DRP docks/monitors.
+ *
+ * Briefly cycling Type-C DISABLE -> 30 ms -> SRC (right after ADSP's detach
+ * handler finishes resetting PortRole to DRP at ~3 ms, and before the partner
+ * re-attaches at ~125 ms) lets the dock attach with the tablet as SRC/DFP so
+ * DP AltMode negotiates cleanly before the dock PR_SWAPs back to Sink for PD
+ * charging. Restoring DRP afterward keeps future plugs working normally.
+ */
+static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr);
+
+static void qcom_battmgr_oplus_reattach_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr =
+		container_of(work, struct qcom_battmgr, oplus_reattach_work.work);
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	if (qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					  USB_CID_STATUS, 0) ||
+	    !battmgr->oplus.value) {
+		mutex_unlock(&battmgr->lock);
+		return;
+	}
+	/*
+	 * If a non-PD source (SuperVOOC/DCP wall charger or USB host PC) is
+	 * already online at boot, leave it untouched so charging or USB gadget
+	 * sessions are not interrupted. For PD sources, only cycle wall-powered
+	 * DRP USB docks/monitors with >5 V PDOs (skip pure PD wall chargers and
+	 * 5 V USB-C PD laptops on AC power). If nothing is online yet despite
+	 * CID being asserted, a bus-powered OTG sink/hub is waiting for
+	 * SRC/DRP after boot.
+	 */
+	if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					   USB_ONLINE, 0) &&
+	    battmgr->usb.online) {
+		u32 type;
+
+		if (!qcom_battmgr_oplus_charger_type(battmgr, &type)) {
+			switch (qcom_battmgr_oplus_usb_type(type)) {
+			case POWER_SUPPLY_USB_TYPE_PD:
+			case POWER_SUPPLY_USB_TYPE_PD_DRP:
+			case POWER_SUPPLY_USB_TYPE_PD_PPS: {
+				const u32 *pdos = battmgr->oplus.source_pdos;
+
+				if (!pdos[0])
+					qcom_battmgr_oplus_pd_9v_limit_ma(battmgr);
+				if (!qcom_battmgr_oplus_is_drp_pd_dock(pdos)) {
+					mutex_unlock(&battmgr->lock);
+					return;
+				}
+				break;
+			}
+			default:
+				mutex_unlock(&battmgr->lock);
+				return;
+			}
+		}
+	}
+
+	dev_dbg(battmgr->dev, "cycling Type-C DISABLE -> SRC -> DRP\n");
+	battmgr->oplus.reattaching = true;
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					    USB_TYPEC_MODE, 3);
+	if (ret) {
+		battmgr->oplus.reattaching = false;
+		mutex_unlock(&battmgr->lock);
+		dev_warn(battmgr->dev, "failed to disable Type-C for reattach: %d\n", ret);
+		return;
+	}
+	mutex_unlock(&battmgr->lock);
+
+	msleep(OPLUS_TYPEC_REATTACH_DELAY_MS);
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					    USB_TYPEC_MODE, 2);
+	mutex_unlock(&battmgr->lock);
+	if (ret)
+		dev_warn(battmgr->dev, "failed to set Type-C SRC mode: %d\n", ret);
+
+	msleep(3500);
+
+	mutex_lock(&battmgr->lock);
+	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+				      USB_TYPEC_MODE, 0);
+	mutex_unlock(&battmgr->lock);
+
+	/*
+	 * If a SRC-only dumb wall charger was plugged in at boot, it ignored
+	 * our SRC window; nudge DISABLE -> DRP once so Look4Connection re-arms.
+	 */
+	msleep(250);
+	mutex_lock(&battmgr->lock);
+	if (!battmgr->oplus.otg_state &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					   USB_CID_STATUS, 0) &&
+	    battmgr->oplus.value &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					   USB_ONLINE, 0) &&
+	    !battmgr->usb.online) {
+		qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					      USB_TYPEC_MODE, 3);
+		mutex_unlock(&battmgr->lock);
+		msleep(30);
+		mutex_lock(&battmgr->lock);
+		qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					      USB_TYPEC_MODE, 0);
+	}
+	battmgr->oplus.reattaching = false;
+	mutex_unlock(&battmgr->lock);
+}
+
+static void qcom_battmgr_oplus_cid_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr =
+		container_of(work, struct qcom_battmgr, oplus_cid_work);
+
+	mutex_lock(&battmgr->lock);
+	if (!battmgr->oplus.reattaching &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					   USB_CID_STATUS, 0) &&
+	    !battmgr->oplus.value) {
+		if (battmgr->oplus.src_probed)
+			dev_dbg(battmgr->dev, "Type-C unplugged, re-arming SRC probe\n");
+		battmgr->oplus.src_probed = false;
+		memset(battmgr->oplus.source_pdos, 0,
+		       sizeof(battmgr->oplus.source_pdos));
+	}
+	mutex_unlock(&battmgr->lock);
 }
 
 static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
@@ -3532,9 +3721,23 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	case POWER_SUPPLY_USB_TYPE_PD_DRP:
 	case POWER_SUPPLY_USB_TYPE_PD_PPS:
 		if (qcom_battmgr_oplus_pd_9v(battmgr)) {
+			bool need_src_probe = false;
+
 			mutex_lock(&battmgr->lock);
 			limit_ma = qcom_battmgr_oplus_pd_9v_limit_ma(battmgr);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750 &&
+			    !battmgr->oplus.src_probed &&
+			    qcom_battmgr_oplus_is_drp_pd_dock(battmgr->oplus.source_pdos)) {
+				battmgr->oplus.src_probed = true;
+				need_src_probe = true;
+			}
 			mutex_unlock(&battmgr->lock);
+			if (need_src_probe) {
+				mod_delayed_work(system_dfl_wq,
+						 &battmgr->oplus_reattach_work,
+						 msecs_to_jiffies(200));
+				return 0;
+			}
 			min_uv = OPLUS_PD_9V_MIN_UV;
 			dev_info(battmgr->dev, "PD source at 9 V, input up to %u mA\n", limit_ma);
 		}
@@ -4013,6 +4216,16 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	ret = devm_delayed_work_autocancel(dev, &battmgr->oplus_poll_work,
 					   qcom_battmgr_oplus_poll_worker);
+	if (ret)
+		return ret;
+
+	ret = devm_work_autocancel(dev, &battmgr->oplus_cid_work,
+				   qcom_battmgr_oplus_cid_worker);
+	if (ret)
+		return ret;
+
+	ret = devm_delayed_work_autocancel(dev, &battmgr->oplus_reattach_work,
+					   qcom_battmgr_oplus_reattach_worker);
 	if (ret)
 		return ret;
 
