@@ -7,6 +7,7 @@
 
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/thermal/thermal.h>
 
 /*
  * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 95 °C, at which
@@ -185,11 +186,49 @@
 		};
 	};
 
-	pmic-glink {
+	/* Two cells in series; the stock rating, 7300 mAh, counts both. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <3650000>;
+	};
+
+	/*
+	 * Thermistors at either side of the USB-C connector, on GPIO6 and
+	 * GPIO18 of PMIH0108; a hot connector usually means a damaged cable
+	 * or liquid in the port.
+	 */
+	usb_conn_l_temp: thermal-sensor-usb-conn-l {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x274a>;
+		io-channel-names = "sensor-channel";
+	};
+
+	usb_conn_r_temp: thermal-sensor-usb-conn-r {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x275e>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pmic_glink: pmic-glink {
 		compatible = "oneplus,kaanapali-pmic-glink", "qcom,kaanapali-pmic-glink",
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
+		#cooling-cells = <2>;
+
+		monitored-battery = <&battery>;
+		oneplus,series-cells = <2>;
+
+		/*
+		 * The stock charger's input budget: 2 A from a wall charger and
+		 * at 9 V. The connector's zones throttle the input in steps and
+		 * then suspend it.
+		 */
+		oneplus,wall-input-limit-microamp = <2000000>;
+		oneplus,pd-9v-input-limit-microamp = <2000000>;
+		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -238,6 +277,89 @@
 		cont_splash_mem: cont-splash@fc800000 {
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
 			no-map;
+		};
+	};
+
+	/*
+	 * Above 50 C the charger input is throttled down to 500 mA, above
+	 * 60 C it is suspended, and above 70 C the phone shuts down. The
+	 * stock charger cuts at 57 C, or 69 C at a high current.
+	 */
+	thermal-zones {
+		usb-conn-l-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&usb_conn_l_temp>;
+
+			trips {
+				usb_conn_l_alert: usb-conn-l-alert {
+					temperature = <50000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				usb_conn_l_cut: usb-conn-l-cut {
+					temperature = <60000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				usb-conn-l-critical {
+					temperature = <70000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&usb_conn_l_alert>;
+					cooling-device = <&pmic_glink 0 3>;
+				};
+
+				map1 {
+					trip = <&usb_conn_l_cut>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+			};
+		};
+
+		usb-conn-r-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&usb_conn_r_temp>;
+
+			trips {
+				usb_conn_r_alert: usb-conn-r-alert {
+					temperature = <50000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				usb_conn_r_cut: usb-conn-r-cut {
+					temperature = <60000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				usb-conn-r-critical {
+					temperature = <70000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&usb_conn_r_alert>;
+					cooling-device = <&pmic_glink 0 3>;
+				};
+
+				map1 {
+					trip = <&usb_conn_r_cut>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+			};
 		};
 	};
 };
@@ -467,6 +589,14 @@
 	};
 };
 
+&pmih0108_e1_gpios {
+	usb_temp_default: usb-temp-default-state {
+		pins = "gpio6", "gpio18";
+		function = "normal";
+		bias-high-impedance;
+	};
+};
+
 &pmih0108_e1_eusb2_repeater {
 	vdd18-supply = <&vreg_l15b_1p8>;
 	vdd3-supply = <&vreg_l5b_3p1>;
@@ -654,6 +784,28 @@
 	vdds-supply = <&vreg_l3d_0p8>;
 
 	status = "okay";
+};
+
+&pmk8850_vadc {
+	pinctrl-0 = <&usb_temp_default>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	/* USB-C connector thermistors on PMIH0108: SPMI bus 1, SID 7 */
+	channel@274a {
+		reg = <0x274a>;
+		label = "usb_temp_l";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	channel@275e {
+		reg = <0x275e>;
+		label = "usb_temp_r";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
 };
 
 &pmh0101_gpios {
