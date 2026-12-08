@@ -1160,22 +1160,102 @@ static int audioreach_gapless_set_media_format(struct q6apm_graph *graph,
 					 EARLY_EOS_DELAY_MS);
 }
 
+/*
+ * An in-band APM_CMD_SET_CFG or APM_CMD_GET_CFG payload is a list of
+ * parameters: a struct apm_module_param_data header and param_size bytes, the
+ * next parameter starting at the following 8-byte boundary; the last one may
+ * end unpadded. Check that @buf is such a list, that every parameter addresses
+ * module instance @iid, has a 4-byte multiple size and fits in one in-band
+ * packet. Returns the number of parameters or -EINVAL / -E2BIG.
+ */
+int audioreach_check_param_list(const void *buf, size_t len, u32 iid)
+{
+	const size_t max = AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE;
+	const u8 *p = buf;
+	size_t off = 0;
+	int n = 0;
+
+	if (!len)
+		return -EINVAL;
+
+	while (off < len) {
+		const struct apm_module_param_data *param = (const void *)(p + off);
+		size_t left = len - off;
+		size_t size;
+
+		if (left < APM_MODULE_PARAM_DATA_SIZE)
+			return -EINVAL;
+
+		size = param->param_size;
+		if (param->module_instance_id != iid || !IS_ALIGNED(size, 4) ||
+		    size > left - APM_MODULE_PARAM_DATA_SIZE)
+			return -EINVAL;
+
+		if (APM_MODULE_PARAM_DATA_SIZE + size > max)
+			return -E2BIG;
+
+		n++;
+		size = APM_MODULE_PARAM_DATA_SIZE + ALIGN(size, 8);
+		if (size >= left)
+			break;
+		off += size;
+	}
+
+	return n;
+}
+
+static int audioreach_send_module_params(struct q6apm_graph *graph, const u8 *params,
+					 size_t len)
+{
+	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(len, APM_CMD_SET_CFG, 0);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	memcpy((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, params, len);
+
+	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+}
+
+/*
+ * Send the module's configuration from the topology, checked at load by
+ * audioreach_check_param_list(), in as few APM_CMD_SET_CFG packets as fit the
+ * in-band limit, split between parameters. A configuration that fits one
+ * packet goes out as one, as it always has.
+ */
 static int audioreach_set_module_config(struct q6apm_graph *graph,
 					const struct audioreach_module *module,
 					const struct audioreach_module_config *cfg)
 {
-	int size = le32_to_cpu(module->data->size) - sizeof(*module->data);
-	void *p;
+	const size_t max = AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE;
+	size_t len = le32_to_cpu(module->data->size) - sizeof(*module->data);
+	const u8 *data = (const u8 *)module->data->data;
+	size_t off = 0;
+	int rc;
 
-	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(size, APM_CMD_SET_CFG, 0);
-	if (IS_ERR(pkt))
-		return PTR_ERR(pkt);
+	while (off < len) {
+		size_t chunk = 0;
 
-	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+		while (off + chunk < len) {
+			const struct apm_module_param_data *param;
+			size_t step;
 
-	memcpy(p, module->data->data, size);
+			param = (const void *)(data + off + chunk);
+			step = APM_MODULE_PARAM_DATA_SIZE + ALIGN(param->param_size, 8);
 
-	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+			step = min(step, len - off - chunk);
+			if (chunk && chunk + step > max)
+				break;
+			chunk += step;
+		}
+
+		rc = audioreach_send_module_params(graph, data + off, chunk);
+		if (rc)
+			return rc;
+
+		off += chunk;
+	}
+
+	return 0;
 }
 
 static int audioreach_mfc_set_media_format(struct q6apm_graph *graph,
