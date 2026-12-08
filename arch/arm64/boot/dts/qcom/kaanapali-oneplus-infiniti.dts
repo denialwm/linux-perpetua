@@ -398,6 +398,15 @@
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
 			no-map;
 		};
+
+		/* Dynamic loading and heap of the ADSP's audio PD */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x1 0x0>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x800000>;
+			no-map;
+		};
 	};
 
 	sound {
@@ -1937,6 +1946,13 @@
 			"qcom/kaanapali/oneplus/infiniti/adsp_dtb.mdt";
 
 	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+	};
 };
 
 &remoteproc_cdsp {
