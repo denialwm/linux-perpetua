@@ -1411,14 +1411,16 @@ static int qcom_swrm_register_dais(struct qcom_swrm_ctrl *ctrl)
 		if (!dais[i].name)
 			return -ENOMEM;
 
-		if (i < ctrl->num_dout_ports)
+		if (i < ctrl->num_dout_ports) {
 			stream = &dais[i].playback;
-		else
+			stream->rates = SNDRV_PCM_RATE_48000;
+		} else {
 			stream = &dais[i].capture;
+			stream->rates = SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000;
+		}
 
 		stream->channels_min = 1;
 		stream->channels_max = 1;
-		stream->rates = SNDRV_PCM_RATE_48000;
 		stream->formats = SNDRV_PCM_FMTBIT_S16_LE;
 
 		dais[i].ops = &qcom_swrm_pdm_dai_ops;
