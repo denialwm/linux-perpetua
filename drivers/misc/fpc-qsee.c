@@ -35,8 +35,19 @@
 #include <uapi/linux/fpc_qsee.h>
 
 #define FPC_TA_NAME		"fpctzappfingerprint"
-#define FPC_LISTENER_ID		0xa
-#define FPC_LISTENER_SIZE	FPC_QSEE_LISTENER_SIZE
+/*
+ * The application uses two of the vendor's host services: the plain file
+ * service (0xa, 20 KiB messages) for POSIX-shaped reads, and the
+ * GlobalPlatform secure-file service (0x7000, 504 KiB messages) that backs
+ * FPC's gpFileIO/SFS layer. Both live in the same listener node; the header
+ * carries the id so the daemon can answer in the right dialect.
+ */
+#define FPC_FS_LISTENER_ID	0xa
+#define FPC_FS_LISTENER_SIZE	FPC_QSEE_LISTENER_SIZE
+#define FPC_GPFS_LISTENER_ID	0x7000
+#define FPC_GPFS_LISTENER_SIZE	(504 * 1024)
+#define FPC_LISTENER_SLOTS	2
+#define FPC_LISTENER_MAX_SIZE	FPC_GPFS_LISTENER_SIZE
 #define FPC_TRANSFER_SIZE	64
 #define FPC_TIMEOUT_MS		2000
 
@@ -59,14 +70,18 @@ struct fpc_qsee {
 	wait_queue_head_t irq_wq;
 	bool irq_seen;
 
-	/* The file-service listener: one request, served by one daemon. */
+	/* The host-service listeners: one request at a time, served by one
+	 * daemon. Slot 0 is the plain file service, slot 1 the GPFS one. */
 	struct mutex lst_lock;
 	struct completion lst_done;
 	wait_queue_head_t lst_wq;
-	void *lst_buf;
+	void *lst_buf[FPC_LISTENER_SLOTS];
+	size_t lst_size[FPC_LISTENER_SLOTS];
+	u32 lst_id[FPC_LISTENER_SLOTS];
+	int lst_active;
 	bool lst_pending;
 	bool lst_taken;
-	bool lst_registered;
+	bool lst_registered[FPC_LISTENER_SLOTS];
 	bool lst_open;
 	int lst_status;
 
@@ -205,8 +220,17 @@ static const struct file_operations fpc_cmd_fops = {
 	.llseek = noop_llseek,
 };
 
+static int fpc_listener_slot(u32 id)
+{
+	if (id == FPC_FS_LISTENER_ID)
+		return 0;
+	if (id == FPC_GPFS_LISTENER_ID)
+		return 1;
+	return -1;
+}
+
 /*
- * The trusted application's file-service callback. It runs with the QSEECOM
+ * The trusted application's host-service callback. It runs with the QSEECOM
  * call lock held, so it must not issue a QSEECOM call; the daemon writes its
  * answer into the registered buffer and completes the request.
  */
@@ -214,12 +238,16 @@ static int fpc_listener_serve(u32 id, void *priv)
 {
 	struct fpc_qsee *d = priv;
 	unsigned long left;
+	int slot = fpc_listener_slot(id);
 
+	if (slot < 0)
+		return -EINVAL;
 	if (d->removing || !READ_ONCE(d->lst_open))
 		return -EIO;
 
 	mutex_lock(&d->lst_lock);
 	reinit_completion(&d->lst_done);
+	d->lst_active = slot;
 	d->lst_pending = true;
 	d->lst_taken = false;
 	d->lst_status = -EIO;
@@ -271,6 +299,7 @@ static ssize_t fpc_lst_read(struct file *file, char __user *ubuf, size_t n,
 {
 	struct fpc_qsee *d = file->private_data;
 	struct fpc_qsee_listener_hdr hdr;
+	int slot;
 
 	if (wait_event_interruptible(d->lst_wq,
 				     (d->lst_pending && !d->lst_taken) ||
@@ -278,25 +307,30 @@ static ssize_t fpc_lst_read(struct file *file, char __user *ubuf, size_t n,
 		return -ERESTARTSYS;
 	if (d->removing)
 		return -ENODEV;
-	if (n < sizeof(hdr) + FPC_LISTENER_SIZE)
+	if (n < sizeof(hdr))
 		return -EINVAL;
 
 	mutex_lock(&d->lst_lock);
 	if (!d->lst_pending || d->lst_taken) {
-		/* The request raced away between the wait and this lock. */
 		mutex_unlock(&d->lst_lock);
 		return -EAGAIN;
 	}
-	hdr.id = FPC_LISTENER_ID;
-	hdr.size = FPC_LISTENER_SIZE;
+	slot = d->lst_active;
+	if (n < sizeof(hdr) + d->lst_size[slot]) {
+		mutex_unlock(&d->lst_lock);
+		return -EINVAL;
+	}
+	hdr.id = d->lst_id[slot];
+	hdr.size = d->lst_size[slot];
 	if (copy_to_user(ubuf, &hdr, sizeof(hdr)) ||
-	    copy_to_user(ubuf + sizeof(hdr), d->lst_buf, FPC_LISTENER_SIZE)) {
+	    copy_to_user(ubuf + sizeof(hdr), d->lst_buf[slot],
+			 d->lst_size[slot])) {
 		mutex_unlock(&d->lst_lock);
 		return -EFAULT;
 	}
 	d->lst_taken = true;
 	mutex_unlock(&d->lst_lock);
-	return sizeof(hdr) + FPC_LISTENER_SIZE;
+	return sizeof(hdr) + d->lst_size[slot];
 }
 
 static ssize_t fpc_lst_write(struct file *file, const char __user *ubuf, size_t n,
@@ -304,15 +338,19 @@ static ssize_t fpc_lst_write(struct file *file, const char __user *ubuf, size_t 
 {
 	struct fpc_qsee *d = file->private_data;
 	struct fpc_qsee_listener_reply reply;
+	int slot;
 
-	if (n < sizeof(reply) || n - sizeof(reply) > FPC_LISTENER_SIZE)
+	if (n < sizeof(reply) || n - sizeof(reply) > FPC_LISTENER_MAX_SIZE)
 		return -EINVAL;
 	if (copy_from_user(&reply, ubuf, sizeof(reply)))
 		return -EFAULT;
 
 	mutex_lock(&d->lst_lock);
-	if (reply.id != FPC_LISTENER_ID || !d->lst_pending || !d->lst_taken ||
-	    copy_from_user(d->lst_buf, ubuf + sizeof(reply), n - sizeof(reply))) {
+	slot = d->lst_active;
+	if (!d->lst_pending || !d->lst_taken || reply.id != d->lst_id[slot] ||
+	    n - sizeof(reply) > d->lst_size[slot] ||
+	    copy_from_user(d->lst_buf[slot], ubuf + sizeof(reply),
+			   n - sizeof(reply))) {
 		mutex_unlock(&d->lst_lock);
 		return -EINVAL;
 	}
@@ -353,9 +391,13 @@ static irqreturn_t fpc_irq_thread(int irq, void *data)
 
 static void fpc_free_buffers(struct fpc_qsee *d)
 {
-	if (d->lst_buf) {
-		qcom_tzmem_free(d->lst_buf);
-		d->lst_buf = NULL;
+	int i;
+
+	for (i = 0; i < FPC_LISTENER_SLOTS; i++) {
+		if (d->lst_buf[i]) {
+			qcom_tzmem_free(d->lst_buf[i]);
+			d->lst_buf[i] = NULL;
+		}
 	}
 	if (d->sh) {
 		qcom_tzmem_free(d->sh);
@@ -373,25 +415,55 @@ static void fpc_free_buffers(struct fpc_qsee *d)
 
 static int fpc_listener_setup(struct fpc_qsee *d)
 {
-	int ret;
+	/* GPFS first: its 504 KiB buffer must start at the pool base. */
+	static const int order[FPC_LISTENER_SLOTS] = { 1, 0 };
+	int k, i, ret;
 
-	d->lst_buf = qcom_tzmem_alloc(d->pool, FPC_LISTENER_SIZE, GFP_KERNEL);
-	if (!d->lst_buf)
-		return -ENOMEM;
-	memset(d->lst_buf, 0, FPC_LISTENER_SIZE);
+	d->lst_id[0] = FPC_FS_LISTENER_ID;
+	d->lst_size[0] = FPC_FS_LISTENER_SIZE;
+	d->lst_id[1] = FPC_GPFS_LISTENER_ID;
+	d->lst_size[1] = FPC_GPFS_LISTENER_SIZE;
 
-	ret = qcom_scm_qseecom_listener_register(FPC_LISTENER_ID,
-						 qcom_tzmem_to_phys(d->lst_buf),
-						 FPC_LISTENER_SIZE,
-						 fpc_listener_serve, d);
-	if (ret) {
-		qcom_tzmem_free(d->lst_buf);
-		d->lst_buf = NULL;
-		return ret;
+	for (k = 0; k < FPC_LISTENER_SLOTS; k++) {
+		i = order[k];
+		d->lst_buf[i] = qcom_tzmem_alloc(d->pool, d->lst_size[i],
+						 GFP_KERNEL);
+		if (!d->lst_buf[i]) {
+			ret = -ENOMEM;
+			goto err;
+		}
+		memset(d->lst_buf[i], 0, d->lst_size[i]);
+
+		ret = qcom_scm_qseecom_listener_register(d->lst_id[i],
+							 qcom_tzmem_to_phys(d->lst_buf[i]),
+							 d->lst_size[i],
+							 fpc_listener_serve, d);
+		if (ret) {
+			/*
+			 * The plain file service is required. The GPFS one is
+			 * what the application's secure-file layer uses; if
+			 * the firmware refuses it, the sensor still works but
+			 * its database cannot be persisted across reloads.
+			 */
+			if (i == 0)
+				goto err;
+			dev_warn(d->dev,
+				 "cannot register listener %#x: %d (phys %#llx len %zu)\n",
+				 d->lst_id[i], ret,
+				 (unsigned long long)qcom_tzmem_to_phys(d->lst_buf[i]),
+				 d->lst_size[i]);
+			qcom_tzmem_free(d->lst_buf[i]);
+			d->lst_buf[i] = NULL;
+			continue;
+		}
+
+		d->lst_registered[i] = true;
 	}
-
-	d->lst_registered = true;
 	return 0;
+
+err:
+	fpc_free_buffers(d);
+	return ret;
 }
 
 static int fpc_probe(struct platform_device *pdev)
@@ -452,8 +524,8 @@ static int fpc_probe(struct platform_device *pdev)
 	{
 		struct qcom_tzmem_pool_config cfg = {
 			.policy = QCOM_TZMEM_POLICY_STATIC,
-			.initial_size = 64 * 1024,
-			.max_size = 64 * 1024,
+			.initial_size = 1024 * 1024,
+			.max_size = 1024 * 1024,
 		};
 
 		d->pool = devm_qcom_tzmem_pool_new(&pdev->dev, &cfg);
@@ -461,25 +533,29 @@ static int fpc_probe(struct platform_device *pdev)
 			ret = PTR_ERR(d->pool);
 			goto err_pool;
 		}
-		d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-		d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-		d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
-		if (!d->req || !d->rsp || !d->sh) {
-			ret = -ENOMEM;
-			goto err_pool;
-		}
 	}
 
 	/*
-	 * Register the file service before the application starts, the order
-	 * the listener was first verified in: the TA asks for it as soon as it
-	 * touches its database.
+	 * Register the host services before the application starts, the order
+	 * the listener was first verified in: the TA asks for them as soon as
+	 * it touches its database.  Do this before the command buffers take
+	 * space from the pool: the GPFS buffer starts at the pool base (1 MiB
+	 * aligned), which is what the secure world accepts for its 504 KiB
+	 * listener.
 	 */
 	ret = fpc_listener_setup(d);
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "cannot register listener %#x\n",
-			      FPC_LISTENER_ID);
+			      FPC_FS_LISTENER_ID);
 		goto err_pool;
+	}
+
+	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+	if (!d->req || !d->rsp || !d->sh) {
+		ret = -ENOMEM;
+		goto err_listener;
 	}
 
 	ret = request_firmware(&fw, firmware, &pdev->dev);
@@ -523,8 +599,9 @@ err_started:
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
 err_listener:
-	if (d->lst_registered)
-		qcom_scm_qseecom_listener_unregister(FPC_LISTENER_ID);
+	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
+		if (d->lst_registered[i])
+			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
 err_pool:
 	fpc_free_buffers(d);
 	if (d->vdd_on)
@@ -542,8 +619,9 @@ static void fpc_remove(struct platform_device *pdev)
 	misc_deregister(&d->cmd_misc);
 	misc_deregister(&d->lst_misc);
 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
-	if (d->lst_registered)
-		qcom_scm_qseecom_listener_unregister(FPC_LISTENER_ID);
+	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
+		if (d->lst_registered[i])
+			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
 	fpc_free_buffers(d);
