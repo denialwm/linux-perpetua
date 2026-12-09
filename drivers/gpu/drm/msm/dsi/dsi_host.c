@@ -2962,6 +2962,12 @@ void msm_dsi_host_refresh_done(struct mipi_dsi_host *host)
 	if (!msm_host->timing_db || !msm_host->power_on)
 		return;
 
+	/*
+	 * The interface took the timing at its fetch start; the link takes it
+	 * at the frame boundary after. Downstream waits the fetch time, at
+	 * most 2 ms, before it turns double buffering off.
+	 */
+	usleep_range(2000, 2100);
 	dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
 	msm_host->timing_db = false;
 }
