@@ -18,7 +18,9 @@ description: |
 
 properties:
   compatible:
-    const: goodix,g6
+    enum:
+      - goodix,g6
+      - goodix,g7-udfps
 
   reset-gpios:
     maxItems: 1
@@ -46,7 +48,15 @@ required:
   - compatible
   - reset-gpios
   - interrupt-gpios
-  - clocks
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: goodix,g6
+    then:
+      required:
+        - clocks
 
 additionalProperties: false
 
