@@ -415,17 +415,14 @@ static void fpc_free_buffers(struct fpc_qsee *d)
 
 static int fpc_listener_setup(struct fpc_qsee *d)
 {
-	/* GPFS first: its 504 KiB buffer must start at the pool base. */
-	static const int order[FPC_LISTENER_SLOTS] = { 1, 0 };
-	int k, i, ret;
+	int i, ret;
 
 	d->lst_id[0] = FPC_FS_LISTENER_ID;
 	d->lst_size[0] = FPC_FS_LISTENER_SIZE;
 	d->lst_id[1] = FPC_GPFS_LISTENER_ID;
 	d->lst_size[1] = FPC_GPFS_LISTENER_SIZE;
 
-	for (k = 0; k < FPC_LISTENER_SLOTS; k++) {
-		i = order[k];
+	for (i = 0; i < FPC_LISTENER_SLOTS; i++) {
 		d->lst_buf[i] = qcom_tzmem_alloc(d->pool, d->lst_size[i],
 						 GFP_KERNEL);
 		if (!d->lst_buf[i]) {
@@ -433,6 +430,13 @@ static int fpc_listener_setup(struct fpc_qsee *d)
 			goto err;
 		}
 		memset(d->lst_buf[i], 0, d->lst_size[i]);
+
+		/*
+		 * Clear an entry a previous load left in TZ: its unregister
+		 * can be refused while the application is still running, and
+		 * a stale id then makes this registration fail (-EINVAL).
+		 */
+		qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
 
 		ret = qcom_scm_qseecom_listener_register(d->lst_id[i],
 							 qcom_tzmem_to_phys(d->lst_buf[i]),
@@ -533,29 +537,25 @@ static int fpc_probe(struct platform_device *pdev)
 			ret = PTR_ERR(d->pool);
 			goto err_pool;
 		}
+		d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+		d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+		d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+		if (!d->req || !d->rsp || !d->sh) {
+			ret = -ENOMEM;
+			goto err_pool;
+		}
 	}
 
 	/*
 	 * Register the host services before the application starts, the order
 	 * the listener was first verified in: the TA asks for them as soon as
-	 * it touches its database.  Do this before the command buffers take
-	 * space from the pool: the GPFS buffer starts at the pool base (1 MiB
-	 * aligned), which is what the secure world accepts for its 504 KiB
-	 * listener.
+	 * it touches its database.
 	 */
 	ret = fpc_listener_setup(d);
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "cannot register listener %#x\n",
 			      FPC_FS_LISTENER_ID);
 		goto err_pool;
-	}
-
-	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
-	if (!d->req || !d->rsp || !d->sh) {
-		ret = -ENOMEM;
-		goto err_listener;
 	}
 
 	ret = request_firmware(&fw, firmware, &pdev->dev);
@@ -619,11 +619,11 @@ static void fpc_remove(struct platform_device *pdev)
 	misc_deregister(&d->cmd_misc);
 	misc_deregister(&d->lst_misc);
 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
+	if (d->started)
+		qcom_scm_qseecom_app_shutdown(d->app_id);
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
 		if (d->lst_registered[i])
 			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
-	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
 	fpc_free_buffers(d);
 	if (d->vdd_on)
 		regulator_disable(d->vdd);
