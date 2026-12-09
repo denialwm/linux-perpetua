@@ -1999,6 +1999,8 @@
 &remoteproc_cdsp {
 	firmware-name = "qcom/kaanapali/nubia/nx809j/cdsp.mdt",
 			"qcom/kaanapali/nubia/nx809j/cdsp_dtb.mdt";
+
+	status = "okay";
 };
 
 &remoteproc_mpss {
