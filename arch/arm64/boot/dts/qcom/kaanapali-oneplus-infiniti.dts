@@ -489,6 +489,14 @@
 	};
 };
 
+&pmih0108_e1_haptics {
+	/* Stock qcom,hv-haptics: vmax 1600 mV, LRA period 7692 us */
+	qcom,vmax-microvolt = <1600000>;
+	qcom,lra-period-us = <7690>;
+
+	status = "okay";
+};
+
 &pmih0108_e1_eusb2_repeater {
 	vdd18-supply = <&vreg_l15b_1p8>;
 	vdd3-supply = <&vreg_l5b_3p1>;
