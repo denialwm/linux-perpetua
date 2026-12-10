@@ -40,6 +40,7 @@
 #define ACPM_TX_TIMEOUT_US		500000
 
 #define ACPM_GS101_INITDATA_BASE	0xa000
+#define ACPM_GS201_INITDATA_BASE	0xa000
 
 /* Sanity limit for the channel count read from SRAM. */
 #define ACPM_MAX_CHANS			64
@@ -941,10 +942,18 @@ static const struct acpm_match_data acpm_gs101 = {
 	.acpm_clk_dev_name = "gs101-acpm-clk",
 };
 
+static const struct acpm_match_data acpm_gs201 = {
+	.initdata_base = ACPM_GS201_INITDATA_BASE,
+	.acpm_clk_dev_name = "gs201-acpm-clk",
+};
+
 static const struct of_device_id acpm_match[] = {
 	{
 		.compatible = "google,gs101-acpm-ipc",
 		.data = &acpm_gs101,
+	}, {
+		.compatible = "google,gs201-acpm-ipc",
+		.data = &acpm_gs201,
 	},
 	{},
 };
