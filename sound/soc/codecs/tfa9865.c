@@ -41,6 +41,10 @@
 #define TFA9865_HIDE_UNHIDE_KEY		0x0f
 #define TFA9865_STATUS_FLAGS2		0x12
 #define TFA9865_STATUS_FLAGS2_MANSTATE	GENMASK(3, 0)	/* device manager state */
+#define TFA9865_TDM_CFG0		0x20
+#define TFA9865_TDM_CFG0_INPLEV		BIT(3)	/* input attenuation of 6 dB */
+#define TFA9865_TDM_CFG0_SLLN		GENMASK(9, 8)	/* slot length */
+#define TFA9865_TDM_CFG0_SSZ		GENMASK(11, 10)	/* sample size */
 #define TFA9865_TDM_CFG1		0x21
 #define TFA9865_TDM_CFG1_TDMDCE		BIT(3)	/* DC input channel */
 #define TFA9865_TDM_CFG1_TDMSRC0E	BIT(4)	/* sense output */
@@ -56,6 +60,8 @@
 #define TFA9865_TDM_SRC_CFG_AS		GENMASK(6, 4)
 #define TFA9865_TDM_SRC_CFG_BS		GENMASK(9, 7)
 #define TFA9865_TDM_SRC_CFG_ACLIP	GENMASK(11, 10)
+#define TFA9865_LOW_NOISE_CTRL		0x7c
+#define TFA9865_LOW_NOISE_CTRL_LNM	GENMASK(15, 14)	/* low noise mode */
 #define TFA9865_SENSE_CTRL		0x87
 #define TFA9865_SENSE_CTRL_DC_FILTER	BIT(9)
 #define TFA9865_KEY1			0xa0
@@ -345,10 +351,15 @@ struct tfa9865 {
 	/* Settings of the board, NULL for none */
 	const struct tfa9865_device_config *board;
 	struct gpio_desc *reset_gpiod;
-	/* Protects powered and unmuted */
+	/* Protects powered, unmuted, boosted and receiver */
 	struct mutex lock;
 	bool powered;
 	bool unmuted;
+	bool boosted;
+	/* Driving an earpiece: no boost, 6 dB less input, low noise mode */
+	bool receiver;
+	/* Low noise mode of the speaker setup */
+	unsigned int speaker_lnm;
 	/* Slot of the sense output, negative when not used */
 	int sense_slot;
 };
@@ -376,6 +387,28 @@ static int tfa9865_ampe_event(struct snd_soc_dapm_widget *w,
 	tfa9865->powered = SND_SOC_DAPM_EVENT_ON(event);
 
 	return tfa9865_update_ampe(tfa9865);
+}
+
+/* The boost converter runs only for a speaker */
+static int tfa9865_update_boost(struct tfa9865 *tfa9865)
+{
+	bool on = tfa9865->boosted && !tfa9865->receiver;
+
+	return regmap_update_bits(tfa9865->regmap, TFA9865_SYS_CTRL0,
+				  BIT(TFA9865_SYS_CTRL0_DCA),
+				  on ? BIT(TFA9865_SYS_CTRL0_DCA) : 0);
+}
+
+static int tfa9865_boost_event(struct snd_soc_dapm_widget *w,
+			       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa9865->lock);
+	tfa9865->boosted = SND_SOC_DAPM_EVENT_ON(event);
+
+	return tfa9865_update_boost(tfa9865);
 }
 
 static bool tfa9865_volatile_reg(struct device *dev, unsigned int reg)
@@ -408,16 +441,68 @@ static SOC_ENUM_SINGLE_DECL(tdmspks_enum, TFA9865_TDM_CFG1, TFA9865_TDM_CFG1_TDM
 static const struct snd_kcontrol_new tdmspks_mux = SOC_DAPM_ENUM("Amp Input", tdmspks_enum);
 static const struct snd_kcontrol_new amp_switch = SOC_DAPM_SINGLE_VIRT("Switch", 1);
 
+static int tfa9865_get_mode(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa9865->lock);
+	ucontrol->value.enumerated.item[0] = tfa9865->receiver;
+
+	return 0;
+}
+
+/*
+ * The vendor configuration's receiver profile, for an amplifier that drives
+ * an earpiece: the boost converter off, the input 6 dB lower and the low
+ * noise mode always on. The volume is set apart.
+ */
+static int tfa9865_put_mode(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+	bool receiver = ucontrol->value.enumerated.item[0];
+	int ret;
+
+	if (ucontrol->value.enumerated.item[0] > 1)
+		return -EINVAL;
+
+	guard(mutex)(&tfa9865->lock);
+	if (receiver == tfa9865->receiver)
+		return 0;
+	tfa9865->receiver = receiver;
+
+	ret = regmap_update_bits(tfa9865->regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_INPLEV,
+				 receiver ? TFA9865_TDM_CFG0_INPLEV : 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(tfa9865->regmap, TFA9865_LOW_NOISE_CTRL,
+				 TFA9865_LOW_NOISE_CTRL_LNM,
+				 receiver ? TFA9865_LOW_NOISE_CTRL_LNM : tfa9865->speaker_lnm);
+	if (ret)
+		return ret;
+
+	ret = tfa9865_update_boost(tfa9865);
+
+	return ret ?: 1;
+}
+
+static const char * const mode_text[] = { "Speaker", "Receiver" };
+static SOC_ENUM_SINGLE_EXT_DECL(mode_enum, mode_text);
+
 static const struct snd_kcontrol_new tfa9865_controls[] = {
 	/* The input attenuation has no documented scale, larger is quieter */
 	SOC_SINGLE("Playback Volume", TFA9865_TDM_GAIN, TFA9865_TDM_GAIN_TDMSPKG,
 		   TFA9865_TDM_GAIN_TDMSPKG_MAX, 1),
+	SOC_ENUM_EXT("Mode", mode_enum, tfa9865_get_mode, tfa9865_put_mode),
 };
 
 static const struct snd_soc_dapm_widget tfa9865_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("OUT"),
 	SND_SOC_DAPM_SUPPLY("POWER", TFA9865_SYS_CTRL0, TFA9865_SYS_CTRL0_PWDN, 1, NULL, 0),
-	SND_SOC_DAPM_SUPPLY("BOOST", TFA9865_SYS_CTRL0, TFA9865_SYS_CTRL0_DCA, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("BOOST", SND_SOC_NOPM, 0, 0, tfa9865_boost_event,
+			    SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUT_DRV_E("AMPE", SND_SOC_NOPM, 0, 0, NULL, 0, tfa9865_ampe_event,
 			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_SWITCH("Amp", SND_SOC_NOPM, 0, 0, &amp_switch),
@@ -475,10 +560,6 @@ static int tfa9865_find_sample_rate(unsigned int rate)
 
 	return -EINVAL;
 }
-
-#define TFA9865_TDM_CFG0		0x20
-#define TFA9865_TDM_CFG0_SLLN		GENMASK(9, 8)	/* slot length */
-#define TFA9865_TDM_CFG0_SSZ		GENMASK(11, 10)	/* sample size */
 
 static int tfa9865_board_hw_params(struct snd_soc_component *component,
 				   struct snd_pcm_hw_params *params)
@@ -791,7 +872,7 @@ static int tfa9865_write_board(struct tfa9865 *tfa9865)
 static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 {
 	struct regmap *regmap = tfa9865->regmap;
-	unsigned int seed;
+	unsigned int seed, val;
 	int ret;
 
 	/*
@@ -852,6 +933,12 @@ static int tfa9865_init(struct tfa9865 *tfa9865, unsigned int devrev)
 		regmap_update_bits(regmap, TFA9865_TDM_GAIN,
 				   TFA9865_TDM_GAIN_TDMSPKG_MAX << TFA9865_TDM_GAIN_TDMSPKG,
 				   5 << TFA9865_TDM_GAIN_TDMSPKG);
+
+	/* The receiver mode overrides the low noise mode of this setup */
+	ret = regmap_read(regmap, TFA9865_LOW_NOISE_CTRL, &val);
+	if (ret)
+		return ret;
+	tfa9865->speaker_lnm = val & TFA9865_LOW_NOISE_CTRL_LNM;
 
 	/* Configuration done, let the device manager start on power up */
 	return regmap_set_bits(regmap, TFA9865_SYS_CTRL1, TFA9865_SYS_CTRL1_MANSCONF);
