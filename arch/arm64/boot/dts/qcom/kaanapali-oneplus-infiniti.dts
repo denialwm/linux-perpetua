@@ -215,6 +215,18 @@
 			};
 		};
 	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* The splash the bootloader scans out, splash_region downstream. */
+		cont_splash_mem: cont-splash@fc800000 {
+			reg = <0x0 0xfc800000 0x0 0x2b00000>;
+			no-map;
+		};
+	};
 };
 
 /* The ADSP firmware's segments span 80 MiB, as the stock carve-out does */
@@ -484,6 +496,10 @@
 
 &{/} {
 	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
 		/* The init_boot every phone shares carries the boot userspace. */
 		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
 
@@ -492,6 +508,40 @@
 			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,infiniti";
 			stock-bootargs = "oplusboot.prjname=24863";
 			keep-initrd;
+		};
+
+		/*
+		 * Bootloader splash, left running by ABL: AA601 in command mode,
+		 * refreshed by the MDP on its own from two pipes of 636 columns.
+		 */
+		framebuffer: framebuffer@fc800000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfc800000 0x0 (1272 * 2772 * 4)>;
+			width = <1272>;
+			height = <2772>;
+			stride = <(1272 * 4)>;
+			format = "a8r8g8b8";
+
+			/*
+			 * Held until msm takes over. The MDSS probe, the first to
+			 * hold these, let them go at once on its first runtime
+			 * suspend, under the running refresh: garbage on the panel.
+			 */
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
+				 <&dispcc DISP_CC_MDSS_ESC0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>;
+			power-domains = <&dispcc DISP_CC_MDSS_CORE_GDSC>,
+					<&dispcc DISP_CC_MDSS_CORE_INT2_GDSC>;
+			/* The level of the bootloader's 650 MHz MDP clock. */
+			required-opps = <&rpmhpd_opp_turbo>, <&rpmhpd_opp_turbo>;
+			interconnects = <&mmss_noc MASTER_MDP QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			vddr-supply = <&panel_vddr>;
 		};
 	};
 };
