@@ -1301,6 +1301,7 @@
 			mediatek,topckgen = <&topckgen>;
 			mediatek,infracfg = <&infracfg_ao>;
 			mediatek,infracfg-mem = <&infracfg_ao_mem>;
+			mediatek,spm = <&scpsys>;
 			status = "disabled";
 		};
 
@@ -1783,6 +1784,7 @@
 			#size-cells = <1>;
 			clocks = <&clk26m>;
 			power-domains = <&spm MT6877_POWER_DOMAIN_CONN>;
+			mediatek,spm = <&scpsys>;
 			pinctrl-names = "default", "sleep", "adie-strap";
 			pinctrl-0 = <&conn_pins>;
 			pinctrl-1 = <&conn_sleep_pins>;
