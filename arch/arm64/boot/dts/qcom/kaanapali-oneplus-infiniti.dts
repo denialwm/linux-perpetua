@@ -12,11 +12,12 @@
 #include <dt-bindings/thermal/thermal.h>
 
 /*
- * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 95 °C, at which
- * the phone has run its cores throttled under load without reaching the
- * 120 °C hot trip.
+ * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 105 °C, the
+ * stock thermal HAL trip of the cpu-* zones, which pauses cores from 112 °C.
+ * The SoC is allowed to run hot; the board decides when the phone slows
+ * down (board-thermal).
  */
-#define KAANAPALI_CPU_PASSIVE_MC 95000
+#define KAANAPALI_CPU_PASSIVE_MC 105000
 #include "kaanapali.dtsi"
 #include "pm8010-kaanapali.dtsi"
 #include "pmh0101.dtsi"
@@ -254,6 +255,20 @@
 		io-channel-names = "sensor-channel";
 	};
 
+	/*
+	 * The front of the case, which no thermistor touches. Stock estimates
+	 * it as shell_front; under an all-core load from 30 °C, 40% of the
+	 * board thermistor and 60% of the battery followed it within 0.8 °C.
+	 */
+	case_temp: thermal-sensor-case {
+		compatible = "weighted-thermal-sensor";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x148>;
+		io-channel-weights = <40>;
+		zone-names = "qcom-battmgr-bat";
+		weights = <60>;
+	};
+
 	skin_temp: thermal-sensor-skin {
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;
@@ -357,19 +372,90 @@
 	};
 
 	/*
-	 * Above 50 C the charger input is throttled down to 500 mA, above
-	 * 60 C it is suspended, and above 70 C the phone shuts down. The
-	 * stock charger cuts at 57 C, or 69 C at a high current.
-	 */
-	/*
-	 * Stock's kernel limits on the board thermistors: the XO thermistor
-	 * beside the SoC throttles the CPUs and the GPU fully from 78 °C and
-	 * powers the phone off at 90 °C, as does the skin thermistor. The
-	 * board thermistor only reports.
+	 * The phone throttles on how hot its case is. Stock's thermal HAL caps
+	 * the clocks in fixed gears as the case warms; under an all-core load
+	 * it settles on a gear of 1786 MHz for the little cores, 1498 MHz for
+	 * the big ones and 726 MHz for the GPU, with the front of the case at
+	 * 39 °C and the board thermistor at 44 to 46 °C. board-thermal steps
+	 * through the same kind of gears on the board thermistor, which
+	 * answers a change of load within seconds, 2 °C apart with 2 °C of
+	 * hysteresis: an integrating governor overshot on its lag and swung
+	 * the clocks between their lowest and highest. Stock's kernel limits
+	 * stay on the other thermistors: the XO thermistor beside the SoC
+	 * throttles the CPUs and the GPU fully from 78 °C and powers the phone
+	 * off at 90 °C, as does the skin thermistor. The estimate of the case
+	 * only reports.
 	 */
 	thermal-zones {
 		board-thermal {
+			polling-delay-passive = <2000>;
+			polling-delay = <2000>;
 			thermal-sensors = <&board_temp>;
+
+			trips {
+				board_gear1: board-gear1 {
+					temperature = <43000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear2: board-gear2 {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear3: board-gear3 {
+					temperature = <47000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear4: board-gear4 {
+					temperature = <49000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				/* 2227 / 2438 / 1050 MHz */
+				map0 {
+					trip = <&board_gear1>;
+					cooling-device = <&cpu0 11 11>,
+							 <&cpu6 15 15>,
+							 <&gpu 1 1>;
+				};
+
+				/* 1786 / 1498 / 726 MHz, stock's gear under this load */
+				map1 {
+					trip = <&board_gear2>;
+					cooling-device = <&cpu0 15 15>,
+							 <&cpu6 22 22>,
+							 <&gpu 5 5>;
+				};
+
+				/* 1325 / 1018 / 422 MHz */
+				map2 {
+					trip = <&board_gear3>;
+					cooling-device = <&cpu0 19 19>,
+							 <&cpu6 26 26>,
+							 <&gpu 10 10>;
+				};
+
+				/* the lowest clocks */
+				map3 {
+					trip = <&board_gear4>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		case-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&case_temp>;
 		};
 
 		skin-thermal {
@@ -385,6 +471,11 @@
 			};
 		};
 
+		/*
+		 * Above 50 C the charger input is throttled down to 500 mA, above
+		 * 60 C it is suspended, and above 70 C the phone shuts down. The
+		 * stock charger cuts at 57 C, or 69 C at a high current.
+		 */
 		usb-conn-l-thermal {
 			polling-delay-passive = <1000>;
 			polling-delay = <1000>;
