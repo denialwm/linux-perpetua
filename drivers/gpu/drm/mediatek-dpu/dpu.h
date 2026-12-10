@@ -46,10 +46,11 @@ struct dpu_soc {
 	unsigned int dsc_offset;
 	unsigned int dsi_offset;
 	unsigned int cmdq_offset;
+	unsigned int vm_cmd_offset;
 	u32 ovl_l0_con;
 	u32 ovl_l1_con;
 	bool afbc;
-	bool cmd_mode;
+	bool unified_dispsys;
 
 	/* The display clock and the link buffers, for their thresholds. */
 	unsigned int mmsys_mhz;
@@ -107,6 +108,7 @@ struct dpu {
 	struct drm_panel *panel;
 	struct mutex dsi_xfer_lock;
 	bool dsi_xfer_busy;
+	bool cmd_mode;
 	bool attached;
 
 	/*
@@ -123,7 +125,10 @@ struct dpu {
 	bool armed;
 	bool transmitting;
 	u64 te_count;
+	u64 start_seq;
 	u64 armed_seq;
+	u64 last_start_ns;
+	u64 frame_period_ns;
 	struct drm_pending_vblank_event *armed_event;
 	wait_queue_head_t applied;
 	unsigned int late_updates;
@@ -143,7 +148,7 @@ void dpu_dsc_disable(struct dpu *dpu);
 
 void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode);
 void dpu_route_disable(struct dpu *dpu);
-void dpu_route_cmd_init(struct dpu *dpu);
+void dpu_route_cmd_init(struct dpu *dpu, const struct drm_display_mode *mode);
 void dpu_route_postmask_bypass(struct dpu *dpu);
 void dpu_route_trigger(struct dpu *dpu);
 void dpu_route_clocks_on(struct dpu *dpu);
@@ -154,6 +159,8 @@ int dpu_dsi_host_register(struct dpu *dpu);
 int dpu_dsi_power_on(struct dpu *dpu);
 void dpu_dsi_power_off(struct dpu *dpu);
 void dpu_dsi_config(struct dpu *dpu, const struct drm_display_mode *mode);
+void dpu_dsi_set_vfp(struct dpu *dpu, const struct drm_display_mode *mode);
+bool dpu_dsi_in_video_mode(struct dpu *dpu);
 int dpu_dsi_video_stop(struct dpu *dpu);
 void dpu_dsi_video_start(struct dpu *dpu);
 void dpu_dsi_cmd_enable(struct dpu *dpu);
@@ -168,10 +175,13 @@ bool dpu_dsi_frame_done(u32 status);
 
 void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 		    unsigned int height);
+void dpu_ovl_enable_shadow(void __iomem *ovl);
 void dpu_ovl_disable_layers(void __iomem *ovl);
 void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 		     unsigned int pipe);
 void dpu_ovl_irq_enable(void __iomem *ovl, bool enable);
+void dpu_ovl_irq_enable_start(void __iomem *ovl, bool enable);
+bool dpu_ovl_frame_start_pending(void __iomem *ovl);
 u32 dpu_ovl_irq_status(void __iomem *ovl);
 bool dpu_ovl_frame_done(u32 status);
 bool dpu_ovl_frame_start(u32 status);

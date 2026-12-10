@@ -16,6 +16,8 @@
 #define OVL_INTSTA			0x008
 #define  OVL_INT_FRAME_DONE		BIT(1)
 #define  OVL_INT_FRAME_START		BIT(14)
+#define OVL_EN				0x00c
+#define  OVL_EN_BYPASS_SHADOW		BIT(22)
 #define OVL_ROI_SIZE			0x020
 #define  OVL_ROI_WIDTH			GENMASK(12, 0)
 #define  OVL_ROI_HEIGHT			GENMASK(28, 16)
@@ -70,6 +72,11 @@ void dpu_ovl_config(void __iomem *ovl, unsigned int width,
 	writel(OVL_BGCLR_BLACK, ovl + OVL_BGCLR);
 	writel(size, ovl + OVL_L_SRC_SIZE(0));
 	writel(0, ovl + OVL_L_OFFSET(0));
+}
+
+void dpu_ovl_enable_shadow(void __iomem *ovl)
+{
+	ovl_update_bits(ovl, OVL_EN, OVL_EN_BYPASS_SHADOW, 0);
 }
 
 void dpu_ovl_disable_layers(void __iomem *ovl)
@@ -194,6 +201,18 @@ void dpu_ovl_irq_enable(void __iomem *ovl, bool enable)
 		writel(0, ovl + OVL_INTSTA);
 	writel(enable ? OVL_INT_FRAME_DONE | OVL_INT_FRAME_START : 0,
 	       ovl + OVL_INTEN);
+}
+
+void dpu_ovl_irq_enable_start(void __iomem *ovl, bool enable)
+{
+	if (enable)
+		writel(0, ovl + OVL_INTSTA);
+	writel(enable ? OVL_INT_FRAME_START : 0, ovl + OVL_INTEN);
+}
+
+bool dpu_ovl_frame_start_pending(void __iomem *ovl)
+{
+	return readl(ovl + OVL_INTSTA) & OVL_INT_FRAME_START;
 }
 
 /* Read and acknowledge the pending interrupts. */

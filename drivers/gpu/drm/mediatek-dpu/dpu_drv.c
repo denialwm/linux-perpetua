@@ -13,7 +13,9 @@
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/ktime.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
@@ -91,12 +93,14 @@ static void dpu_apply(struct dpu *dpu)
 	dpu->armed_event = dpu->pending_event;
 	dpu->pending_event = NULL;
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->cmd_mode) {
 		bool te_pending = dpu_dsi_te_pending(dpu);
 
 		dpu->transmitting = true;
 		dpu->armed_seq = dpu->te_count + (te_pending ? 1 : 0);
 		dpu_dsi_cmd_trigger(dpu);
+	} else {
+		dpu->armed_seq = dpu->start_seq;
 	}
 }
 
@@ -105,6 +109,42 @@ void dpu_cmd_kick(struct dpu *dpu)
 	if (dpu->has_pending && !dpu->transmitting && !dpu->dsi_xfer_busy &&
 	    dpu_dsi_idle(dpu))
 		dpu_apply(dpu);
+}
+
+/*
+ * Check that we are safely inside the active frame after the last SOF, with at
+ * least 1.5 ms left before the next SOF. MT6877 DISP_MUTEX has no MUTEX_GET
+ * register to hold off SOF while programming OVL0 shadow registers, so writing
+ * them only well clear of SOF prevents half-updated frames (such as mismatched
+ * AFBC header and body addresses) from ever latching across a SOF edge.
+ */
+static bool dpu_video_shadow_window_open(struct dpu *dpu)
+{
+	u64 elapsed, safe_window;
+
+	if (!dpu->last_start_ns || !dpu->frame_period_ns)
+		return false;
+
+	safe_window = dpu->frame_period_ns > 2000000ULL ?
+		      dpu->frame_period_ns - 1500000ULL :
+		      dpu->frame_period_ns / 2;
+	elapsed = ktime_get_mono_fast_ns() - dpu->last_start_ns;
+	if (elapsed >= safe_window)
+		return false;
+
+	return !dpu_ovl_frame_start_pending(dpu->ovl[0]);
+}
+
+/*
+ * Program OVL0 shadow registers on unified_dispsys video mode. If a SOF edge
+ * ever fires during programming, advance armed_seq by one so the flip completes
+ * on the following SOF that actually latches the new shadow registers.
+ */
+static void dpu_apply_video_shadow(struct dpu *dpu)
+{
+	dpu_apply(dpu);
+	if (dpu_ovl_frame_start_pending(dpu->ovl[0]))
+		dpu->armed_seq = dpu->start_seq + 1;
 }
 
 static irqreturn_t dpu_dsi_irq(int irq, void *data)
@@ -173,9 +213,20 @@ static irqreturn_t dpu_dsi_irq(int irq, void *data)
 static irqreturn_t dpu_irq(int irq, void *data)
 {
 	struct dpu *dpu = data;
-	u32 status = dpu_ovl_irq_status(dpu->ovl[0]);
-	bool done = dpu_ovl_frame_done(status);
-	bool start = dpu_ovl_frame_start(status);
+	u32 status;
+	bool done, start;
+	u64 seq;
+
+	spin_lock(&dpu->drm.event_lock);
+	status = dpu_ovl_irq_status(dpu->ovl[0]);
+	done = dpu_ovl_frame_done(status);
+	start = dpu_ovl_frame_start(status);
+	if (start) {
+		dpu->start_seq++;
+		dpu->last_start_ns = ktime_get_mono_fast_ns();
+	}
+	seq = dpu->start_seq;
+	spin_unlock(&dpu->drm.event_lock);
 
 	if (!status)
 		return IRQ_NONE;
@@ -185,17 +236,27 @@ static irqreturn_t dpu_irq(int irq, void *data)
 
 	spin_lock(&dpu->drm.event_lock);
 
-	/* An update armed before this frame started is on screen now. */
-	if (start && dpu->armed) {
+	/*
+	 * An update armed before this frame started (armed_seq != seq) is on
+	 * screen now. Updates armed after this SOF (including during
+	 * drm_crtc_handle_vblank above) carry armed_seq == seq and wait for
+	 * the next SOF so the currently scanning buffer is never freed early.
+	 */
+	if (start && dpu->armed && dpu->armed_seq != seq) {
 		if (dpu->armed_event)
-			drm_crtc_send_vblank_event(&dpu->crtc, dpu->armed_event);
+			drm_crtc_send_vblank_event(&dpu->crtc,
+						   dpu->armed_event);
 		dpu->armed_event = NULL;
 		dpu->armed = false;
 		drm_crtc_vblank_put(&dpu->crtc);
 		wake_up(&dpu->applied);
 	}
 
-	if (done && dpu->has_pending) {
+	if (dpu->soc->unified_dispsys) {
+		if (start && !dpu->armed && dpu->has_pending &&
+		    dpu_video_shadow_window_open(dpu))
+			dpu_apply_video_shadow(dpu);
+	} else if (done && dpu->has_pending) {
 		/*
 		 * Both bits together mean the next frame already started:
 		 * the update lands mid-frame, so it completes one frame
@@ -380,8 +441,11 @@ static void dpu_queue(struct dpu *dpu, struct drm_pending_vblank_event *event)
 	dpu->pending = dpu->next;
 	dpu->pending_event = event;
 	dpu->has_pending = true;
-	if (dpu->soc->cmd_mode)
+	if (dpu->cmd_mode)
 		dpu_cmd_kick(dpu);
+	else if (dpu->soc->unified_dispsys && !dpu->armed &&
+		 dpu_video_shadow_window_open(dpu))
+		dpu_apply_video_shadow(dpu);
 	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
 }
 
@@ -410,9 +474,9 @@ static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
-	if (dpu->soc->cmd_mode)
+	if (dpu->cmd_mode)
 		dpu_dsi_frame_irq_enable(dpu, true);
-	else
+	else if (!dpu->soc->unified_dispsys)
 		dpu_route_clocks_on(dpu);
 	drm_crtc_vblank_on(crtc);
 }
@@ -443,6 +507,7 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 		dpu->armed = false;
 		drm_crtc_vblank_put(crtc);
 	}
+	dpu->last_start_ns = 0;
 	if (dpu->transmitting) {
 		dpu->transmitting = false;
 		wake_up(&dpu->applied);
@@ -462,12 +527,13 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 	spin_unlock_irq(&crtc->dev->event_lock);
 
 	/* The engines stop with their clocks: nothing may touch them now. */
-	if (dpu->soc->cmd_mode) {
+	if (dpu->cmd_mode) {
 		dpu_dsi_frame_irq_enable(dpu, false);
 		synchronize_irq(dpu->dsi_irq);
 	} else {
 		synchronize_irq(dpu->irq);
-		dpu_route_clocks_off(dpu);
+		if (!dpu->soc->unified_dispsys)
+			dpu_route_clocks_off(dpu);
 	}
 }
 
@@ -475,8 +541,10 @@ static int dpu_crtc_enable_vblank(struct drm_crtc *crtc)
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
-	if (dpu->soc->cmd_mode)
+	if (dpu->cmd_mode)
 		dpu_dsi_te_irq_enable(dpu, true);
+	else if (dpu->soc->unified_dispsys)
+		dpu_ovl_irq_enable_start(dpu->ovl[0], true);
 	else
 		dpu_ovl_irq_enable(dpu->ovl[0], true);
 	return 0;
@@ -486,8 +554,10 @@ static void dpu_crtc_disable_vblank(struct drm_crtc *crtc)
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
-	if (dpu->soc->cmd_mode)
+	if (dpu->cmd_mode)
 		dpu_dsi_te_irq_enable(dpu, false);
+	else if (dpu->soc->unified_dispsys)
+		dpu_ovl_irq_enable_start(dpu->ovl[0], false);
 	else
 		dpu_ovl_irq_enable(dpu->ovl[0], false);
 }
@@ -535,16 +605,32 @@ static void dpu_encoder_atomic_enable(struct drm_encoder *encoder,
 		drm_atomic_get_new_crtc_state(state, encoder->crtc);
 	int ret;
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->soc->unified_dispsys) {
 		if (dpu->soc->ovl_2l_offset)
 			dpu_ovl_disable_layers(dpu->dispsys[0] +
 					       dpu->soc->ovl_2l_offset);
-		dpu_route_cmd_init(dpu);
+		dpu_route_cmd_init(dpu, &crtc_state->adjusted_mode);
 		dpu_ovl_config(dpu->ovl[0], crtc_state->adjusted_mode.hdisplay,
 			       crtc_state->adjusted_mode.vdisplay);
-		dpu_dsi_cmd_enable(dpu);
-		drm_panel_prepare(dpu->panel);
-		drm_panel_enable(dpu->panel);
+		if (dpu->cmd_mode) {
+			dpu_dsi_cmd_enable(dpu);
+			drm_panel_prepare(dpu->panel);
+			drm_panel_enable(dpu->panel);
+		} else {
+			unsigned int vrefresh =
+				drm_mode_vrefresh(&crtc_state->adjusted_mode);
+
+			dpu->frame_period_ns = vrefresh ?
+				div_u64(NSEC_PER_SEC, vrefresh) : 16666667ULL;
+			dpu->last_start_ns = 0;
+			dpu_ovl_enable_shadow(dpu->ovl[0]);
+			if (dpu_dsi_in_video_mode(dpu))
+				dpu_dsi_video_stop(dpu);
+			dpu_dsi_set_vfp(dpu, &crtc_state->adjusted_mode);
+			drm_panel_prepare(dpu->panel);
+			dpu_dsi_video_start(dpu);
+			drm_panel_enable(dpu->panel);
+		}
 		return;
 	}
 
@@ -567,8 +653,10 @@ static void dpu_encoder_atomic_disable(struct drm_encoder *encoder,
 {
 	struct dpu *dpu = to_dpu(encoder->dev);
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->soc->unified_dispsys) {
 		drm_panel_disable(dpu->panel);
+		if (!dpu->cmd_mode)
+			dpu_dsi_video_stop(dpu);
 		drm_panel_unprepare(dpu->panel);
 		return;
 	}
@@ -659,7 +747,7 @@ static int dpu_kms_init(struct dpu *dpu)
 	drm->mode_config.min_height = 1;
 	drm->mode_config.max_height = DPU_MAX_STRIPE;
 	drm->mode_config.preferred_depth = 24;
-	drm->mode_config.funcs = dpu->soc->cmd_mode ?
+	drm->mode_config.funcs = dpu->cmd_mode ?
 				 &dpu_cmd_mode_config_funcs :
 				 &dpu_mode_config_funcs;
 	drm->mode_config.helper_private = &dpu_mode_config_helpers;
@@ -677,7 +765,7 @@ static int dpu_kms_init(struct dpu *dpu)
 	if (ret)
 		return ret;
 	drm_plane_helper_add(&dpu->plane, &dpu_plane_helper_funcs);
-	if (dpu->soc->cmd_mode)
+	if (dpu->cmd_mode)
 		drm_plane_enable_fb_damage_clips(&dpu->plane);
 
 	ret = drm_crtc_init_with_planes(drm, &dpu->crtc, &dpu->plane, NULL,
@@ -699,7 +787,7 @@ static int dpu_kms_init(struct dpu *dpu)
 		if (ret)
 			return ret;
 		drm_plane_helper_add(&dpu->overlay, &dpu_plane_helper_funcs);
-		if (dpu->soc->cmd_mode)
+		if (dpu->cmd_mode)
 			drm_plane_enable_fb_damage_clips(&dpu->overlay);
 	}
 
@@ -763,12 +851,13 @@ int dpu_bind(struct dpu *dpu, struct mipi_dsi_device *device)
 	dpu->attached = true;
 	dpu->panel = panel;
 	dpu->dsi_device = device;
+	dpu->cmd_mode = !(device->mode_flags & MIPI_DSI_MODE_VIDEO);
 
 	ret = dpu_kms_init(dpu);
 	if (ret)
 		return ret;
 
-	if (!dpu->soc->cmd_mode) {
+	if (!dpu->soc->unified_dispsys && !dpu->cmd_mode) {
 		ret = dpu_dsi_video_stop(dpu);
 		if (ret)
 			return ret;
@@ -825,7 +914,7 @@ static int dpu_probe(struct platform_device *pdev)
 		dpu->dsc[pipe] = dpu->dispsys[pipe] + dpu->soc->dsc_offset;
 		dpu->dsi[pipe] = dpu->dispsys[pipe] + dpu->soc->dsi_offset;
 
-		if (dpu->soc->cmd_mode) {
+		if (dpu->soc->unified_dispsys) {
 			dpu->ovlsys[pipe] = dpu->dispsys[pipe];
 			dpu->ovl[pipe] = dpu->dispsys[pipe] +
 					 dpu->soc->ovl_offset;
@@ -861,7 +950,7 @@ static int dpu_probe(struct platform_device *pdev)
 		return ret;
 
 	/* A driver unbound before may have left them gated. */
-	if (!dpu->soc->cmd_mode)
+	if (!dpu->soc->unified_dispsys)
 		dpu_route_clocks_on(dpu);
 	dpu_ovl_irq_enable(dpu->ovl[0], false);
 	dpu->irq = platform_get_irq_byname(pdev, "ovl0");
@@ -871,7 +960,7 @@ static int dpu_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->soc->unified_dispsys) {
 		dpu_route_postmask_bypass(dpu);
 		dpu_dsi_te_irq_enable(dpu, false);
 		dpu_dsi_frame_irq_enable(dpu, false);
@@ -918,10 +1007,11 @@ static const struct dpu_soc mt6877_dpu = {
 	.dsc_offset = 0x12000,
 	.dsi_offset = 0x13000,
 	.cmdq_offset = 0x200,
+	.vm_cmd_offset = 0x130,
 	.ovl_l0_con = 0x000021ff,
 	.ovl_l1_con = 0x038031ff,
 	.afbc = true,
-	.cmd_mode = true,
+	.unified_dispsys = true,
 };
 
 static const struct dpu_soc mt6897_dpu = {

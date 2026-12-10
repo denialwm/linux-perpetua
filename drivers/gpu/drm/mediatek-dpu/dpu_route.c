@@ -14,6 +14,8 @@
 #include <linux/array_size.h>
 #include <linux/bits.h>
 #include <linux/io.h>
+#include <linux/math.h>
+#include <linux/math64.h>
 
 #include <drm/drm_modes.h>
 
@@ -241,11 +243,11 @@ void dpu_route_postmask_bypass(struct dpu *dpu)
 }
 
 /*
- * Program SMI arbitration and 90 Hz RDMA0 golden thresholds for MT6877
- * command-mode scanout. The bootloader leaves SMI at reset defaults and
- * RDMA0 at its 60 Hz thresholds.
+ * Program SMI arbitration and RDMA0 golden thresholds for MT6877 scanout
+ * (command or video mode, scaled to the active refresh rate). The bootloader
+ * leaves SMI at reset defaults and RDMA0 at its 60 Hz thresholds.
  */
-void dpu_route_cmd_init(struct dpu *dpu)
+void dpu_route_cmd_init(struct dpu *dpu, const struct drm_display_mode *mode)
 {
 	void __iomem *disp = dpu->dispsys[0];
 
@@ -294,18 +296,67 @@ void dpu_route_cmd_init(struct dpu *dpu)
 
 	if (dpu->soc->rdma_offset) {
 		void __iomem *rdma = disp + dpu->soc->rdma_offset;
+		unsigned int fps = mode ? drm_mode_vrefresh(mode) : 0;
+		unsigned int w = mode ? mode->hdisplay : 1080;
+		unsigned int h = mode ? mode->vdisplay : 2400;
+		bool vdo = !dpu->cmd_mode;
+		u64 rate;
+		u32 fifo = 2240;
+		u32 pre_lo, pre_hi, ult_lo, sodi_lo, sodi_hi;
+		u32 dvfs_pre_lo, dvfs_pre_hi, dvfs_ult_lo;
+		u32 leave_drs, enter_drs, urg_lo, urg_hi, issue;
+		u32 s0_flags, s1_flags, fifo_con;
 
-		writel(0x458e0557, rdma + RDMA_MEM_GMC_S0);
-		writel(0x455704ea, rdma + RDMA_MEM_GMC_S1);
-		writel(0x00000100, rdma + RDMA_MEM_GMC_S2);
-		writel(0x88c00557, rdma + RDMA_FIFO_CON);
-		writel(0x08bf05fb, rdma + RDMA_THRESHOLD_FOR_SODI);
-		writel(0x05580557, rdma + RDMA_THRESHOLD_FOR_DVFS);
-		writel(0x06690632, rdma + RDMA_DVFS_SETTING_PRE);
-		writel(0x063205c5, rdma + RDMA_DVFS_SETTING_ULTRA);
-		writel(0x05c505c5, rdma + RDMA_LEAVE_DRS_SETTING);
-		writel(0x06320632, rdma + RDMA_ENTER_DRS_SETTING);
-		writel(0x0291025a, rdma + RDMA_MEM_GMC_S3);
+		if (!fps)
+			fps = 60;
+
+		rate = div_u64((u64)w * h * fps * 3, 1000);
+		rate = div_u64(rate * 125, 16000);
+
+		pre_lo = DIV_ROUND_UP_ULL(rate * 250, 1000);
+		pre_hi = DIV_ROUND_UP_ULL(rate * 260, 1000);
+		ult_lo = DIV_ROUND_UP_ULL(rate * 230, 1000);
+		sodi_lo = DIV_ROUND_UP_ULL(rate * 280, 1000);
+		sodi_hi = fifo - 1;
+		dvfs_pre_lo = DIV_ROUND_UP_ULL(rate * 290, 1000);
+		dvfs_pre_hi = DIV_ROUND_UP_ULL(rate * 300, 1000);
+		dvfs_ult_lo = DIV_ROUND_UP_ULL(rate * 270, 1000);
+		leave_drs = DIV_ROUND_UP_ULL(rate * 270, 1000);
+		enter_drs = DIV_ROUND_UP_ULL(rate * 290, 1000);
+		urg_lo = DIV_ROUND_UP_ULL(rate * 110, 1000);
+		urg_hi = DIV_ROUND_UP_ULL(rate * 120, 1000);
+		issue = (fifo > pre_lo && fifo - pre_lo >= 256) ? 256 :
+			(fifo > pre_lo ? fifo - pre_lo : 1);
+
+		if (vdo) {
+			s0_flags = BIT(31);
+			s1_flags = BIT(31);
+			fifo_con = fifo << 16;
+		} else {
+			s0_flags = BIT(30);
+			s1_flags = BIT(30);
+			fifo_con = BIT(31) | (fifo << 16) | pre_lo;
+		}
+
+		writel(s0_flags | (pre_hi << 16) | pre_lo,
+		       rdma + RDMA_MEM_GMC_S0);
+		writel(s1_flags | (pre_lo << 16) | ult_lo,
+		       rdma + RDMA_MEM_GMC_S1);
+		writel(issue, rdma + RDMA_MEM_GMC_S2);
+		writel(fifo_con, rdma + RDMA_FIFO_CON);
+		writel((sodi_hi << 16) | sodi_lo,
+		       rdma + RDMA_THRESHOLD_FOR_SODI);
+		writel(((pre_lo + 1) << 16) | pre_lo,
+		       rdma + RDMA_THRESHOLD_FOR_DVFS);
+		writel((dvfs_pre_hi << 16) | dvfs_pre_lo,
+		       rdma + RDMA_DVFS_SETTING_PRE);
+		writel((dvfs_pre_lo << 16) | dvfs_ult_lo,
+		       rdma + RDMA_DVFS_SETTING_ULTRA);
+		writel((leave_drs << 16) | leave_drs,
+		       rdma + RDMA_LEAVE_DRS_SETTING);
+		writel((enter_drs << 16) | enter_drs,
+		       rdma + RDMA_ENTER_DRS_SETTING);
+		writel((urg_hi << 16) | urg_lo, rdma + RDMA_MEM_GMC_S3);
 	}
 }
 
