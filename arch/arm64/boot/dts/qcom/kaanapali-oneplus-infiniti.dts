@@ -24,6 +24,7 @@
 #include "pmh0110-kaanapali.dtsi"
 #include "pmih0108-kaanapali.dtsi"
 #include "pmk8850.dtsi"
+#include "pmr735d-kaanapali.dtsi"
 
 /* The second PM8010 (SID 13, N_E1) is not fitted */
 /delete-node/ &pm8010_n_e1;
@@ -233,6 +234,21 @@
 		charge-full-design-microamp-hours = <3650000>;
 	};
 
+	/* Thermistors on PMH0101 and PMK8850, read by the PMK8850 ADC */
+	board_temp: thermal-sensor-board {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x148>;
+		io-channel-names = "sensor-channel";
+	};
+
+	skin_temp: thermal-sensor-skin {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x144>;
+		io-channel-names = "sensor-channel";
+	};
+
 	/*
 	 * Thermistors at either side of the USB-C connector, on GPIO6 and
 	 * GPIO18 of PMIH0108; a hot connector usually means a damaged cable
@@ -249,6 +265,13 @@
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;
 		io-channels = <&pmk8850_vadc 0x275e>;
+		io-channel-names = "sensor-channel";
+	};
+
+	xo_temp: thermal-sensor-xo {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x44>;
 		io-channel-names = "sensor-channel";
 	};
 
@@ -326,7 +349,30 @@
 	 * 60 C it is suspended, and above 70 C the phone shuts down. The
 	 * stock charger cuts at 57 C, or 69 C at a high current.
 	 */
+	/*
+	 * Stock's kernel limits on the board thermistors: the XO thermistor
+	 * beside the SoC throttles the CPUs and the GPU fully from 78 °C and
+	 * powers the phone off at 90 °C, as does the skin thermistor. The
+	 * board thermistor only reports.
+	 */
 	thermal-zones {
+		board-thermal {
+			thermal-sensors = <&board_temp>;
+		};
+
+		skin-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&skin_temp>;
+
+			trips {
+				skin-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
 		usb-conn-l-thermal {
 			polling-delay-passive = <1000>;
 			polling-delay = <1000>;
@@ -399,6 +445,35 @@
 				map1 {
 					trip = <&usb_conn_r_cut>;
 					cooling-device = <&pmic_glink 4 4>;
+				};
+			};
+		};
+
+		xo-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <5000>;
+			thermal-sensors = <&xo_temp>;
+
+			trips {
+				xo_alert: xo-alert {
+					temperature = <78000>;
+					hysteresis = <8000>;
+					type = "passive";
+				};
+
+				xo-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&xo_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -1326,6 +1401,29 @@
 	pinctrl-names = "default";
 
 	status = "okay";
+
+	/* XO thermistor on PMK8850: SPMI bus 0, SID 0 */
+	channel@44 {
+		reg = <0x44>;
+		label = "xo_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	/* Board thermistors on PMH0101: SPMI bus 0, SID 1 */
+	channel@144 {
+		reg = <0x144>;
+		label = "skin_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	channel@148 {
+		reg = <0x148>;
+		label = "board_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
 
 	/* USB-C connector thermistors on PMIH0108: SPMI bus 1, SID 7 */
 	channel@274a {
