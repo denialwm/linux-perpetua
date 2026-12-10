@@ -384,6 +384,7 @@ static const struct of_device_id tee_fp_of_match[] = {
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
+	{ .compatible = "fpc,fpc1542", .data = &tee_fp_goodix_g3s_data },
 	{ .compatible = "goodix,g3s", .data = &tee_fp_goodix_g3s_data },
 	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
 	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_data },
