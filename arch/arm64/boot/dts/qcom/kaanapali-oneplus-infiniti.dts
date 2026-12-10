@@ -31,6 +31,15 @@
 		serial1 = &uart18;
 	};
 
+	/* The values the stock kernel leaves in this cell. */
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&reboot_reason>;
+		nvmem-cell-names = "reboot-mode";
+		mode-recovery = <0x01>;
+		mode-bootloader = <0x02>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
