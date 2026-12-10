@@ -137,6 +137,19 @@ config INPUT_AW86927
 	  To compile this driver as a module, choose M here: the
 	  module will be called aw86927.
 
+config INPUT_AW8697
+	tristate "Awinic AW8697 Haptic Driver Support"
+	depends on I2C && INPUT
+	select INPUT_FF_MEMLESS
+	select REGMAP_I2C
+	help
+	  Say Y here if you have an Awinic AW8697 linear resonant actuator
+	  (LRA) haptic driver IC connected over I2C. It exposes force-feedback
+	  rumble playback using the chip's hardware continuous mode.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called aw8697.
+
 config INPUT_AW9620X_KEY
 	tristate "Awinic AW9620x capacitive sensor as a key"
 	depends on I2C
