@@ -15,8 +15,10 @@ device tree (reset on GPIO 16, interrupt on GPIO 112, the phone's own
   (`qcom_scm_qseecom_app_start()`); the image must come from the
   QSEECOM heap, which the device tree reserves and hands to the SCM as a
   region named `qseecom` (`memory-region-names`),
-- registers the TA's file-service listener (ID 0xa) through
-  `qcom_scm_qseecom_listener_register()`; when the TA asks for a file
+- registers the TA's two host services through
+  `qcom_scm_qseecom_listener_register()`: the plain file service (ID
+  `0xa`, 20 KiB) and the GlobalPlatform secure-file service (ID `0x7000`,
+  504 KiB) that carries the template database. When the TA asks for a file
   while a call runs, the SCM call returns INCOMPLETE with that ID and the
   kernel hands the request to the listener node,
 - exposes two misc devices:
@@ -49,8 +51,10 @@ phonewave image, then check:
 - `/dev/fpc_qsee` and `/dev/fpc_qsee_listener` exist.
 - The phonewave worker opens both nodes; fprintd lists the device.
 - Touching the sensor raises the interrupt; the worker captures frames.
+- Both listeners register and the TA stores and reloads its template
+  database through `0x7000` (`fpc_db_store`/`fpc_db_load` status 0).
 
-Status: capture works (8/8 frames in an enrollment session), but the
-enrollment commit is refused by the secure OS — the TA wants an
-authorization token the stock system passes through a path we have not
-reproduced yet (see the Phonewave PR for where that stands).
+Status: capture, enrollment, verify and database persistence are verified
+on barbet. The commit needs the authorization token the stock system gets
+from Gatekeeper; the userspace provider for it is tracked with the
+Phonewave worker (PR #27), not with this driver.
