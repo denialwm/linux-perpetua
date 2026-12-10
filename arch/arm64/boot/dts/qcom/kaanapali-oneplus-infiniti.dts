@@ -513,12 +513,8 @@
 		#size-cells = <2>;
 		ranges;
 
-		/*
-		 * The init_boot every phone shares carries the boot userspace.
-		 * The display and the GPU are separate DRM devices, as the
-		 * shells that run on this phone expect.
-		 */
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig msm.separate_gpu_kms=1";
+		/* The init_boot every phone shares carries the boot userspace. */
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
 
 		fdt-handoff {
 			stock-compatible = "qcom,canoe";
