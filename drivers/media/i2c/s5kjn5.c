@@ -4277,6 +4277,27 @@ static const struct cci_reg_sequence s5kjn5_cphy_4096x3072_regs[] = {
 	{ CCI_REG8(0x0101), 0x02 },
 };
 
+/*
+ * The stock C-PHY in-sensor zoom: another of the sensor's own mode tables,
+ * reading out the centre of the array without binning.
+ */
+static const struct cci_reg_sequence s5kjn5_cphy_4096x3072_crop_regs[] = {
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x0b30), 0x0108 },
+	{ CCI_REG16(0x0340), 0x0d04 },
+	{ CCI_REG16(0x0260), 0x0001 },
+	{ CCI_REG16(0x0264), 0x0006 },
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x8e48), 0x000b },
+	{ CCI_REG16(0x8e38), 0x000f },
+	{ CCI_REG16(0x8e3c), 0x0007 },
+	{ CCI_REG16(0x8e3e), 0x0007 },
+	{ CCI_REG16(0x8e40), 0x0007 },
+	{ CCI_REG16(0x8e42), 0x0007 },
+	{ CCI_REG16(0x8e44), 0x0007 },
+	{ CCI_REG8(0x0101), 0x02 },
+};
+
 static const struct s5kjn5_mode s5kjn5_dphy_mode = {
 	.width		= 4096,
 	.height		= 3072,
@@ -4324,6 +4345,18 @@ static const struct s5kjn5_mode s5kjn5_cphy_modes[] = {
 	},
 };
 
+/* 4096x3072 from the centre of the array without binning, 30 fps */
+static const struct s5kjn5_mode s5kjn5_cphy_crop_mode = {
+	.width		= 4096,
+	.height		= 3072,
+	.crop		= { 2048, 1536, 4096, 3072 },
+	.hts		= 13669,
+	.vts_min	= 3332,
+	.exposure_margin = 12,
+	.regs		= s5kjn5_cphy_4096x3072_crop_regs,
+	.num_regs	= ARRAY_SIZE(s5kjn5_cphy_4096x3072_crop_regs),
+};
+
 /*
  * The sensor setup depends on the CSI-2 link: the vendor settings for a
  * four-lane D-PHY link come from the Qualcomm reference design, those for a
@@ -4338,6 +4371,8 @@ struct s5kjn5_link {
 	size_t num_init_ops;
 	const struct s5kjn5_mode *modes;
 	unsigned int num_modes;
+	/* Selected through the crop rectangle at the first mode's size */
+	const struct s5kjn5_mode *crop_mode;
 };
 
 static const struct s5kjn5_link s5kjn5_links[] = {
@@ -4359,6 +4394,7 @@ static const struct s5kjn5_link s5kjn5_links[] = {
 		.num_init_ops	= ARRAY_SIZE(s5kjn5_cphy_init_ops),
 		.modes		= s5kjn5_cphy_modes,
 		.num_modes	= ARRAY_SIZE(s5kjn5_cphy_modes),
+		.crop_mode	= &s5kjn5_cphy_crop_mode,
 	},
 };
 
@@ -4814,28 +4850,15 @@ static void s5kjn5_fill_format(const struct s5kjn5_link *link,
 	fmt->xfer_func	= V4L2_XFER_FUNC_NONE;
 }
 
-static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
-			  struct v4l2_subdev_state *state,
-			  struct v4l2_subdev_format *fmt)
+static int s5kjn5_set_mode(struct s5kjn5 *s5kjn5,
+			   const struct s5kjn5_mode *mode)
 {
-	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
-	const struct s5kjn5_link *link = s5kjn5->link;
-	const struct s5kjn5_mode *mode;
-	struct v4l2_mbus_framefmt *format;
 	int ret;
 
-	mode = v4l2_find_nearest_size(link->modes, link->num_modes, width,
-				      height, fmt->format.width,
-				      fmt->format.height);
-	s5kjn5_fill_format(link, mode, &fmt->format);
-
-	format = v4l2_subdev_state_get_format(state, 0);
-	*format = fmt->format;
-
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || mode == s5kjn5->mode)
+	if (mode == s5kjn5->mode)
 		return 0;
 
-	if (v4l2_subdev_is_streaming(sd))
+	if (v4l2_subdev_is_streaming(&s5kjn5->sd))
 		return -EBUSY;
 
 	s5kjn5->mode = mode;
@@ -4855,6 +4878,62 @@ static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
 					mode->hts - mode->width,
 					mode->hts - mode->width, 1,
 					mode->hts - mode->width);
+}
+
+static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state,
+			  struct v4l2_subdev_format *fmt)
+{
+	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
+	const struct s5kjn5_link *link = s5kjn5->link;
+	const struct s5kjn5_mode *mode;
+	struct v4l2_mbus_framefmt *format;
+
+	mode = v4l2_find_nearest_size(link->modes, link->num_modes, width,
+				      height, fmt->format.width,
+				      fmt->format.height);
+	/* Keep the cropped readout if the size stays */
+	if (mode == &link->modes[0] && s5kjn5->mode == link->crop_mode)
+		mode = link->crop_mode;
+
+	s5kjn5_fill_format(link, mode, &fmt->format);
+
+	format = v4l2_subdev_state_get_format(state, 0);
+	*format = fmt->format;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
+		return 0;
+
+	return s5kjn5_set_mode(s5kjn5, mode);
+}
+
+static int s5kjn5_set_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
+	const struct s5kjn5_link *link = s5kjn5->link;
+	const struct s5kjn5_mode *mode = s5kjn5->mode;
+
+	if (sel->target != V4L2_SEL_TGT_CROP)
+		return -EINVAL;
+
+	/*
+	 * Only the first mode's output has a choice: the full array binned,
+	 * or its centre without binning. Any other mode keeps its own crop.
+	 */
+	if (link->crop_mode &&
+	    (mode == &link->modes[0] || mode == link->crop_mode))
+		mode = sel->r.width <= link->crop_mode->crop.width &&
+		       sel->r.height <= link->crop_mode->crop.height ?
+		       link->crop_mode : &link->modes[0];
+
+	sel->r = mode->crop;
+
+	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return 0;
+
+	return s5kjn5_set_mode(s5kjn5, mode);
 }
 
 static int s5kjn5_get_selection(struct v4l2_subdev *sd,
@@ -4900,6 +4979,7 @@ static const struct v4l2_subdev_pad_ops s5kjn5_pad_ops = {
 	.get_fmt		= v4l2_subdev_get_fmt,
 	.set_fmt		= s5kjn5_set_fmt,
 	.get_selection		= s5kjn5_get_selection,
+	.set_selection		= s5kjn5_set_selection,
 	.enable_streams		= s5kjn5_enable_streams,
 	.disable_streams	= s5kjn5_disable_streams,
 };
