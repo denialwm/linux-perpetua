@@ -351,6 +351,49 @@ static void gs101_dsi_atomic_disable(struct drm_encoder *encoder,
 	dsi->vrefresh = DSIM_BOOT_VREFRESH;
 }
 
+/*
+ * Called by the panel at the end of prepare(): the bridge chain enables the
+ * CRTC before the panel, and the controller must not send its first frame
+ * until the panel is awake. The mipi_dsi_device is the panel's own handle, so
+ * this is how it finds its controller without knowing the driver.
+ */
+void gs101_dsi_panel_prepared(struct mipi_dsi_device *dsi)
+{
+	struct gs101_dsi *ctx = dev_get_drvdata(dsi->host->dev);
+	struct drm_encoder *encoder;
+	struct exynos_drm_crtc *crtc;
+
+	if (!ctx)
+		return;
+
+	encoder = &ctx->encoder;
+	if (!encoder->crtc)
+		return;
+
+	crtc = to_exynos_crtc(encoder->crtc);
+	if (crtc->ops->panel_prepared)
+		crtc->ops->panel_prepared(crtc);
+}
+
+/* The panel has taken the picture over for its own low-power mode. */
+void gs101_dsi_panel_off(struct mipi_dsi_device *dsi)
+{
+	struct gs101_dsi *ctx = dev_get_drvdata(dsi->host->dev);
+	struct drm_encoder *encoder;
+	struct exynos_drm_crtc *crtc;
+
+	if (!ctx)
+		return;
+
+	encoder = &ctx->encoder;
+	if (!encoder->crtc)
+		return;
+
+	crtc = to_exynos_crtc(encoder->crtc);
+	if (crtc->ops->panel_off)
+		crtc->ops->panel_off(crtc);
+}
+
 bool gs101_dsi_can_set_refresh(struct drm_encoder *encoder,
 			       const struct drm_display_mode *old,
 			       const struct drm_display_mode *new)
@@ -403,6 +446,7 @@ static int gs101_dsi_bind(struct device *dev, struct device *master,
 	struct drm_bridge *bridge;
 	struct drm_panel *panel;
 	u32 config;
+
 	int ret;
 
 	config = readl(dsi->regs + DSIM_CONFIG);

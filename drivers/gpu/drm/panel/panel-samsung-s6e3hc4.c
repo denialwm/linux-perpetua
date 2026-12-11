@@ -16,6 +16,9 @@
  * switches itself off after local_hbm_max_timeout milliseconds.
  */
 
+#if IS_ENABLED(CONFIG_DRM_EXYNOS_GS101)
+#include "../exynos/gs101_drm_dsi.h"
+#endif
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
@@ -463,6 +466,12 @@ static int s6e3hc4_prepare(struct drm_panel *panel)
 	guard(mutex)(&ctx->lock);
 	if (ctx->boot_on)
 		return 0;
+	if (ctx->prepared && !ctx->in_aod) {
+		/* Kept powered while the output was off; nothing to redo. */
+		if (IS_ENABLED(CONFIG_DRM_EXYNOS_GS101))
+			gs101_dsi_panel_prepared(ctx->dsi);
+		return 0;
+	}
 	if (ctx->in_aod) {
 		/*
 		 * The supplies and the panel's registers never went away, so leave
@@ -483,6 +492,8 @@ static int s6e3hc4_prepare(struct drm_panel *panel)
 		ctx->prepared = true;
 		ctx->display_off = true;
 		ctx->pixel_off = false;
+		if (IS_ENABLED(CONFIG_DRM_EXYNOS_GS101))
+			gs101_dsi_panel_prepared(ctx->dsi);
 		return aod_ctx.accum_err;
 	}
 
@@ -518,6 +529,13 @@ static int s6e3hc4_prepare(struct drm_panel *panel)
 	ctx->display_off = true;
 	ctx->pixel_off = false;
 
+	/*
+	 * Only now may the controller start a frame: asked before this, the
+	 * DECON waits forever for a TE the sleeping panel never sends.
+	 */
+	if (IS_ENABLED(CONFIG_DRM_EXYNOS_GS101))
+		gs101_dsi_panel_prepared(ctx->dsi);
+
 	return 0;
 }
 
@@ -548,6 +566,13 @@ static int s6e3hc4_disable(struct drm_panel *panel)
 	ctx->boot_on = false;
 	s6e3hc4_lhbm_stop(ctx);
 	if (READ_ONCE(ambient)) {
+		/*
+		 * The panel keeps the picture itself from here on, so the
+		 * controller can stop sending frames until prepare(): sending
+		 * them through the mode change shows a torn frame.
+		 */
+		if (IS_ENABLED(CONFIG_DRM_EXYNOS_GS101))
+			gs101_dsi_panel_off(ctx->dsi);
 		s6e3hc4_aod_enter(&dsi_ctx);
 		ctx->display_off = true;
 		ctx->in_aod = true;
@@ -576,16 +601,17 @@ static int s6e3hc4_unprepare(struct drm_panel *panel)
 		 */
 		return 0;
 	}
+	/*
+	 * The panel stays powered and prepared, as the vendor's driver leaves
+	 * it: the DECON keeps sending black frames with the output off, and a
+	 * panel that is put to sleep and power-cycled here never starts sending
+	 * TE again, which takes the whole display with it.
+	 *
+	 * disable() has already sent display off, and enable() turns the picture
+	 * back on. There is nothing to undo.
+	 */
 	s6e3hc4_lhbm_stop(ctx);
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 10);
-	mipi_dsi_dcs_nop_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 100);
-
-	/* the panel loses its registers: only prepare() brings it back */
-	ctx->prepared = false;
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(s6e3hc4_supplies), ctx->supplies);
+	(void)dsi_ctx;
 
 	return 0;
 }

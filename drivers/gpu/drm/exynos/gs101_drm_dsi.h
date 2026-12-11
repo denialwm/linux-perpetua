@@ -10,7 +10,10 @@
 
 struct drm_display_mode;
 struct drm_encoder;
+struct mipi_dsi_device;
 
+void gs101_dsi_panel_prepared(struct mipi_dsi_device *dsi);
+void gs101_dsi_panel_off(struct mipi_dsi_device *dsi);
 bool gs101_dsi_can_set_refresh(struct drm_encoder *encoder,
 			       const struct drm_display_mode *old,
 			       const struct drm_display_mode *new);

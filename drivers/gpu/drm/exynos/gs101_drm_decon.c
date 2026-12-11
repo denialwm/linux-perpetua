@@ -151,6 +151,25 @@ static void gs101_decon_disable_vblank(struct exynos_drm_crtc *crtc)
 	writel(0, decon->main + DECON_INT_EN);
 }
 
+/* Let the DECON start a frame: unmask the trigger and enable it. */
+static void gs101_decon_start(struct gs101_decon *decon)
+{
+	u32 val;
+
+	/*
+	 * The windows latch separately from the global request; ask for all
+	 * of them, or the window keeps what the bootloader latched.
+	 */
+	writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
+	       SHD_REG_UP_REQ_WIN_ALL,
+	       decon->main + DECON_SHD_REG_UP_REQ);
+
+	val = readl(decon->main + DECON_TRIG_CON);
+	val &= ~HW_TRIG_MASK_DECON;
+	val |= HW_TRIG_EN;
+	writel(val, decon->main + DECON_TRIG_CON);
+}
+
 static void gs101_decon_atomic_enable(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
@@ -160,19 +179,53 @@ static void gs101_decon_atomic_enable(struct exynos_drm_crtc *crtc)
 	decon->vrefresh = vrefresh ?: GS101_DECON_BOOT_HZ;
 	gs101_decon_set_floors(decon, decon->vrefresh);
 
-	/* The trigger is unmasked by the flush that follows. */
 	decon->active = true;
+
+	/*
+	 * The trigger is armed by panel_prepared(), not here: the bridge chain
+	 * prepares the panel after this, and a frame asked for before the panel
+	 * is awake never completes. See gs101_decon_panel_prepared().
+	 */
+}
+
+/*
+ * The bridge chain has just prepared the panel, which is the first point at
+ * which the DECON can finish a frame: in command mode a frame only completes
+ * once the panel is awake and sending TE. Starting it any earlier leaves it
+ * waiting forever, and no later rewrite of TRIG_CON makes it move again.
+ */
+static void gs101_decon_panel_prepared(struct exynos_drm_crtc *crtc)
+{
+	struct gs101_decon *decon = crtc->ctx;
+
+	if (decon->active)
+		gs101_decon_start(decon);
+}
+
+/*
+ * The panel holds its always-on picture itself, so the DECON may stop: this
+ * is the vendor driver's screen_off mode where it stops sending frames. Doing
+ * it here, rather than in atomic_disable(), keeps the link alive for an
+ * ordinary blank, which is the case that used to wedge the display.
+ */
+static void gs101_decon_panel_off(struct exynos_drm_crtc *crtc)
+{
+	struct gs101_decon *decon = crtc->ctx;
+	u32 val = readl(decon->main + DECON_TRIG_CON);
+
+	writel(val | HW_TRIG_MASK_DECON, decon->main + DECON_TRIG_CON);
 }
 
 static void gs101_decon_atomic_disable(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
-	u32 val;
 
-	/* Stop transferring; the panel keeps showing the last frame. */
-	val = readl(decon->main + DECON_TRIG_CON);
-	writel(val | HW_TRIG_MASK_DECON, decon->main + DECON_TRIG_CON);
-
+	/*
+	 * Keep sending frames: the DPP is already pointed at a black buffer, so
+	 * the output goes dark without stopping the pipeline. The vendor driver
+	 * does the same by default, because a DECON whose trigger is masked here
+	 * never starts again once the panel has been put to sleep.
+	 */
 	decon->active = false;
 	gs101_decon_set_floors(decon, GS101_DECON_BOOT_HZ);
 	decon->vrefresh = GS101_DECON_BOOT_HZ;
@@ -259,12 +312,21 @@ static void gs101_decon_disable_plane(struct exynos_drm_crtc *crtc,
 	struct gs101_decon *decon = crtc->ctx;
 
 	gs101_dpp_disable(decon->dpp);
+
+	/*
+	 * Latch the black buffer here, because a CRTC that is being disabled
+	 * gets no atomic_flush(). The DECON keeps scanning with the output off,
+	 * so without this the channel would go on fetching the framebuffer that
+	 * has just been released.
+	 */
+	writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
+	       SHD_REG_UP_REQ_WIN_ALL,
+	       decon->main + DECON_SHD_REG_UP_REQ);
 }
 
 static void gs101_decon_atomic_flush(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
-	u32 val;
 
 	if (decon->active) {
 		unsigned int vrefresh =
@@ -296,14 +358,7 @@ static void gs101_decon_atomic_flush(struct exynos_drm_crtc *crtc)
 		 * for all of them, or the window keeps what the bootloader
 		 * latched.
 		 */
-		writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
-		       SHD_REG_UP_REQ_WIN_ALL,
-		       decon->main + DECON_SHD_REG_UP_REQ);
-
-		val = readl(decon->main + DECON_TRIG_CON);
-		val &= ~HW_TRIG_MASK_DECON;
-		val |= HW_TRIG_EN;
-		writel(val, decon->main + DECON_TRIG_CON);
+		gs101_decon_start(decon);
 	}
 
 	exynos_crtc_handle_event(crtc);
@@ -319,6 +374,8 @@ static const struct exynos_drm_crtc_ops gs101_decon_crtc_ops = {
 	.update_plane		= gs101_decon_update_plane,
 	.disable_plane		= gs101_decon_disable_plane,
 	.atomic_flush		= gs101_decon_atomic_flush,
+	.panel_prepared		= gs101_decon_panel_prepared,
+	.panel_off		= gs101_decon_panel_off,
 };
 
 static irqreturn_t gs101_decon_irq(int irq, void *data)
