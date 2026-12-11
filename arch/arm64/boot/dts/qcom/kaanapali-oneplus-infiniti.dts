@@ -96,6 +96,16 @@
 		pinctrl-names = "default";
 	};
 
+	cam_front_dvdd: regulator-cam-front-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_dvdd";
+		gpio = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&cam_front_dvdd_default>;
+		pinctrl-names = "default";
+	};
+
 	cam_main_avdd1p8: regulator-cam-main-avdd1p8 {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_main_avdd1p8";
@@ -627,6 +637,13 @@
 	};
 };
 
+&camss_csiphy4_in_port {
+	camss_csiphy4_inep: endpoint {
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy4_out_ep>;
+	};
+};
+
 &camss_csiphy5_in_port {
 	camss_csiphy5_inep: endpoint {
 		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
@@ -829,6 +846,28 @@
 	};
 };
 
+&csiphy4 {
+	vdda-0p9-supply = <&vreg_l3d_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy4_in_port {
+	csiphy4_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&imx709_ep>;
+	};
+};
+
+&csiphy4_out_port {
+	csiphy4_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy4_inep>;
+	};
+};
+
 &csiphy5 {
 	vdda-0p9-supply = <&vreg_l3i_0p8>;
 	vdda-1p2-supply = <&vreg_l1d_1p2>;
@@ -946,6 +985,43 @@
 				wcd_usbss_sbu_mux: endpoint {
 					remote-endpoint = <&pmic_glink_sbu>;
 				};
+			};
+		};
+	};
+};
+
+&i2c9 {
+	clock-frequency = <1000000>;
+
+	status = "okay";
+
+	/* Front */
+	camera@10 {
+		compatible = "sony,imx709";
+		reg = <0x10>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
+
+		dovdd-supply = <&vreg_l5m_1p8>;
+		avdd-supply = <&vreg_l3m_2p8>;
+		dvdd-supply = <&cam_front_dvdd>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		pinctrl-0 = <&cam_mclk4_default>, <&cam_front_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			imx709_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <375900000>;
+				remote-endpoint = <&csiphy4_in_ep>;
 			};
 		};
 	};
@@ -1180,6 +1256,20 @@
 };
 
 &tlmm {
+	cam_front_dvdd_default: cam-front-dvdd-default-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	key_plus_default: key-plus-default-state {
 		pins = "gpio97";
 		function = "gpio";
