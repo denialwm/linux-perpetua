@@ -61,9 +61,16 @@ static uint ambient_brightness = 0x0120;
 module_param(ambient_brightness, uint, 0644);
 MODULE_PARM_DESC(ambient_brightness, "Brightness code for a blank into idle mode (stock 0x0120)");
 
-static bool idle_low_rate = true;
+/*
+ * Idle mode scans at the rate the panel runs when it enters. At 60 Hz its
+ * always-on picture flickers faintly, and each new frame written in idle
+ * mode leaves a few torn lines for a moment; at the host's rate (144 Hz)
+ * neither shows, for about 39 mW more. So it keeps the host's rate unless
+ * this is set.
+ */
+static bool idle_low_rate;
 module_param(idle_low_rate, bool, 0644);
-MODULE_PARM_DESC(idle_low_rate, "Drop to the lowest refresh rate (60 Hz) before entering idle mode");
+MODULE_PARM_DESC(idle_low_rate, "Drop to the lowest refresh rate (60 Hz) before entering idle mode (flickers, tears new frames)");
 
 /*
  * The panel takes a while to switch idle mode. Powering the host down in
