@@ -76,3 +76,5 @@ obj-$(CONFIG_OPLUS_UFF_FP) += oplus-uff-fp.o
 obj-$(CONFIG_TEE_FP) += tee-fp.o
 
 obj-$(CONFIG_FPC_QSEE) += fpc-qsee.o
+obj-$(CONFIG_QSEE_RPMB) += qsee-rpmb.o
+obj-$(CONFIG_QSEE_APP) += qsee-app.o
