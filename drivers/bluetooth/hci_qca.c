@@ -362,14 +362,18 @@ static void qca_uart_clock_off(struct hci_uart *hu)
 	struct qca_data *qca = hu->priv;
 	struct device *dev = qca_uart_dev(hu);
 
-	if (!dev || test_bit(QCA_SUSPENDING, &qca->flags))
+	if (!dev || test_bit(QCA_SUSPENDING, &qca->flags) ||
+	    test_bit(QCA_IBS_DISABLED, &qca->flags) ||
+	    !test_bit(HCI_UART_PROTO_READY, &hu->flags))
 		return;
 
 	serdev_device_wait_until_sent(hu->serdev, CMD_TRANS_TIMEOUT);
 
 	mutex_lock(&qca->clk_vote_lock);
 	if (!qca->uart_clk_off && !(qca->rx_vote | qca->tx_vote) &&
-	    !test_bit(QCA_SUSPENDING, &qca->flags)) {
+	    !test_bit(QCA_SUSPENDING, &qca->flags) &&
+	    !test_bit(QCA_IBS_DISABLED, &qca->flags) &&
+	    test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
 		qca->uart_clk_off = true;
 		pm_runtime_mark_last_busy(dev);
 		pm_runtime_put_autosuspend(dev);
@@ -490,10 +494,18 @@ static void qca_wq_awake_device(struct work_struct *work)
 
 	BT_DBG("hu %p wq awake device", hu);
 
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+		return;
+
 	/* Vote for serial clock */
 	serial_clock_vote(HCI_IBS_TX_VOTE_CLOCK_ON, hu);
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+		return;
+	}
 
 	/* Send wake indication to device */
 	if (send_hci_ibs_cmd(HCI_IBS_WAKE_IND, hu) < 0)
@@ -520,9 +532,16 @@ static void qca_wq_awake_rx(struct work_struct *work)
 
 	BT_DBG("hu %p wq awake rx", hu);
 
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+		return;
+
 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_ON, hu);
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+		return;
+	}
 	qca->rx_ibs_state = HCI_IBS_RX_AWAKE;
 
 	/* Always acknowledge device wake up,
@@ -547,6 +566,9 @@ static void qca_wq_serial_rx_clock_vote_off(struct work_struct *work)
 
 	BT_DBG("hu %p rx clock vote off", hu);
 
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+		return;
+
 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_OFF, hu);
 }
 
@@ -557,6 +579,9 @@ static void qca_wq_serial_tx_clock_vote_off(struct work_struct *work)
 	struct hci_uart *hu = qca->hu;
 
 	BT_DBG("hu %p tx clock vote off", hu);
+
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+		return;
 
 	/* Run HCI tx handling unlocked */
 	hci_uart_tx_wakeup(hu);
@@ -577,6 +602,11 @@ static void hci_ibs_tx_idle_timeout(struct timer_list *t)
 
 	spin_lock_irqsave_nested(&qca->hci_ibs_lock,
 				 flags, SINGLE_DEPTH_NESTING);
+
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+		return;
+	}
 
 	switch (qca->tx_ibs_state) {
 	case HCI_IBS_TX_AWAKE:
@@ -613,8 +643,9 @@ static void hci_ibs_wake_retrans_timeout(struct timer_list *t)
 	spin_lock_irqsave_nested(&qca->hci_ibs_lock,
 				 flags, SINGLE_DEPTH_NESTING);
 
-	/* Don't retransmit the HCI_IBS_WAKE_IND when suspending. */
-	if (test_bit(QCA_SUSPENDING, &qca->flags)) {
+	/* Don't retransmit the HCI_IBS_WAKE_IND when suspending or IBS disabled. */
+	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
+	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -870,8 +901,9 @@ static void device_want_to_wakeup(struct hci_uart *hu)
 
 	qca->ibs_recv_wakes++;
 
-	/* Don't wake the rx up when suspending. */
-	if (test_bit(QCA_SUSPENDING, &qca->flags)) {
+	/* Don't wake the rx up when suspending or IBS disabled. */
+	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
+	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -927,7 +959,8 @@ static void device_want_to_sleep(struct hci_uart *hu)
 		/* Update state */
 		qca->rx_ibs_state = HCI_IBS_RX_ASLEEP;
 		/* Vote off rx clock under workqueue */
-		queue_work(qca->workqueue, &qca->ws_rx_vote_off);
+		if (!test_bit(QCA_IBS_DISABLED, &qca->flags))
+			queue_work(qca->workqueue, &qca->ws_rx_vote_off);
 		break;
 
 	case HCI_IBS_RX_ASLEEP:
@@ -959,8 +992,9 @@ static void device_woke_up(struct hci_uart *hu)
 
 	qca->ibs_recv_wacks++;
 
-	/* Don't react to the wake-up-acknowledgment when suspending. */
-	if (test_bit(QCA_SUSPENDING, &qca->flags)) {
+	/* Don't react to the wake-up-acknowledgment when suspending or IBS disabled. */
+	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
+	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -2533,12 +2567,30 @@ static void qca_power_off(struct hci_uart *hu)
 	bool sw_ctrl_state;
 	struct qca_power *power;
 
-	/* From this point we go into power off state. But serial port may
-	 * still be open, stop queueing the IBS data and flush all the buffered
-	 * data in skb's.
+	/* From this point we go into power off state. Stop IBS timers and
+	 * pending clock-vote work before closing the serial port so no
+	 * deferred IBS callback can touch a closed serdev, and reset IBS
+	 * state for the next power-on.
 	 */
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 	set_bit(QCA_IBS_DISABLED, &qca->flags);
+	qca_flush(hu);
+	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+
+	timer_delete_sync(&qca->wake_retrans_timer);
+	timer_delete_sync(&qca->tx_idle_timer);
+	cancel_work_sync(&qca->ws_awake_rx);
+	cancel_work_sync(&qca->ws_awake_device);
+	cancel_work_sync(&qca->ws_rx_vote_off);
+	cancel_work_sync(&qca->ws_tx_vote_off);
+	timer_delete_sync(&qca->wake_retrans_timer);
+	timer_delete_sync(&qca->tx_idle_timer);
+
+	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+	qca->tx_ibs_state = HCI_IBS_TX_ASLEEP;
+	qca->rx_ibs_state = HCI_IBS_RX_ASLEEP;
+	qca->tx_vote = false;
+	qca->rx_vote = false;
 	qca_flush(hu);
 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 
