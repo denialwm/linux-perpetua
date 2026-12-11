@@ -308,6 +308,14 @@
 						   RPMH_REGULATOR_MODE_AUTO>;
 		};
 
+		/* Ultrawide camera focus motor */
+		vreg_l14b_3p2: ldo14 {
+			regulator-name = "vreg_l14b_3p2";
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		vreg_l15b_1p8: ldo15 {
 			regulator-name = "vreg_l15b_1p8";
 			regulator-min-microvolt = <1800000>;
@@ -316,6 +324,14 @@
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		/* Telephoto camera focus motor: stock asks 3.3 V, the LDO steps by 8 mV */
+		vreg_l16b_3p3: ldo16 {
+			regulator-name = "vreg_l16b_3p3";
+			regulator-min-microvolt = <3304000>;
+			regulator-max-microvolt = <3304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l17b_2p5: ldo17 {
@@ -586,6 +602,14 @@
 	};
 };
 
+&camss_csiphy3_in_port {
+	camss_csiphy3_inep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&csiphy3_out_ep>;
+	};
+};
+
 &cci0 {
 	status = "okay";
 };
@@ -630,6 +654,40 @@
 	status = "okay";
 };
 
+&cci1_i2c0 {
+	/* Telephoto */
+	camera@2d {
+		compatible = "samsung,s5kjn5";
+		reg = <0x2d>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&pmh0110_i_e0_gpios 11 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&vreg_l5m_1p8>;
+		vddd-supply = <&vreg_l1m_1p0>;
+		vdda-supply = <&vreg_l6m_2p2>;
+		afvdd-supply = <&vreg_l16b_3p3>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		pinctrl-0 = <&cam_mclk3_default>, <&cam_tele_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			s5kjn5_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <998400000>;
+				remote-endpoint = <&csiphy3_in_ep>;
+			};
+		};
+	};
+};
+
 &cci1_i2c1 {
 	status = "disabled";
 };
@@ -653,6 +711,27 @@
 &csiphy1_out_port {
 	csiphy1_out_ep: endpoint {
 		remote-endpoint = <&camss_csiphy1_inep>;
+	};
+};
+
+&csiphy3 {
+	vdda-0p9-supply = <&vreg_l3i_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy3_in_port {
+	csiphy3_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&s5kjn5_ep>;
+	};
+};
+
+&csiphy3_out_port {
+	csiphy3_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy3_inep>;
 	};
 };
 
@@ -997,6 +1076,15 @@
 &pmh0110_g_e0_gpios {
 	cam_uw_reset_default: cam-uw-reset-default-state {
 		pins = "gpio13";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+	};
+};
+
+&pmh0110_i_e0_gpios {
+	cam_tele_reset_default: cam-tele-reset-default-state {
+		pins = "gpio11";
 		function = "normal";
 		power-source = <1>;
 		bias-disable;
