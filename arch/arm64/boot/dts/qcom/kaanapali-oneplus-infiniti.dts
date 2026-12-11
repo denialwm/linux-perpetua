@@ -1049,7 +1049,8 @@
 			imx709_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <375900000>;
+				link-frequencies = /bits/ 64 <375900000 517500000 379800000
+							      150000000>;
 				remote-endpoint = <&csiphy4_in_ep>;
 			};
 		};
