@@ -25647,6 +25647,7 @@ M:	taygoth <taygoth@gmail.com>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx906.yaml
+F:	drivers/media/i2c/imx906.c
 
 SONY MEMORYSTICK SUBSYSTEM
 M:	Maxim Levitsky <maximlevitsky@gmail.com>
