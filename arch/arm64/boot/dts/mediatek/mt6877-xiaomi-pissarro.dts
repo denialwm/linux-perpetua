@@ -551,6 +551,36 @@
 		power-supplies = <&mt6360_tcpc>, <&mt6360_charger>;
 		bc12-supply = <&mt6360_charger>;
 	};
+
+	/*
+	 * Dual BQ25980-compatible 2:1 charge pumps. The master drives the
+	 * external USB-C VBUS OVP pass FET (ACDRV1) in series with MT6360
+	 * and MP2762; both chips default VAC1/VAC2 OVP to 6.5 V at POR,
+	 * which cuts VBUS as soon as TCPM negotiates 9 V PD.
+	 */
+	charger@65 {
+		compatible = "ti,bq25980";
+		reg = <0x65>;
+		interrupt-parent = <&pio>;
+		/* GPIO120 -> EINT63 */
+		interrupts = <63 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cp_master_pins>;
+		ti,watchdog-timeout-ms = <0>;
+		ti,vac-ovp-microvolt = <12000000>;
+	};
+
+	charger@67 {
+		compatible = "ti,bq25980";
+		reg = <0x67>;
+		interrupt-parent = <&pio>;
+		/* GPIO119 -> EINT62 */
+		interrupts = <62 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cp_slave_pins>;
+		ti,watchdog-timeout-ms = <0>;
+		ti,vac-ovp-microvolt = <12000000>;
+	};
 };
 
 /*
@@ -863,6 +893,22 @@
 			pinmux = <PINMUX_GPIO197__FUNC_GPIO197>,
 				 <PINMUX_GPIO200__FUNC_GPIO200>;
 			bias-pull-down;
+		};
+	};
+
+	cp_master_pins: cp-master-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO120__FUNC_GPIO120>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	cp_slave_pins: cp-slave-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO119__FUNC_GPIO119>;
+			input-enable;
+			bias-pull-up;
 		};
 	};
 
