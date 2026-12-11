@@ -709,6 +709,24 @@
 		vio-supply = <&vreg_l5m_1p8>;
 	};
 
+	/* The main camera module's calibration data */
+	eeprom@50 {
+		compatible = "atmel,24c256";
+		reg = <0x50>;
+		vcc-supply = <&vreg_l5m_1p8>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			camera_main_qsc: qsc@2210 {
+				reg = <0x2210 0xc00>;
+			};
+		};
+	};
+
 	/* Main */
 	camera@1a {
 		compatible = "sony,imx906";
@@ -726,6 +744,9 @@
 		dvdd-supply = <&vreg_l2m_1p1>;
 
 		lens-focus = <&camera_main_vcm>;
+
+		nvmem-cells = <&camera_main_qsc>;
+		nvmem-cell-names = "qsc";
 
 		orientation = <1>;
 		rotation = <270>;
