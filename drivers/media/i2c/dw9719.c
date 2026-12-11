@@ -335,21 +335,37 @@ static const struct v4l2_ctrl_ops dw9719_ctrl_ops = {
 	.s_ctrl = dw9719_set_ctrl,
 };
 
-static int dw9719_suspend(struct device *dev)
+/* Move the lens in steps: a sudden jump makes it knock */
+static int dw9719_ramp(struct dw9719_device *dw9719, int from, int to)
 {
-	struct v4l2_subdev *sd = dev_get_drvdata(dev);
-	struct dw9719_device *dw9719 = to_dw9719_device(sd);
+	int val = from;
 	int ret;
-	int val;
 
-	for (val = dw9719->ctrls.focus->val; val >= 0;
-	     val -= DW9719_CTRL_STEPS) {
+	while (val != to) {
+		if (abs(to - val) > DW9719_CTRL_STEPS)
+			val += to > val ? DW9719_CTRL_STEPS : -DW9719_CTRL_STEPS;
+		else
+			val = to;
+
 		ret = dw9719_t_focus_abs(dw9719, val);
 		if (ret)
 			return ret;
 
 		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
 	}
+
+	return 0;
+}
+
+static int dw9719_suspend(struct device *dev)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct dw9719_device *dw9719 = to_dw9719_device(sd);
+	int ret;
+
+	ret = dw9719_ramp(dw9719, dw9719->ctrls.focus->val, 0);
+	if (ret)
+		return ret;
 
 	return dw9719_power_down(dw9719);
 }
@@ -359,22 +375,26 @@ static int dw9719_resume(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct dw9719_device *dw9719 = to_dw9719_device(sd);
 	int current_focus = dw9719->ctrls.focus->val;
+	u64 pos = 0;
 	int ret;
-	int val;
 
 	ret = dw9719_power_up(dw9719, false);
 	if (ret)
 		return ret;
 
-	/* Step up to and including the saved position. */
-	for (val = current_focus % DW9719_CTRL_STEPS; val <= current_focus;
-	     val += DW9719_CTRL_STEPS) {
-		ret = dw9719_t_focus_abs(dw9719, val);
-		if (ret)
-			goto err_power_down;
-
-		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
+	/*
+	 * The DW9719 class parts leave SHUTDOWN holding the lens mid-travel
+	 * (0x200) by themselves: ramp from there, not from zero.
+	 */
+	if (dw9719->model == DW9719 || dw9719->model == DW9719_EB) {
+		if (cci_read(dw9719->regmap, DW9719_VCM_CURRENT, &pos, NULL) ||
+		    pos > DW9719_MAX_FOCUS_POS)
+			pos = 0;
 	}
+
+	ret = dw9719_ramp(dw9719, pos, current_focus);
+	if (ret)
+		goto err_power_down;
 
 	return 0;
 
