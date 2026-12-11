@@ -190,6 +190,7 @@ struct qcom_flash_led {
 	u8				*chan_id;
 	u8				chan_count;
 	bool				enabled;
+	bool				torch_enabled;
 };
 
 static int set_flash_module_en(struct qcom_flash_led *led, bool en)
@@ -474,6 +475,8 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
 	int rc;
 
+	led->torch_enabled = false;
+
 	rc = set_flash_strobe(led, SW_STROBE, false);
 	if (rc)
 		return rc;
@@ -590,13 +593,19 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 	bool enable = !!brightness;
 	int rc;
 
-	rc = set_flash_strobe(led, SW_STROBE, false);
-	if (rc)
-		return rc;
+	/*
+	 * Avoid disabling the torch LED while adjusting its brightness so the
+	 * channels update in place without a visible off/on blink.
+	 */
+	if (!enable || !led->torch_enabled) {
+		rc = set_flash_strobe(led, SW_STROBE, false);
+		if (rc)
+			return rc;
 
-	rc = set_flash_module_en(led, false);
-	if (rc)
-		return rc;
+		rc = set_flash_module_en(led, false);
+		if (rc)
+			return rc;
+	}
 
 	rc = update_allowed_flash_current(led, &current_ma, enable);
 	if (rc < 0)
@@ -615,7 +624,11 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 	if (rc)
 		return rc;
 
-	return set_flash_strobe(led, SW_STROBE, enable);
+	rc = set_flash_strobe(led, SW_STROBE, enable);
+	if (!rc)
+		led->torch_enabled = enable;
+
+	return rc;
 }
 
 static const struct led_flash_ops qcom_flash_ops = {
