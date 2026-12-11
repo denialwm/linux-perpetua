@@ -38,6 +38,18 @@
 #define IMX906_REG_AGAIN		CCI_REG16(0x0204)
 #define IMX906_AGAIN_MIN		0
 #define IMX906_AGAIN_MAX		0x3c00
+#define IMX906_AGAIN_UNIT		16384
+
+/*
+ * In the dual conversion gain mode the analogue gain above applies to the
+ * high conversion gain readout, and this one to the low; the sensor merges
+ * the two as if the low were a quarter of the high. The low readout cannot
+ * go under 1x, so the mode takes 4x and up.
+ */
+#define IMX906_REG_AGAIN_LCG		CCI_REG16(0x0216)
+#define IMX906_DCG_RATIO		4
+#define IMX906_DCG_AGAIN_MIN		(IMX906_AGAIN_UNIT - \
+					 IMX906_AGAIN_UNIT / IMX906_DCG_RATIO)
 
 /* Digital gain: 8.8 fixed point */
 #define IMX906_REG_DGAIN		CCI_REG16(0x020e)
@@ -51,7 +63,6 @@
 
 #define IMX906_XCLK_RATE		19200000
 #define IMX906_TRIOS			3
-#define IMX906_BPP			10
 
 /* Quad sensitivity correction, from the module's EEPROM */
 #define IMX906_REG_QSC			CCI_REG8(0x1000)
@@ -62,20 +73,15 @@
 
 /*
  * Half the symbol rate per trio: 19.2 MHz / 8 * 1362 = 3268.8 Msps,
- * 19.2 MHz / 8 * 850 = 2040 Msps and 19.2 MHz / 8 * 1195 = 2868 Msps.
+ * 19.2 MHz / 8 * 850 = 2040 Msps, 19.2 MHz / 8 * 1195 = 2868 Msps and
+ * 19.2 MHz / 8 * 1331 / 2 = 1597.2 Msps.
  */
 static const s64 imx906_link_freqs[] = {
 	1634400000,
 	1020000000,
 	1434000000,
+	798600000,
 };
-
-/* A C-PHY symbol carries 16/7 bits */
-static u64 imx906_pixel_rate(unsigned int link_freq_index)
-{
-	return div_u64(imx906_link_freqs[link_freq_index] * 2 * IMX906_TRIOS *
-		       16, 7 * IMX906_BPP);
-}
 
 static const char * const imx906_supply_names[] = {
 	"dovdd",
@@ -85,6 +91,7 @@ static const char * const imx906_supply_names[] = {
 };
 
 struct imx906_mode {
+	u32 code;
 	u32 width;
 	u32 height;
 	struct v4l2_rect crop;
@@ -97,6 +104,13 @@ struct imx906_mode {
 };
 
 static const struct cci_reg_sequence imx906_init_regs[] = {
+	/* Only the DCG mode sets these, back to the reset values */
+	{ CCI_REG8(0x0110), 0x00 },
+	{ CCI_REG8(0x30a4), 0x00 },
+	{ CCI_REG8(0x30a6), 0x00 },
+	{ CCI_REG8(0x3185), 0x00 },
+	{ CCI_REG8(0x319a), 0x0a },
+	{ CCI_REG8(0x319b), 0x0a },
 	{ CCI_REG8(0x0136), 0x13 },
 	{ CCI_REG8(0x0138), 0x01 },
 	{ CCI_REG8(0x0137), 0x33 },
@@ -873,12 +887,150 @@ static const struct cci_reg_sequence imx906_4096x3072_crop_regs[] = {
 	{ CCI_REG8(0x0859), 0x19 },
 };
 
+static const struct cci_reg_sequence imx906_4096x2304_dcg_regs[] = {
+	{ CCI_REG8(0x0112), 0x0c },
+	{ CCI_REG8(0x0113), 0x0c },
+	{ CCI_REG8(0x0114), 0x02 },
+	{ CCI_REG8(0x319a), 0x0c },
+	{ CCI_REG8(0x319b), 0x0c },
+	{ CCI_REG8(0x3239), 0x01 },
+	{ CCI_REG8(0x0342), 0x27 },
+	{ CCI_REG8(0x0343), 0x90 },
+	{ CCI_REG8(0x3750), 0x00 },
+	{ CCI_REG8(0x3751), 0x59 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x03 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x1f },
+	{ CCI_REG8(0x0349), 0xff },
+	{ CCI_REG8(0x034a), 0x14 },
+	{ CCI_REG8(0x034b), 0xff },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x22 },
+	{ CCI_REG8(0x0902), 0x00 },
+	{ CCI_REG8(0x3005), 0x02 },
+	{ CCI_REG8(0x3144), 0x00 },
+	{ CCI_REG8(0x3148), 0x04 },
+	{ CCI_REG8(0x3149), 0x01 },
+	{ CCI_REG8(0x31c0), 0x41 },
+	{ CCI_REG8(0x31c1), 0x41 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x10 },
+	{ CCI_REG8(0x040d), 0x00 },
+	{ CCI_REG8(0x040e), 0x09 },
+	{ CCI_REG8(0x040f), 0x00 },
+	{ CCI_REG8(0x034c), 0x10 },
+	{ CCI_REG8(0x034d), 0x00 },
+	{ CCI_REG8(0x034e), 0x09 },
+	{ CCI_REG8(0x034f), 0x00 },
+	{ CCI_REG8(0x0301), 0x08 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x03 },
+	{ CCI_REG8(0x0306), 0x01 },
+	{ CCI_REG8(0x0307), 0x57 },
+	{ CCI_REG8(0x030b), 0x02 },
+	{ CCI_REG8(0x030d), 0x08 },
+	{ CCI_REG8(0x030e), 0x05 },
+	{ CCI_REG8(0x030f), 0x33 },
+	{ CCI_REG8(0x3205), 0x00 },
+	{ CCI_REG8(0x3206), 0x00 },
+	{ CCI_REG8(0x3213), 0x01 },
+	{ CCI_REG8(0x324c), 0x01 },
+	{ CCI_REG8(0x3700), 0x01 },
+	{ CCI_REG8(0x3701), 0x02 },
+	{ CCI_REG8(0x3702), 0x01 },
+	{ CCI_REG8(0x37a0), 0x00 },
+	{ CCI_REG8(0x37a1), 0x82 },
+	{ CCI_REG8(0x37a8), 0x00 },
+	{ CCI_REG8(0x37a9), 0x00 },
+	{ CCI_REG8(0x37a2), 0x00 },
+	{ CCI_REG8(0x37a3), 0x00 },
+	{ CCI_REG8(0x37aa), 0x00 },
+	{ CCI_REG8(0x37ab), 0x00 },
+	{ CCI_REG8(0x37d0), 0x00 },
+	{ CCI_REG8(0x37d1), 0x00 },
+	{ CCI_REG8(0x37d2), 0x00 },
+	{ CCI_REG8(0x37d3), 0x00 },
+	{ CCI_REG8(0x3a00), 0x00 },
+	{ CCI_REG8(0x3a01), 0x00 },
+	{ CCI_REG8(0x3a06), 0x00 },
+	{ CCI_REG8(0x3a07), 0x00 },
+	{ CCI_REG8(0x3a04), 0x00 },
+	{ CCI_REG8(0x3a05), 0x00 },
+	{ CCI_REG8(0x3ac0), 0xe6 },
+	{ CCI_REG8(0x3ac4), 0xe6 },
+	{ CCI_REG8(0x3ac8), 0xe6 },
+	{ CCI_REG8(0x3acc), 0xe6 },
+	{ CCI_REG8(0x3b80), 0x00 },
+	{ CCI_REG8(0x3b81), 0x00 },
+	{ CCI_REG8(0x3b82), 0x00 },
+	{ CCI_REG8(0x3b83), 0x00 },
+	{ CCI_REG8(0x3b8c), 0x00 },
+	{ CCI_REG8(0x3b8d), 0x00 },
+	{ CCI_REG8(0x3b8e), 0x00 },
+	{ CCI_REG8(0x3b8f), 0x00 },
+	{ CCI_REG8(0x9bc8), 0x00 },
+	{ CCI_REG8(0x9c20), 0x00 },
+	{ CCI_REG8(0x9c21), 0x00 },
+	{ CCI_REG8(0x9c22), 0x00 },
+	{ CCI_REG8(0x9c23), 0x00 },
+	{ CCI_REG8(0x9c24), 0x00 },
+	{ CCI_REG8(0x9c25), 0x00 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x3172), 0x01 },
+	{ CCI_REG8(0x3173), 0xf4 },
+	{ CCI_REG8(0x317a), 0x01 },
+	{ CCI_REG8(0x317b), 0xf4 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x3174), 0x00 },
+	{ CCI_REG8(0x3175), 0x00 },
+	{ CCI_REG8(0x3176), 0x01 },
+	{ CCI_REG8(0x3177), 0x00 },
+	{ CCI_REG8(0x317c), 0x00 },
+	{ CCI_REG8(0x317d), 0x00 },
+	{ CCI_REG8(0x317e), 0x01 },
+	{ CCI_REG8(0x317f), 0x00 },
+	{ CCI_REG8(0x3184), 0x01 },
+	{ CCI_REG8(0x3186), 0x04 },
+	{ CCI_REG8(0x320b), 0x01 },
+	{ CCI_REG8(0x4400), 0x00 },
+	{ CCI_REG8(0x4401), 0x00 },
+	{ CCI_REG8(0x310b), 0x00 },
+	{ CCI_REG8(0x3107), 0x01 },
+	{ CCI_REG8(0x3268), 0x03 },
+	{ CCI_REG8(0x3104), 0x01 },
+	{ CCI_REG8(0x3879), 0x00 },
+	{ CCI_REG8(0x3103), 0x00 },
+	{ CCI_REG8(0x3422), 0x00 },
+	{ CCI_REG8(0x3423), 0x00 },
+	{ CCI_REG8(0x3878), 0x00 },
+	{ CCI_REG8(0x3190), 0x00 },
+	{ CCI_REG8(0x3191), 0x00 },
+	{ CCI_REG8(0x3880), 0x00 },
+	{ CCI_REG8(0x3884), 0x00 },
+	{ CCI_REG8(0x3886), 0x00 },
+	{ CCI_REG8(0x0e00), 0x00 },
+	{ CCI_REG8(0x3185), 0x01 },
+	{ CCI_REG8(0x0110), 0x00 },
+	{ CCI_REG8(0x30a4), 0x00 },
+	{ CCI_REG8(0x30a6), 0x00 },
+};
+
 static const struct imx906_mode imx906_modes[] = {
 	{
 		/*
 		 * 2x2 binned; 9680 VT clocks per line at 2195.2 MHz,
 		 * 4.41 us, expressed in output pixel clocks.
 		 */
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 		.width = 4096,
 		.height = 3072,
 		.crop = { 0, 0, 8192, 6144 },
@@ -890,6 +1042,7 @@ static const struct imx906_mode imx906_modes[] = {
 	},
 	{
 		/* 2x2 binned, 16:9, 60 fps */
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 		.width = 4096,
 		.height = 2304,
 		.crop = { 0, 768, 8192, 4608 },
@@ -901,6 +1054,7 @@ static const struct imx906_mode imx906_modes[] = {
 	},
 	{
 		/* 2x2 binned, 4K UHD crop, 120 fps */
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 		.width = 3840,
 		.height = 2160,
 		.crop = { 256, 912, 7680, 4320 },
@@ -912,6 +1066,7 @@ static const struct imx906_mode imx906_modes[] = {
 	},
 	{
 		/* 4x4 binned, 16:9, 480 fps */
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 		.width = 2048,
 		.height = 1152,
 		.crop = { 0, 768, 8192, 4608 },
@@ -928,6 +1083,7 @@ static const struct imx906_mode imx906_modes[] = {
  * binned full field of view: selected through the crop rectangle.
  */
 static const struct imx906_mode imx906_crop_mode = {
+	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 	.width = 4096,
 	.height = 3072,
 	.crop = { 2048, 1536, 4096, 3072 },
@@ -938,6 +1094,61 @@ static const struct imx906_mode imx906_crop_mode = {
 	.regs = imx906_4096x3072_crop_regs,
 	.num_regs = ARRAY_SIZE(imx906_4096x3072_crop_regs),
 };
+
+/*
+ * Dual conversion gain: the sensor reads each pixel out at a high and a low
+ * gain and merges the two into one 12-bit frame.
+ */
+static const struct imx906_mode imx906_dcg_modes[] = {
+	{
+		/* 2x2 binned, 16:9, 30 fps */
+		.code = MEDIA_BUS_FMT_SRGGB12_1X12,
+		.width = 4096,
+		.height = 2304,
+		.crop = { 0, 768, 8192, 4608 },
+		.hts = 4211,
+		.vts = 7190,
+		.link_freq_index = 3,
+		.regs = imx906_4096x2304_dcg_regs,
+		.num_regs = ARRAY_SIZE(imx906_4096x2304_dcg_regs),
+	},
+};
+
+static const struct imx906_format {
+	u32 code;
+	const struct imx906_mode *modes;
+	unsigned int num_modes;
+} imx906_formats[] = {
+	{
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
+		.modes = imx906_modes,
+		.num_modes = ARRAY_SIZE(imx906_modes),
+	}, {
+		.code = MEDIA_BUS_FMT_SRGGB12_1X12,
+		.modes = imx906_dcg_modes,
+		.num_modes = ARRAY_SIZE(imx906_dcg_modes),
+	},
+};
+
+/* A C-PHY symbol carries 16/7 bits */
+static u64 imx906_pixel_rate(const struct imx906_mode *mode)
+{
+	unsigned int bpp = mode->code == MEDIA_BUS_FMT_SRGGB12_1X12 ? 12 : 10;
+
+	return div_u64(imx906_link_freqs[mode->link_freq_index] * 2 *
+		       IMX906_TRIOS * 16, 7 * bpp);
+}
+
+static const struct imx906_format *imx906_find_format(u32 code)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(imx906_formats); i++)
+		if (imx906_formats[i].code == code)
+			return &imx906_formats[i];
+
+	return &imx906_formats[0];
+}
 
 struct imx906 {
 	struct v4l2_subdev sd;
@@ -952,6 +1163,7 @@ struct imx906 {
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *exposure;
+	struct v4l2_ctrl *again;
 	const struct imx906_mode *mode;
 	u8 *qsc;
 };
@@ -1009,6 +1221,18 @@ static int imx906_power_off(struct device *dev)
 	return 0;
 }
 
+static bool imx906_is_dcg(const struct imx906_mode *mode)
+{
+	return mode->code == MEDIA_BUS_FMT_SRGGB12_1X12;
+}
+
+/* The low conversion gain code for high conversion gain code @code */
+static u32 imx906_lcg_code(u32 code)
+{
+	return IMX906_AGAIN_UNIT -
+	       (IMX906_AGAIN_UNIT - code) * IMX906_DCG_RATIO;
+}
+
 static int imx906_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct imx906 *imx906 = container_of(ctrl->handler, struct imx906,
@@ -1042,6 +1266,9 @@ static int imx906_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_ANALOGUE_GAIN:
 		ret = cci_write(imx906->regmap, IMX906_REG_AGAIN,
 				ctrl->val, NULL);
+		if (imx906_is_dcg(mode))
+			cci_write(imx906->regmap, IMX906_REG_AGAIN_LCG,
+				  imx906_lcg_code(ctrl->val), &ret);
 		break;
 	case V4L2_CID_DIGITAL_GAIN:
 		ret = cci_write(imx906->regmap, IMX906_REG_DGAIN,
@@ -1090,9 +1317,9 @@ static int imx906_init_controls(struct imx906 *imx906)
 						   imx906_link_freqs);
 
 	imx906->pixel_rate = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE,
-					       imx906_pixel_rate(1),
-					       imx906_pixel_rate(0), 1,
-					       imx906_pixel_rate(mode->link_freq_index));
+					       imx906_pixel_rate(&imx906_dcg_modes[0]),
+					       imx906_pixel_rate(&imx906_modes[0]), 1,
+					       imx906_pixel_rate(mode));
 
 	imx906->vblank = v4l2_ctrl_new_std(hdl, &imx906_ctrl_ops, V4L2_CID_VBLANK,
 					   mode->vts - mode->height,
@@ -1110,9 +1337,10 @@ static int imx906_init_controls(struct imx906 *imx906)
 					     1,
 					     mode->vts - IMX906_EXPOSURE_MARGIN);
 
-	v4l2_ctrl_new_std(hdl, &imx906_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
-			  IMX906_AGAIN_MIN, IMX906_AGAIN_MAX, 1,
-			  IMX906_AGAIN_MIN);
+	imx906->again = v4l2_ctrl_new_std(hdl, &imx906_ctrl_ops,
+					  V4L2_CID_ANALOGUE_GAIN,
+					  IMX906_AGAIN_MIN, IMX906_AGAIN_MAX, 1,
+					  IMX906_AGAIN_MIN);
 
 	v4l2_ctrl_new_std(hdl, &imx906_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
 			  IMX906_DGAIN_MIN, IMX906_DGAIN_MAX, 1,
@@ -1210,7 +1438,7 @@ static void imx906_fill_format(const struct imx906_mode *mode,
 {
 	fmt->width = mode->width;
 	fmt->height = mode->height;
-	fmt->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	fmt->code = mode->code;
 	fmt->field = V4L2_FIELD_NONE;
 	fmt->colorspace = V4L2_COLORSPACE_RAW;
 	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
@@ -1222,10 +1450,10 @@ static int imx906_enum_mbus_code(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *state,
 				 struct v4l2_subdev_mbus_code_enum *code)
 {
-	if (code->index)
+	if (code->index >= ARRAY_SIZE(imx906_formats))
 		return -EINVAL;
 
-	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	code->code = imx906_formats[code->index].code;
 
 	return 0;
 }
@@ -1234,13 +1462,14 @@ static int imx906_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10 ||
-	    fse->index >= ARRAY_SIZE(imx906_modes))
+	const struct imx906_format *format = imx906_find_format(fse->code);
+
+	if (format->code != fse->code || fse->index >= format->num_modes)
 		return -EINVAL;
 
-	fse->min_width = imx906_modes[fse->index].width;
+	fse->min_width = format->modes[fse->index].width;
 	fse->max_width = fse->min_width;
-	fse->min_height = imx906_modes[fse->index].height;
+	fse->min_height = format->modes[fse->index].height;
 	fse->max_height = fse->min_height;
 
 	return 0;
@@ -1249,7 +1478,7 @@ static int imx906_enum_frame_size(struct v4l2_subdev *sd,
 static int imx906_set_mode(struct imx906 *imx906,
 			   const struct imx906_mode *mode)
 {
-	u32 hblank, vblank;
+	u32 hblank, vblank, again_min;
 	int ret;
 
 	if (imx906->mode == mode)
@@ -1265,13 +1494,19 @@ static int imx906_set_mode(struct imx906 *imx906,
 		return ret;
 
 	ret = __v4l2_ctrl_s_ctrl_int64(imx906->pixel_rate,
-				       imx906_pixel_rate(mode->link_freq_index));
+				       imx906_pixel_rate(mode));
 	if (ret)
 		return ret;
 
 	hblank = mode->hts - mode->width;
 	ret = __v4l2_ctrl_modify_range(imx906->hblank, hblank, hblank, 1,
 				       hblank);
+	if (ret)
+		return ret;
+
+	again_min = imx906_is_dcg(mode) ? IMX906_DCG_AGAIN_MIN : IMX906_AGAIN_MIN;
+	ret = __v4l2_ctrl_modify_range(imx906->again, again_min,
+				       IMX906_AGAIN_MAX, 1, again_min);
 	if (ret)
 		return ret;
 
@@ -1289,10 +1524,11 @@ static int imx906_set_fmt(struct v4l2_subdev *sd,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *fmt)
 {
+	const struct imx906_format *format = imx906_find_format(fmt->format.code);
 	struct imx906 *imx906 = to_imx906(sd);
 	const struct imx906_mode *mode;
 
-	mode = v4l2_find_nearest_size(imx906_modes, ARRAY_SIZE(imx906_modes),
+	mode = v4l2_find_nearest_size(format->modes, format->num_modes,
 				      width, height, fmt->format.width,
 				      fmt->format.height);
 	/* Keep the cropped readout if the size stays */
