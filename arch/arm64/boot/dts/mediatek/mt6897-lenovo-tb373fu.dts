@@ -9,6 +9,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mt65xx.h>
+#include <dt-bindings/usb/pd.h>
 #include "mt6897.dtsi"
 #include "mt6363.dtsi"
 #include "mt6368.dtsi"
@@ -30,13 +31,14 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "console=tty0 fbcon=font:TER16x32 root=PARTUUID=0000004f-39c2-4488-9bb0-00cb43c9ccd4 rootfstype=ext4 rootwait rw init=/usr/lib/systemd/systemd panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused bootconfig";
 
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6897";
 			stock-model = "MT8792";
 			/* Lenovo's bootloader passes this word on every boot. */
 			stock-bootargs = "lenovoraw_backup_size=0";
+			keep-initrd;
 		};
 
 		/* The bootloader's splash buffer; the panel runs in video mode. */
@@ -179,6 +181,43 @@
 &i2c5 {
 	clock-frequency = <1000000>;
 	status = "okay";
+
+	mt6375: pmic@34 {
+		compatible = "mediatek,mt6375";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		mt6375_chg: charger {
+			compatible = "mediatek,mt6375-charger";
+			interrupts = <0>, <1>, <3>, <8>;
+			constant-charge-voltage-max-microvolt = <4500000>;
+			constant-charge-current-max-microamp = <3150000>;
+			input-current-limit-microamp = <3000000>;
+			charge-term-current-microamp = <350000>;
+			power-supplies = <&mt6375_tcpc>;
+		};
+
+		mt6375_tcpc: tcpc {
+			compatible = "mediatek,mt6375-tcpc";
+			interrupts = <120>;
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				power-role = "sink";
+				data-role = "device";
+				self-powered;
+				op-sink-microwatt = <5000000>;
+				pd-revision = /bits/ 8 <0x03 0x01 0x01 0x06>;
+				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+					     PDO_FIXED(9000, 3000, 0)
+					     PDO_FIXED(12000, 2500, 0)>;
+			};
+		};
+	};
 };
 
 &i2c7 {
@@ -188,6 +227,26 @@
 	fuel-gauge@55 {
 		compatible = "mitsumi,mm8013";
 		reg = <0x55>;
+	};
+};
+
+&i2c10 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	/*
+	 * UPM6720 (BQ25980-compatible) 2:1 charge pump driving the USB-C VBUS
+	 * OVP pass FET (ACDRV1) in series with MT6375. Its POR default
+	 * VAC1/VAC2 OVP is 6.5 V, which cuts VBUS as soon as TCPM negotiates
+	 * 9 V / 12 V PD.
+	 */
+	charger@65 {
+		compatible = "ti,bq25980";
+		reg = <0x65>;
+		interrupt-parent = <&pio>;
+		interrupts = <10 IRQ_TYPE_EDGE_FALLING>;
+		ti,watchdog-timeout-ms = <0>;
+		ti,vac-ovp-microvolt = <14000000>;
 	};
 };
 
