@@ -6,6 +6,7 @@
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
 /*
@@ -574,8 +575,51 @@
 	status = "okay";
 };
 
+&camss {
+	status = "okay";
+};
+
+&camss_csiphy1_in_port {
+	camss_csiphy1_inep: endpoint {
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy1_out_ep>;
+	};
+};
+
 &cci0 {
 	status = "okay";
+};
+
+&cci0_i2c0 {
+	/* Ultrawide */
+	camera@22 {
+		compatible = "ovti,ov50d40";
+		reg = <0x22>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK0_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&pmh0110_g_e0_gpios 13 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l3m_2p8>;
+		dvdd-supply = <&vreg_l1f_1p2>;
+		dovdd-supply = <&vreg_l5m_1p8>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		pinctrl-0 = <&cam_mclk0_default>, <&cam_uw_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			ov50d40_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <951000000>;
+				remote-endpoint = <&csiphy1_in_ep>;
+			};
+		};
+	};
 };
 
 /* GPIO160, CCI1's second master, resets the bottom amplifier here */
@@ -588,6 +632,28 @@
 
 &cci1_i2c1 {
 	status = "disabled";
+};
+
+&csiphy1 {
+	vdda-0p9-supply = <&vreg_l3i_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy1_in_port {
+	csiphy1_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&ov50d40_ep>;
+	};
+};
+
+&csiphy1_out_port {
+	csiphy1_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy1_inep>;
+	};
 };
 
 /* v7.2.9 leaves the eighth GCC input empty, despite the enabled combo PHY. */
@@ -924,6 +990,15 @@
 		pins = "gpio97";
 		function = "gpio";
 		drive-strength = <6>;
+		bias-disable;
+	};
+};
+
+&pmh0110_g_e0_gpios {
+	cam_uw_reset_default: cam-uw-reset-default-state {
+		pins = "gpio13";
+		function = "normal";
+		power-source = <1>;
 		bias-disable;
 	};
 };
