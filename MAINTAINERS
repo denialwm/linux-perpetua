@@ -25647,6 +25647,7 @@ M:	taygoth <taygoth@gmail.com>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx709.yaml
+F:	drivers/media/i2c/imx709.c
 
 SONY IMX906 SENSOR DRIVER
 M:	taygoth <taygoth@gmail.com>
