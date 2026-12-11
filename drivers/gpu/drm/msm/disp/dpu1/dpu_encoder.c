@@ -2306,6 +2306,10 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
 	    dpu_enc->cur_master->avr_min_vfreq)
 		vrefresh = min(vrefresh, dpu_enc->cur_master->avr_min_vfreq);
 	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 / vrefresh;
+	/* A command mode frame may wait TE_WAIT_MS for a slow TE first. */
+	if (dpu_enc->cur_master &&
+	    dpu_enc->cur_master->intf_mode == INTF_MODE_CMD)
+		timeout_ms = max(timeout_ms, (unsigned long)KICKOFF_TIMEOUT_MS);
 
 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
 	mod_timer(&dpu_enc->frame_done_timer,
