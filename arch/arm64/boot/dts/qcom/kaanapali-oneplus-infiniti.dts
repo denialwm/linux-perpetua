@@ -758,7 +758,8 @@
 			imx906_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				data-lanes = <1 2 3>;
-				link-frequencies = /bits/ 64 <1634400000 1020000000 1434000000>;
+				link-frequencies = /bits/ 64 <1634400000 1020000000 1434000000
+							      798600000>;
 				remote-endpoint = <&csiphy5_in_ep>;
 			};
 		};
