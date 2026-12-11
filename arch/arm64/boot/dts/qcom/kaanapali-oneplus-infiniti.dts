@@ -96,6 +96,19 @@
 		pinctrl-names = "default";
 	};
 
+	cam_main_avdd1p8: regulator-cam-main-avdd1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_main_avdd1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pmh0110_i_e0_gpios 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-enable-ramp-delay = <135>;
+
+		pinctrl-0 = <&cam_main_avdd1p8_default>;
+		pinctrl-names = "default";
+	};
+
 	clocks {
 		xo_board: xo-board {
 			compatible = "fixed-clock";
@@ -614,6 +627,14 @@
 	};
 };
 
+&camss_csiphy5_in_port {
+	camss_csiphy5_inep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&csiphy5_out_ep>;
+	};
+};
+
 &cci0 {
 	status = "okay";
 };
@@ -654,6 +675,53 @@
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <951000000>;
 				remote-endpoint = <&csiphy1_in_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	/*
+	 * The main camera's focus motor, a DW9827C: stock moves it as an
+	 * AK7375, as the telephoto's.
+	 */
+	camera_main_vcm: actuator@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l7m_2p8>;
+		vio-supply = <&vreg_l5m_1p8>;
+	};
+
+	/* Main */
+	camera@1a {
+		compatible = "sony,imx906";
+		reg = <0x1a>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK1_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&pmh0110_g_e0_gpios 14 GPIO_ACTIVE_LOW>;
+
+		dovdd-supply = <&vreg_l5m_1p8>;
+		avdd-supply = <&vreg_l4m_2p8>;
+		avdd1p8-supply = <&cam_main_avdd1p8>;
+		dvdd-supply = <&vreg_l2m_1p1>;
+
+		lens-focus = <&camera_main_vcm>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		pinctrl-0 = <&cam_mclk1_default>, <&cam_main_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			imx906_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1634400000 1020000000>;
+				remote-endpoint = <&csiphy5_in_ep>;
 			};
 		};
 	};
@@ -758,6 +826,27 @@
 &csiphy3_out_port {
 	csiphy3_out_ep: endpoint {
 		remote-endpoint = <&camss_csiphy3_inep>;
+	};
+};
+
+&csiphy5 {
+	vdda-0p9-supply = <&vreg_l3i_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy5_in_port {
+	csiphy5_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&imx906_ep>;
+	};
+};
+
+&csiphy5_out_port {
+	csiphy5_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy5_inep>;
 	};
 };
 
@@ -1106,11 +1195,25 @@
 		power-source = <1>;
 		bias-disable;
 	};
+
+	cam_main_reset_default: cam-main-reset-default-state {
+		pins = "gpio14";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+	};
 };
 
 &pmh0110_i_e0_gpios {
 	cam_tele_reset_default: cam-tele-reset-default-state {
 		pins = "gpio11";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+	};
+
+	cam_main_avdd1p8_default: cam-main-avdd1p8-default-state {
+		pins = "gpio12";
 		function = "normal";
 		power-source = <1>;
 		bias-disable;
