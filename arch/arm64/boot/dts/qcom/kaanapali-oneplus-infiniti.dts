@@ -996,6 +996,12 @@
 	status = "okay";
 
 	/* Front */
+	camera_front_vcm: actuator@c {
+		compatible = "dongwoon,dw9719";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l7m_2p8>;
+	};
+
 	camera@10 {
 		compatible = "sony,imx709";
 		reg = <0x10>;
@@ -1009,6 +1015,8 @@
 		dovdd-supply = <&vreg_l5m_1p8>;
 		avdd-supply = <&vreg_l3m_2p8>;
 		dvdd-supply = <&cam_front_dvdd>;
+
+		lens-focus = <&camera_front_vcm>;
 
 		orientation = <0>;
 		rotation = <270>;
