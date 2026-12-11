@@ -3671,6 +3671,25 @@ static const struct cci_reg_sequence s5kjn5_cphy_4096x2304_regs[] = {
 	{ CCI_REG8(0x0101), 0x02 },
 };
 
+/*
+ * The stock C-PHY 4:3 mode only selects one of the sensor's own mode tables,
+ * which the init sequence loads, and sets the frame length.
+ */
+static const struct cci_reg_sequence s5kjn5_cphy_4096x3072_regs[] = {
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x0b30), 0x0100 },
+	{ CCI_REG16(0x0340), 0x1908 },
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x8e48), 0x000b },
+	{ CCI_REG16(0x8e38), 0x000f },
+	{ CCI_REG16(0x8e3c), 0x0007 },
+	{ CCI_REG16(0x8e3e), 0x0007 },
+	{ CCI_REG16(0x8e40), 0x0007 },
+	{ CCI_REG16(0x8e42), 0x0007 },
+	{ CCI_REG16(0x8e44), 0x0007 },
+	{ CCI_REG8(0x0101), 0x02 },
+};
+
 static const struct s5kjn5_mode s5kjn5_dphy_mode = {
 	.width		= 4096,
 	.height		= 3072,
@@ -3681,15 +3700,27 @@ static const struct s5kjn5_mode s5kjn5_dphy_mode = {
 	.num_regs	= ARRAY_SIZE(s5kjn5_4096x3072_regs),
 };
 
-/* 2x2 binned 16:9, 60 fps */
-static const struct s5kjn5_mode s5kjn5_cphy_mode = {
-	.width		= 4096,
-	.height		= 2304,
-	.hts		= 7108,
-	.vts_min	= 3204,
-	.exposure_margin = 12,
-	.regs		= s5kjn5_cphy_4096x2304_regs,
-	.num_regs	= ARRAY_SIZE(s5kjn5_cphy_4096x2304_regs),
+static const struct s5kjn5_mode s5kjn5_cphy_modes[] = {
+	/* 2x2 binned 4:3, 30 fps */
+	{
+		.width		= 4096,
+		.height		= 3072,
+		.hts		= 7108,
+		.vts_min	= 6408,
+		.exposure_margin = 12,
+		.regs		= s5kjn5_cphy_4096x3072_regs,
+		.num_regs	= ARRAY_SIZE(s5kjn5_cphy_4096x3072_regs),
+	},
+	/* 2x2 binned 16:9, 60 fps */
+	{
+		.width		= 4096,
+		.height		= 2304,
+		.hts		= 7108,
+		.vts_min	= 3204,
+		.exposure_margin = 12,
+		.regs		= s5kjn5_cphy_4096x2304_regs,
+		.num_regs	= ARRAY_SIZE(s5kjn5_cphy_4096x2304_regs),
+	},
 };
 
 /*
@@ -3704,7 +3735,8 @@ struct s5kjn5_link {
 	u32 code;
 	const struct s5kjn5_init_op *init_ops;
 	size_t num_init_ops;
-	const struct s5kjn5_mode *mode;
+	const struct s5kjn5_mode *modes;
+	unsigned int num_modes;
 };
 
 static const struct s5kjn5_link s5kjn5_links[] = {
@@ -3715,7 +3747,8 @@ static const struct s5kjn5_link s5kjn5_links[] = {
 		.code		= MEDIA_BUS_FMT_SGBRG10_1X10,
 		.init_ops	= s5kjn5_init_ops_2,
 		.num_init_ops	= ARRAY_SIZE(s5kjn5_init_ops_2),
-		.mode		= &s5kjn5_dphy_mode,
+		.modes		= &s5kjn5_dphy_mode,
+		.num_modes	= 1,
 	}, {
 		.bus_type	= V4L2_MBUS_CSI2_CPHY,
 		.num_lanes	= 3,
@@ -3723,7 +3756,8 @@ static const struct s5kjn5_link s5kjn5_links[] = {
 		.code		= MEDIA_BUS_FMT_SBGGR10_1X10,
 		.init_ops	= s5kjn5_cphy_init_ops,
 		.num_init_ops	= ARRAY_SIZE(s5kjn5_cphy_init_ops),
-		.mode		= &s5kjn5_cphy_mode,
+		.modes		= s5kjn5_cphy_modes,
+		.num_modes	= ARRAY_SIZE(s5kjn5_cphy_modes),
 	},
 };
 
@@ -3748,10 +3782,12 @@ struct s5kjn5 {
 	struct clk		*inclk;
 	struct gpio_desc	*reset_gpio;
 	const struct s5kjn5_link *link;
+	const struct s5kjn5_mode *mode;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(s5kjn5_supply_names)];
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl	*link_freq;
 	struct v4l2_ctrl	*hblank;
+	struct v4l2_ctrl	*vblank;
 	struct v4l2_ctrl	*exposure;
 };
 
@@ -3897,8 +3933,10 @@ static int s5kjn5_check_hwcfg(struct s5kjn5 *s5kjn5, struct device *dev)
 	ret = v4l2_link_freq_to_bitmap(dev, bus_cfg.link_frequencies,
 				       bus_cfg.nr_of_link_frequencies,
 				       &link->link_freq, 1, &freq_bitmap);
-	if (!ret)
+	if (!ret) {
 		s5kjn5->link = link;
+		s5kjn5->mode = &link->modes[0];
+	}
 
 out:
 	v4l2_fwnode_endpoint_free(&bus_cfg);
@@ -3932,7 +3970,7 @@ static int s5kjn5_s_ctrl(struct v4l2_ctrl *ctrl)
 	struct s5kjn5 *s5kjn5 =
 		container_of(ctrl->handler, struct s5kjn5, ctrl_handler);
 	struct device *dev = s5kjn5->sd.dev;
-	const struct s5kjn5_mode *mode = s5kjn5->link->mode;
+	const struct s5kjn5_mode *mode = s5kjn5->mode;
 	u32 exposure_max;
 	int ret;
 
@@ -3992,7 +4030,7 @@ static const struct v4l2_ctrl_ops s5kjn5_ctrl_ops = {
 
 static int s5kjn5_init_controls(struct s5kjn5 *s5kjn5)
 {
-	const struct s5kjn5_mode *mode = s5kjn5->link->mode;
+	const struct s5kjn5_mode *mode = s5kjn5->mode;
 	struct v4l2_ctrl_handler *hdlr = &s5kjn5->ctrl_handler;
 	struct v4l2_fwnode_device_properties props;
 	u32 vblank_min, vblank_def, vblank_max, hblank;
@@ -4015,8 +4053,9 @@ static int s5kjn5_init_controls(struct s5kjn5 *s5kjn5)
 	vblank_min = mode->vts_min - mode->height;
 	vblank_def = mode->vts_min - mode->height;
 	vblank_max = S5KJN5_VTS_MAX - mode->height;
-	v4l2_ctrl_new_std(hdlr, &s5kjn5_ctrl_ops, V4L2_CID_VBLANK,
-			  vblank_min, vblank_max, 1, vblank_def);
+	s5kjn5->vblank =
+		v4l2_ctrl_new_std(hdlr, &s5kjn5_ctrl_ops, V4L2_CID_VBLANK,
+				  vblank_min, vblank_max, 1, vblank_def);
 
 	hblank = mode->hts - mode->width;
 	s5kjn5->hblank =
@@ -4066,7 +4105,7 @@ static int s5kjn5_enable_streams(struct v4l2_subdev *sd,
 				 u32 pad, u64 streams_mask)
 {
 	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
-	const struct s5kjn5_mode *mode = s5kjn5->link->mode;
+	const struct s5kjn5_mode *mode = s5kjn5->mode;
 	struct device *dev = sd->dev;
 	int ret;
 
@@ -4149,22 +4188,23 @@ static int s5kjn5_enum_frame_size(struct v4l2_subdev *sd,
 {
 	const struct s5kjn5_link *link = sd_to_s5kjn5(sd)->link;
 
-	if (fse->code != link->code || fse->index != 0)
+	if (fse->code != link->code || fse->index >= link->num_modes)
 		return -EINVAL;
 
-	fse->min_width  = link->mode->width;
-	fse->max_width  = link->mode->width;
-	fse->min_height = link->mode->height;
-	fse->max_height = link->mode->height;
+	fse->min_width  = link->modes[fse->index].width;
+	fse->max_width  = link->modes[fse->index].width;
+	fse->min_height = link->modes[fse->index].height;
+	fse->max_height = link->modes[fse->index].height;
 
 	return 0;
 }
 
 static void s5kjn5_fill_format(const struct s5kjn5_link *link,
+			       const struct s5kjn5_mode *mode,
 			       struct v4l2_mbus_framefmt *fmt)
 {
-	fmt->width	= link->mode->width;
-	fmt->height	= link->mode->height;
+	fmt->width	= mode->width;
+	fmt->height	= mode->height;
 	fmt->code	= link->code;
 	fmt->field	= V4L2_FIELD_NONE;
 	fmt->colorspace	= V4L2_COLORSPACE_RAW;
@@ -4177,14 +4217,43 @@ static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *fmt)
 {
+	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
+	const struct s5kjn5_link *link = s5kjn5->link;
+	const struct s5kjn5_mode *mode;
 	struct v4l2_mbus_framefmt *format;
+	int ret;
 
-	s5kjn5_fill_format(sd_to_s5kjn5(sd)->link, &fmt->format);
+	mode = v4l2_find_nearest_size(link->modes, link->num_modes, width,
+				      height, fmt->format.width,
+				      fmt->format.height);
+	s5kjn5_fill_format(link, mode, &fmt->format);
 
 	format = v4l2_subdev_state_get_format(state, 0);
 	*format = fmt->format;
 
-	return 0;
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || mode == s5kjn5->mode)
+		return 0;
+
+	if (v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
+	s5kjn5->mode = mode;
+
+	ret = __v4l2_ctrl_modify_range(s5kjn5->vblank,
+				       mode->vts_min - mode->height,
+				       S5KJN5_VTS_MAX - mode->height, 1,
+				       mode->vts_min - mode->height);
+	if (ret)
+		return ret;
+
+	ret = __v4l2_ctrl_s_ctrl(s5kjn5->vblank, mode->vts_min - mode->height);
+	if (ret)
+		return ret;
+
+	return __v4l2_ctrl_modify_range(s5kjn5->hblank,
+					mode->hts - mode->width,
+					mode->hts - mode->width, 1,
+					mode->hts - mode->width);
 }
 
 static int s5kjn5_get_selection(struct v4l2_subdev *sd,
@@ -4212,7 +4281,8 @@ static int s5kjn5_init_state(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *fmt =
 		v4l2_subdev_state_get_format(state, 0);
 
-	s5kjn5_fill_format(sd_to_s5kjn5(sd)->link, fmt);
+	s5kjn5_fill_format(sd_to_s5kjn5(sd)->link,
+			   &sd_to_s5kjn5(sd)->link->modes[0], fmt);
 
 	return 0;
 }
