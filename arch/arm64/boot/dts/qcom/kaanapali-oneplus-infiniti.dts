@@ -891,6 +891,13 @@
 	status = "okay";
 };
 
+&remoteproc_cdsp {
+	firmware-name = "qcom/kaanapali/oneplus/infiniti/cdsp.mdt",
+			"qcom/kaanapali/oneplus/infiniti/cdsp_dtb.mdt";
+
+	status = "okay";
+};
+
 &spi16 {
 	/* Only MOSI is wired; GPIO16, 18 and 19 belong to the WCN7860 */
 	pinctrl-0 = <&ir_mosi_default>;
