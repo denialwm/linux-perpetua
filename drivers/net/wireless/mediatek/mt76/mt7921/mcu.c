@@ -70,6 +70,10 @@ int mt7921_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 		skb_pull(skb, sizeof(*rxd));
 		event = (struct mt7921_wf_rf_pin_ctrl_event *)skb->data;
 		ret = (int)event->result;
+	} else if (cmd == MCU_CE_CMD(UPDATE_STA_RECORD)) {
+		if (rxd->eid != MCU_EVENT_ACTIVATE_STA_REC)
+			return -EAGAIN;
+		skb_pull(skb, sizeof(*rxd));
 	} else {
 		skb_pull(skb, sizeof(struct mt76_connac2_mcu_rxd));
 	}
@@ -1350,6 +1354,7 @@ mt7921_mcu_legacy_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
 	struct mt7921_legacy_sta_rec req = {};
 	struct ieee80211_supported_band *sband;
 	struct mt76_wcid *wcid;
+	bool wait_resp = state == MT76_STA_INFO_STATE_ASSOC;
 	u16 rates;
 	int err;
 
@@ -1393,6 +1398,7 @@ mt7921_mcu_legacy_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
 		    MT7921_LEGACY_STA_STATE_1 : MT7921_LEGACY_STA_STATE_3;
 	req.version = 1;
 	req.rcpi = to_rcpi(-ewma_rssi_read(&mvif->bss_conf.rssi));
+	req.need_resp = wait_resp;
 	req.wlan_idx = wcid->idx;
 	req.bmc_wlan_idx = MT7921_LEGACY_WTBL_NONE;
 	req.fixed_rate = cpu_to_le16(band == NL80211_BAND_2GHZ ?
@@ -1431,8 +1437,15 @@ mt7921_mcu_legacy_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
 		req.he_mcs[5] = he->he_mcs_nss_supp.tx_mcs_80p80;
 	}
 
+	/*
+	 * Wait for ACTIVATE_STA_REC on association so firmware finishes
+	 * reinitializing the station WTBL (and resetting its TID sequence
+	 * numbers) before the 4-way handshake begins. Otherwise a delayed
+	 * UPDATE_STA_RECORD resets TID 7's SN back to 0 between EAPOL M2 and
+	 * M4, causing the AP to drop M4 as a duplicate.
+	 */
 	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(UPDATE_STA_RECORD),
-				 &req, sizeof(req), false);
+				 &req, sizeof(req), wait_resp);
 }
 
 static int
