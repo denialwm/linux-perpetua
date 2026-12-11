@@ -12,6 +12,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -54,15 +55,23 @@
 #define IMX709_NATIVE_WIDTH		6560
 #define IMX709_NATIVE_HEIGHT		4928
 
-/* 19.2 MHz / 8 * 1253 / 4 = 751.8 Mbps per lane */
-#define IMX709_LINK_FREQ_376MHZ		375900000LL
-
+/*
+ * Half the bit rate per lane: 19.2 MHz / 8 * 1253 / 4 = 751.8 Mbps,
+ * 19.2 MHz / 8 * 1725 / 4 = 1035 Mbps, 19.2 MHz / 8 * 1266 / 4 = 759.6 Mbps
+ * and 19.2 MHz / 8 * 1000 / 8 = 300 Mbps.
+ */
 static const s64 imx709_link_freqs[] = {
-	IMX709_LINK_FREQ_376MHZ,
+	375900000,
+	517500000,
+	379800000,
+	150000000,
 };
 
-#define IMX709_PIXEL_RATE \
-	(IMX709_LINK_FREQ_376MHZ * 2 * IMX709_DATA_LANES / IMX709_BPP)
+static u64 imx709_pixel_rate(unsigned int link_freq_index)
+{
+	return div_u64(imx709_link_freqs[link_freq_index] * 2 *
+		       IMX709_DATA_LANES, IMX709_BPP);
+}
 
 static const char * const imx709_supply_names[] = {
 	"dovdd",
@@ -73,8 +82,10 @@ static const char * const imx709_supply_names[] = {
 struct imx709_mode {
 	u32 width;
 	u32 height;
+	struct v4l2_rect crop;
 	u32 hts;
 	u32 vts;
+	unsigned int link_freq_index;
 	const struct cci_reg_sequence *regs;
 	unsigned int num_regs;
 };
@@ -765,6 +776,377 @@ static const struct cci_reg_sequence imx709_3280x2464_regs[] = {
 	{ CCI_REG8(0x317d), 0x0a },
 };
 
+static const struct cci_reg_sequence imx709_3280x1856_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x03 },
+	{ CCI_REG8(0x0342), 0x1c },
+	{ CCI_REG8(0x0343), 0xe8 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x02 },
+	{ CCI_REG8(0x0347), 0x60 },
+	{ CCI_REG8(0x0348), 0x19 },
+	{ CCI_REG8(0x0349), 0x9f },
+	{ CCI_REG8(0x034a), 0x10 },
+	{ CCI_REG8(0x034b), 0xdf },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x12 },
+	{ CCI_REG8(0x0902), 0x00 },
+	{ CCI_REG8(0x3148), 0x00 },
+	{ CCI_REG8(0x31d0), 0x40 },
+	{ CCI_REG8(0x31d1), 0x41 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x0c },
+	{ CCI_REG8(0x040d), 0xd0 },
+	{ CCI_REG8(0x040e), 0x07 },
+	{ CCI_REG8(0x040f), 0x40 },
+	{ CCI_REG8(0x034c), 0x0c },
+	{ CCI_REG8(0x034d), 0xd0 },
+	{ CCI_REG8(0x034e), 0x07 },
+	{ CCI_REG8(0x034f), 0x40 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x01 },
+	{ CCI_REG8(0x0306), 0x00 },
+	{ CCI_REG8(0x0307), 0x6f },
+	{ CCI_REG8(0x030b), 0x04 },
+	{ CCI_REG8(0x030d), 0x08 },
+	{ CCI_REG8(0x030e), 0x06 },
+	{ CCI_REG8(0x030f), 0xbd },
+	{ CCI_REG8(0x310c), 0x00 },
+	{ CCI_REG8(0x3207), 0x00 },
+	{ CCI_REG8(0x3214), 0x01 },
+	{ CCI_REG8(0x3a00), 0x59 },
+	{ CCI_REG8(0x3a01), 0x48 },
+	{ CCI_REG8(0x3a90), 0x00 },
+	{ CCI_REG8(0x3a91), 0x91 },
+	{ CCI_REG8(0x3a94), 0x00 },
+	{ CCI_REG8(0x3a95), 0x91 },
+	{ CCI_REG8(0x3a96), 0x03 },
+	{ CCI_REG8(0x3a97), 0x34 },
+	{ CCI_REG8(0x3a9a), 0x03 },
+	{ CCI_REG8(0x3a9b), 0x34 },
+	{ CCI_REG8(0x3aa0), 0x01 },
+	{ CCI_REG8(0x3aa1), 0x8b },
+	{ CCI_REG8(0x3aa4), 0x01 },
+	{ CCI_REG8(0x3aa5), 0x8b },
+	{ CCI_REG8(0x3ab0), 0x00 },
+	{ CCI_REG8(0x3ab1), 0xf0 },
+	{ CCI_REG8(0x3ab2), 0x00 },
+	{ CCI_REG8(0x3ab3), 0xf0 },
+	{ CCI_REG8(0x3ab4), 0x00 },
+	{ CCI_REG8(0x3ab5), 0xf0 },
+	{ CCI_REG8(0x3ab6), 0x00 },
+	{ CCI_REG8(0x3ab7), 0xf0 },
+	{ CCI_REG8(0x3ac8), 0x03 },
+	{ CCI_REG8(0x3ac9), 0x0e },
+	{ CCI_REG8(0x3aca), 0x03 },
+	{ CCI_REG8(0x3acb), 0x0e },
+	{ CCI_REG8(0x3ad0), 0x00 },
+	{ CCI_REG8(0x3ad1), 0x88 },
+	{ CCI_REG8(0x3ad2), 0x00 },
+	{ CCI_REG8(0x3ad3), 0x88 },
+	{ CCI_REG8(0x3ad8), 0x00 },
+	{ CCI_REG8(0x3ad9), 0x88 },
+	{ CCI_REG8(0x3adc), 0x00 },
+	{ CCI_REG8(0x3add), 0x88 },
+	{ CCI_REG8(0x3c70), 0x00 },
+	{ CCI_REG8(0x3c71), 0x00 },
+	{ CCI_REG8(0x3c72), 0x00 },
+	{ CCI_REG8(0x3c73), 0x00 },
+	{ CCI_REG8(0x3c84), 0x00 },
+	{ CCI_REG8(0x3c85), 0x00 },
+	{ CCI_REG8(0x3c88), 0x00 },
+	{ CCI_REG8(0x3c89), 0x00 },
+	{ CCI_REG8(0x3c8a), 0x00 },
+	{ CCI_REG8(0x3c8b), 0x00 },
+	{ CCI_REG8(0x3c9c), 0x00 },
+	{ CCI_REG8(0x3c9d), 0x00 },
+	{ CCI_REG8(0x3ca0), 0x00 },
+	{ CCI_REG8(0x3ca1), 0x00 },
+	{ CCI_REG8(0x3ca2), 0x00 },
+	{ CCI_REG8(0x3ca3), 0x00 },
+	{ CCI_REG8(0x3cb4), 0x00 },
+	{ CCI_REG8(0x3cb5), 0x00 },
+	{ CCI_REG8(0x3cb8), 0x00 },
+	{ CCI_REG8(0x3cb9), 0x00 },
+	{ CCI_REG8(0x3cba), 0x00 },
+	{ CCI_REG8(0x3cbb), 0x00 },
+	{ CCI_REG8(0x3ccc), 0x00 },
+	{ CCI_REG8(0x3ccd), 0x00 },
+	{ CCI_REG8(0x4f14), 0x01 },
+	{ CCI_REG8(0x910e), 0x00 },
+	{ CCI_REG8(0x910f), 0x00 },
+	{ CCI_REG8(0x9110), 0x00 },
+	{ CCI_REG8(0x9154), 0x00 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x30c0), 0x00 },
+	{ CCI_REG8(0x3080), 0x00 },
+	{ CCI_REG8(0x3081), 0x30 },
+	{ CCI_REG8(0x3102), 0x00 },
+	{ CCI_REG8(0x347a), 0x03 },
+	{ CCI_REG8(0x347b), 0x2c },
+	{ CCI_REG8(0x3170), 0x00 },
+	{ CCI_REG8(0x317c), 0x0a },
+	{ CCI_REG8(0x317d), 0x0a },
+};
+
+static const struct cci_reg_sequence imx709_3136x1760_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0110), 0x00 },
+	{ CCI_REG8(0x0114), 0x03 },
+	{ CCI_REG8(0x0342), 0x2d },
+	{ CCI_REG8(0x0343), 0xf0 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x02 },
+	{ CCI_REG8(0x0347), 0xc0 },
+	{ CCI_REG8(0x0348), 0x19 },
+	{ CCI_REG8(0x0349), 0x9f },
+	{ CCI_REG8(0x034a), 0x10 },
+	{ CCI_REG8(0x034b), 0x7f },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x12 },
+	{ CCI_REG8(0x0902), 0x00 },
+	{ CCI_REG8(0x3148), 0x04 },
+	{ CCI_REG8(0x31d0), 0x40 },
+	{ CCI_REG8(0x31d1), 0x41 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x48 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x0c },
+	{ CCI_REG8(0x040d), 0x40 },
+	{ CCI_REG8(0x040e), 0x06 },
+	{ CCI_REG8(0x040f), 0xe0 },
+	{ CCI_REG8(0x034c), 0x0c },
+	{ CCI_REG8(0x034d), 0x40 },
+	{ CCI_REG8(0x034e), 0x06 },
+	{ CCI_REG8(0x034f), 0xe0 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x01 },
+	{ CCI_REG8(0x0306), 0x00 },
+	{ CCI_REG8(0x0307), 0x70 },
+	{ CCI_REG8(0x030b), 0x04 },
+	{ CCI_REG8(0x030d), 0x08 },
+	{ CCI_REG8(0x030e), 0x04 },
+	{ CCI_REG8(0x030f), 0xf2 },
+	{ CCI_REG8(0x310c), 0x00 },
+	{ CCI_REG8(0x3207), 0x00 },
+	{ CCI_REG8(0x3214), 0x01 },
+	{ CCI_REG8(0x3a00), 0x42 },
+	{ CCI_REG8(0x3a01), 0xff },
+	{ CCI_REG8(0x3a90), 0x00 },
+	{ CCI_REG8(0x3a91), 0x00 },
+	{ CCI_REG8(0x3a94), 0x00 },
+	{ CCI_REG8(0x3a95), 0x00 },
+	{ CCI_REG8(0x3a96), 0x00 },
+	{ CCI_REG8(0x3a97), 0x00 },
+	{ CCI_REG8(0x3a9a), 0x00 },
+	{ CCI_REG8(0x3a9b), 0x00 },
+	{ CCI_REG8(0x3aa0), 0x00 },
+	{ CCI_REG8(0x3aa1), 0x00 },
+	{ CCI_REG8(0x3aa4), 0x00 },
+	{ CCI_REG8(0x3aa5), 0x00 },
+	{ CCI_REG8(0x3ab0), 0x00 },
+	{ CCI_REG8(0x3ab1), 0x00 },
+	{ CCI_REG8(0x3ab2), 0x00 },
+	{ CCI_REG8(0x3ab3), 0x00 },
+	{ CCI_REG8(0x3ab4), 0x00 },
+	{ CCI_REG8(0x3ab5), 0x00 },
+	{ CCI_REG8(0x3ab6), 0x00 },
+	{ CCI_REG8(0x3ab7), 0x00 },
+	{ CCI_REG8(0x3ac8), 0x00 },
+	{ CCI_REG8(0x3ac9), 0x00 },
+	{ CCI_REG8(0x3aca), 0x00 },
+	{ CCI_REG8(0x3acb), 0x00 },
+	{ CCI_REG8(0x3ad0), 0x00 },
+	{ CCI_REG8(0x3ad1), 0x00 },
+	{ CCI_REG8(0x3ad2), 0x00 },
+	{ CCI_REG8(0x3ad3), 0x00 },
+	{ CCI_REG8(0x3ad8), 0x00 },
+	{ CCI_REG8(0x3ad9), 0x00 },
+	{ CCI_REG8(0x3adc), 0x00 },
+	{ CCI_REG8(0x3add), 0x00 },
+	{ CCI_REG8(0x3c70), 0x00 },
+	{ CCI_REG8(0x3c71), 0x00 },
+	{ CCI_REG8(0x3c72), 0x00 },
+	{ CCI_REG8(0x3c73), 0x00 },
+	{ CCI_REG8(0x3c84), 0x00 },
+	{ CCI_REG8(0x3c85), 0x00 },
+	{ CCI_REG8(0x3c88), 0x00 },
+	{ CCI_REG8(0x3c89), 0x00 },
+	{ CCI_REG8(0x3c8a), 0x00 },
+	{ CCI_REG8(0x3c8b), 0x00 },
+	{ CCI_REG8(0x3c9c), 0x00 },
+	{ CCI_REG8(0x3c9d), 0x00 },
+	{ CCI_REG8(0x3ca0), 0x00 },
+	{ CCI_REG8(0x3ca1), 0x00 },
+	{ CCI_REG8(0x3ca2), 0x00 },
+	{ CCI_REG8(0x3ca3), 0x00 },
+	{ CCI_REG8(0x3cb4), 0x00 },
+	{ CCI_REG8(0x3cb5), 0x00 },
+	{ CCI_REG8(0x3cb8), 0x00 },
+	{ CCI_REG8(0x3cb9), 0x00 },
+	{ CCI_REG8(0x3cba), 0x00 },
+	{ CCI_REG8(0x3cbb), 0x00 },
+	{ CCI_REG8(0x3ccc), 0x00 },
+	{ CCI_REG8(0x3ccd), 0x00 },
+	{ CCI_REG8(0x910e), 0x00 },
+	{ CCI_REG8(0x910f), 0x00 },
+	{ CCI_REG8(0x9110), 0x00 },
+	{ CCI_REG8(0x9154), 0x00 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x30c0), 0x00 },
+	{ CCI_REG8(0x3080), 0x00 },
+	{ CCI_REG8(0x3081), 0x30 },
+	{ CCI_REG8(0x3102), 0x01 },
+	{ CCI_REG8(0x347a), 0x03 },
+	{ CCI_REG8(0x347b), 0x0c },
+	{ CCI_REG8(0x3170), 0x00 },
+	{ CCI_REG8(0x317c), 0x0a },
+	{ CCI_REG8(0x317d), 0x0a },
+	{ CCI_REG8(0x3963), 0x5a },
+	{ CCI_REG8(0x3967), 0x5a },
+};
+
+static const struct cci_reg_sequence imx709_1632x1224_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x03 },
+	{ CCI_REG8(0x0342), 0x0e },
+	{ CCI_REG8(0x0343), 0x74 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x00 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x19 },
+	{ CCI_REG8(0x0349), 0x9f },
+	{ CCI_REG8(0x034a), 0x13 },
+	{ CCI_REG8(0x034b), 0x3f },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x24 },
+	{ CCI_REG8(0x0902), 0x00 },
+	{ CCI_REG8(0x3148), 0x00 },
+	{ CCI_REG8(0x31d0), 0x42 },
+	{ CCI_REG8(0x31d1), 0x43 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x04 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x04 },
+	{ CCI_REG8(0x040c), 0x06 },
+	{ CCI_REG8(0x040d), 0x60 },
+	{ CCI_REG8(0x040e), 0x04 },
+	{ CCI_REG8(0x040f), 0xc8 },
+	{ CCI_REG8(0x034c), 0x06 },
+	{ CCI_REG8(0x034d), 0x60 },
+	{ CCI_REG8(0x034e), 0x04 },
+	{ CCI_REG8(0x034f), 0xc8 },
+	{ CCI_REG8(0x0303), 0x04 },
+	{ CCI_REG8(0x0305), 0x01 },
+	{ CCI_REG8(0x0306), 0x00 },
+	{ CCI_REG8(0x0307), 0x3d },
+	{ CCI_REG8(0x030b), 0x08 },
+	{ CCI_REG8(0x030d), 0x08 },
+	{ CCI_REG8(0x030e), 0x03 },
+	{ CCI_REG8(0x030f), 0xe8 },
+	{ CCI_REG8(0x310c), 0x00 },
+	{ CCI_REG8(0x3207), 0x00 },
+	{ CCI_REG8(0x3214), 0x01 },
+	{ CCI_REG8(0x3a00), 0x40 },
+	{ CCI_REG8(0x3a01), 0x40 },
+	{ CCI_REG8(0x3a90), 0x01 },
+	{ CCI_REG8(0x3a91), 0x68 },
+	{ CCI_REG8(0x3a94), 0x01 },
+	{ CCI_REG8(0x3a95), 0x68 },
+	{ CCI_REG8(0x3a96), 0x01 },
+	{ CCI_REG8(0x3a97), 0xfe },
+	{ CCI_REG8(0x3a9a), 0x01 },
+	{ CCI_REG8(0x3a9b), 0xfe },
+	{ CCI_REG8(0x3aa0), 0x00 },
+	{ CCI_REG8(0x3aa1), 0xc4 },
+	{ CCI_REG8(0x3aa4), 0x00 },
+	{ CCI_REG8(0x3aa5), 0xc4 },
+	{ CCI_REG8(0x3ab0), 0x00 },
+	{ CCI_REG8(0x3ab1), 0xfa },
+	{ CCI_REG8(0x3ab2), 0x00 },
+	{ CCI_REG8(0x3ab3), 0xfa },
+	{ CCI_REG8(0x3ab4), 0x00 },
+	{ CCI_REG8(0x3ab5), 0xfa },
+	{ CCI_REG8(0x3ab6), 0x00 },
+	{ CCI_REG8(0x3ab7), 0xfa },
+	{ CCI_REG8(0x3ac8), 0x01 },
+	{ CCI_REG8(0x3ac9), 0xa0 },
+	{ CCI_REG8(0x3aca), 0x01 },
+	{ CCI_REG8(0x3acb), 0x7c },
+	{ CCI_REG8(0x3ad0), 0x00 },
+	{ CCI_REG8(0x3ad1), 0x00 },
+	{ CCI_REG8(0x3ad2), 0x00 },
+	{ CCI_REG8(0x3ad3), 0x00 },
+	{ CCI_REG8(0x3ad8), 0x00 },
+	{ CCI_REG8(0x3ad9), 0x00 },
+	{ CCI_REG8(0x3adc), 0x00 },
+	{ CCI_REG8(0x3add), 0x00 },
+	{ CCI_REG8(0x3c70), 0x00 },
+	{ CCI_REG8(0x3c71), 0x00 },
+	{ CCI_REG8(0x3c72), 0x00 },
+	{ CCI_REG8(0x3c73), 0x00 },
+	{ CCI_REG8(0x3c84), 0x00 },
+	{ CCI_REG8(0x3c85), 0x00 },
+	{ CCI_REG8(0x3c88), 0x00 },
+	{ CCI_REG8(0x3c89), 0x00 },
+	{ CCI_REG8(0x3c8a), 0x00 },
+	{ CCI_REG8(0x3c8b), 0x00 },
+	{ CCI_REG8(0x3c9c), 0x00 },
+	{ CCI_REG8(0x3c9d), 0x00 },
+	{ CCI_REG8(0x3ca0), 0x00 },
+	{ CCI_REG8(0x3ca1), 0x00 },
+	{ CCI_REG8(0x3ca2), 0x00 },
+	{ CCI_REG8(0x3ca3), 0x00 },
+	{ CCI_REG8(0x3cb4), 0x00 },
+	{ CCI_REG8(0x3cb5), 0x00 },
+	{ CCI_REG8(0x3cb8), 0x00 },
+	{ CCI_REG8(0x3cb9), 0x00 },
+	{ CCI_REG8(0x3cba), 0x00 },
+	{ CCI_REG8(0x3cbb), 0x00 },
+	{ CCI_REG8(0x3ccc), 0x00 },
+	{ CCI_REG8(0x3ccd), 0x00 },
+	{ CCI_REG8(0x4f14), 0x01 },
+	{ CCI_REG8(0x910e), 0x00 },
+	{ CCI_REG8(0x910f), 0x00 },
+	{ CCI_REG8(0x9110), 0x00 },
+	{ CCI_REG8(0x9154), 0x00 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x30c0), 0x00 },
+	{ CCI_REG8(0x3080), 0x00 },
+	{ CCI_REG8(0x3081), 0x30 },
+	{ CCI_REG8(0x3102), 0x00 },
+	{ CCI_REG8(0x347a), 0x03 },
+	{ CCI_REG8(0x347b), 0x2c },
+	{ CCI_REG8(0x3170), 0x00 },
+	{ CCI_REG8(0x317c), 0x0a },
+	{ CCI_REG8(0x317d), 0x0a },
+};
+
 static const struct imx709_mode imx709_modes[] = {
 	{
 		/*
@@ -773,10 +1155,45 @@ static const struct imx709_mode imx709_modes[] = {
 		 */
 		.width = 3280,
 		.height = 2464,
+		.crop = { 0, 0, 6560, 4928 },
 		.hts = 4115,
 		.vts = 2520,
+		.link_freq_index = 0,
 		.regs = imx709_3280x2464_regs,
 		.num_regs = ARRAY_SIZE(imx709_3280x2464_regs),
+	},
+	{
+		/* 2x2 binned, 16:9, 60 fps */
+		.width = 3280,
+		.height = 1856,
+		.crop = { 0, 608, 6560, 3712 },
+		.hts = 3594,
+		.vts = 1920,
+		.link_freq_index = 1,
+		.regs = imx709_3280x1856_regs,
+		.num_regs = ARRAY_SIZE(imx709_3280x1856_regs),
+	},
+	{
+		/* 2x2 binned, 16:9 crop with a margin for stabilisation, 30 fps */
+		.width = 3136,
+		.height = 1760,
+		.crop = { 144, 704, 6272, 3520 },
+		.hts = 4164,
+		.vts = 2432,
+		.link_freq_index = 2,
+		.regs = imx709_3136x1760_regs,
+		.num_regs = ARRAY_SIZE(imx709_3136x1760_regs),
+	},
+	{
+		/* Quarter size, 30 fps */
+		.width = 1632,
+		.height = 1224,
+		.crop = { 16, 16, 6528, 4896 },
+		.hts = 1901,
+		.vts = 2104,
+		.link_freq_index = 3,
+		.regs = imx709_1632x1224_regs,
+		.num_regs = ARRAY_SIZE(imx709_1632x1224_regs),
 	},
 };
 
@@ -789,8 +1206,11 @@ struct imx709 {
 	struct regulator_bulk_data supplies[ARRAY_SIZE(imx709_supply_names)];
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl *link_freq;
+	struct v4l2_ctrl *pixel_rate;
+	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *exposure;
+	const struct imx709_mode *mode;
 };
 
 static inline struct imx709 *to_imx709(struct v4l2_subdev *sd)
@@ -875,7 +1295,7 @@ static int imx709_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct imx709 *imx709 = container_of(ctrl->handler, struct imx709,
 					     ctrl_handler);
-	const struct imx709_mode *mode = &imx709_modes[0];
+	const struct imx709_mode *mode = imx709->mode;
 	struct device *dev = imx709->sd.dev;
 	int ret;
 
@@ -933,7 +1353,7 @@ static const struct v4l2_ctrl_ops imx709_ctrl_ops = {
 
 static int imx709_init_controls(struct imx709 *imx709)
 {
-	const struct imx709_mode *mode = &imx709_modes[0];
+	const struct imx709_mode *mode = imx709->mode;
 	struct v4l2_ctrl_handler *hdl = &imx709->ctrl_handler;
 	struct v4l2_fwnode_device_properties props;
 	u32 hblank;
@@ -948,15 +1368,18 @@ static int imx709_init_controls(struct imx709 *imx709)
 	imx709->link_freq = v4l2_ctrl_new_int_menu(hdl, NULL,
 						   V4L2_CID_LINK_FREQ,
 						   ARRAY_SIZE(imx709_link_freqs) - 1,
-						   0, imx709_link_freqs);
+						   mode->link_freq_index,
+						   imx709_link_freqs);
 
-	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, IMX709_PIXEL_RATE,
-			  IMX709_PIXEL_RATE, 1, IMX709_PIXEL_RATE);
+	imx709->pixel_rate = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE,
+					       imx709_pixel_rate(3),
+					       imx709_pixel_rate(1), 1,
+					       imx709_pixel_rate(mode->link_freq_index));
 
-	v4l2_ctrl_new_std(hdl, &imx709_ctrl_ops, V4L2_CID_VBLANK,
-			  mode->vts - mode->height,
-			  IMX709_FLL_MAX - mode->height, 1,
-			  mode->vts - mode->height);
+	imx709->vblank = v4l2_ctrl_new_std(hdl, &imx709_ctrl_ops, V4L2_CID_VBLANK,
+					   mode->vts - mode->height,
+					   IMX709_FLL_MAX - mode->height, 1,
+					   mode->vts - mode->height);
 
 	hblank = mode->hts - mode->width;
 	imx709->hblank = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK,
@@ -1003,7 +1426,7 @@ static int imx709_enable_streams(struct v4l2_subdev *sd,
 				 u64 streams_mask)
 {
 	struct imx709 *imx709 = to_imx709(sd);
-	const struct imx709_mode *mode = &imx709_modes[0];
+	const struct imx709_mode *mode = imx709->mode;
 	struct device *dev = sd->dev;
 	int ret;
 
@@ -1100,10 +1523,48 @@ static int imx709_set_fmt(struct v4l2_subdev *sd,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *fmt)
 {
-	imx709_fill_format(&imx709_modes[0], &fmt->format);
+	struct imx709 *imx709 = to_imx709(sd);
+	const struct imx709_mode *mode;
+	u32 hblank, vblank;
+	int ret;
+
+	mode = v4l2_find_nearest_size(imx709_modes, ARRAY_SIZE(imx709_modes),
+				      width, height, fmt->format.width,
+				      fmt->format.height);
+	imx709_fill_format(mode, &fmt->format);
 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
 
-	return 0;
+	if (fmt->which != V4L2_SUBDEV_FORMAT_ACTIVE || imx709->mode == mode)
+		return 0;
+
+	if (v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
+	imx709->mode = mode;
+
+	ret = __v4l2_ctrl_s_ctrl(imx709->link_freq, mode->link_freq_index);
+	if (ret)
+		return ret;
+
+	ret = __v4l2_ctrl_s_ctrl_int64(imx709->pixel_rate,
+				       imx709_pixel_rate(mode->link_freq_index));
+	if (ret)
+		return ret;
+
+	hblank = mode->hts - mode->width;
+	ret = __v4l2_ctrl_modify_range(imx709->hblank, hblank, hblank, 1,
+				       hblank);
+	if (ret)
+		return ret;
+
+	vblank = mode->vts - mode->height;
+	ret = __v4l2_ctrl_modify_range(imx709->vblank, vblank,
+				       IMX709_FLL_MAX - mode->height, 1,
+				       vblank);
+	if (ret)
+		return ret;
+
+	return __v4l2_ctrl_s_ctrl(imx709->vblank, vblank);
 }
 
 static int imx709_get_selection(struct v4l2_subdev *sd,
@@ -1112,6 +1573,8 @@ static int imx709_get_selection(struct v4l2_subdev *sd,
 {
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
+		sel->r = to_imx709(sd)->mode->crop;
+		return 0;
 	case V4L2_SEL_TGT_CROP_DEFAULT:
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 	case V4L2_SEL_TGT_NATIVE_SIZE:
@@ -1262,6 +1725,8 @@ static int imx709_probe(struct i2c_client *client)
 				    id);
 		goto err_power_off;
 	}
+
+	imx709->mode = &imx709_modes[0];
 
 	ret = imx709_init_controls(imx709);
 	if (ret)
