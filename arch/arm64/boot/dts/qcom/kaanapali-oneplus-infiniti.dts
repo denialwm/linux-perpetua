@@ -615,6 +615,13 @@
 };
 
 &cci0_i2c0 {
+	/* The ultrawide's focus motor, read back as a JD5516W */
+	camera_uw_vcm: actuator@c {
+		compatible = "dongwoon,dw9719";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l14b_3p2>;
+	};
+
 	/* Ultrawide */
 	camera@22 {
 		compatible = "ovti,ov50d40";
@@ -629,6 +636,8 @@
 		avdd-supply = <&vreg_l3m_2p8>;
 		dvdd-supply = <&vreg_l1f_1p2>;
 		dovdd-supply = <&vreg_l5m_1p8>;
+
+		lens-focus = <&camera_uw_vcm>;
 
 		orientation = <1>;
 		rotation = <90>;
@@ -655,6 +664,17 @@
 };
 
 &cci1_i2c0 {
+	/*
+	 * The telephoto's focus motor, a DW9827C: stock moves it as an AK7375,
+	 * a 12-bit position in register 0 and standby in register 2.
+	 */
+	camera_tele_vcm: actuator@f {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0f>;
+		vdd-supply = <&vreg_l16b_3p3>;
+		vio-supply = <&vreg_l5m_1p8>;
+	};
+
 	/* Telephoto */
 	camera@2d {
 		compatible = "samsung,s5kjn5";
@@ -670,6 +690,8 @@
 		vddd-supply = <&vreg_l1m_1p0>;
 		vdda-supply = <&vreg_l6m_2p2>;
 		afvdd-supply = <&vreg_l16b_3p3>;
+
+		lens-focus = <&camera_tele_vcm>;
 
 		orientation = <1>;
 		rotation = <270>;
