@@ -43,6 +43,15 @@ properties:
   dvdd-supply:
     description: Digital core supply, 1.1 volts.
 
+  nvmem-cells:
+    description:
+      The camera module's quad sensitivity correction data, 3072 bytes the
+      sensor needs to read out its quad Bayer array without binning.
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: qsc
+
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base
     additionalProperties: false
@@ -96,6 +105,8 @@ examples:
             avdd-supply = <&vreg_2p8>;
             avdd1p8-supply = <&vreg_avdd_1p8>;
             dvdd-supply = <&vreg_1p1>;
+            nvmem-cells = <&camera_qsc>;
+            nvmem-cell-names = "qsc";
 
             port {
                 endpoint {
