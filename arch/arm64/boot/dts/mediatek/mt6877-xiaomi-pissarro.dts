@@ -436,7 +436,8 @@
 				op-sink-microwatt = <5000000>;
 				pd-revision = /bits/ 8 <0x03 0x01 0x01 0x06>;
 				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
-					     PDO_FIXED(9000, 2000, 0)>;
+					     PDO_FIXED(9000, 3000, 0)
+					     PDO_FIXED(12000, 2500, 0)>;
 			};
 		};
 	};
@@ -546,8 +547,8 @@
 		compatible = "mps,mp2650";
 		reg = <0x5c>;
 		constant-charge-voltage-max-microvolt = <8900000>;
-		constant-charge-current-max-microamp = <2000000>;
-		input-current-limit-microamp = <2000000>;
+		constant-charge-current-max-microamp = <3000000>;
+		input-current-limit-microamp = <3000000>;
 		power-supplies = <&mt6360_tcpc>, <&mt6360_charger>;
 		bc12-supply = <&mt6360_charger>;
 	};
@@ -556,7 +557,7 @@
 	 * Dual BQ25980-compatible 2:1 charge pumps. The master drives the
 	 * external USB-C VBUS OVP pass FET (ACDRV1) in series with MT6360
 	 * and MP2762; both chips default VAC1/VAC2 OVP to 6.5 V at POR,
-	 * which cuts VBUS as soon as TCPM negotiates 9 V PD.
+	 * which cuts VBUS as soon as TCPM negotiates 9 V / 12 V PD.
 	 */
 	charger@65 {
 		compatible = "ti,bq25980";
@@ -567,7 +568,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&cp_master_pins>;
 		ti,watchdog-timeout-ms = <0>;
-		ti,vac-ovp-microvolt = <12000000>;
+		ti,vac-ovp-microvolt = <14000000>;
 	};
 
 	charger@67 {
@@ -579,7 +580,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&cp_slave_pins>;
 		ti,watchdog-timeout-ms = <0>;
-		ti,vac-ovp-microvolt = <12000000>;
+		ti,vac-ovp-microvolt = <14000000>;
 	};
 };
 
