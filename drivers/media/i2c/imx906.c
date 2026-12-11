@@ -725,6 +725,148 @@ static const struct cci_reg_sequence imx906_2048x1152_regs[] = {
 	{ CCI_REG8(0x0859), 0x19 },
 };
 
+static const struct cci_reg_sequence imx906_4096x3072_crop_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x02 },
+	{ CCI_REG8(0x3239), 0x00 },
+	{ CCI_REG8(0x0342), 0x2c },
+	{ CCI_REG8(0x0343), 0xa0 },
+	{ CCI_REG8(0x3750), 0x00 },
+	{ CCI_REG8(0x3751), 0x64 },
+	{ CCI_REG8(0x0344), 0x08 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x06 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x17 },
+	{ CCI_REG8(0x0349), 0xff },
+	{ CCI_REG8(0x034a), 0x11 },
+	{ CCI_REG8(0x034b), 0xff },
+	{ CCI_REG8(0x0900), 0x00 },
+	{ CCI_REG8(0x0901), 0x11 },
+	{ CCI_REG8(0x0902), 0x00 },
+	{ CCI_REG8(0x3005), 0x00 },
+	{ CCI_REG8(0x3144), 0x00 },
+	{ CCI_REG8(0x3148), 0x00 },
+	{ CCI_REG8(0x3149), 0x01 },
+	{ CCI_REG8(0x31c0), 0x01 },
+	{ CCI_REG8(0x31c1), 0x01 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x10 },
+	{ CCI_REG8(0x040d), 0x00 },
+	{ CCI_REG8(0x040e), 0x0c },
+	{ CCI_REG8(0x040f), 0x00 },
+	{ CCI_REG8(0x034c), 0x10 },
+	{ CCI_REG8(0x034d), 0x00 },
+	{ CCI_REG8(0x034e), 0x0c },
+	{ CCI_REG8(0x034f), 0x00 },
+	{ CCI_REG8(0x0301), 0x08 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x03 },
+	{ CCI_REG8(0x0306), 0x01 },
+	{ CCI_REG8(0x0307), 0x57 },
+	{ CCI_REG8(0x030b), 0x01 },
+	{ CCI_REG8(0x030d), 0x08 },
+	{ CCI_REG8(0x030e), 0x05 },
+	{ CCI_REG8(0x030f), 0x52 },
+	{ CCI_REG8(0x3205), 0x01 },
+	{ CCI_REG8(0x3206), 0x01 },
+	{ CCI_REG8(0x3213), 0x01 },
+	{ CCI_REG8(0x324c), 0x00 },
+	{ CCI_REG8(0x3700), 0x00 },
+	{ CCI_REG8(0x3701), 0x04 },
+	{ CCI_REG8(0x3702), 0x00 },
+	{ CCI_REG8(0x37a0), 0x00 },
+	{ CCI_REG8(0x37a1), 0x00 },
+	{ CCI_REG8(0x37a8), 0x00 },
+	{ CCI_REG8(0x37a9), 0x00 },
+	{ CCI_REG8(0x37a2), 0x00 },
+	{ CCI_REG8(0x37a3), 0x00 },
+	{ CCI_REG8(0x37aa), 0x00 },
+	{ CCI_REG8(0x37ab), 0x00 },
+	{ CCI_REG8(0x37d0), 0x01 },
+	{ CCI_REG8(0x37d1), 0x40 },
+	{ CCI_REG8(0x37d2), 0x01 },
+	{ CCI_REG8(0x37d3), 0x40 },
+	{ CCI_REG8(0x3a00), 0x00 },
+	{ CCI_REG8(0x3a01), 0x00 },
+	{ CCI_REG8(0x3a06), 0x00 },
+	{ CCI_REG8(0x3a07), 0x00 },
+	{ CCI_REG8(0x3a04), 0x00 },
+	{ CCI_REG8(0x3a05), 0x00 },
+	{ CCI_REG8(0x3ac0), 0xe6 },
+	{ CCI_REG8(0x3ac4), 0xe6 },
+	{ CCI_REG8(0x3ac8), 0xe6 },
+	{ CCI_REG8(0x3acc), 0xe6 },
+	{ CCI_REG8(0x3b80), 0x00 },
+	{ CCI_REG8(0x3b81), 0x00 },
+	{ CCI_REG8(0x3b82), 0x00 },
+	{ CCI_REG8(0x3b83), 0x00 },
+	{ CCI_REG8(0x3b8c), 0x00 },
+	{ CCI_REG8(0x3b8d), 0x00 },
+	{ CCI_REG8(0x3b8e), 0x00 },
+	{ CCI_REG8(0x3b8f), 0x00 },
+	{ CCI_REG8(0x9bc8), 0x00 },
+	{ CCI_REG8(0x9c20), 0x00 },
+	{ CCI_REG8(0x9c21), 0x00 },
+	{ CCI_REG8(0x9c22), 0x00 },
+	{ CCI_REG8(0x9c23), 0x00 },
+	{ CCI_REG8(0x9c24), 0x00 },
+	{ CCI_REG8(0x9c25), 0x00 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x3172), 0x01 },
+	{ CCI_REG8(0x3173), 0xf4 },
+	{ CCI_REG8(0x317a), 0x01 },
+	{ CCI_REG8(0x317b), 0xf4 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x3174), 0x00 },
+	{ CCI_REG8(0x3175), 0x00 },
+	{ CCI_REG8(0x3176), 0x01 },
+	{ CCI_REG8(0x3177), 0x00 },
+	{ CCI_REG8(0x317c), 0x00 },
+	{ CCI_REG8(0x317d), 0x00 },
+	{ CCI_REG8(0x317e), 0x01 },
+	{ CCI_REG8(0x317f), 0x00 },
+	{ CCI_REG8(0x3184), 0x00 },
+	{ CCI_REG8(0x3186), 0x00 },
+	{ CCI_REG8(0x320b), 0x00 },
+	{ CCI_REG8(0x4400), 0x00 },
+	{ CCI_REG8(0x4401), 0x00 },
+	{ CCI_REG8(0x310b), 0x00 },
+	{ CCI_REG8(0x3107), 0x00 },
+	{ CCI_REG8(0x3268), 0x00 },
+	{ CCI_REG8(0x3104), 0x01 },
+	{ CCI_REG8(0x3879), 0x00 },
+	{ CCI_REG8(0x3103), 0x00 },
+	{ CCI_REG8(0x3422), 0x00 },
+	{ CCI_REG8(0x3423), 0x00 },
+	{ CCI_REG8(0x3878), 0x00 },
+	{ CCI_REG8(0x3190), 0x00 },
+	{ CCI_REG8(0x3191), 0x00 },
+	{ CCI_REG8(0x3880), 0x00 },
+	{ CCI_REG8(0x3884), 0x00 },
+	{ CCI_REG8(0x3886), 0x00 },
+	{ CCI_REG8(0x0e00), 0x00 },
+	{ CCI_REG8(0x0808), 0x02 },
+	{ CCI_REG8(0x084e), 0x00 },
+	{ CCI_REG8(0x084f), 0x29 },
+	{ CCI_REG8(0x0850), 0x00 },
+	{ CCI_REG8(0x0851), 0x19 },
+	{ CCI_REG8(0x0852), 0x00 },
+	{ CCI_REG8(0x0853), 0x2f },
+	{ CCI_REG8(0x0854), 0x00 },
+	{ CCI_REG8(0x0855), 0x29 },
+	{ CCI_REG8(0x0858), 0x00 },
+	{ CCI_REG8(0x0859), 0x19 },
+};
+
 static const struct imx906_mode imx906_modes[] = {
 	{
 		/*
@@ -773,6 +915,21 @@ static const struct imx906_mode imx906_modes[] = {
 		.regs = imx906_2048x1152_regs,
 		.num_regs = ARRAY_SIZE(imx906_2048x1152_regs),
 	},
+};
+
+/*
+ * The centre of the array read out without binning, at the size of the
+ * binned full field of view: selected through the crop rectangle.
+ */
+static const struct imx906_mode imx906_crop_mode = {
+	.width = 4096,
+	.height = 3072,
+	.crop = { 2048, 1536, 4096, 3072 },
+	.hts = 11665,
+	.vts = 6400,
+	.link_freq_index = 0,
+	.regs = imx906_4096x3072_crop_regs,
+	.num_regs = ARRAY_SIZE(imx906_4096x3072_crop_regs),
 };
 
 struct imx906 {
@@ -1072,25 +1229,16 @@ static int imx906_enum_frame_size(struct v4l2_subdev *sd,
 	return 0;
 }
 
-static int imx906_set_fmt(struct v4l2_subdev *sd,
-			  struct v4l2_subdev_state *state,
-			  struct v4l2_subdev_format *fmt)
+static int imx906_set_mode(struct imx906 *imx906,
+			   const struct imx906_mode *mode)
 {
-	struct imx906 *imx906 = to_imx906(sd);
-	const struct imx906_mode *mode;
 	u32 hblank, vblank;
 	int ret;
 
-	mode = v4l2_find_nearest_size(imx906_modes, ARRAY_SIZE(imx906_modes),
-				      width, height, fmt->format.width,
-				      fmt->format.height);
-	imx906_fill_format(mode, &fmt->format);
-	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
-
-	if (fmt->which != V4L2_SUBDEV_FORMAT_ACTIVE || imx906->mode == mode)
+	if (imx906->mode == mode)
 		return 0;
 
-	if (v4l2_subdev_is_streaming(sd))
+	if (v4l2_subdev_is_streaming(&imx906->sd))
 		return -EBUSY;
 
 	imx906->mode = mode;
@@ -1118,6 +1266,56 @@ static int imx906_set_fmt(struct v4l2_subdev *sd,
 		return ret;
 
 	return __v4l2_ctrl_s_ctrl(imx906->vblank, vblank);
+}
+
+static int imx906_set_fmt(struct v4l2_subdev *sd,
+			  struct v4l2_subdev_state *state,
+			  struct v4l2_subdev_format *fmt)
+{
+	struct imx906 *imx906 = to_imx906(sd);
+	const struct imx906_mode *mode;
+
+	mode = v4l2_find_nearest_size(imx906_modes, ARRAY_SIZE(imx906_modes),
+				      width, height, fmt->format.width,
+				      fmt->format.height);
+	/* Keep the cropped readout if the size stays */
+	if (mode == &imx906_modes[0] && imx906->mode == &imx906_crop_mode)
+		mode = &imx906_crop_mode;
+
+	imx906_fill_format(mode, &fmt->format);
+	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
+
+	if (fmt->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return 0;
+
+	return imx906_set_mode(imx906, mode);
+}
+
+static int imx906_set_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct imx906 *imx906 = to_imx906(sd);
+	const struct imx906_mode *mode = imx906->mode;
+
+	if (sel->target != V4L2_SEL_TGT_CROP)
+		return -EINVAL;
+
+	/*
+	 * Only the 4096x3072 output has a choice: the full array binned 2x2,
+	 * or its centre without binning. Any other mode keeps its own crop.
+	 */
+	if (mode == &imx906_modes[0] || mode == &imx906_crop_mode)
+		mode = sel->r.width <= imx906_crop_mode.crop.width &&
+		       sel->r.height <= imx906_crop_mode.crop.height ?
+		       &imx906_crop_mode : &imx906_modes[0];
+
+	sel->r = mode->crop;
+
+	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return 0;
+
+	return imx906_set_mode(imx906, mode);
 }
 
 static int imx906_get_selection(struct v4l2_subdev *sd,
@@ -1160,6 +1358,7 @@ static const struct v4l2_subdev_pad_ops imx906_pad_ops = {
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = imx906_set_fmt,
 	.get_selection = imx906_get_selection,
+	.set_selection = imx906_set_selection,
 	.enable_streams = imx906_enable_streams,
 	.disable_streams = imx906_disable_streams,
 };
