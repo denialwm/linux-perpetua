@@ -25642,6 +25642,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx678.yaml
 F:	drivers/media/i2c/imx678.c
 
+SONY IMX709 SENSOR DRIVER
+M:	taygoth <taygoth@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx709.yaml
+
 SONY IMX906 SENSOR DRIVER
 M:	taygoth <taygoth@gmail.com>
 L:	linux-media@vger.kernel.org
