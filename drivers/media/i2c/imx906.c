@@ -14,6 +14,7 @@
 #include <linux/i2c.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -52,6 +53,10 @@
 #define IMX906_TRIOS			3
 #define IMX906_BPP			10
 
+/* Quad sensitivity correction, from the module's EEPROM */
+#define IMX906_REG_QSC			CCI_REG8(0x1000)
+#define IMX906_QSC_SIZE			3072
+
 #define IMX906_NATIVE_WIDTH		8192
 #define IMX906_NATIVE_HEIGHT		6144
 
@@ -86,6 +91,7 @@ struct imx906_mode {
 	u32 hts;
 	u32 vts;
 	unsigned int link_freq_index;
+	bool remosaic;
 	const struct cci_reg_sequence *regs;
 	unsigned int num_regs;
 };
@@ -928,6 +934,7 @@ static const struct imx906_mode imx906_crop_mode = {
 	.hts = 11665,
 	.vts = 6400,
 	.link_freq_index = 0,
+	.remosaic = true,
 	.regs = imx906_4096x3072_crop_regs,
 	.num_regs = ARRAY_SIZE(imx906_4096x3072_crop_regs),
 };
@@ -946,6 +953,7 @@ struct imx906 {
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *exposure;
 	const struct imx906_mode *mode;
+	u8 *qsc;
 };
 
 static inline struct imx906 *to_imx906(struct v4l2_subdev *sd)
@@ -1148,6 +1156,15 @@ static int imx906_enable_streams(struct v4l2_subdev *sd,
 				  ARRAY_SIZE(imx906_init_regs), NULL);
 	if (ret)
 		goto err_pm;
+
+	/* The sensor keeps the correction data only while powered */
+	if (mode->remosaic && imx906->qsc) {
+		ret = regmap_bulk_write(imx906->regmap,
+					CCI_REG_ADDR(IMX906_REG_QSC),
+					imx906->qsc, IMX906_QSC_SIZE);
+		if (ret)
+			goto err_pm;
+	}
 
 	ret = cci_multi_reg_write(imx906->regmap, mode->regs, mode->num_regs,
 				  NULL);
@@ -1406,6 +1423,38 @@ out:
 	return ret;
 }
 
+static int imx906_get_qsc(struct imx906 *imx906, struct device *dev)
+{
+	struct nvmem_cell *cell;
+	size_t len;
+	void *qsc;
+
+	cell = devm_nvmem_cell_get(dev, "qsc");
+	if (IS_ERR(cell)) {
+		if (PTR_ERR(cell) == -ENOENT)
+			return 0;
+		return dev_err_probe(dev, PTR_ERR(cell),
+				     "failed to get the QSC cell\n");
+	}
+
+	qsc = nvmem_cell_read(cell, &len);
+	if (IS_ERR(qsc))
+		return dev_err_probe(dev, PTR_ERR(qsc),
+				     "failed to read the QSC data\n");
+
+	if (len != IMX906_QSC_SIZE) {
+		kfree(qsc);
+		return dev_err_probe(dev, -EINVAL,
+				     "QSC data of %zu bytes, expected %u\n",
+				     len, IMX906_QSC_SIZE);
+	}
+
+	imx906->qsc = devm_kmemdup(dev, qsc, len, GFP_KERNEL);
+	kfree(qsc);
+
+	return imx906->qsc ? 0 : -ENOMEM;
+}
+
 static int imx906_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -1438,6 +1487,10 @@ static int imx906_probe(struct i2c_client *client)
 		return dev_err_probe(dev, -EINVAL,
 				     "unsupported clock rate %lu Hz\n",
 				     clk_get_rate(imx906->xclk));
+
+	ret = imx906_get_qsc(imx906, dev);
+	if (ret)
+		return ret;
 
 	imx906->reset_gpio = devm_gpiod_get_optional(dev, "reset",
 						     GPIOD_OUT_HIGH);
