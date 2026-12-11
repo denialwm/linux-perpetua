@@ -532,12 +532,16 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* Camera I/O */
+		/*
+		 * Camera I/O. The focus motors take their I/O from it as well and
+		 * do not answer without it, which their driver does not know.
+		 */
 		vreg_l5m_1p8: ldo5 {
 			regulator-name = "vreg_l5m_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
 		};
 
 		/* Telephoto camera AVDD */
