@@ -48,6 +48,12 @@
 #define DW9761_ID			0xF4
 /* The JD5516W has the DW9719 register layout. */
 #define JD5516W_ID			0xF2
+/*
+ * Unnamed part in the OnePlus 15 front camera module. It has the DW9719
+ * position and status registers but no VCM_FREQ register, and its vendor
+ * driver only ever writes positions to it.
+ */
+#define DW9719_EB_ID			0xEB
 
 #define DW9719_CONTROL			CCI_REG8(2)
 #define DW9719_STANDBY			0x00
@@ -93,6 +99,7 @@
 enum dw9719_model {
 	DW9718S,
 	DW9719,
+	DW9719_EB,
 	DW9761,
 	DW9800K,
 	GT9772,
@@ -181,6 +188,9 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 			dw9719->sac_mode = DW9719_DEFAULT_SAC;
 			dw9719->vcm_freq = DW9719_DEFAULT_VCM_FREQ;
 			break;
+		case DW9719_EB_ID:
+			dw9719->model = DW9719_EB;
+			break;
 		case DW9761_ID:
 			dw9719->model = DW9761;
 			dw9719->mode_low_bits = 0x01;
@@ -247,6 +257,9 @@ props:
 		cci_write(dw9719->regmap, DW9719_MODE, dw9719->mode_low_bits |
 				  (dw9719->sac_mode << DW9719_MODE_SAC_SHIFT), &ret);
 		cci_write(dw9719->regmap, DW9719_VCM_FREQ, dw9719->vcm_freq, &ret);
+		break;
+	case DW9719_EB:
+		break;
 	}
 
 	if (ret)
@@ -264,7 +277,8 @@ static int dw9719_wait_idle(struct dw9719_device *dw9719)
 	u64 status;
 	int ret, err;
 
-	if (dw9719->model != DW9719 && dw9719->model != DW9761)
+	if (dw9719->model != DW9719 && dw9719->model != DW9719_EB &&
+	    dw9719->model != DW9761)
 		return 0;
 
 	ret = read_poll_timeout(cci_read, err,
