@@ -1177,10 +1177,18 @@ static int rt5514_hw_free(struct snd_pcm_substream  *substream,
 	regmap_update_bits(rt5514->regmap, RT5514_DOWNFILTER1_CTRL2,
 		RT5514_AD_AD_MUTE, RT5514_AD_AD_MUTE);
 
-	/* Nothing else keeps the DSP running once capture stops. */
+	/*
+	 * Nothing else keeps the DSP running once capture stops. Stop it
+	 * too: the next hw_params() loads the firmware again, and a load
+	 * into a running DSP reads back as zeros and fails its status
+	 * check.
+	 */
 	rt5514->dsp_enabled = 0;
 	rt5514->dsp_adc_enabled = 0;
 	rt5514->is_streaming = false;
+	rt5514_spi_request_switch(SPI_SWITCH_MASK_LOAD, 1);
+	rt5514_dsp_enable(rt5514);
+	rt5514_spi_request_switch(SPI_SWITCH_MASK_LOAD, 0);
 
 	usleep_range(125000, 125100);
 	regmap_update_bits(rt5514->regmap, RT5514_DOWNFILTER0_CTRL1,
