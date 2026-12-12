@@ -140,6 +140,13 @@
 		};
 	};
 
+	clk13m: oscillator-13m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <13000000>;
+		clock-output-names = "clk13m";
+	};
+
 	clk26m: oscillator-26m {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -314,6 +321,18 @@
 			clocks = <&univpll_d6_d2>, <&spi2_ck>, <&spi2_ck>;
 			clock-names = "parent-clk", "sel-clk", "spi-clk";
 			mediatek,pad-select = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi7: spi@11017000 {
+			compatible = "mediatek,mt6897-spi", "mediatek,mt6991-spi";
+			reg = <0 0x11017000 0 0x100>;
+			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&univpll_d6_d2>, <&spi2_ck>, <&spi2_ck>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			mediatek,pad-select = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -509,7 +528,7 @@
 		consys: connectivity@18000000 {
 			compatible = "mediatek,mt6897-consys";
 			reg = <0 0x18000000 0 0x700000>;
-			ranges = <0 0 0x18000000 0x700000>;
+			ranges = <0 0 0x18000000 0x900000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
 			power-domains = <&spm MT6897_POWER_DOMAIN_CONN>;
@@ -522,6 +541,16 @@
 				compatible = "mediatek,mt6897-wifi";
 				reg = <0 0x700000>;
 				interrupts = <GIC_SPI 889 IRQ_TYPE_LEVEL_HIGH 0>;
+				status = "disabled";
+			};
+
+			bluetooth: bluetooth@800000 {
+				compatible = "mediatek,mt6897-bt";
+				reg = <0x800000 0x21000>,
+				      <0x0 0x80000>;
+				reg-names = "bgfsys", "conninfra";
+				interrupts = <GIC_SPI 614 IRQ_TYPE_LEVEL_HIGH 0>;
+				interrupt-names = "sw";
 				status = "disabled";
 			};
 		};
@@ -559,6 +588,14 @@
 			clocks = <&clk26m>;
 			clock-names = "kpd";
 			status = "disabled";
+		};
+
+		systimer: timer@1cc10000 {
+			compatible = "mediatek,mt6897-timer",
+				     "mediatek,mt6765-timer";
+			reg = <0 0x1cc10000 0 0x1000>;
+			interrupts = <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk13m>;
 		};
 
 		spmi-arbiter@1cc00000 {

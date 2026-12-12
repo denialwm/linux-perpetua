@@ -31,7 +31,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused bootconfig";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused mem_sleep_default=s2idle bootconfig";
 
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6897";
@@ -120,6 +120,13 @@
 			reg = <0 0x8d900000 0 0x1400000>;
 		};
 
+		/* Beanpod iSEE TEE shared memory pool carved out by LK. */
+		security_tee_ree: memory@23bc00000 {
+			compatible = "mediatek,security_tee_ree";
+			reg = <0x2 0x3bc00000 0x0 0x2000000>;
+			no-map;
+		};
+
 		/* Scanout buffers: the display reads physical memory. */
 		linux,cma {
 			compatible = "shared-dma-pool";
@@ -128,6 +135,33 @@
 			linux,cma-default;
 		};
 	};
+
+	fingerprint {
+		compatible = "goodix,gf3626";
+		reset-gpios = <&pio 134 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&pio 8 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&mt6368_vfp>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_pins>;
+	};
+
+	i2c-sensor {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 172 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&pio 171 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		light-sensor@39 {
+			compatible = "ams,tcs3701";
+			reg = <0x39>;
+		};
+	};
+};
+
+&bluetooth {
+	status = "okay";
 };
 
 &consys {
@@ -320,16 +354,46 @@
 		regulator-max-microvolt = <1350000>;
 	};
 
+	vemc: vemc {
+		regulator-name = "vemc";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	vrf_io18: vrf-io18 {
 		regulator-name = "vrf-io18";
 		regulator-min-microvolt = <1700000>;
 		regulator-max-microvolt = <1700000>;
+	};
+
+	vsram_apu: vsram-apu {
+		regulator-name = "vsram-apu";
+	};
+
+	vufs12: vufs12 {
+		regulator-name = "vufs12";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vufs18: vufs18 {
+		regulator-name = "vufs18";
+		regulator-boot-on;
+		regulator-always-on;
 	};
 };
 
 &mt6368_regulators {
 	vant18: vant18 {
 		regulator-name = "vant18";
+	};
+
+	vaud18: vaud18 {
+		regulator-name = "vaud18";
+	};
+
+	mt6368_vaux18: vaux18 {
+		regulator-name = "mt6368_vaux18";
 	};
 
 	vcn33_1: vcn33-1 {
@@ -339,9 +403,41 @@
 	vcn33_2: vcn33-2 {
 		regulator-name = "vcn33-2";
 	};
+
+	mt6368_vfp: vfp {
+		regulator-name = "mt6368_vfp";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+	};
+
+	vusb: vusb {
+		regulator-name = "vusb";
+		regulator-boot-on;
+		regulator-always-on;
+	};
 };
 
 &pio {
+	fp_pins: fp-pins {
+		pins-spi {
+			pinmux = <PINMUX_GPIO50__FUNC_SPI1_CLK>,
+				 <PINMUX_GPIO51__FUNC_SPI1_CSB>,
+				 <PINMUX_GPIO52__FUNC_SPI1_MI>,
+				 <PINMUX_GPIO53__FUNC_SPI1_MO>;
+			drive-strength = <2>;
+		};
+
+		pins-irq {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			bias-disable;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO134__FUNC_GPIO134>;
+			output-low;
+		};
+	};
+
 	spi2_pins: spi2-pins {
 		pins-bus {
 			pinmux = <(MTK_PIN_NO(11) | 1)>, /* SPI2_CLK */
@@ -349,6 +445,16 @@
 				 <(MTK_PIN_NO(13) | 1)>, /* SPI2_MI */
 				 <(MTK_PIN_NO(14) | 1)>; /* SPI2_MO */
 			drive-strength = <6>;
+		};
+	};
+
+	spi7_pins: spi7-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO54__FUNC_SPI7_B_CLK>,
+				 <PINMUX_GPIO55__FUNC_SPI7_B_CSB>,
+				 <PINMUX_GPIO56__FUNC_SPI7_B_MI>,
+				 <PINMUX_GPIO57__FUNC_SPI7_B_MO>;
+			drive-strength = <4>;
 		};
 	};
 };
@@ -374,6 +480,18 @@
 		touchscreen-size-y = <29440>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
+	};
+};
+
+&spi7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi7_pins>;
+	status = "okay";
+
+	imu@0 {
+		compatible = "invensense,icm42607p";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
 	};
 };
 
