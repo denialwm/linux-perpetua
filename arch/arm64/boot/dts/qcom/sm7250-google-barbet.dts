@@ -1062,10 +1062,11 @@
 		swctrl-gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
 		/*
-		 * This ROM stops answering standard HCI commands once the
-		 * setup leaves the QCA in-band-sleep handshake enabled.
+		 * In-band sleep works, but the controller does not wake
+		 * from deep sleep: after about two seconds idle it no
+		 * longer acknowledges the host's wake byte.
 		 */
-		qcom,no-inband-sleep;
+		qcom,no-deep-sleep;
 	};
 };
 
