@@ -87,6 +87,11 @@ enum qcom_battmgr_variant {
 /* The OnePlus SM8750 firmware numbers its own properties from slot 24. */
 #define BATT_OPLUS_CHG_EN		24
 #define BATT_OPLUS_SET_PDO		25
+/*
+ * The OnePlus Kaanapali firmware reports from slot 67 whether it keeps a
+ * charge limit of BATTMGR_CHG_CTRL_LIMIT_EN; 25 and 26 are empty there.
+ */
+#define BATT_KAANAPALI_CHG_LIMIT_EN	67
 
 #define BATTMGR_USB_PROPERTY_GET	0x32
 #define BATTMGR_USB_PROPERTY_SET	0x33
@@ -159,7 +164,9 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define OPLUS_USB_TYPE					7
 #define OPLUS_USB_VBUS_COLLAPSE_STATUS			9
 #define OPLUS_USB_OTG_AP_ENABLE				12
+#define OPLUS_USB_CID_STATUS				16
 #define OPLUS_USB_OTG_VBUS_REGULATOR_ENABLE		19
+#define OPLUS_USB_IN_STATUS				45
 #define OPLUS_USB_OTG_BOOST_CURRENT			59
 #define OPLUS_CHG_EN					70
 #define OPLUS_SET_PDO					71
@@ -167,6 +174,25 @@ MODULE_PARM_DESC(charge_hold_floor,
 /* Kaanapali: the source capabilities of the PD contract, in a fixed buffer. */
 #define BATTMGR_OPLUS_READ_BUFFER			0x10004
 #define OPLUS_SOURCE_PDOS				7
+
+/*
+ * Kaanapali: the stock charger's own gauge readings, in the same kind of
+ * buffer. The standard battery properties measure one cell of a pack of
+ * cells in series; this buffer has both cells.
+ */
+#define BATTMGR_OPLUS_GAUGE_BUFFER			0x10000
+#define OPLUS_GAUGE_TEMP				0	/* 0.1 degC */
+#define OPLUS_GAUGE_CURRENT				1	/* uA, discharge positive */
+#define OPLUS_GAUGE_CELL_MAX_UV				2
+#define OPLUS_GAUGE_SOC					3	/* 0.01 % */
+#define OPLUS_GAUGE_REMAINING				4	/* mAh */
+#define OPLUS_GAUGE_FULL				6	/* mAh */
+#define OPLUS_GAUGE_CYCLES				7
+#define OPLUS_GAUGE_SOH					8	/* % */
+#define OPLUS_GAUGE_CELL_MIN_MV				13
+#define OPLUS_GAUGE_WORDS				14
+/* The gauge reports this temperature until it has measured. */
+#define OPLUS_GAUGE_NO_TEMP				-400
 
 struct qcom_battmgr_oplus_buffer_request {
 	struct pmic_glink_hdr hdr;
@@ -388,13 +414,20 @@ struct qcom_battmgr_oplus {
 	bool boot_reattached;
 	bool src_probed;
 	bool reattaching;
+	/*
+	 * Kaanapali: the boost the host last sent, and a fault that keeps it
+	 * off until the sink goes away.
+	 */
+	bool otg_on;
+	bool otg_fault;
 	bool input_suspended;
 	u32 value;
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
 	u32 voltage_mv;
 	/*
-	 * The host's charge policy, which the OnePlus SM8750 firmware does
-	 * not keep: the charge behaviour and the charge level thresholds.
+	 * The host's charge policy, which the OnePlus SM8750 and Kaanapali
+	 * firmwares do not keep: the charge behaviour and the charge level
+	 * thresholds.
 	 * @threshold_hold is set once the level reached the end threshold
 	 * and until it falls below the start one; @charging is what the
 	 * host last told the firmware.
@@ -406,6 +439,27 @@ struct qcom_battmgr_oplus {
 	bool charging;
 	/* The source PDOs of the last READ_BUFFER reply, 0 past the last. */
 	u32 source_pdos[OPLUS_SOURCE_PDOS];
+	/*
+	 * Kaanapali boards that describe their cells in series take the
+	 * battery from the gauge buffer, read at most every OPLUS_GAUGE_AGE.
+	 */
+	unsigned int series_cells;
+	u32 gauge[OPLUS_GAUGE_WORDS];
+	unsigned long gauge_read;
+	bool gauge_valid;
+	/*
+	 * The board's input limits for its connector's thermal zones: state N
+	 * caps the input at the Nth entry, and an entry of 0 suspends the input
+	 * and holds the charge. @input_cut is set while the host's vote
+	 * suspends the input for it.
+	 */
+	u32 *input_levels_ua;
+	unsigned int input_num_levels;
+	unsigned long input_state;
+	bool input_cut;
+	/* The board's input limits for a 9 V PD source and a wall charger. */
+	u32 pd_9v_max_ma;
+	u32 wall_max_ma;
 };
 
 /*
@@ -493,6 +547,9 @@ struct qcom_battmgr {
 	 * work again.
 	 */
 	bool hold_resending;
+
+	/* The design capacity of the board's battery, 0 for the firmware's. */
+	int design_uah;
 
 	struct work_struct enable_work;
 	struct delayed_work hold_work;
@@ -684,6 +741,84 @@ static int qcom_battmgr_gauge_property(struct qcom_battmgr *battmgr, int propert
 	return 0;
 }
 
+#define OPLUS_GAUGE_AGE		(HZ / 2)
+
+/*
+ * Called with @battmgr->lock held. Answers a battery property from the
+ * Kaanapali gauge buffer; returns 1 for one it does not carry. Cells in
+ * series carry the same charge, so the pack holds what a cell does. The
+ * buffer has the highest and the lowest cell voltage: the pack's is their
+ * mean times the cells, which for two is their sum.
+ */
+static int qcom_battmgr_oplus_gauge_property(struct qcom_battmgr *battmgr, int property)
+{
+	struct qcom_battmgr_oplus_buffer_request request = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(BATTMGR_OPLUS_GAUGE_BUFFER),
+		.data_size = cpu_to_le32(512),
+	};
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	const u32 *gauge = oplus->gauge;
+	int ret;
+
+	switch (property) {
+	case BATT_CAPACITY:
+	case BATT_SOH:
+	case BATT_VOLT_NOW:
+	case BATT_CURR_NOW:
+	case BATT_TEMP:
+	case BATT_CHG_COUNTER:
+	case BATT_CYCLE_COUNT:
+	case BATT_CHG_FULL:
+		break;
+	default:
+		return 1;
+	}
+
+	if (!oplus->gauge_valid || time_after(jiffies, oplus->gauge_read + OPLUS_GAUGE_AGE)) {
+		oplus->gauge_valid = false;
+		ret = qcom_battmgr_request(battmgr, &request, sizeof(request));
+		if (ret)
+			return ret;
+		if ((s32)gauge[OPLUS_GAUGE_TEMP] == OPLUS_GAUGE_NO_TEMP)
+			return -ENODATA;
+		oplus->gauge_read = jiffies;
+		oplus->gauge_valid = true;
+	}
+
+	switch (property) {
+	case BATT_CAPACITY:
+		battmgr->status.percent = DIV_ROUND_CLOSEST(gauge[OPLUS_GAUGE_SOC], 100);
+		break;
+	case BATT_SOH:
+		battmgr->status.soh_percent = gauge[OPLUS_GAUGE_SOH];
+		break;
+	case BATT_VOLT_NOW:
+		battmgr->status.voltage_now = (gauge[OPLUS_GAUGE_CELL_MAX_UV] +
+					       gauge[OPLUS_GAUGE_CELL_MIN_MV] * 1000) *
+					      oplus->series_cells / 2;
+		break;
+	case BATT_CURR_NOW:
+		battmgr->status.current_now = -(s32)gauge[OPLUS_GAUGE_CURRENT];
+		break;
+	case BATT_TEMP:
+		battmgr->status.temperature = (s32)gauge[OPLUS_GAUGE_TEMP];
+		break;
+	case BATT_CHG_COUNTER:
+		battmgr->info.charge_count = gauge[OPLUS_GAUGE_REMAINING] * 1000;
+		break;
+	case BATT_CYCLE_COUNT:
+		battmgr->info.cycle_count = gauge[OPLUS_GAUGE_CYCLES];
+		break;
+	case BATT_CHG_FULL:
+		battmgr->info.last_full_capacity = gauge[OPLUS_GAUGE_FULL] * 1000;
+		break;
+	}
+
+	return 0;
+}
+
 static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcode,
 					 int property, u32 value)
 {
@@ -699,6 +834,11 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 
 	if (battmgr->gauge && opcode == BATTMGR_BAT_PROPERTY_GET) {
 		ret = qcom_battmgr_gauge_property(battmgr, property);
+		if (ret <= 0)
+			return ret;
+	}
+	if (battmgr->oplus.series_cells && opcode == BATTMGR_BAT_PROPERTY_GET) {
+		ret = qcom_battmgr_oplus_gauge_property(battmgr, property);
 		if (ret <= 0)
 			return ret;
 	}
@@ -898,12 +1038,19 @@ static bool qcom_battmgr_charge_held(struct qcom_battmgr *battmgr)
 /*
  * Called with @battmgr->lock held. Whether the host holds charging: by the
  * charge behaviour, or by the charge level thresholds in automatic mode.
- * Only the OnePlus SM8750 battery offers either, so the others never hold.
+ * Only the OnePlus SM8750 and Kaanapali batteries offer either, so the
+ * others never hold.
  * A held charge charges below the floor; a forced discharge was asked for
  * as such and stays.
  */
 static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
 {
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+
+	/* A connector too hot for any input holds the charge as well. */
+	if (oplus->input_state && !oplus->input_levels_ua[oplus->input_state - 1])
+		return true;
+
 	switch (battmgr->oplus.behaviour) {
 	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
 		return battmgr->oplus.threshold_hold;
@@ -1029,7 +1176,8 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	int ret;
 
 	/* The host's charge policy, which needs no firmware to read. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750 ||
+	    battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 			val->intval = READ_ONCE(battmgr->oplus.behaviour);
@@ -1141,6 +1289,10 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mAh)
 			return -ENODATA;
+		if (battmgr->design_uah) {
+			val->intval = battmgr->design_uah;
+			break;
+		}
 		val->intval = battmgr->info.design_capacity;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
@@ -1721,6 +1873,9 @@ static bool qcom_battmgr_oplus_follow_policy(struct qcom_battmgr *battmgr)
 	if (charging == battmgr->oplus.charging)
 		return false;
 
+	/* And the input: a held charge needs no more than 5 V. */
+	schedule_work(&battmgr->oplus_charging_work);
+
 	return !qcom_battmgr_oplus_set_charging(battmgr);
 }
 
@@ -1769,7 +1924,8 @@ static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int be
 		oplus->behaviour = old;
 	mutex_unlock(&battmgr->lock);
 
-	if (resume)
+	/* The charging work follows the input as well. */
+	if (!ret || resume)
 		schedule_work(&battmgr->oplus_charging_work);
 	power_supply_changed(battmgr->bat_psy);
 
@@ -1856,6 +2012,74 @@ static const struct power_supply_desc oplus_sm8750_bat_psy_desc = {
 	.get_property = qcom_battmgr_bat_get_property,
 	.set_property = qcom_battmgr_bat_oplus_set_property,
 	.property_is_writeable = qcom_battmgr_bat_oplus_is_writeable,
+	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
+};
+
+/*
+ * The OnePlus Kaanapali firmware stores a charge limit sent with
+ * BATTMGR_CHG_CTRL_LIMIT_EN in PMIC SDAM and loads it again at every boot,
+ * where it stops the stock OS charging too, which never clears it. The
+ * host keeps the thresholds and the charge behaviour instead, as on SM8750,
+ * and holds the charge through the Oplus charging enable.
+ */
+static const enum power_supply_property oplus_kaanapali_bat_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
+	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
+	POWER_SUPPLY_PROP_INTERNAL_RESISTANCE,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
+	POWER_SUPPLY_PROP_POWER_NOW,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int qcom_battmgr_bat_kaanapali_is_writeable(struct power_supply *psy,
+						   enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int qcom_battmgr_bat_kaanapali_set_property(struct power_supply *psy,
+						   enum power_supply_property psp,
+						   const union power_supply_propval *pval)
+{
+	if (!qcom_battmgr_bat_kaanapali_is_writeable(psy, psp))
+		return -EINVAL;
+
+	return qcom_battmgr_bat_oplus_set(power_supply_get_drvdata(psy), psp, pval);
+}
+
+static const struct power_supply_desc oplus_kaanapali_bat_psy_desc = {
+	.name = "qcom-battmgr-bat",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = oplus_kaanapali_bat_props,
+	.num_properties = ARRAY_SIZE(oplus_kaanapali_bat_props),
+	.get_property = qcom_battmgr_bat_get_property,
+	.set_property = qcom_battmgr_bat_kaanapali_set_property,
+	.property_is_writeable = qcom_battmgr_bat_kaanapali_is_writeable,
 	.charge_behaviours = OPLUS_SM8750_BEHAVIOURS,
 };
 
@@ -2204,6 +2428,11 @@ static int qcom_battmgr_usb_set_property(struct power_supply *psy,
 		if (battmgr->oplus.behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 			mutex_unlock(&battmgr->lock);
 			return 0;
+		}
+		/* So does a connector too hot for any input. */
+		if (battmgr->oplus.input_cut) {
+			mutex_unlock(&battmgr->lock);
+			return -EBUSY;
 		}
 		ret = 0;
 		/* A limit alone keeps a suspended input suspended. */
@@ -2717,6 +2946,23 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		return;
 	}
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    opcode == BATTMGR_OPLUS_GAUGE_BUFFER) {
+		const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
+		unsigned int i;
+		u32 size;
+
+		size = len == sizeof(*buffer) ? le32_to_cpu(buffer->data_size) : 0;
+		if (size < sizeof(battmgr->oplus.gauge) || size > sizeof(buffer->data)) {
+			battmgr->error = -ENODATA;
+			goto out_complete;
+		}
+		for (i = 0; i < OPLUS_GAUGE_WORDS; i++)
+			battmgr->oplus.gauge[i] = le32_to_cpu(buffer->data[i]);
+		battmgr->error = 0;
+		goto out_complete;
+	}
+
 	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
 	    opcode == BATTMGR_OPLUS_READ_BUFFER) {
@@ -2864,6 +3110,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			break;
 		case BATT_CHG_CTRL_END_THR:
 			battmgr->info.charge_ctrl_end = le32_to_cpu(resp->intval.value);
+			break;
+		case BATT_KAANAPALI_CHG_LIMIT_EN:
+			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CHG_CTRL_LIM_MAX:
 			battmgr->charge_limit.max_ua = le32_to_cpu(resp->intval.value);
@@ -3238,6 +3487,22 @@ static int qcom_battmgr_charge_limit_init(struct qcom_battmgr *battmgr)
 	return 0;
 }
 
+/*
+ * Called with @battmgr->lock held. A charge limit that an earlier kernel
+ * left in the Kaanapali firmware's SDAM holds the charge in every OS until
+ * it is cleared: tell the user.
+ */
+static void qcom_battmgr_kaanapali_check_limit(struct qcom_battmgr *battmgr)
+{
+	if (qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+					  BATT_KAANAPALI_CHG_LIMIT_EN, 0))
+		return;
+
+	if (battmgr->oplus.value)
+		dev_warn(battmgr->dev,
+			 "the firmware keeps a charge limit in SDAM, which stops charging in any OS until cleared\n");
+}
+
 static void qcom_battmgr_enable_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
@@ -3254,9 +3519,26 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		dev_err(battmgr->dev, "failed to request power notifications\n");
 
 	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
+		u32 cid, in_status;
+
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET, OPLUS_USB_OTG_AP_ENABLE, 1);
 		if (ret)
 			dev_err(battmgr->dev, "failed to enable OTG control from AP\n");
+
+		/*
+		 * A sink attached before the service came up sent its OTG
+		 * notification to nobody; a boost left by an earlier kernel
+		 * stays on without one. Ask the port, and set the boost again.
+		 */
+		battmgr->oplus.otg_state =
+			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_CID_STATUS, &cid) &&
+			cid == 1 &&
+			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status) &&
+			!in_status;
+		battmgr->oplus.otg_on = true;
+		schedule_work(&battmgr->oplus_otg_work);
+
+		qcom_battmgr_kaanapali_check_limit(battmgr);
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 						    USB_OTG_AP_ENABLE, 1);
@@ -3282,8 +3564,9 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	}
 
 	if (qcom_battmgr_oplus_host_charging(battmgr)) {
-		/* A restarted firmware dropped the host's suspend vote. */
+		/* A restarted firmware dropped the host's suspend votes. */
 		battmgr->oplus.input_suspended = false;
+		battmgr->oplus.input_cut = false;
 
 		/*
 		 * A charger plugged in before the service came up sent its
@@ -3306,7 +3589,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	battmgr->oplus.voltage_mv = 0;
 	mutex_unlock(&battmgr->lock);
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+	if (qcom_battmgr_oplus_host_charging(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
 
 	/*
@@ -3483,10 +3766,66 @@ static void qcom_battmgr_oplus_cid_worker(struct work_struct *work)
 	mutex_unlock(&battmgr->lock);
 }
 
+/*
+ * The stock charger stops the boost on a heavy discharge or a low cell
+ * (oplus_chg_comm.c, the OTG checks); it reads them from its gauge.
+ */
+#define OPLUS_OTG_MAX_DISCHARGE_UA	3000000
+#define OPLUS_OTG_MIN_CELL_MV		3400
+
+/*
+ * Called with @battmgr->lock held. Whether the boost may stay on: the
+ * firmware asked for it, a sink and no source is attached, and the
+ * battery, where its gauge reads, carries the load.
+ */
+static bool qcom_battmgr_oplus_otg_wanted(struct qcom_battmgr *battmgr)
+{
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	u32 cid, in_status;
+	int ret;
+
+	if (!oplus->otg_state) {
+		oplus->otg_fault = false;
+		return false;
+	}
+
+	/* Boosting against a source would drive into it. */
+	if (qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status) || in_status)
+		return false;
+	if (qcom_battmgr_oplus_get(battmgr, OPLUS_USB_CID_STATUS, &cid) || cid != 1)
+		return false;
+
+	if (oplus->otg_fault)
+		return false;
+	if (!oplus->series_cells)
+		return true;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CURR_NOW, 0);
+	if (ret)
+		return oplus->otg_on;
+	if (-battmgr->status.current_now > OPLUS_OTG_MAX_DISCHARGE_UA ||
+	    oplus->gauge[OPLUS_GAUGE_CELL_MIN_MV] < OPLUS_OTG_MIN_CELL_MV) {
+		dev_warn(battmgr->dev, "OTG stopped: %d uA from the battery, cell at %u mV\n",
+			 -battmgr->status.current_now, oplus->gauge[OPLUS_GAUGE_CELL_MIN_MV]);
+		oplus->otg_fault = true;
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * The firmware switches the port to source on its own when a sink comes,
+ * but leaves VBUS off until the host enables the boost, and keeps it on
+ * across a restarted kernel. Enable it only for a sink, never against a
+ * source on the input, and turn it off for anything else.
+ */
 static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, oplus_otg_work);
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
 	unsigned int set_op, boost_prop, vbus_prop;
+	bool want;
 	int ret;
 
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -3500,22 +3839,29 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 	}
 
 	mutex_lock(&battmgr->lock);
-	if (battmgr->oplus.otg_state) {
+	/* SM8750 follows the firmware's OTG notifications as they come. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+		want = oplus->otg_state;
+	else
+		want = qcom_battmgr_oplus_otg_wanted(battmgr);
+	if (want && !oplus->otg_on) {
 		ret = qcom_battmgr_request_property(battmgr, set_op, boost_prop, 2000);
 		if (ret)
 			dev_warn(battmgr->dev, "failed to set OTG boost current: %d\n", ret);
 	}
 
-	ret = qcom_battmgr_request_property(battmgr, set_op, vbus_prop, battmgr->oplus.otg_state);
+	ret = qcom_battmgr_request_property(battmgr, set_op, vbus_prop, want);
 	if (ret) {
 		dev_err(battmgr->dev, "failed to %s OTG VBUS: %d\n",
-			battmgr->oplus.otg_state ? "enable" : "disable", ret);
+			want ? "enable" : "disable", ret);
 		goto out;
 	}
+	if (want != oplus->otg_on)
+		dev_info(battmgr->dev, "OTG boost %s\n", want ? "enabled" : "disabled");
+	oplus->otg_on = want;
 
 out:
 	mutex_unlock(&battmgr->lock);
-	return;
 }
 
 /*
@@ -3552,7 +3898,7 @@ static u32 qcom_battmgr_oplus_input_limit_ma(struct qcom_battmgr *battmgr, u32 t
 	case POWER_SUPPLY_USB_TYPE_ACA:
 	case POWER_SUPPLY_USB_TYPE_C:
 	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
-		return 3000;
+		return battmgr->oplus.wall_max_ma;
 	default:
 		return 500;
 	}
@@ -3611,7 +3957,7 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
 	if (offer_ma <= 500)
 		return OPLUS_PD_9V_LIMIT_MA;
 
-	return min(offer_ma, OPLUS_PD_9V_MAX_MA);
+	return min(offer_ma, battmgr->oplus.pd_9v_max_ma);
 }
 
 /* A valid 5 V source reads above this even at no load. */
@@ -3626,6 +3972,22 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
  * Plug and unplug notifications can fire while VBUS is still down, so first
  * wait for the source; with the bus collapsed there is nothing to ask.
  */
+/*
+ * A held charge or a connector being cooled needs no more than 5 V: as the
+ * stock charger does, take the input down to 500 mA and ask the source for
+ * 5 V again. The input then ramps at 5 V.
+ */
+static void qcom_battmgr_oplus_pd_5v(struct qcom_battmgr *battmgr)
+{
+	mutex_lock(&battmgr->lock);
+	if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_VOLT_NOW, 0) &&
+	    battmgr->usb.voltage_now >= OPLUS_PD_9V_MIN_UV &&
+	    !qcom_battmgr_oplus_set_input_limit(battmgr, 500000) &&
+	    !qcom_battmgr_oplus_set_pdo(battmgr, 5000))
+		dev_info(battmgr->dev, "charge held or connector cooled: PD source back at 5 V\n");
+	mutex_unlock(&battmgr->lock);
+}
+
 static bool qcom_battmgr_oplus_pd_9v(struct qcom_battmgr *battmgr)
 {
 	bool raised = false, vbus = false;
@@ -3687,6 +4049,152 @@ out:
 }
 
 /*
+ * Called with @battmgr->lock held. Caps @limit_ma, in mA, by the
+ * connector's cooling state; 0 for no input. A state of no input suspends it, and the state below
+ * lifts that vote again before the input ramps, as a limit alone keeps a
+ * suspended input suspended.
+ */
+static int qcom_battmgr_oplus_cool_input(struct qcom_battmgr *battmgr, u32 *limit_ma)
+{
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	u32 cap_ua;
+	int ret;
+
+	if (!oplus->input_state) {
+		cap_ua = U32_MAX;
+	} else {
+		cap_ua = oplus->input_levels_ua[oplus->input_state - 1];
+		*limit_ma = min(*limit_ma, cap_ua / 1000);
+	}
+
+	if (!cap_ua) {
+		*limit_ma = 0;
+		if (oplus->input_cut)
+			return 0;
+		ret = qcom_battmgr_oplus_set_input_limit(battmgr, 0);
+		if (ret)
+			return ret;
+		oplus->input_cut = true;
+		dev_warn(battmgr->dev, "connector too hot: input suspended\n");
+		return 0;
+	}
+
+	if (oplus->input_cut) {
+		ret = qcom_battmgr_oplus_set_input_limit(battmgr, U32_MAX);
+		if (ret)
+			return ret;
+		oplus->input_cut = false;
+		dev_info(battmgr->dev, "connector cooled: input resumed\n");
+	}
+
+	return 0;
+}
+
+static int qcom_battmgr_input_get_max_state(struct thermal_cooling_device *cdev,
+					    unsigned long *state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	*state = battmgr->oplus.input_num_levels;
+
+	return 0;
+}
+
+static int qcom_battmgr_input_get_cur_state(struct thermal_cooling_device *cdev,
+					    unsigned long *state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	*state = READ_ONCE(battmgr->oplus.input_state);
+
+	return 0;
+}
+
+/*
+ * The charging work applies a new state: it tells the firmware whether to
+ * charge, then caps or suspends the input and ramps it again.
+ */
+static int qcom_battmgr_input_set_cur_state(struct thermal_cooling_device *cdev,
+					    unsigned long state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+	bool changed;
+
+	if (state > battmgr->oplus.input_num_levels)
+		return -EINVAL;
+
+	mutex_lock(&battmgr->lock);
+	changed = state != battmgr->oplus.input_state;
+	WRITE_ONCE(battmgr->oplus.input_state, state);
+	mutex_unlock(&battmgr->lock);
+
+	if (changed) {
+		schedule_work(&battmgr->oplus_charging_work);
+		power_supply_changed(battmgr->bat_psy);
+	}
+
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops qcom_battmgr_input_cooling_ops = {
+	.get_max_state = qcom_battmgr_input_get_max_state,
+	.get_cur_state = qcom_battmgr_input_get_cur_state,
+	.set_cur_state = qcom_battmgr_input_set_cur_state,
+};
+
+/*
+ * The heat at the USB connector comes from the current through it, which
+ * the input limit bounds and the charge current does not: on the Oplus
+ * firmwares the host charges with, a board that lists input current limits
+ * gets a cooling device that caps the input, down to suspending it.
+ */
+static int qcom_battmgr_input_limit_init(struct qcom_battmgr *battmgr)
+{
+	const char *prop = "oneplus,input-current-limits-microamp";
+	struct qcom_battmgr_oplus *oplus = &battmgr->oplus;
+	struct thermal_cooling_device *cdev;
+	struct device *dev = battmgr->dev;
+	int count, i, ret;
+
+	if (!device_property_present(dev, prop))
+		return 0;
+
+	if (!qcom_battmgr_oplus_host_charging(battmgr) || battmgr->charge_limit.num_levels)
+		return dev_err_probe(dev, -EINVAL, "unexpected %s\n", prop);
+
+	count = device_property_count_u32(dev, prop);
+	if (count <= 0)
+		return dev_err_probe(dev, count ?: -EINVAL, "invalid %s\n", prop);
+
+	oplus->input_levels_ua = devm_kcalloc(dev, count, sizeof(*oplus->input_levels_ua),
+					      GFP_KERNEL);
+	if (!oplus->input_levels_ua)
+		return -ENOMEM;
+
+	ret = device_property_read_u32_array(dev, prop, oplus->input_levels_ua, count);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read %s\n", prop);
+
+	/* Descending; only the last may suspend the input. */
+	for (i = 0; i < count; i++) {
+		if ((!oplus->input_levels_ua[i] && i != count - 1) ||
+		    (i && oplus->input_levels_ua[i] >= oplus->input_levels_ua[i - 1]))
+			return dev_err_probe(dev, -EINVAL,
+					     "%s must be descending, with 0 only last\n", prop);
+	}
+
+	oplus->input_num_levels = count;
+
+	cdev = devm_thermal_of_cooling_device_register(dev, 0, "qcom-battmgr-input",
+						       battmgr, &qcom_battmgr_input_cooling_ops);
+	if (IS_ERR(cdev))
+		return dev_err_probe(dev, PTR_ERR(cdev),
+				     "failed to register the input cooling device\n");
+
+	return 0;
+}
+
+/*
  * The firmware holds every source at 500 mA until the host raises the
  * limit. Ramp to the limit of the charger type as the stock kernel does:
  * one step at a time, stepping back once VBUS collapses or sags below
@@ -3697,12 +4205,24 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 {
 	const u32 *steps = qcom_battmgr_oplus_input_steps_ma;
 	unsigned int min_uv, i;
+	u32 cap_ma = U32_MAX;
 	u32 type, collapsed;
 	bool sagged = false;
+	bool low;
 	u32 limit_ma;
 	int ret;
 
 	mutex_lock(&battmgr->lock);
+	/* The connector's state first: a suspended input may read offline. */
+	ret = qcom_battmgr_oplus_cool_input(battmgr, &cap_ma);
+	if (ret)
+		goto out;
+	if (!cap_ma) {
+		/* No input: no 9 V on a connector too hot for it either. */
+		mutex_unlock(&battmgr->lock);
+		qcom_battmgr_oplus_pd_5v(battmgr);
+		return 0;
+	}
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
 	if (ret || !battmgr->usb.online)
 		goto out;
@@ -3712,7 +4232,9 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_VOLT_NOW, 0);
 	if (ret)
 		goto out;
-	min_uv = battmgr->status.voltage_now > 4100000 ? 4550000 : 4500000;
+	/* The stock AICL point follows the highest cell. */
+	min_uv = (battmgr->oplus.series_cells ? battmgr->oplus.gauge[OPLUS_GAUGE_CELL_MAX_UV] :
+		  battmgr->status.voltage_now) > 4100000 ? 4550000 : 4500000;
 	mutex_unlock(&battmgr->lock);
 
 	limit_ma = qcom_battmgr_oplus_input_limit_ma(battmgr, type);
@@ -3720,6 +4242,13 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	case POWER_SUPPLY_USB_TYPE_PD:
 	case POWER_SUPPLY_USB_TYPE_PD_DRP:
 	case POWER_SUPPLY_USB_TYPE_PD_PPS:
+		mutex_lock(&battmgr->lock);
+		low = qcom_battmgr_oplus_charge_held(battmgr) || battmgr->oplus.input_state;
+		mutex_unlock(&battmgr->lock);
+		if (low) {
+			qcom_battmgr_oplus_pd_5v(battmgr);
+			break;
+		}
 		if (qcom_battmgr_oplus_pd_9v(battmgr)) {
 			bool need_src_probe = false;
 
@@ -3745,6 +4274,7 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	default:
 		break;
 	}
+	limit_ma = min(limit_ma, cap_ma);
 	/* The steps up to the limit, then the limit itself if it falls between. */
 	for (i = 0; i < ARRAY_SIZE(qcom_battmgr_oplus_input_steps_ma) &&
 		    (i == 0 || steps[i - 1] < limit_ma); i++) {
@@ -3824,6 +4354,8 @@ static void qcom_battmgr_oplus_charging_worker(struct work_struct *work)
  * a change only when it polls by itself. The stock kernel polls its gauge
  * every 5 s while charging (oplus_mms_gauge.c, CHARGE_UPDATE_INTERVAL):
  * do the same and report a change of the status, the level or the input.
+ * The Kaanapali firmware does notify, but the host follows the charge
+ * level against its thresholds there too.
  */
 #define OPLUS_SM8750_POLL_ONLINE	(5 * HZ)
 #define OPLUS_SM8750_POLL_OFFLINE	(30 * HZ)
@@ -3926,12 +4458,22 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	if (bat_changed)
 		power_supply_changed(battmgr->bat_psy);
 
-	qcom_battmgr_oplus_check_floor(battmgr, online);
+	/* The floor is the SM8750 stock charger's. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+		qcom_battmgr_oplus_check_floor(battmgr, online);
+
+	/* A Kaanapali boost follows a source that comes and a sink that goes. */
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    READ_ONCE(battmgr->oplus.otg_on))
+		schedule_work(&battmgr->oplus_otg_work);
 
 out:
 	schedule_delayed_work(&battmgr->oplus_poll_work,
 			      battmgr->vbat_low ? OPLUS_SM8750_POLL_LOW :
-			      battmgr->poll_online ? OPLUS_SM8750_POLL_ONLINE :
+			      battmgr->poll_online ||
+			      (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+			       READ_ONCE(battmgr->oplus.otg_on)) ?
+			      OPLUS_SM8750_POLL_ONLINE :
 						     OPLUS_SM8750_POLL_OFFLINE);
 }
 
@@ -4118,6 +4660,11 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	/* No end threshold: the firmware ends the charge. */
 	battmgr->oplus.end_threshold = 100;
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    !device_property_read_u32(dev, "oneplus,series-cells", &battmgr->oplus.series_cells) &&
+	    !battmgr->oplus.series_cells)
+		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
+
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
 		if (ret)
@@ -4165,8 +4712,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = &oplus_sm8750_bat_psy_desc;
 		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
 			psy_desc = &qcom_sm8550_bat_psy_desc;
-		else if (battmgr->variant == OPLUS_BATTMGR_SM8550 ||
-			 battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+		else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+			psy_desc = &oplus_kaanapali_bat_psy_desc;
+		else if (battmgr->variant == OPLUS_BATTMGR_SM8550)
 			psy_desc = &sm8550_bat_psy_desc;
 		else
 			psy_desc = &sm8350_bat_psy_desc;
@@ -4176,6 +4724,13 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			if (IS_ERR(battmgr->bat_psy))
 				return dev_err_probe(dev, PTR_ERR(battmgr->bat_psy),
 						     "failed to register battery power supply\n");
+			if (battmgr->oplus.series_cells) {
+				struct power_supply_battery_info *info;
+
+				if (!power_supply_get_battery_info(battmgr->bat_psy, &info) &&
+				    info->charge_full_design_uah > 0)
+					battmgr->design_uah = info->charge_full_design_uah;
+			}
 			psy_desc = &sm8350_usb_psy_desc;
 		} else {
 			ret = qcom_battmgr_gauge_battery(battmgr, &psy_cfg_supply);
@@ -4238,6 +4793,25 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	/* After the client, so the cooling device goes away before it. */
 	ret = qcom_battmgr_charge_limit_init(battmgr);
+	if (ret)
+		return ret;
+
+	/*
+	 * The Kaanapali tablet takes 3 A from a wall charger and from a 9 V PD
+	 * source; a board may take less, as its stock charger does.
+	 */
+	battmgr->oplus.pd_9v_max_ma = OPLUS_PD_9V_MAX_MA;
+	battmgr->oplus.wall_max_ma = 3000;
+	if (qcom_battmgr_oplus_host_charging(battmgr)) {
+		u32 ua;
+
+		if (!device_property_read_u32(dev, "oneplus,pd-9v-input-limit-microamp", &ua))
+			battmgr->oplus.pd_9v_max_ma = clamp(ua / 1000, 500U, OPLUS_PD_9V_MAX_MA);
+		if (!device_property_read_u32(dev, "oneplus,wall-input-limit-microamp", &ua))
+			battmgr->oplus.wall_max_ma = clamp(ua / 1000, 500U, 3000U);
+	}
+
+	ret = qcom_battmgr_input_limit_init(battmgr);
 	if (ret)
 		return ret;
 
