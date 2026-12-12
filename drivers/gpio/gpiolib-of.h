@@ -27,7 +27,7 @@ bool of_gpiochip_instance_match(struct gpio_chip *gc, unsigned int index);
 int of_gpio_count(const struct fwnode_handle *fwnode, const char *con_id);
 int of_gpiochip_get_lflags(struct gpio_chip *chip,
 			   struct fwnode_reference_args *gpiospec,
-			   unsigned long *lflags);
+			   unsigned long *lflags, struct gpio_desc **desc);
 #else
 static inline struct gpio_desc *of_find_gpio(struct device_node *np,
 					     const char *con_id,
@@ -50,7 +50,8 @@ static inline int of_gpio_count(const struct fwnode_handle *fwnode,
 }
 static inline int of_gpiochip_get_lflags(struct gpio_chip *chip,
 					 struct fwnode_reference_args *gpiospec,
-					 unsigned long *lflags)
+					 unsigned long *lflags,
+					 struct gpio_desc **desc)
 {
 	return -ENOENT;
 }
