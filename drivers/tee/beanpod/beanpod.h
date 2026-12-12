@@ -7,6 +7,7 @@
 #ifndef _BEANPOD_TEE_H_
 #define _BEANPOD_TEE_H_
 
+#include <linux/arm_ffa.h>
 #include <linux/arm-smccc.h>
 #include <linux/completion.h>
 #include <linux/cpuhotplug.h>
@@ -156,11 +157,15 @@ struct beanpod_log_rb {
 
 struct beanpod_priv {
 	struct device *dev;
+	struct ffa_device *ffa_dev;
 	int ut_irq;
+	atomic_t ffa_irq_in;
+	atomic_t ffa_irq_out;
 
 	/* Reserved shared memory pool for Soter CAPI */
 	phys_addr_t shm_pa;
 	size_t shm_size;
+	u64 shm_handle;
 	void *shm_va;
 	struct tee_shm_pool *pool;
 	struct tee_device *teedev;
@@ -225,14 +230,33 @@ struct beanpod_priv {
 	struct miscdevice vfs_misc;
 };
 
-static inline long beanpod_smc_raw(u64 fid, u64 a0, u64 a1, u64 a2)
+static inline long beanpod_smc_raw(struct beanpod_priv *bp, u64 fid,
+				   u64 a0, u64 a1, u64 a2)
 {
-	struct arm_smccc_res res;
+	if (IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT) && bp && bp->ffa_dev) {
+		struct ffa_send_direct_data data = {
+			.data0 = (u32)fid,
+			.data1 = a0,
+			.data2 = a1,
+			.data3 = a2,
+		};
+		int rc;
 
-	arm_smccc_smc(fid, a0, a1, a2, 0, 0, 0, 0, &res);
-	return res.a0;
+		rc = bp->ffa_dev->ops->msg_ops->sync_send_receive(bp->ffa_dev,
+								  &data);
+		return rc ? rc : (long)data.data0;
+	}
+
+	{
+		struct arm_smccc_res res;
+
+		arm_smccc_smc(fid, a0, a1, a2, 0, 0, 0, 0, &res);
+		return res.a0;
+	}
 }
 
+int beanpod_ffa_share(struct beanpod_priv *bp, struct page *page,
+		      size_t size, u64 *handle);
 int beanpod_forward_call(struct beanpod_priv *bp, u64 cmd,
 			 u64 cmd_addr, u64 size);
 int beanpod_soter_init(struct beanpod_priv *bp);

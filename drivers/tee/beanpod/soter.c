@@ -4,6 +4,7 @@
  */
 #include <linux/io.h>
 #include <linux/list.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/overflow.h>
@@ -412,8 +413,20 @@ int beanpod_soter_register_shm(struct beanpod_priv *bp)
 {
 	int ret;
 
-	ret = beanpod_forward_call(bp, NQ_CMD_REGISTER_SHM_POOL,
-				   bp->shm_pa, bp->shm_size);
+	if (bp->ffa_dev) {
+		ret = beanpod_ffa_share(bp,
+					pfn_to_page(__phys_to_pfn(bp->shm_pa)),
+					bp->shm_size, &bp->shm_handle);
+		if (ret)
+			return ret;
+
+		ret = beanpod_forward_call(bp, NQ_CMD_REGISTER_SHM_POOL,
+					   bp->shm_handle,
+					   bp->shm_handle >> 32);
+	} else {
+		ret = beanpod_forward_call(bp, NQ_CMD_REGISTER_SHM_POOL,
+					   bp->shm_pa, bp->shm_size);
+	}
 	if (!ret) {
 		atomic_set(&bp->capi_ready, 1);
 		complete_all(&bp->shm_ready);

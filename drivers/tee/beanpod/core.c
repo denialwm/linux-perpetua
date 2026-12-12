@@ -18,8 +18,10 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/scatterlist.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/smp.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 #include <asm/cputype.h>
@@ -162,6 +164,54 @@ static void beanpod_init_nq_head(void *buf, u64 type)
 	head->put_index = 0;
 }
 
+static void beanpod_noop_ipi(void *info)
+{
+}
+
+int beanpod_ffa_share(struct beanpod_priv *bp, struct page *page,
+		      size_t size, u64 *handle)
+{
+	if (!IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT) || !bp->ffa_dev)
+		return -EOPNOTSUPP;
+
+	{
+		struct ffa_mem_region_attributes mem_attr = {
+			.receiver = bp->ffa_dev->vm_id,
+			.attrs = FFA_MEM_RW,
+		};
+		struct ffa_mem_ops_args args = {
+			.use_txbuf = true,
+			.attrs = &mem_attr,
+			.nattrs = 1,
+		};
+		struct scatterlist sg;
+		int ret;
+
+		sg_init_table(&sg, 1);
+		sg_set_page(&sg, page, size, 0);
+		args.sg = &sg;
+
+		ret = bp->ffa_dev->ops->mem_ops->memory_share(&args);
+		if (ret)
+			return ret;
+
+		*handle = args.g_handle;
+		return 0;
+	}
+}
+
+static u64 beanpod_ffa_need_notify(struct beanpod_priv *bp)
+{
+	int in = atomic_read(&bp->ffa_irq_in);
+	int out = atomic_read(&bp->ffa_irq_out);
+
+	if (in != out) {
+		atomic_inc(&bp->ffa_irq_out);
+		return 1;
+	}
+	return 0;
+}
+
 static void beanpod_add_nq_entry(struct beanpod_priv *bp, bool is_bdrv,
 				 u64 cmd_id, u64 sub_cmd_id, u64 block_p,
 				 u64 p0, u64 p1, u64 p2)
@@ -192,7 +242,14 @@ static void beanpod_add_nq_entry(struct beanpod_priv *bp, bool is_bdrv,
 	/* Ensure put_index update is visible before triggering the secure IRQ. */
 	smp_mb();
 
-	beanpod_smc_raw(N_ADD_TRIGGER_IRQ_COUNT, 0, 0, 0);
+	if (bp->ffa_dev) {
+		atomic_inc(&bp->ffa_irq_in);
+		if (raw_smp_processor_id() != bp->current_cpu)
+			smp_call_function_single(bp->current_cpu,
+						 beanpod_noop_ipi, NULL, false);
+	} else {
+		beanpod_smc_raw(bp, N_ADD_TRIGGER_IRQ_COUNT, 0, 0, 0);
+	}
 
 	mutex_unlock(&bp->nq_lock);
 }
@@ -252,10 +309,8 @@ static int beanpod_handle_switch_irq(struct beanpod_priv *bp)
 	}
 }
 
-static int beanpod_smc_dispatch(struct beanpod_priv *bp)
+static int beanpod_smc_dispatch_irq(struct beanpod_priv *bp, long irq_id)
 {
-	long irq_id = beanpod_smc_raw(N_GET_NON_IRQ_NUM, 0, 0, 0);
-
 	switch (irq_id) {
 	case BEANPOD_SCHED_IRQ:
 		schedule();
@@ -267,7 +322,7 @@ static int beanpod_smc_dispatch(struct beanpod_priv *bp)
 	case BEANPOD_SWITCH_IRQ:
 		return beanpod_handle_switch_irq(bp);
 	case BEANPOD_SOTER_ERROR_IRQ: {
-		long err = beanpod_smc_raw(N_GET_SE_OS_STATE, 0, 0, 0);
+		long err = beanpod_smc_raw(bp, N_GET_SE_OS_STATE, 0, 0, 0);
 
 		dev_err(bp->dev, "secure OS error: state=%ld\n", err);
 		bp->soter_error = true;
@@ -291,19 +346,57 @@ static void beanpod_run_smc(struct beanpod_priv *bp, u64 smc_id,
 	unsigned int loops = 0;
 	int ret;
 
-	smc_type = beanpod_smc_raw(smc_id, p1, p2, p3);
+	if (bp->ffa_dev) {
+		u64 d0 = smc_id, d1 = p1, d2 = p2;
+
+		while (true) {
+			u64 d3 = beanpod_ffa_need_notify(bp);
+
+			smc_type = beanpod_smc_raw(bp, d0, d1, d2, d3);
+			if (smc_type < 0) {
+				dev_err(bp->dev, "FF-A call 0x%llx failed: %ld\n",
+					d0, smc_type);
+				break;
+			}
+			if (smc_type == SMC_CALL_INTERRUPTED_IRQ) {
+				cond_resched();
+				d0 = NT_SCHED_T;
+				d1 = 0;
+				d2 = 0;
+				if (++loops == 100000)
+					dev_warn(bp->dev, "ffa 0x%llx still looping (0x54)\n",
+						 smc_id);
+				continue;
+			}
+			ret = beanpod_smc_dispatch_irq(bp, smc_type);
+			if (ret == TEEI_BACK_SW) {
+				d0 = NT_SCHED_T;
+				d1 = 0;
+				d2 = 0;
+				if (++loops == 100000)
+					dev_warn(bp->dev, "ffa 0x%llx still looping (BACK_SW)\n",
+						 smc_id);
+				continue;
+			}
+			break;
+		}
+		return;
+	}
+
+	smc_type = beanpod_smc_raw(bp, smc_id, p1, p2, p3);
 	while (true) {
 		if (smc_type == SMC_CALL_INTERRUPTED_IRQ) {
 			cond_resched();
-			smc_type = beanpod_smc_raw(NT_SCHED_T, 0, 0, 0);
+			smc_type = beanpod_smc_raw(bp, NT_SCHED_T, 0, 0, 0);
 			if (++loops == 100000)
 				dev_warn(bp->dev, "smc 0x%llx still looping (0x54)\n",
 					 smc_id);
 			continue;
 		}
-		ret = beanpod_smc_dispatch(bp);
+		ret = beanpod_smc_dispatch_irq(bp,
+					       beanpod_smc_raw(bp, N_GET_NON_IRQ_NUM, 0, 0, 0));
 		if (ret == TEEI_BACK_SW) {
-			smc_type = beanpod_smc_raw(NT_SCHED_T, 0, 0, 0);
+			smc_type = beanpod_smc_raw(bp, NT_SCHED_T, 0, 0, 0);
 			if (++loops == 100000)
 				dev_warn(bp->dev, "smc 0x%llx still looping (BACK_SW)\n",
 					 smc_id);
@@ -332,7 +425,7 @@ static void beanpod_handle_switch_core(struct beanpod_priv *bp, int from_cpu)
 	int target = beanpod_find_prefer_cpu(from_cpu);
 
 	set_cpus_allowed_ptr(bp->switch_task, cpumask_of(target));
-	beanpod_smc_raw(N_SWITCH_CORE,
+	beanpod_smc_raw(bp, N_SWITCH_CORE,
 			beanpod_cpu_mpidr(bp, target),
 			beanpod_cpu_mpidr(bp, from_cpu), 0);
 	bp->current_cpu = target;
@@ -531,38 +624,56 @@ static int beanpod_boot_tee(struct beanpod_priv *bp)
 {
 	unsigned int vfs_order = get_order(BEANPOD_VFS_SIZE);
 	unsigned int nq_order = get_order(BEANPOD_NQ_SIZE * 3);
-	phys_addr_t boot_vfs_pa, log_pa;
-	void *boot_vfs;
+	phys_addr_t boot_vfs_pa = 0, log_pa;
+	u64 log_handle = 0, nq_handle = 0, vfs_handle = 0;
+	void *boot_vfs = NULL;
 	u32 ver_len;
 	int ret;
 
-	boot_vfs = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO | GFP_DMA,
-					    vfs_order);
-	if (!boot_vfs)
-		return -ENOMEM;
-
-	boot_vfs_pa = virt_to_phys(boot_vfs);
 	log_pa = page_to_phys(bp->log_pages);
-	mutex_lock(&bp->vfs_lock);
-	WRITE_ONCE(bp->cur_vfs_buf, boot_vfs);
-	mutex_unlock(&bp->vfs_lock);
 	bp->stage1_done = false;
 	bp->soter_error = false;
-	beanpod_dcache_clean_inval(boot_vfs, BEANPOD_VFS_SIZE);
 
-	dev_dbg(bp->dev, "starting Beanpod stage1 boot (vfs=%pa log=%pa)\n",
-		&boot_vfs_pa, &log_pa);
+	if (bp->ffa_dev) {
+		ret = beanpod_ffa_share(bp, bp->log_pages, BEANPOD_TZ_LOG_SIZE,
+					&log_handle);
+		if (ret) {
+			dev_err(bp->dev, "FF-A share tlog failed: %d\n", ret);
+			return ret;
+		}
+		dev_dbg(bp->dev, "starting Beanpod FF-A stage1 boot (log_handle=0x%llx)\n",
+			log_handle);
+		reinit_completion(&bp->boot_comp);
+		ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_BOOT_STAGE1,
+					   log_handle, log_handle >> 32, 0);
+		if (!ret)
+			wait_for_completion(&bp->boot_comp);
+	} else {
+		boot_vfs = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO | GFP_DMA,
+						    vfs_order);
+		if (!boot_vfs)
+			return -ENOMEM;
 
-	reinit_completion(&bp->boot_comp);
-	ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_BOOT_STAGE1,
-				   boot_vfs_pa, log_pa, 0);
-	if (!ret)
-		wait_for_completion(&bp->boot_comp);
+		boot_vfs_pa = virt_to_phys(boot_vfs);
+		mutex_lock(&bp->vfs_lock);
+		WRITE_ONCE(bp->cur_vfs_buf, boot_vfs);
+		mutex_unlock(&bp->vfs_lock);
+		beanpod_dcache_clean_inval(boot_vfs, BEANPOD_VFS_SIZE);
 
-	mutex_lock(&bp->vfs_lock);
-	WRITE_ONCE(bp->cur_vfs_buf, NULL);
-	mutex_unlock(&bp->vfs_lock);
-	free_pages((unsigned long)boot_vfs, vfs_order);
+		dev_dbg(bp->dev, "starting Beanpod stage1 boot (vfs=%pa log=%pa)\n",
+			&boot_vfs_pa, &log_pa);
+
+		reinit_completion(&bp->boot_comp);
+		ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_BOOT_STAGE1,
+					   boot_vfs_pa, log_pa, 0);
+		if (!ret)
+			wait_for_completion(&bp->boot_comp);
+
+		mutex_lock(&bp->vfs_lock);
+		WRITE_ONCE(bp->cur_vfs_buf, NULL);
+		mutex_unlock(&bp->vfs_lock);
+		free_pages((unsigned long)boot_vfs, vfs_order);
+	}
 	bp->stage1_done = true;
 
 	if (ret || bp->soter_error) {
@@ -578,9 +689,18 @@ static int beanpod_boot_tee(struct beanpod_priv *bp)
 		return -ENOMEM;
 
 	reinit_completion(&bp->boot_comp);
-	ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_FC_BUF,
-				   virt_to_phys(bp->nq_base),
-				   BEANPOD_NQ_SIZE * 3, 0);
+	if (bp->ffa_dev) {
+		ret = beanpod_ffa_share(bp, virt_to_page(bp->nq_base),
+					BEANPOD_NQ_SIZE * 3, &nq_handle);
+		if (ret)
+			goto err_free_nq;
+		ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_FC_BUF,
+					   nq_handle, nq_handle >> 32, 0);
+	} else {
+		ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INIT_T_FC_BUF,
+					   virt_to_phys(bp->nq_base),
+					   BEANPOD_NQ_SIZE * 3, 0);
+	}
 	if (!ret)
 		wait_for_completion(&bp->boot_comp);
 	if (ret || bp->soter_error) {
@@ -614,9 +734,19 @@ static int beanpod_boot_tee(struct beanpod_priv *bp)
 	}
 
 	reinit_completion(&bp->boot_comp);
-	beanpod_add_nq_entry(bp, false, TEEI_CREAT_BDRV, VFS_SYS_NO,
-			     (u64)(uintptr_t)&bp->boot_comp,
-			     virt_to_phys(bp->vfs_buf), BEANPOD_VFS_SIZE, 0);
+	if (bp->ffa_dev) {
+		ret = beanpod_ffa_share(bp, virt_to_page(bp->vfs_buf),
+					BEANPOD_VFS_SIZE, &vfs_handle);
+		if (ret)
+			goto err_free_vfs;
+		beanpod_add_nq_entry(bp, false, TEEI_CREAT_BDRV, VFS_SYS_NO,
+				     (u64)(uintptr_t)&bp->boot_comp,
+				     vfs_handle, vfs_handle >> 32, 0);
+	} else {
+		beanpod_add_nq_entry(bp, false, TEEI_CREAT_BDRV, VFS_SYS_NO,
+				     (u64)(uintptr_t)&bp->boot_comp,
+				     virt_to_phys(bp->vfs_buf), BEANPOD_VFS_SIZE, 0);
+	}
 	ret = beanpod_queue_switch(bp, WORK_TYPE_SMC, N_INVOKE_T_NQ, 0, 0, 0);
 	if (!ret)
 		wait_for_completion(&bp->boot_comp);
@@ -874,44 +1004,11 @@ static irqreturn_t beanpod_ut_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int beanpod_probe(struct platform_device *pdev)
+static int beanpod_common_init(struct device *dev, struct beanpod_priv *bp)
 {
-	struct device *dev = &pdev->dev;
-	struct device_node *rmem_np;
-	struct reserved_mem *rmem = NULL;
-	struct beanpod_priv *bp;
-	unsigned long smc_size, smc_pa;
 	int ret;
 
-	if (g_bp)
-		return -EBUSY;
-
-	smc_size = (unsigned long)beanpod_smc_raw(N_GET_RESERVED_MEM_SIZE, 0, 0, 0);
-	smc_pa = (unsigned long)beanpod_smc_raw(N_GET_RESERVED_MEM_PADDR, 0, 0, 0);
-
-	bp = devm_kzalloc(dev, sizeof(*bp), GFP_KERNEL);
-	if (!bp)
-		return -ENOMEM;
-
 	bp->dev = dev;
-	if (smc_size >= 2 * PAGE_SIZE && smc_pa && smc_size != ~0UL && smc_pa != ~0UL) {
-		bp->shm_pa = smc_pa;
-		bp->shm_size = smc_size;
-		dev_dbg(dev, "Soter SHM from ATF: pa=%pa size=0x%zx\n",
-			&bp->shm_pa, bp->shm_size);
-	} else {
-		rmem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
-		if (!rmem_np)
-			return dev_err_probe(dev, -ENODEV, "missing memory-region\n");
-
-		rmem = of_reserved_mem_lookup(rmem_np);
-		of_node_put(rmem_np);
-		if (!rmem)
-			return dev_err_probe(dev, -ENODEV,
-					     "failed to resolve reserved memory\n");
-		bp->shm_pa = rmem->base;
-		bp->shm_size = rmem->size;
-	}
 	bp->is_arm82 = !!(read_cpuid_mpidr() & MPIDR_MT_BITMASK);
 
 	mutex_init(&bp->nq_lock);
@@ -932,16 +1029,6 @@ static int beanpod_probe(struct platform_device *pdev)
 	init_completion(&bp->bdrv_comp);
 	init_completion(&bp->log_comp);
 
-	bp->ut_irq = platform_get_irq(pdev, 0);
-	if (bp->ut_irq < 0)
-		return bp->ut_irq;
-
-	ret = devm_request_irq(dev, bp->ut_irq, beanpod_ut_irq_handler,
-			       0, "beanpod-tee", bp);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to request ut_irq %d\n",
-				     bp->ut_irq);
-
 	bp->log_pages = alloc_pages(GFP_KERNEL | __GFP_ZERO | GFP_DMA,
 				    get_order(BEANPOD_TZ_LOG_SIZE));
 	if (!bp->log_pages)
@@ -960,11 +1047,11 @@ static int beanpod_probe(struct platform_device *pdev)
 	}
 
 	cpus_read_lock();
-	if (cpu_online(BEANPOD_PREFER_CPU)) {
+	if (!bp->ffa_dev && cpu_online(BEANPOD_PREFER_CPU)) {
 		long sw_ret;
 
 		bp->current_cpu = BEANPOD_PREFER_CPU;
-		sw_ret = beanpod_smc_raw(N_SWITCH_CORE,
+		sw_ret = beanpod_smc_raw(bp, N_SWITCH_CORE,
 					 beanpod_cpu_mpidr(bp, bp->current_cpu),
 					 beanpod_cpu_mpidr(bp, 0), 0);
 		dev_dbg(dev, "N_SWITCH_CORE 0->%d ret=0x%lx\n",
@@ -1016,9 +1103,9 @@ static int beanpod_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_dereg_ctl;
 
-	platform_set_drvdata(pdev, bp);
-	dev_info(dev, "Microtrust Beanpod TEE probed (shm=%pa size=0x%zx cpu=%d)\n",
-		 &bp->shm_pa, bp->shm_size, bp->current_cpu);
+	dev_info(dev, "Microtrust Beanpod TEE probed (%s, shm=%pa size=0x%zx cpu=%d)\n",
+		 bp->ffa_dev ? "FF-A" : "SMC", &bp->shm_pa, bp->shm_size,
+		 bp->current_cpu);
 	return 0;
 
 err_dereg_ctl:
@@ -1043,9 +1130,8 @@ err_free_log:
 	return ret;
 }
 
-static void beanpod_remove(struct platform_device *pdev)
+static void beanpod_common_remove(struct beanpod_priv *bp)
 {
-	struct beanpod_priv *bp = platform_get_drvdata(pdev);
 	struct beanpod_switch_work *sw;
 	struct beanpod_bdrv_work *bw;
 
@@ -1079,6 +1165,67 @@ static void beanpod_remove(struct platform_device *pdev)
 	__free_pages(bp->log_pages, get_order(BEANPOD_TZ_LOG_SIZE));
 }
 
+static int beanpod_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *rmem_np;
+	struct reserved_mem *rmem = NULL;
+	struct beanpod_priv *bp;
+	unsigned long smc_size, smc_pa;
+	int ret;
+
+	if (g_bp)
+		return -EBUSY;
+
+	smc_size = (unsigned long)beanpod_smc_raw(NULL, N_GET_RESERVED_MEM_SIZE, 0, 0, 0);
+	smc_pa = (unsigned long)beanpod_smc_raw(NULL, N_GET_RESERVED_MEM_PADDR, 0, 0, 0);
+
+	bp = devm_kzalloc(dev, sizeof(*bp), GFP_KERNEL);
+	if (!bp)
+		return -ENOMEM;
+
+	if (smc_size >= 2 * PAGE_SIZE && smc_pa && smc_size != ~0UL && smc_pa != ~0UL) {
+		bp->shm_pa = smc_pa;
+		bp->shm_size = smc_size;
+		dev_dbg(dev, "Soter SHM from ATF: pa=%pa size=0x%zx\n",
+			&bp->shm_pa, bp->shm_size);
+	} else {
+		rmem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
+		if (!rmem_np)
+			return dev_err_probe(dev, -ENODEV, "missing memory-region\n");
+
+		rmem = of_reserved_mem_lookup(rmem_np);
+		of_node_put(rmem_np);
+		if (!rmem)
+			return dev_err_probe(dev, -ENODEV,
+					     "failed to resolve reserved memory\n");
+		bp->shm_pa = rmem->base;
+		bp->shm_size = rmem->size;
+	}
+
+	bp->ut_irq = platform_get_irq(pdev, 0);
+	if (bp->ut_irq < 0)
+		return bp->ut_irq;
+
+	ret = devm_request_irq(dev, bp->ut_irq, beanpod_ut_irq_handler,
+			       0, "beanpod-tee", bp);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to request ut_irq %d\n",
+				     bp->ut_irq);
+
+	ret = beanpod_common_init(dev, bp);
+	if (ret)
+		return ret;
+
+	platform_set_drvdata(pdev, bp);
+	return 0;
+}
+
+static void beanpod_remove(struct platform_device *pdev)
+{
+	beanpod_common_remove(platform_get_drvdata(pdev));
+}
+
 static const struct of_device_id beanpod_of_match[] = {
 	{ .compatible = "microtrust,utos" },
 	{ }
@@ -1093,7 +1240,99 @@ static struct platform_driver beanpod_driver = {
 		.of_match_table = beanpod_of_match,
 	},
 };
-module_platform_driver(beanpod_driver);
+
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+static int beanpod_ffa_probe(struct ffa_device *ffa_dev)
+{
+	struct device *dev = &ffa_dev->dev;
+	struct device_node *rmem_np;
+	struct reserved_mem *rmem;
+	struct beanpod_priv *bp;
+	int ret;
+
+	if (g_bp)
+		return -EBUSY;
+
+	if (!ffa_dev->ops)
+		return -ENOENT;
+
+	rmem_np = of_find_compatible_node(NULL, NULL, "mediatek,security_tee_ree");
+	if (!rmem_np)
+		return dev_err_probe(dev, -ENODEV,
+				     "missing mediatek,security_tee_ree reserved-memory\n");
+
+	rmem = of_reserved_mem_lookup(rmem_np);
+	of_node_put(rmem_np);
+	if (!rmem)
+		return dev_err_probe(dev, -ENODEV,
+				     "failed to resolve security_tee_ree reserved memory\n");
+
+	bp = devm_kzalloc(dev, sizeof(*bp), GFP_KERNEL);
+	if (!bp)
+		return -ENOMEM;
+
+	bp->ffa_dev = ffa_dev;
+	bp->ut_irq = -1;
+	bp->shm_pa = rmem->base;
+	bp->shm_size = rmem->size;
+
+	ret = beanpod_common_init(dev, bp);
+	if (ret)
+		return ret;
+
+	ffa_dev_set_drvdata(ffa_dev, bp);
+	return 0;
+}
+
+static void beanpod_ffa_remove(struct ffa_device *ffa_dev)
+{
+	beanpod_common_remove(ffa_dev_get_drvdata(ffa_dev));
+}
+
+static const struct ffa_device_id beanpod_ffa_ids[] = {
+	/* Microtrust Beanpod iSEE 5.10 SP UUID */
+	{ UUID_INIT(0x8bf0ccc3, 0x42a3, 0x5271,
+		    0x86, 0x0d, 0x66, 0x58, 0x04, 0x69, 0x47, 0x90) },
+	{}
+};
+MODULE_DEVICE_TABLE(ffa, beanpod_ffa_ids);
+
+static struct ffa_driver beanpod_ffa_driver = {
+	.name = "beanpod-tee-ffa",
+	.probe = beanpod_ffa_probe,
+	.remove = beanpod_ffa_remove,
+	.id_table = beanpod_ffa_ids,
+};
+#endif
+
+static int __init beanpod_driver_init(void)
+{
+	int ret;
+
+	ret = platform_driver_register(&beanpod_driver);
+	if (ret)
+		return ret;
+
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+	ret = ffa_register(&beanpod_ffa_driver);
+	if (ret) {
+		platform_driver_unregister(&beanpod_driver);
+		return ret;
+	}
+#endif
+	return 0;
+}
+
+static void __exit beanpod_driver_exit(void)
+{
+#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+	ffa_unregister(&beanpod_ffa_driver);
+#endif
+	platform_driver_unregister(&beanpod_driver);
+}
+
+module_init(beanpod_driver_init);
+module_exit(beanpod_driver_exit);
 
 MODULE_DESCRIPTION("Microtrust Beanpod iSEE TEE driver");
 MODULE_LICENSE("GPL");
