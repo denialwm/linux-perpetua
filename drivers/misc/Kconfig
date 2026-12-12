@@ -603,4 +603,34 @@ config TEE_FP
 	  Trusty. Biometric commands use the signed trusted application;
 	  this is not a complete fingerprint HAL.
 
+config FPC_QSEE
+	tristate "FPC1020 QSEECOM fingerprint platform control"
+	depends on OF && GPIOLIB && REGULATOR
+	depends on QCOM_SCM
+	help
+	  Load and drive an FPC1020 trusted application through QSEECOM, as
+	  /dev/fpc_qsee, for sensors whose SPI bus belongs to the secure
+	  world. Biometric commands and templates stay in the secure world;
+	  the user-facing interface is libfprint/fprintd.
+
+config QSEE_RPMB
+	tristate "QSEE RPMB listener proxy for keymaster64"
+	depends on QCOM_SCM
+	help
+	  Serve the QSEE RPMB listener (0x2000), through which keymaster64
+	  reaches its RPMB-backed secure storage on barbet, as /dev/qsee_rpmb.
+	  A userspace proxy routes the framed requests to the UFS RPMB
+	  well-known LUN over SG_IO and writes the answers back. Without it
+	  the trusted application cannot read or write its storage.
+
+config QSEE_APP
+	tristate "QSEECOM trusted-application command channel"
+	depends on QCOM_SCM
+	help
+	  A root-only command channel to a running TrustedZone application as
+	  /dev/qsee_app: write {u32 app id + request bytes} to send it with
+	  QSEECOM, read the reply, and QSEE_APP_GET_ID to resolve a name.
+	  barbet's firmware gives keymaster64 to the normal world this way;
+	  nothing here starts, stops or unloads an application.
+
 endmenu
