@@ -444,6 +444,11 @@
 };
 
 &pm7250b_gpios {
+	pm7250b_adc_therm_default: adc-therm-default-state {
+		pins = "gpio8", "gpio12";
+		bias-high-impedance;
+	};
+
 	drv2624_rst: drv2624-rst {
 		pins = "gpio1";
 		output-low;
@@ -636,6 +641,15 @@
 };
 
 &pm7250b_adc {
+	/*
+	 * The thermistor on the GPIO2 input needs its pin left floating:
+	 * the PMIC GPIOs default to a 10 uA pull-down, which pulls the
+	 * divider down and reads some 30 C hot. Stock floats gpio8 and
+	 * gpio12 for its ADC.
+	 */
+	pinctrl-0 = <&pm7250b_adc_therm_default>;
+	pinctrl-names = "default";
+
 	channel@4d {
 		reg = <ADC5_AMUX_THM1_100K_PU>;
 		qcom,ratiometric;
