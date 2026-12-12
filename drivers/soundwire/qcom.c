@@ -1715,7 +1715,14 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
+	/*
+	 * Disabled again at unbind: a controller probed again with runtime PM
+	 * still enabled would be resumed by its bus master device's probe,
+	 * before the bus is set up.
+	 */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		goto err_master_add;
 
 #ifdef CONFIG_DEBUG_FS
 	ctrl->debugfs = debugfs_create_dir("qualcomm-sdw", ctrl->bus.debugfs);
