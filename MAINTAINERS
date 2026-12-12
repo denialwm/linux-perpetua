@@ -20803,6 +20803,11 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/i2c/ov05c10.c
 
+OMNIVISION OV08A10 SENSOR DRIVER
+L:	linux-media@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/media/i2c/ovti,ov08a10.yaml
+
 OMNIVISION OV08D10 SENSOR DRIVER
 M:	Jimmy Su <jimmy.su@intel.com>
 R:	Matthias Fend <matthias.fend@emfend.at>
