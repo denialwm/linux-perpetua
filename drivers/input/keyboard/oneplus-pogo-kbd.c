@@ -638,6 +638,7 @@ static int pogo_register_touchpad(struct pogo_kbd *pk)
 	input_abs_set_res(input, ABS_MT_POSITION_X, pk->tp_res[0]);
 	input_abs_set_res(input, ABS_MT_POSITION_Y, pk->tp_res[1]);
 	__set_bit(INPUT_PROP_POINTER, input->propbit);
+	__set_bit(INPUT_PROP_BUTTONPAD, input->propbit);
 
 	ret = input_mt_init_slots(input, POGO_FINGERS, INPUT_MT_POINTER);
 	if (ret)
