@@ -621,6 +621,50 @@ static int __init fdt_handoff_write_chosen(void *output, const void *stock,
 	return fdt_handoff_keep_chosen(output, stock, mainline, handoff);
 }
 
+/* Whether FDT and OTHER hold the same value for NAME at their roots. */
+static bool __init fdt_handoff_same_root(const void *fdt, const void *other,
+					 const char *name)
+{
+	int length, other_length;
+	const void *value = fdt_getprop(fdt, 0, name, &length);
+	const void *other_value = fdt_getprop(other, 0, name, &other_length);
+
+	return value && other_value && length == other_length &&
+	       !memcmp(value, other_value, length);
+}
+
+/*
+ * Some bootloaders boot the built-in tree itself, taken from the boot image,
+ * and still write their /chosen into it: the Pixel 5a's passes its board
+ * addresses that way. Its memory and reservations are then already the
+ * bootloader's, so only the board addresses that its own handoff description
+ * names are carried over, into a copy in OUTPUT.
+ *
+ * Returns 0 when OUTPUT is ready, or -FDT_ERR_NOTFOUND when STOCK is another
+ * tree or cannot be changed: the addresses are not worth a failed boot, and
+ * the devices then keep their own.
+ */
+static int __init fdt_handoff_own_tree(const void *stock, const void *builtin,
+				       void *output)
+{
+	int ret, import, handoff = fdt_path_offset(stock, "/chosen/fdt-handoff");
+
+	if (handoff < 0 || !fdt_handoff_same_root(stock, builtin, "compatible") ||
+	    !fdt_handoff_same_root(stock, builtin, "model") ||
+	    fdt_open_into(stock, output, FDT_HANDOFF_CAPACITY))
+		return -FDT_ERR_NOTFOUND;
+
+	fdt_for_each_subnode(import, stock, handoff) {
+		ret = fdt_handoff_import(output, stock, stock, import);
+		if (ret)
+			return -FDT_ERR_NOTFOUND;
+	}
+	if (import != -FDT_ERR_NOTFOUND || fdt_pack(output) ||
+	    fdt_handoff_check(output))
+		return -FDT_ERR_NOTFOUND;
+	return 0;
+}
+
 /* Bootloaders write the initramfs bounds with one or two cells. */
 static int __init fdt_handoff_initrd_bound(const void *stock, int chosen,
 					   const char *name, u64 *bound)
@@ -647,7 +691,8 @@ static int __init fdt_handoff_initrd(const void *stock, u64 *start, u64 *end)
 /*
  * Builds the tree to boot in OUTPUT from the bootloader's tree STOCK and the
  * built-in tree between BUILTIN and BUILTIN_END. The kernel image occupies
- * KERNEL_START to KERNEL_END and must lie in usable memory.
+ * KERNEL_START to KERNEL_END and must lie in usable memory. When STOCK is the
+ * built-in tree itself, OUTPUT is a copy of it with its board addresses.
  *
  * Returns 0 when OUTPUT is ready, -FDT_ERR_NOTFOUND when the built-in tree
  * does not describe STOCK and the bootloader's tree should be booted, or
@@ -680,6 +725,8 @@ static int __init fdt_handoff_prepare(const void *stock, const char *builtin,
 	bootargs = fdt_handoff_string(stock, fdt_path_offset(stock, "/chosen"),
 				      "bootargs");
 	ret = fdt_handoff_match(stock, bootargs, builtin, handoff);
+	if (ret == -FDT_ERR_NOTFOUND)
+		return fdt_handoff_own_tree(stock, builtin, output);
 	if (ret)
 		return ret;
 
