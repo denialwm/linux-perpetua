@@ -469,6 +469,8 @@ struct hci_dev {
 	unsigned int	auto_accept_delay;
 
 	DECLARE_BITMAP(quirk_flags, __HCI_NUM_QUIRKS);
+	/* The legacy LE fallback set the extended scan and connection quirks */
+	bool		le_legacy_fallback;
 
 	atomic_t	cmd_cnt;
 	unsigned int	acl_cnt;

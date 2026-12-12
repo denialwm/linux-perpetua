@@ -4835,7 +4835,20 @@ static int hci_le_read_num_support_adv_sets_sync(struct hci_dev *hdev)
 		hdev->le_features[1] &= ~HCI_LE_EXT_ADV;
 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_SCAN);
 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_CREATE_CONN);
+		hdev->le_legacy_fallback = true;
 		return 0;
+	}
+
+	/* The features are read again on every init, so a controller that
+	 * refused only before its firmware was loaded (a QCA ROM set up
+	 * before the root file system is there) takes extended advertising
+	 * again. Scanning and connecting must then be extended too: the
+	 * controller refuses legacy commands once it has had an extended one.
+	 */
+	if (!err && hdev->le_legacy_fallback) {
+		hci_clear_quirk(hdev, HCI_QUIRK_BROKEN_EXT_SCAN);
+		hci_clear_quirk(hdev, HCI_QUIRK_BROKEN_EXT_CREATE_CONN);
+		hdev->le_legacy_fallback = false;
 	}
 
 	return err;
