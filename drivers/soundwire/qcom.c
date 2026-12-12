@@ -1661,10 +1661,13 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 
 	ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &ctrl->version);
 
+	/*
+	 * The trigger is the firmware's (level high): forcing another here
+	 * changes the mapping, and the next probe of this controller fails
+	 * to map the interrupt again ("type mismatch").
+	 */
 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
-					qcom_swrm_irq_handler,
-					IRQF_TRIGGER_RISING |
-					IRQF_ONESHOT,
+					qcom_swrm_irq_handler, IRQF_ONESHOT,
 					"soundwire", ctrl);
 	if (ret) {
 		dev_err(dev, "Failed to request soundwire irq\n");
