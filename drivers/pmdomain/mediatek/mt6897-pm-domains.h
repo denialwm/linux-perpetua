@@ -62,6 +62,17 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6897[] = {
 		},
 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
+	[MT6897_POWER_DOMAIN_DP_TX] = {
+		.name = "dp-tx",
+		.sta_mask = MT6897_PWR_ACK,
+		.sta2nd_mask = MT6897_PWR_ACK_2ND,
+		.ctl_offs = 0xeb4,
+		.pwr_sta_offs = 0xeb4,
+		.pwr_sta2nd_offs = 0xeb4,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
 };
 
 static const struct scpsys_soc_data mt6897_scpsys_data = {

@@ -2,14 +2,17 @@
 // BQ25980 Battery Charger Driver
 // Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com/
 
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/types.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -1341,6 +1344,87 @@ static int bq25980_parse_dt(struct bq25980_device *bq)
 	return 0;
 }
 
+#define BQ25980_BUS_PD_EN		BIT(7)
+#define BQ25980_VAC1_PD_EN		BIT(1)
+#define BQ25980_OTG_EN			BIT(5)
+#define BQ25980_DIS_ACDRV_BOTH		BIT(2)
+#define BQ25980_ACDRV1_STAT		BIT(1)
+
+static int bq25980_otg_enable(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	int ret;
+
+	guard(mutex)(&bq->lock);
+
+	regmap_update_bits(bq->regmap, BQ25980_BUSOVP, BQ25980_BUS_PD_EN, 0);
+	regmap_update_bits(bq->regmap, BQ25980_VAC_CONTROL, BQ25980_VAC1_PD_EN, 0);
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_OTG_EN, BQ25980_OTG_EN);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_DIS_ACDRV_BOTH, 0);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				  BQ25980_ACDRV1_STAT, BQ25980_ACDRV1_STAT);
+}
+
+static int bq25980_otg_disable(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	int ret;
+
+	guard(mutex)(&bq->lock);
+
+	regmap_update_bits(bq->regmap, BQ25980_BUSOVP,
+			   BQ25980_BUS_PD_EN, BQ25980_BUS_PD_EN);
+	regmap_update_bits(bq->regmap, BQ25980_VAC_CONTROL,
+			   BQ25980_VAC1_PD_EN, BQ25980_VAC1_PD_EN);
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_ACDRV1_STAT, 0);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				  BQ25980_OTG_EN, 0);
+}
+
+static int bq25980_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(bq->regmap, BQ25980_CHRGR_CTRL_2, &val);
+	if (ret)
+		return ret;
+
+	return (val & (BQ25980_OTG_EN | BQ25980_ACDRV1_STAT)) ==
+	       (BQ25980_OTG_EN | BQ25980_ACDRV1_STAT);
+}
+
+static const struct regulator_ops bq25980_otg_ops = {
+	.enable = bq25980_otg_enable,
+	.disable = bq25980_otg_disable,
+	.is_enabled = bq25980_otg_is_enabled,
+};
+
+static const struct regulator_desc bq25980_otg_rdesc = {
+	.name = "bq25980-otg-vbus",
+	.of_match = "otg-vbus",
+	.ops = &bq25980_otg_ops,
+	.owner = THIS_MODULE,
+	.type = REGULATOR_VOLTAGE,
+	.fixed_uV = 5000000,
+	.n_voltages = 1,
+};
+
 static int bq25980_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -1399,6 +1483,28 @@ static int bq25980_probe(struct i2c_client *client)
 							dev_name(dev), bq);
 			if (ret)
 				return ret;
+		}
+
+		{
+			struct device_node *otg_np =
+				of_get_child_by_name(dev->of_node, "otg-vbus");
+
+			if (otg_np) {
+				struct regulator_config rcfg = {
+					.dev = dev,
+					.regmap = bq->regmap,
+					.driver_data = bq,
+				};
+				struct regulator_dev *rdev;
+
+				of_node_put(otg_np);
+				rdev = devm_regulator_register(dev,
+							       &bq25980_otg_rdesc,
+							       &rcfg);
+				if (IS_ERR(rdev))
+					return dev_err_probe(dev, PTR_ERR(rdev),
+							     "failed to register otg-vbus\n");
+			}
 		}
 
 		dev_info(dev, "configured VBUS OVP at %u uV (id 0x%02x)\n",

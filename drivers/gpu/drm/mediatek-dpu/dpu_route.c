@@ -64,43 +64,64 @@
 #define RDMA_ENTER_DRS_SETTING		0x0dc
 #define RDMA_MEM_GMC_S3			0x0e8
 
-/* OVL subsystem: OVL0 straight to its outgoing bridge. */
+/* OVL subsystem: OVL0 straight to its outgoing bridge, OVL2_2L to DP. */
 #define OVLSYS_BYPASS_MUX_SHADOW	0xf00
 #define  OVLSYS_BYPASS_MUX_SHADOW_ALL	0x00ff0000
 #define OVLSYS_OVL_CON			0xf08
 #define  OVL0_TO_BLEND_CROSSBAR0	BIT(0)
+#define  OVL2_TO_BLEND_CROSSBAR2	BIT(4)
 #define OVL_BG_CROSSBAR0_MOUT_EN	0xf10
 #define OVL_BG_CROSSBAR1_MOUT_EN	0xf14
+#define OVL_BG_CROSSBAR2_MOUT_EN	0xf18
 #define OVL_BLEND_CROSSBAR0_MOUT_EN	0xf38
 #define  OVL0_TO_DLO_RELAY3		BIT(0)
 #define OVL_BLEND_CROSSBAR2_MOUT_EN	0xf40
+#define  OVL2_TO_DLO_RELAY5		BIT(2)
 
-/* Display subsystem: incoming bridge, past the PQ engines, to DSC0 and DSI0. */
+/* Display subsystem: incoming bridges to DSC0/DSI0 and DP_INTF0. */
 #define DISP_BYPASS_MUX_SHADOW		0xc30
 #define  DISP_BYPASS_MUX_SHADOW_ALL	0x00ff0001
 #define COMP_OUT_CROSSBAR1_MOUT_EN	0xea4
 #define  DSC0_TO_MERGE_OUT_CROSSBAR0	BIT(0)
+#define COMP_OUT_CROSSBAR4_MOUT_EN	0xeb0
+#define  PANEL_COMP_OUT_CB4_TO_MERGE_OUT_CB1 BIT(1)
 #define MERGE_OUT_CROSSBAR0_MOUT_EN	0xf0c
 #define  COMP_OUT_CROSSBAR0_TO_DSI0	BIT(0)
+#define MERGE_OUT_CROSSBAR1_MOUT_EN	0xf10
+#define  COMP_OUT_CROSSBAR1_TO_DP_INTF0	BIT(1)
 #define PANEL_COMP_OUT_CROSSBAR0_MOUT_EN 0xf48
 #define PANEL_COMP_OUT_CROSSBAR1_MOUT_EN 0xf4c
 #define  PQ_OUT_CROSSBAR1_TO_DSC0	BIT(1)
+#define PANEL_COMP_OUT_CROSSBAR2_MOUT_EN 0xf50
+#define  PQ_OUT_CROSSBAR2_TO_COMP_OUT_CB4 BIT(4)
 #define DSC0_SEL_IN			0xf60
 #define  DSC0_FROM_PANEL_COMP_OUT_CROSSBAR1 1
 #define PQ_IN_CROSSBAR0_MOUT_EN		0xf74
 #define  DLI_RELAY0_TO_PQ_OUT_CROSSBAR3	BIT(2)
+#define PQ_IN_CROSSBAR2_MOUT_EN		0xf7c
+#define  DLI_RELAY2_TO_PQ_OUT_CROSSBAR4	BIT(3)
 #define PQ_OUT_CROSSBAR0_MOUT_EN	0xf98
 #define PQ_OUT_CROSSBAR3_MOUT_EN	0xfa4
 #define  PQ_IN_CROSSBAR2_TO_PANEL_COMP_OUT_CROSSBAR1 BIT(1)
+#define PQ_OUT_CROSSBAR4_MOUT_EN	0xfa8
+#define  PQ_IN_CROSSBAR3_TO_PANEL_COMP_OUT_CROSSBAR2 BIT(2)
 
-/* Mutexes: mutex 0 of each subsystem. */
+/* Mutexes: mutex 0 for DSI, mutex 1 for DP_INTF0 (stride 0x20). */
 #define MUTEX_EN			(DPU_MUTEX + 0x020)
 #define MUTEX_SOF			(DPU_MUTEX + 0x02c)
 #define MUTEX_MOD0			(DPU_MUTEX + 0x030)
 #define MUTEX_MOD1			(DPU_MUTEX + 0x034)
+#define MUTEX1_EN			(DPU_MUTEX + 0x040)
+#define MUTEX1_SOF			(DPU_MUTEX + 0x04c)
+#define MUTEX1_MOD0			(DPU_MUTEX + 0x050)
+#define MUTEX1_MOD1			(DPU_MUTEX + 0x054)
 #define  OVLSYS_MOD_OVL0		BIT(0)
+#define  OVLSYS_MOD_OVL2		BIT(2)
 #define  OVLSYS_MOD_DLO_ASYNC3		BIT(15)
+#define  OVLSYS_MOD_DLO_ASYNC5		BIT(17)
 #define  DISP_MOD_DLI_ASYNC0		BIT(9)
+#define  DISP_MOD_DLI_ASYNC2		BIT(11)
+#define  DISP_MOD_DP_INTF0		BIT(17)
 #define  DISP_MOD_DSC0			BIT(18)
 #define  DISP_MOD_DSI0			BIT(20)
 
@@ -115,17 +136,22 @@
 #define OVLSYS_CG			0x100
 #define  OVLSYS_CG_MUTEX0		BIT(3)
 #define  OVLSYS_CG_OVL0			BIT(4)
+#define  OVLSYS_CG_OVL2			BIT(6)
 #define  OVLSYS_CG_DLO_ASYNC3		BIT(19)
+#define  OVLSYS_CG_DLO_ASYNC5		BIT(21)
 #define  OVLSYS_CG_SMI			BIT(24)
 #define DISP_CG0			0x100
 #define  DISP_CG0_MUTEX0		BIT(1)
 #define  DISP_CG0_DLI_ASYNC0		BIT(11)
+#define  DISP_CG0_DLI_ASYNC2		BIT(13)
+#define  DISP_CG0_DP_INTF0		BIT(19)
 #define  DISP_CG0_DSC0			BIT(20)
 #define  DISP_CG0_DSI0			BIT(21)
 #define DISP_CG1			0x110
 #define  DISP_CG1_SMI			BIT(6)
 #define DISP_CG2			0x1a0
 #define  DISP_CG2_DSI_DIGITAL		BIT(0)
+#define  DISP_CG2_DP_CLK		BIT(1)
 #define  DISP_CG2_26M			BIT(10)
 
 /*
@@ -174,11 +200,16 @@ void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode)
 
 		writel(OVLSYS_BYPASS_MUX_SHADOW_ALL,
 		       ovlsys + OVLSYS_BYPASS_MUX_SHADOW);
-		writel(OVL0_TO_BLEND_CROSSBAR0, ovlsys + OVLSYS_OVL_CON);
+		if (pipe == 0 && dpu->dp_active) {
+			writel(OVL0_TO_BLEND_CROSSBAR0 | OVL2_TO_BLEND_CROSSBAR2,
+			       ovlsys + OVLSYS_OVL_CON);
+		} else {
+			writel(OVL0_TO_BLEND_CROSSBAR0, ovlsys + OVLSYS_OVL_CON);
+			writel(0, ovlsys + OVL_BLEND_CROSSBAR2_MOUT_EN);
+		}
 		writel(0, ovlsys + OVL_BG_CROSSBAR0_MOUT_EN);
 		writel(0, ovlsys + OVL_BG_CROSSBAR1_MOUT_EN);
 		writel(OVL0_TO_DLO_RELAY3, ovlsys + OVL_BLEND_CROSSBAR0_MOUT_EN);
-		writel(0, ovlsys + OVL_BLEND_CROSSBAR2_MOUT_EN);
 
 		writel(DISP_BYPASS_MUX_SHADOW_ALL, disp + DISP_BYPASS_MUX_SHADOW);
 		writel(DLI_RELAY0_TO_PQ_OUT_CROSSBAR3,
@@ -400,7 +431,25 @@ void dpu_route_clocks_on(struct dpu *dpu)
 
 void dpu_route_clocks_off(struct dpu *dpu)
 {
-	dpu_gates(dpu, CG_SET, true);
+	unsigned int pipe;
+
+	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++) {
+		if (pipe == 0 && dpu->dp_active) {
+			/* Keep shared MUTEX0, SMI, and 26M running for DP. */
+			writel(OVLSYS_CG_OVL0 | OVLSYS_CG_DLO_ASYNC3,
+			       dpu->ovlsys[0] + OVLSYS_CG + CG_SET);
+			writel(DISP_CG0_DLI_ASYNC0 | DISP_CG0_DSC0 |
+			       DISP_CG0_DSI0,
+			       dpu->dispsys[0] + DISP_CG0 + CG_SET);
+			writel(DISP_CG2_DSI_DIGITAL,
+			       dpu->dispsys[0] + DISP_CG2 + CG_SET);
+			continue;
+		}
+		dpu_gates_write(dpu->ovlsys[pipe], dpu_ovlsys_gates,
+				ARRAY_SIZE(dpu_ovlsys_gates), CG_SET, true);
+		dpu_gates_write(dpu->dispsys[pipe], dpu_dispsys_gates,
+				ARRAY_SIZE(dpu_dispsys_gates), CG_SET, true);
+	}
 }
 
 /*
@@ -410,4 +459,93 @@ void dpu_route_clocks_off(struct dpu *dpu)
 void dpu_route_clocks_unused_off(struct dpu *dpu)
 {
 	dpu_gates(dpu, CG_SET, false);
+}
+
+void dpu_route_dp_clocks_on(struct dpu *dpu)
+{
+	void __iomem *ovlsys = dpu->ovlsys[0];
+	void __iomem *disp = dpu->dispsys[0];
+
+	writel(OVLSYS_CG_MUTEX0 | OVLSYS_CG_OVL2 | OVLSYS_CG_DLO_ASYNC5 |
+	       OVLSYS_CG_SMI, ovlsys + OVLSYS_CG + CG_CLR);
+	writel(DISP_CG0_MUTEX0 | DISP_CG0_DLI_ASYNC2 | DISP_CG0_DP_INTF0,
+	       disp + DISP_CG0 + CG_CLR);
+	writel(DISP_CG1_SMI, disp + DISP_CG1 + CG_CLR);
+	writel(DISP_CG2_DP_CLK | DISP_CG2_26M, disp + DISP_CG2 + CG_CLR);
+}
+
+void dpu_route_dp_clocks_off(struct dpu *dpu)
+{
+	void __iomem *ovlsys = dpu->ovlsys[0];
+	void __iomem *disp = dpu->dispsys[0];
+	u32 ovl_mask = OVLSYS_CG_OVL2 | OVLSYS_CG_DLO_ASYNC5;
+	u32 disp0_mask = DISP_CG0_DLI_ASYNC2 | DISP_CG0_DP_INTF0;
+	u32 disp2_mask = DISP_CG2_DP_CLK;
+
+	if (!dpu->dsi_active) {
+		ovl_mask |= OVLSYS_CG_MUTEX0 | OVLSYS_CG_SMI;
+		disp0_mask |= DISP_CG0_MUTEX0;
+		disp2_mask |= DISP_CG2_26M;
+		writel(DISP_CG1_SMI, disp + DISP_CG1 + CG_SET);
+	}
+
+	writel(ovl_mask, ovlsys + OVLSYS_CG + CG_SET);
+	writel(disp0_mask, disp + DISP_CG0 + CG_SET);
+	writel(disp2_mask, disp + DISP_CG2 + CG_SET);
+}
+
+void dpu_route_dp_enable(struct dpu *dpu, const struct drm_display_mode *mode)
+{
+	void __iomem *ovlsys = dpu->ovlsys[0];
+	void __iomem *disp = dpu->dispsys[0];
+	u32 ovl_con;
+
+	dpu_ovl_restore_defaults(dpu, dpu->ovl2);
+	dpu_ovl_config(dpu->ovl2, mode->hdisplay, mode->vdisplay);
+
+	writel(OVLSYS_BYPASS_MUX_SHADOW_ALL, ovlsys + OVLSYS_BYPASS_MUX_SHADOW);
+	ovl_con = readl(ovlsys + OVLSYS_OVL_CON) | OVL2_TO_BLEND_CROSSBAR2;
+	writel(ovl_con, ovlsys + OVLSYS_OVL_CON);
+	writel(0, ovlsys + OVL_BG_CROSSBAR2_MOUT_EN);
+	writel(OVL2_TO_DLO_RELAY5, ovlsys + OVL_BLEND_CROSSBAR2_MOUT_EN);
+
+	writel(DISP_BYPASS_MUX_SHADOW_ALL, disp + DISP_BYPASS_MUX_SHADOW);
+	writel(DLI_RELAY2_TO_PQ_OUT_CROSSBAR4, disp + PQ_IN_CROSSBAR2_MOUT_EN);
+	writel(PQ_IN_CROSSBAR3_TO_PANEL_COMP_OUT_CROSSBAR2,
+	       disp + PQ_OUT_CROSSBAR4_MOUT_EN);
+	writel(PQ_OUT_CROSSBAR2_TO_COMP_OUT_CB4,
+	       disp + PANEL_COMP_OUT_CROSSBAR2_MOUT_EN);
+	writel(PANEL_COMP_OUT_CB4_TO_MERGE_OUT_CB1,
+	       disp + COMP_OUT_CROSSBAR4_MOUT_EN);
+	writel(COMP_OUT_CROSSBAR1_TO_DP_INTF0,
+	       disp + MERGE_OUT_CROSSBAR1_MOUT_EN);
+
+	writel(OVLSYS_MOD_OVL2 | OVLSYS_MOD_DLO_ASYNC5, ovlsys + MUTEX1_MOD0);
+	writel(0, ovlsys + MUTEX1_MOD1);
+	writel(MUTEX_SOF_LINK(3), ovlsys + MUTEX1_SOF);
+	writel(1, ovlsys + MUTEX1_EN);
+
+	writel(DISP_MOD_DLI_ASYNC2 | DISP_MOD_DP_INTF0, disp + MUTEX1_MOD0);
+	writel(0, disp + MUTEX1_MOD1);
+	writel(MUTEX_SOF_LINK(2), disp + MUTEX1_SOF);
+	writel(1, disp + MUTEX1_EN);
+}
+
+void dpu_route_dp_disable(struct dpu *dpu)
+{
+	void __iomem *ovlsys = dpu->ovlsys[0];
+	void __iomem *disp = dpu->dispsys[0];
+
+	writel(0, disp + MUTEX1_EN);
+	writel(0, ovlsys + MUTEX1_EN);
+
+	writel(0, disp + MERGE_OUT_CROSSBAR1_MOUT_EN);
+	writel(0, disp + COMP_OUT_CROSSBAR4_MOUT_EN);
+	writel(0, disp + PANEL_COMP_OUT_CROSSBAR2_MOUT_EN);
+	writel(0, disp + PQ_OUT_CROSSBAR4_MOUT_EN);
+	writel(0, disp + PQ_IN_CROSSBAR2_MOUT_EN);
+
+	writel(0, ovlsys + OVL_BLEND_CROSSBAR2_MOUT_EN);
+	writel(readl(ovlsys + OVLSYS_OVL_CON) & ~OVL2_TO_BLEND_CROSSBAR2,
+	       ovlsys + OVLSYS_OVL_CON);
 }

@@ -55,6 +55,24 @@
 				 TCPC_ALERT_POWER_STATUS | \
 				 TCPC_ALERT_CC_STATUS)
 
+/* MT6375 charger OTG boost registers (same parent regmap) */
+#define MT6375_REG_TM_PAS_CODE1	0x107
+#define MT6375_REG_CHG_TOP1	0x120
+#define MT6375_REG_CHG_TOP2	0x121
+#define MT6375_REG_CHG_VSYS	0x129
+#define MT6375_REG_OTG_V	0x131
+#define MT6375_REG_OTG_C	0x132
+#define MT6375_REG_CHG_DUMY0	0x135
+#define MT6375_REG_CHG_HD_BUCK5	0x140
+
+#define MT6375_OTG_EN_MASK	BIT(2)
+#define MT6375_CLK_FREQ_MASK	GENMASK(7, 6)
+#define MT6375_COMP_CLAMP_MASK	GENMASK(1, 0)
+#define MT6375_BUCK_RAMPOFT_MSK	GENMASK(7, 6)
+#define MT6375_BLEED_DIS_EN_MSK	BIT(7)
+#define MT6375_OTG_CV_MASK	GENMASK(5, 0)
+#define MT6375_OTG_CC_MASK	GENMASK(2, 0)
+
 struct mt6375_tcpc_priv {
 	struct device *dev;
 	struct regulator *vbus;
@@ -62,6 +80,7 @@ struct mt6375_tcpc_priv {
 	struct tcpci_data tdata;
 	int irq;
 	bool irq_enabled;
+	bool vbus_sourcing;
 };
 
 static int mt6375_tcpc_write16(struct regmap *regmap, unsigned int reg, u16 val)
@@ -197,6 +216,40 @@ static int mt6375_tcpc_set_vconn(struct tcpci *tcpci, struct tcpci_data *tdata,
 				  enable ? 0 : MT6375_MSK_AUTOIDLE_EN);
 }
 
+static int mt6375_tcpc_set_boost_param(struct regmap *rmap, bool bst)
+{
+	static const u16 regs[] = {
+		MT6375_REG_CHG_TOP2,
+		MT6375_REG_CHG_DUMY0,
+		MT6375_REG_CHG_HD_BUCK5,
+		MT6375_REG_CHG_VSYS,
+	};
+	static const u8 masks[] = {
+		MT6375_CLK_FREQ_MASK,
+		MT6375_COMP_CLAMP_MASK,
+		MT6375_BUCK_RAMPOFT_MSK,
+		MT6375_BLEED_DIS_EN_MSK,
+	};
+	static const u8 buck_vals[] = { 0x01, 0x00, 0x01, 0x01 };
+	static const u8 boost_vals[] = { 0x00, 0x03, 0x03, 0x00 };
+	int i, ret;
+
+	ret = regmap_write(rmap, MT6375_REG_TM_PAS_CODE1, 0x69);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		u8 val = (bst ? boost_vals[i] : buck_vals[i]) << (ffs(masks[i]) - 1);
+
+		ret = regmap_update_bits(rmap, regs[i], masks[i], val);
+		if (ret)
+			break;
+	}
+
+	regmap_write(rmap, MT6375_REG_TM_PAS_CODE1, 0x00);
+	return ret;
+}
+
 static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata,
 				bool source, bool sink)
 {
@@ -205,16 +258,45 @@ static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata,
 						     tdata);
 	int ret;
 
-	ret = regulator_is_enabled(priv->vbus);
-	if (ret < 0)
-		return ret;
+	if (source == priv->vbus_sourcing)
+		return 0;
 
-	if (ret && !source)
-		return regulator_disable(priv->vbus);
-	if (!ret && source)
-		return regulator_enable(priv->vbus);
+	if (source) {
+		if (!IS_ERR_OR_NULL(priv->vbus)) {
+			ret = regulator_enable(priv->vbus);
+			if (ret)
+				return ret;
+		}
+		/* 5.0 V (sel 26) and 1.1 A (sel 2). */
+		regmap_update_bits(tdata->regmap, MT6375_REG_OTG_V,
+				   MT6375_OTG_CV_MASK, 26);
+		regmap_update_bits(tdata->regmap, MT6375_REG_OTG_C,
+				   MT6375_OTG_CC_MASK, 2);
+		ret = mt6375_tcpc_set_boost_param(tdata->regmap, true);
+		if (ret) {
+			if (!IS_ERR_OR_NULL(priv->vbus))
+				regulator_disable(priv->vbus);
+			return ret;
+		}
+		ret = regmap_update_bits(tdata->regmap, MT6375_REG_CHG_TOP1,
+					 MT6375_OTG_EN_MASK, MT6375_OTG_EN_MASK);
+		if (ret) {
+			mt6375_tcpc_set_boost_param(tdata->regmap, false);
+			if (!IS_ERR_OR_NULL(priv->vbus))
+				regulator_disable(priv->vbus);
+			return ret;
+		}
+		priv->vbus_sourcing = true;
+		return 0;
+	}
 
-	return 0;
+	ret = regmap_update_bits(tdata->regmap, MT6375_REG_CHG_TOP1,
+				 MT6375_OTG_EN_MASK, 0);
+	mt6375_tcpc_set_boost_param(tdata->regmap, false);
+	if (!IS_ERR_OR_NULL(priv->vbus))
+		regulator_disable(priv->vbus);
+	priv->vbus_sourcing = false;
+	return ret;
 }
 
 static irqreturn_t mt6375_tcpc_irq(int irq, void *dev_id)
@@ -259,7 +341,9 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	priv->tdata.init = mt6375_tcpc_init;
 	priv->tdata.set_vconn = mt6375_tcpc_set_vconn;
 
-	priv->vbus = devm_regulator_get_optional(dev, "vbus");
+	priv->vbus = devm_regulator_get_optional(dev, "otg-vbus");
+	if (PTR_ERR(priv->vbus) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 	if (!IS_ERR(priv->vbus))
 		priv->tdata.set_vbus = mt6375_tcpc_set_vbus;
 

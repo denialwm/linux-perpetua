@@ -233,6 +233,11 @@
 			};
 		};
 
+		topckgen: syscon@10000000 {
+			compatible = "mediatek,mt6897-topckgen", "syscon";
+			reg = <0 0x10000000 0 0x1000>;
+		};
+
 		pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6897-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
@@ -307,11 +312,28 @@
 					bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 				};
 			};
+
+			i2c2_pins: i2c2-pins {
+				pins {
+					pinmux = <PINMUX_GPIO141__FUNC_SCL2>,
+						 <PINMUX_GPIO142__FUNC_SDA2>;
+				};
+			};
+		};
+
+		apmixedsys: syscon@1000c000 {
+			compatible = "mediatek,mt6897-apmixedsys", "syscon";
+			reg = <0 0x1000c000 0 0x1000>;
 		};
 
 		ifrbus_ao: syscon@1002c000 {
 			compatible = "mediatek,mt6897-ifrbus-ao", "syscon";
 			reg = <0 0x1002c000 0 0x1000>;
+		};
+
+		hwv: syscon@10320000 {
+			compatible = "mediatek,mt6897-hwv", "syscon";
+			reg = <0 0x10320000 0 0x2000>;
 		};
 
 		spi2: spi@11012000 {
@@ -368,6 +390,18 @@
 			status = "disabled";
 		};
 
+		i2c2: i2c@11b70000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11b70000 0 0x1000>, <0 0x11300300 0 0x100>;
+			interrupts = <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		i2c10: i2c@11b72000 {
 			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11b72000 0 0x1000>, <0 0x11300980 0 0x80>;
@@ -401,6 +435,18 @@
 			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		dp_tx: dp-tx@11e10000 {
+			compatible = "mediatek,mt6897-dp-tx";
+			reg = <0 0x11e10000 0 0x5000>,
+			      <0 0x10005600 0 0x4>;
+			reg-names = "dp-tx", "usb-dp-selector";
+			interrupts = <GIC_SPI 792 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6897_POWER_DOMAIN_DP_TX>;
+			mode-switch;
+			orientation-switch;
 			status = "disabled";
 		};
 
@@ -510,15 +556,20 @@
 		dpu: display-controller@14000000 {
 			compatible = "mediatek,mt6897-dpu";
 			reg = <0 0x14000000 0 0xe000>, <0 0x14200000 0 0xe000>,
-			      <0 0x14400000 0 0x3000>, <0 0x14600000 0 0x3000>;
+			      <0 0x14400000 0 0x5000>, <0 0x14600000 0 0x3000>;
 			reg-names = "dispsys0", "dispsys1", "ovlsys0", "ovlsys1";
 			interrupts = <GIC_SPI 387 IRQ_TYPE_LEVEL_HIGH 0>,
-				     <GIC_SPI 431 IRQ_TYPE_LEVEL_HIGH 0>;
-			interrupt-names = "ovl0", "ovl1";
+				     <GIC_SPI 431 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "ovl0", "ovl1", "ovl2", "dp-intf0";
 			clocks = <&mipi_tx0>, <&mipi_tx1>;
 			clock-names = "dsi0-hs", "dsi1-hs";
 			phys = <&mipi_tx0>, <&mipi_tx1>;
 			phy-names = "dsi0", "dsi1";
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,hwv = <&hwv>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -568,6 +619,11 @@
 
 				power-domain@MT6897_POWER_DOMAIN_CONN {
 					reg = <MT6897_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6897_POWER_DOMAIN_DP_TX {
+					reg = <MT6897_POWER_DOMAIN_DP_TX>;
 					#power-domain-cells = <0>;
 				};
 			};

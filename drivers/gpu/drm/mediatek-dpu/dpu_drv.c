@@ -16,6 +16,7 @@
 #include <linux/ktime.h>
 #include <linux/math.h>
 #include <linux/math64.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
@@ -25,6 +26,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_fourcc.h>
@@ -272,6 +274,90 @@ static irqreturn_t dpu_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void dpu_dp_unmute_work_fn(struct work_struct *work)
+{
+	struct dpu *dpu = container_of(work, struct dpu, dp_unmute_work);
+
+	if (dpu->dp && dpu->dp_active)
+		dpu_dp_unmute(dpu->dp);
+}
+
+static void dpu_dp_apply(struct dpu *dpu)
+{
+	dpu_ovl_scanout_one(dpu, dpu->ovl2, &dpu->dp_pending);
+	dpu->dp_has_pending = false;
+	dpu->dp_armed = true;
+	dpu->dp_armed_event = dpu->dp_pending_event;
+	dpu->dp_pending_event = NULL;
+	dpu->dp_armed_seq = dpu->dp_start_seq;
+}
+
+static irqreturn_t dpu_ovl2_irq(int irq, void *data)
+{
+	struct dpu *dpu = data;
+	u32 status;
+	bool done, start;
+	u64 seq;
+
+	spin_lock(&dpu->drm.event_lock);
+	if (!dpu->dp_active) {
+		spin_unlock(&dpu->drm.event_lock);
+		return IRQ_NONE;
+	}
+	status = dpu_ovl_irq_status(dpu->ovl2);
+	done = dpu_ovl_frame_done(status);
+	start = dpu_ovl_frame_start(status);
+	if (start)
+		dpu->dp_start_seq++;
+	seq = dpu->dp_start_seq;
+	spin_unlock(&dpu->drm.event_lock);
+
+	if (!status)
+		return IRQ_NONE;
+
+	if (start)
+		drm_crtc_handle_vblank(&dpu->dp_crtc);
+
+	spin_lock(&dpu->drm.event_lock);
+	if (start && dpu->dp_armed && dpu->dp_armed_seq != seq) {
+		if (dpu->dp_armed_event)
+			drm_crtc_send_vblank_event(&dpu->dp_crtc,
+						   dpu->dp_armed_event);
+		dpu->dp_armed_event = NULL;
+		dpu->dp_armed = false;
+		drm_crtc_vblank_put(&dpu->dp_crtc);
+	}
+
+	if (done && dpu->dp_has_pending)
+		dpu_dp_apply(dpu);
+	spin_unlock(&dpu->drm.event_lock);
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t dpu_dp_intf_irq(int irq, void *data)
+{
+	struct dpu *dpu = data;
+	u32 status;
+
+	if (!dpu->dp_active)
+		return IRQ_NONE;
+
+	status = dpu_dp_intf_irq_status(dpu);
+	if (!status)
+		return IRQ_NONE;
+
+	if (dpu_dp_intf_vsync(status)) {
+		if (dpu->dp_vsync_count < 4) {
+			dpu->dp_vsync_count++;
+			if (dpu->dp_vsync_count == 3)
+				schedule_work(&dpu->dp_unmute_work);
+		}
+	}
+
+	return IRQ_HANDLED;
+}
+
 static int dpu_plane_atomic_check(struct drm_plane *plane,
 				  struct drm_atomic_commit *state)
 {
@@ -474,6 +560,7 @@ static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
 
+	dpu->dsi_active = true;
 	if (dpu->cmd_mode)
 		dpu_dsi_frame_irq_enable(dpu, true);
 	else if (!dpu->soc->unified_dispsys)
@@ -527,6 +614,7 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 	spin_unlock_irq(&crtc->dev->event_lock);
 
 	/* The engines stop with their clocks: nothing may touch them now. */
+	dpu->dsi_active = false;
 	if (dpu->cmd_mode) {
 		dpu_dsi_frame_irq_enable(dpu, false);
 		synchronize_irq(dpu->dsi_irq);
@@ -697,6 +785,283 @@ static const struct drm_connector_funcs dpu_connector_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
 
+/* --- External DisplayPort CRTC / plane / encoder / connector --- */
+
+static int dpu_dp_plane_atomic_check(struct drm_plane *plane,
+				     struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *plane_state =
+		drm_atomic_get_new_plane_state(state, plane);
+	struct drm_crtc_state *crtc_state = NULL;
+	int ret;
+
+	if (plane_state->crtc)
+		crtc_state = drm_atomic_get_new_crtc_state(state,
+							   plane_state->crtc);
+
+	ret = drm_atomic_helper_check_plane_state(plane_state, crtc_state,
+						  DRM_PLANE_NO_SCALING,
+						  DRM_PLANE_NO_SCALING,
+						  false, true);
+	if (ret || !plane_state->visible)
+		return ret;
+
+	if (plane_state->fb->modifier != DRM_FORMAT_MOD_LINEAR)
+		return -EINVAL;
+
+	return 0;
+}
+
+static void dpu_dp_plane_atomic_update(struct drm_plane *plane,
+				       struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(plane->dev);
+	struct drm_plane_state *plane_state =
+		drm_atomic_get_new_plane_state(state, plane);
+	struct dpu_layer *layer = &dpu->dp_next.layers[0];
+	struct drm_framebuffer *fb = plane_state->fb;
+
+	if (!plane_state->visible) {
+		layer->enabled = false;
+		return;
+	}
+
+	layer->enabled = true;
+	layer->afbc = false;
+	layer->format = fb->format->format;
+	layer->width = drm_rect_width(&plane_state->dst);
+	layer->height = drm_rect_height(&plane_state->dst);
+	layer->pitch = fb->pitches[0];
+	layer->addr[0] = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+}
+
+static void dpu_dp_plane_atomic_disable(struct drm_plane *plane,
+					struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(plane->dev);
+
+	dpu->dp_next.layers[0].enabled = false;
+}
+
+static bool dpu_dp_plane_format_mod_supported(struct drm_plane *plane,
+					      u32 format, u64 modifier)
+{
+	return modifier == DRM_FORMAT_MOD_LINEAR;
+}
+
+static const struct drm_plane_helper_funcs dpu_dp_plane_helper_funcs = {
+	.prepare_fb = drm_gem_plane_helper_prepare_fb,
+	.atomic_check = dpu_dp_plane_atomic_check,
+	.atomic_update = dpu_dp_plane_atomic_update,
+	.atomic_disable = dpu_dp_plane_atomic_disable,
+};
+
+static const struct drm_plane_funcs dpu_dp_plane_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	.reset = drm_atomic_helper_plane_reset,
+	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
+	.format_mod_supported = dpu_dp_plane_format_mod_supported,
+};
+
+static void dpu_dp_crtc_atomic_flush(struct drm_crtc *crtc,
+				     struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(crtc->dev);
+	struct drm_pending_vblank_event *event = crtc->state->event;
+	unsigned long flags;
+
+	crtc->state->event = NULL;
+
+	if (!crtc->state->active || drm_crtc_vblank_get(crtc)) {
+		if (event) {
+			spin_lock_irq(&crtc->dev->event_lock);
+			drm_crtc_send_vblank_event(crtc, event);
+			spin_unlock_irq(&crtc->dev->event_lock);
+		}
+		return;
+	}
+
+	spin_lock_irqsave(&dpu->drm.event_lock, flags);
+	if (dpu->dp_has_pending) {
+		if (dpu->dp_pending_event)
+			drm_crtc_send_vblank_event(crtc, dpu->dp_pending_event);
+		drm_crtc_vblank_put(crtc);
+	}
+	dpu->dp_pending = dpu->dp_next;
+	dpu->dp_pending_event = event;
+	dpu->dp_has_pending = true;
+	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
+}
+
+static void dpu_dp_crtc_atomic_enable(struct drm_crtc *crtc,
+				      struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(crtc->dev);
+
+	dpu->dp_active = true;
+	dpu->dp_vsync_count = 0;
+	dpu_route_dp_clocks_on(dpu);
+	drm_crtc_vblank_on(crtc);
+}
+
+static void dpu_dp_crtc_atomic_disable(struct drm_crtc *crtc,
+				       struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(crtc->dev);
+	const struct dpu_scanout off = {};
+
+	cancel_work_sync(&dpu->dp_unmute_work);
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (dpu->dp_has_pending) {
+		if (dpu->dp_pending_event)
+			drm_crtc_send_vblank_event(crtc, dpu->dp_pending_event);
+		dpu->dp_pending_event = NULL;
+		dpu->dp_has_pending = false;
+		drm_crtc_vblank_put(crtc);
+	}
+	if (dpu->dp_armed) {
+		if (dpu->dp_armed_event)
+			drm_crtc_send_vblank_event(crtc, dpu->dp_armed_event);
+		dpu->dp_armed_event = NULL;
+		dpu->dp_armed = false;
+		drm_crtc_vblank_put(crtc);
+	}
+	spin_unlock_irq(&crtc->dev->event_lock);
+
+	dpu_ovl_scanout_one(dpu, dpu->ovl2, &off);
+	drm_crtc_vblank_off(crtc);
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (crtc->state->event) {
+		drm_crtc_send_vblank_event(crtc, crtc->state->event);
+		crtc->state->event = NULL;
+	}
+	spin_unlock_irq(&crtc->dev->event_lock);
+
+	dpu->dp_active = false;
+	synchronize_irq(dpu->ovl2_irq);
+	synchronize_irq(dpu->dp_intf_irq);
+	dpu_route_dp_clocks_off(dpu);
+}
+
+static int dpu_dp_crtc_enable_vblank(struct drm_crtc *crtc)
+{
+	struct dpu *dpu = to_dpu(crtc->dev);
+
+	dpu_ovl_irq_enable(dpu->ovl2, true);
+	return 0;
+}
+
+static void dpu_dp_crtc_disable_vblank(struct drm_crtc *crtc)
+{
+	struct dpu *dpu = to_dpu(crtc->dev);
+
+	dpu_ovl_irq_enable(dpu->ovl2, false);
+}
+
+static enum drm_mode_status dpu_dp_crtc_mode_valid(struct drm_crtc *crtc,
+						   const struct drm_display_mode *mode)
+{
+	if (mode->hdisplay > 3840 || mode->vdisplay > 2160)
+		return MODE_BAD;
+	if (mode->clock > 600000)
+		return MODE_CLOCK_HIGH;
+	return MODE_OK;
+}
+
+static const struct drm_crtc_helper_funcs dpu_dp_crtc_helper_funcs = {
+	.mode_valid = dpu_dp_crtc_mode_valid,
+	.atomic_flush = dpu_dp_crtc_atomic_flush,
+	.atomic_enable = dpu_dp_crtc_atomic_enable,
+	.atomic_disable = dpu_dp_crtc_atomic_disable,
+};
+
+static const struct drm_crtc_funcs dpu_dp_crtc_funcs = {
+	.reset = drm_atomic_helper_crtc_reset,
+	.destroy = drm_crtc_cleanup,
+	.set_config = drm_atomic_helper_set_config,
+	.page_flip = drm_atomic_helper_page_flip,
+	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+	.enable_vblank = dpu_dp_crtc_enable_vblank,
+	.disable_vblank = dpu_dp_crtc_disable_vblank,
+};
+
+static void dpu_dp_encoder_atomic_enable(struct drm_encoder *encoder,
+					 struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(encoder->dev);
+	struct drm_crtc_state *crtc_state =
+		drm_atomic_get_new_crtc_state(state, encoder->crtc);
+	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+
+	dpu_dp_enable(dpu->dp, mode);
+	dpu_dp_intf_clk_enable(dpu, mode);
+	dpu_route_dp_enable(dpu, mode);
+	dpu_dp_intf_config(dpu, mode);
+	dpu_dp_intf_start(dpu);
+}
+
+static void dpu_dp_encoder_atomic_disable(struct drm_encoder *encoder,
+					  struct drm_atomic_commit *state)
+{
+	struct dpu *dpu = to_dpu(encoder->dev);
+
+	dpu_dp_disable(dpu->dp);
+	dpu_dp_intf_stop(dpu);
+	dpu_route_dp_disable(dpu);
+	dpu_dp_intf_clk_disable(dpu);
+}
+
+static const struct drm_encoder_helper_funcs dpu_dp_encoder_helper_funcs = {
+	.atomic_enable = dpu_dp_encoder_atomic_enable,
+	.atomic_disable = dpu_dp_encoder_atomic_disable,
+};
+
+static enum drm_connector_status dpu_dp_connector_detect(struct drm_connector *connector,
+							 bool force)
+{
+	struct dpu *dpu = to_dpu(connector->dev);
+
+	return dpu_dp_is_connected(dpu->dp) ?
+	       connector_status_connected : connector_status_disconnected;
+}
+
+static int dpu_dp_connector_get_modes(struct drm_connector *connector)
+{
+	struct dpu *dpu = to_dpu(connector->dev);
+	const struct drm_edid *edid;
+	int count;
+
+	edid = dpu_dp_read_edid(dpu->dp, connector);
+	drm_edid_connector_update(connector, edid);
+	if (edid) {
+		count = drm_edid_connector_add_modes(connector);
+		drm_edid_free(edid);
+		if (count > 0)
+			return count;
+	}
+
+	return drm_add_modes_noedid(connector, 1920, 1080);
+}
+
+static const struct drm_connector_helper_funcs dpu_dp_connector_helper_funcs = {
+	.get_modes = dpu_dp_connector_get_modes,
+};
+
+static const struct drm_connector_funcs dpu_dp_connector_funcs = {
+	.detect = dpu_dp_connector_detect,
+	.reset = drm_atomic_helper_connector_reset,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.destroy = drm_connector_cleanup,
+	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+};
+
 static const struct drm_mode_config_funcs dpu_mode_config_funcs = {
 	.fb_create = drm_gem_fb_create,
 	.atomic_check = drm_atomic_helper_check,
@@ -808,7 +1173,50 @@ static int dpu_kms_init(struct dpu *dpu)
 	if (ret)
 		return ret;
 
-	ret = drm_vblank_init(drm, 1);
+	if (dpu->dp) {
+		ret = drm_universal_plane_init(drm, &dpu->dp_plane, 0,
+					       &dpu_dp_plane_funcs,
+					       dpu_formats,
+					       ARRAY_SIZE(dpu_formats),
+					       dpu_linear_modifiers,
+					       DRM_PLANE_TYPE_PRIMARY, NULL);
+		if (ret)
+			return ret;
+		drm_plane_helper_add(&dpu->dp_plane,
+				     &dpu_dp_plane_helper_funcs);
+
+		ret = drm_crtc_init_with_planes(drm, &dpu->dp_crtc,
+						&dpu->dp_plane, NULL,
+						&dpu_dp_crtc_funcs, NULL);
+		if (ret)
+			return ret;
+		drm_crtc_helper_add(&dpu->dp_crtc, &dpu_dp_crtc_helper_funcs);
+
+		ret = drm_encoder_init(drm, &dpu->dp_encoder,
+				       &dpu_encoder_funcs,
+				       DRM_MODE_ENCODER_TMDS, NULL);
+		if (ret)
+			return ret;
+		drm_encoder_helper_add(&dpu->dp_encoder,
+				       &dpu_dp_encoder_helper_funcs);
+		dpu->dp_encoder.possible_crtcs = drm_crtc_mask(&dpu->dp_crtc);
+
+		ret = drm_connector_init(drm, &dpu->dp_connector,
+					 &dpu_dp_connector_funcs,
+					 DRM_MODE_CONNECTOR_DisplayPort);
+		if (ret)
+			return ret;
+		drm_connector_helper_add(&dpu->dp_connector,
+					 &dpu_dp_connector_helper_funcs);
+		dpu->dp_connector.polled = DRM_CONNECTOR_POLL_HPD;
+
+		ret = drm_connector_attach_encoder(&dpu->dp_connector,
+						   &dpu->dp_encoder);
+		if (ret)
+			return ret;
+	}
+
+	ret = drm_vblank_init(drm, dpu->dp ? 2 : 1);
 	if (ret)
 		return ret;
 
@@ -950,8 +1358,10 @@ static int dpu_probe(struct platform_device *pdev)
 		return ret;
 
 	/* A driver unbound before may have left them gated. */
-	if (!dpu->soc->unified_dispsys)
+	if (!dpu->soc->unified_dispsys) {
 		dpu_route_clocks_on(dpu);
+		dpu_ovl_save_defaults(dpu);
+	}
 	dpu_ovl_irq_enable(dpu->ovl[0], false);
 	dpu->irq = platform_get_irq_byname(pdev, "ovl0");
 	if (dpu->irq < 0)
@@ -959,6 +1369,55 @@ static int dpu_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, dpu->irq, dpu_irq, 0, dev_name(dev), dpu);
 	if (ret)
 		return ret;
+
+	if (dpu->soc->ovl2_offset && dpu->soc->dp_intf_offset) {
+		struct device_node *dp_np = of_parse_phandle(dev->of_node,
+							     "mediatek,dp-tx", 0);
+
+		if (dp_np) {
+			dpu->dp = dpu_dp_find_by_of_node(dp_np);
+			of_node_put(dp_np);
+			if (IS_ERR(dpu->dp))
+				return dev_err_probe(dev, PTR_ERR(dpu->dp),
+						     "waiting for dp-tx\n");
+
+			dpu->topckgen = syscon_regmap_lookup_by_phandle(dev->of_node,
+									"mediatek,topckgen");
+			if (IS_ERR(dpu->topckgen))
+				return PTR_ERR(dpu->topckgen);
+			dpu->apmixedsys = syscon_regmap_lookup_by_phandle(dev->of_node,
+									  "mediatek,apmixedsys");
+			if (IS_ERR(dpu->apmixedsys))
+				return PTR_ERR(dpu->apmixedsys);
+			dpu->hwv = syscon_regmap_lookup_by_phandle(dev->of_node,
+								   "mediatek,hwv");
+			if (IS_ERR(dpu->hwv))
+				dpu->hwv = NULL;
+
+			dpu->ovl2 = dpu->ovlsys[0] + dpu->soc->ovl2_offset;
+			dpu->dp_intf = dpu->dispsys[0] + dpu->soc->dp_intf_offset;
+			INIT_WORK(&dpu->dp_unmute_work, dpu_dp_unmute_work_fn);
+
+			dpu->ovl2_irq = platform_get_irq_byname(pdev, "ovl2");
+			if (dpu->ovl2_irq < 0)
+				return dpu->ovl2_irq;
+			ret = devm_request_irq(dev, dpu->ovl2_irq, dpu_ovl2_irq,
+					       0, "dpu-ovl2", dpu);
+			if (ret)
+				return ret;
+
+			dpu->dp_intf_irq = platform_get_irq_byname(pdev, "dp-intf0");
+			if (dpu->dp_intf_irq < 0)
+				return dpu->dp_intf_irq;
+			ret = devm_request_irq(dev, dpu->dp_intf_irq,
+					       dpu_dp_intf_irq, 0,
+					       "dpu-dp-intf0", dpu);
+			if (ret)
+				return ret;
+
+			dpu_dp_attach_dpu(dpu->dp, dpu);
+		}
+	}
 
 	if (dpu->soc->unified_dispsys) {
 		dpu_route_postmask_bypass(dpu);
@@ -981,6 +1440,8 @@ static void dpu_remove(struct platform_device *pdev)
 {
 	struct dpu *dpu = platform_get_drvdata(pdev);
 
+	if (dpu->dp)
+		cancel_work_sync(&dpu->dp_unmute_work);
 	mipi_dsi_host_unregister(&dpu->dsi_host);
 	dpu_unbind(dpu);
 }
@@ -1018,6 +1479,8 @@ static const struct dpu_soc mt6897_dpu = {
 	.num_pipes = 2,
 	.dma_bits = 36,
 	.ovl_offset = 0x2000,
+	.ovl2_offset = 0x4000,
+	.dp_intf_offset = 0xb000,
 	.dsc_offset = 0xc000,
 	.dsi_offset = 0xd000,
 	.cmdq_offset = 0xd00,
@@ -1045,7 +1508,23 @@ static struct platform_driver dpu_platform_driver = {
 		.of_match_table = dpu_of_match,
 	},
 };
-module_platform_driver(dpu_platform_driver);
+
+static struct platform_driver * const dpu_drivers[] = {
+	&dpu_dp_platform_driver,
+	&dpu_platform_driver,
+};
+
+static int __init dpu_module_init(void)
+{
+	return platform_register_drivers(dpu_drivers, ARRAY_SIZE(dpu_drivers));
+}
+module_init(dpu_module_init);
+
+static void __exit dpu_module_exit(void)
+{
+	platform_unregister_drivers(dpu_drivers, ARRAY_SIZE(dpu_drivers));
+}
+module_exit(dpu_module_exit);
 
 MODULE_DESCRIPTION("MediaTek Dimensity display processor");
 MODULE_LICENSE("GPL");

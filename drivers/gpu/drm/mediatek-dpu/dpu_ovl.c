@@ -55,6 +55,32 @@ static void ovl_update_bits(void __iomem *ovl, u32 reg, u32 mask, u32 val)
 	writel((readl(ovl + reg) & ~mask) | (val & mask), ovl + reg);
 }
 
+void dpu_ovl_save_defaults(struct dpu *dpu)
+{
+	void __iomem *ovl0 = dpu->ovl[0];
+
+	dpu->ovl0_en = readl(ovl0 + OVL_EN);
+	dpu->ovl0_datapath = readl(ovl0 + OVL_DATAPATH_CON);
+	dpu->ovl0_l0_con = readl(ovl0 + OVL_L_CON(0));
+	dpu->ovl0_rdma_ctrl = readl(ovl0 + OVL_RDMA_CTRL(0));
+	dpu->ovl0_rdma_gmc = readl(ovl0 + OVL_RDMA_GMC(0));
+	dpu->ovl0_rdma_fifo = readl(ovl0 + OVL_RDMA_FIFO_CTRL(0));
+	dpu->ovl0_saved = true;
+}
+
+void dpu_ovl_restore_defaults(struct dpu *dpu, void __iomem *ovl)
+{
+	if (!dpu->ovl0_saved)
+		return;
+
+	writel(dpu->ovl0_datapath, ovl + OVL_DATAPATH_CON);
+	writel(dpu->ovl0_l0_con, ovl + OVL_L_CON(0));
+	writel(dpu->ovl0_rdma_gmc, ovl + OVL_RDMA_GMC(0));
+	writel(dpu->ovl0_rdma_fifo, ovl + OVL_RDMA_FIFO_CTRL(0));
+	writel(dpu->ovl0_rdma_ctrl | OVL_RDMA_EN, ovl + OVL_RDMA_CTRL(0));
+	writel(dpu->ovl0_en | BIT(0), ovl + OVL_EN);
+}
+
 /*
  * Size the blend area and layer 0 for this pipe's stripe of the frame,
  * with every layer off until the plane turns layer 0 on. The bootloader
@@ -187,6 +213,31 @@ void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 
 	if (!dpu->soc->ovl_l1_con && dpu->soc->ovl_l0_con)
 		writel(0, ovl + OVL_RDMA_CTRL(1));
+
+	writel(src_con, ovl + OVL_SRC_CON);
+}
+
+void dpu_ovl_scanout_one(struct dpu *dpu, void __iomem *ovl,
+			 const struct dpu_scanout *scanout)
+{
+	const struct dpu_layer *layer = &scanout->layers[0];
+	u32 src_con = 0;
+
+	if (layer->enabled) {
+		src_con = OVL_SRC_CON_LAYER_EN(0);
+		writel(lower_32_bits(layer->addr[0]), ovl + OVL_L_ADDR(0));
+		if (dpu->soc->dma_bits > 32)
+			ovl_update_bits(ovl, OVL_L_ADDR_MSB(0),
+					OVL_L_ADDR_MSB_BODY,
+					upper_32_bits(layer->addr[0]));
+		writel(FIELD_PREP(OVL_L_PITCH_MSB_SRC, layer->pitch >> 16),
+		       ovl + OVL_L_PITCH_MSB(0));
+		writel(0, ovl + OVL_L_CLIP(0));
+		ovl_update_bits(ovl, OVL_L_PITCH(0),
+				OVL_L_PITCH_SRC | OVL_L_PITCH_CONST_BLEND,
+				FIELD_PREP(OVL_L_PITCH_SRC, layer->pitch & 0xffff) |
+				OVL_L_PITCH_CONST_BLEND);
+	}
 
 	writel(src_con, ovl + OVL_SRC_CON);
 }

@@ -127,11 +127,11 @@
 			no-map;
 		};
 
-		/* Scanout buffers: the display reads physical memory. */
+		/* Scanout buffers: the display reads physical memory (dual-head + 4K DP). */
 		linux,cma {
 			compatible = "shared-dma-pool";
 			reusable;
-			size = <0 0x10000000>;
+			size = <0 0x20000000>;
 			linux,cma-default;
 		};
 	};
@@ -175,7 +175,24 @@
 	status = "okay";
 };
 
+&dp_tx {
+	mediatek,vs-voter = <&mt6363 0x149a 0x20>;
+	mediatek,ps5170-i2c = <&i2c2>;
+	ps5170-enable-gpios = <&pio 16 GPIO_ACTIVE_HIGH>;
+	mediatek,ps5170-vs-voter = <&mt6363 0x189a 0x20>;
+	dptx,phy-params = <0x221c1814 0x24241e18 0x0000302a
+			   0x0e080400 0x000c0600 0x00000006>;
+	status = "okay";
+
+	port {
+		dp_tx_typec_ep: endpoint {
+			remote-endpoint = <&usb_c_dp>;
+		};
+	};
+};
+
 &dpu {
+	mediatek,dp-tx = <&dp_tx>;
 	status = "okay";
 
 	panel: panel@0 {
@@ -195,6 +212,13 @@
 
 &gpufreq {
 	memory-region = <&gpueb_shared_memory>;
+	status = "okay";
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	clock-frequency = <400000>;
 	status = "okay";
 };
 
@@ -237,18 +261,55 @@
 		mt6375_tcpc: tcpc {
 			compatible = "mediatek,mt6375-tcpc";
 			interrupts = <120>;
+			otg-vbus-supply = <&upm6720_vbus>;
 
 			connector {
 				compatible = "usb-c-connector";
 				label = "USB-C";
-				power-role = "sink";
-				data-role = "device";
+				power-role = "dual";
+				try-power-role = "sink";
+				data-role = "dual";
 				self-powered;
 				op-sink-microwatt = <5000000>;
 				pd-revision = /bits/ 8 <0x03 0x01 0x01 0x06>;
-				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+				source-pdos = <PDO_FIXED(5000, 1000,
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_USB_COMM |
+							 PDO_FIXED_DATA_SWAP)>;
+				sink-pdos = <PDO_FIXED(5000, 3000,
+						       PDO_FIXED_DUAL_ROLE |
+						       PDO_FIXED_USB_COMM |
+						       PDO_FIXED_DATA_SWAP)
 					     PDO_FIXED(9000, 3000, 0)
 					     PDO_FIXED(12000, 2500, 0)>;
+
+				altmodes {
+					displayport {
+						svid = /bits/ 16 <0xff01>;
+						vdo = <0x00001c46>;
+					};
+				};
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@1 {
+						reg = <1>;
+
+						usb_c_dp: endpoint {
+							remote-endpoint = <&dp_tx_typec_ep>;
+						};
+					};
+
+					port@2 {
+						reg = <2>;
+
+						usb_c_sbu: endpoint {
+							remote-endpoint = <&fsa4480_sbu_mux>;
+						};
+					};
+				};
 			};
 		};
 	};
@@ -257,6 +318,19 @@
 &i2c7 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	typec-mux@43 {
+		compatible = "fcs,fsa4480";
+		reg = <0x43>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&usb_c_sbu>;
+			};
+		};
+	};
 
 	fuel-gauge@55 {
 		compatible = "mitsumi,mm8013";
@@ -281,6 +355,10 @@
 		interrupts = <10 IRQ_TYPE_EDGE_FALLING>;
 		ti,watchdog-timeout-ms = <0>;
 		ti,vac-ovp-microvolt = <14000000>;
+
+		upm6720_vbus: otg-vbus {
+			regulator-name = "upm6720-otg-vbus";
+		};
 	};
 };
 
