@@ -1222,10 +1222,58 @@ static int mtk_consys_probe(struct platform_device *pdev)
 	return devm_of_platform_populate(dev);
 }
 
+static int mt6897_consys_probe(struct mtk_consys *consys,
+			       struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *mem_np;
+	struct reserved_mem *rmem;
+
+	mem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
+	if (!mem_np)
+		return 0;
+
+	rmem = of_reserved_mem_lookup(mem_np);
+	of_node_put(mem_np);
+	if (!rmem)
+		return dev_err_probe(dev, -ENODEV,
+				     "Cannot look up consys EMI reserved memory\n");
+
+	consys->emi_phys = rmem->base;
+	consys->emi_size = rmem->size;
+	consys->emi_base = devm_ioremap_wc(dev, rmem->base, rmem->size);
+	if (!consys->emi_base)
+		return -ENOMEM;
+
+	return 0;
+}
+
+/**
+ * mtk_consys_emi_iomem() - get a mapped window into consys EMI memory
+ * @consys: the connectivity subsystem
+ * @offset: offset within the consys EMI reserved region
+ * @len: window size in bytes
+ *
+ * Return: __iomem pointer to the window, or an ERR_PTR() on error.
+ */
+void __iomem *mtk_consys_emi_iomem(struct mtk_consys *consys, u32 offset,
+				   size_t len)
+{
+	if (!consys->emi_base)
+		return ERR_PTR(-ENODEV);
+
+	if ((u64)offset + len > consys->emi_size)
+		return ERR_PTR(-EINVAL);
+
+	return consys->emi_base + offset;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_emi_iomem);
+
 static const struct mtk_consys_soc_data mt6897_consys_data = {
 	.vrf_supply = "vrf-io18",
 	.radio_supplies = mt6897_consys_radio_supplies,
 	.num_radio_supplies = ARRAY_SIZE(mt6897_consys_radio_supplies),
+	.probe = mt6897_consys_probe,
 	.conninfra_on = mt6897_consys_conninfra_on,
 	.conninfra_off = mt6897_consys_conninfra_off,
 	.conninfra_update = mt6897_consys_conninfra_update,
