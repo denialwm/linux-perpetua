@@ -824,6 +824,18 @@ config DRM_PANEL_ONEPLUS_ASTON_AA551
 	  keeps the phone's Pixelworks Iris7P display processor, through
 	  which the panel is connected, in its analog bypass.
 
+config DRM_PANEL_ONEPLUS_INFINITI_AA601
+	tristate "OnePlus AA601 P-7-A0020 DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y here if you want to enable support for the OnePlus AA601
+	  P-7-A0020 1272x2772 AMOLED DSI command mode panel with Display
+	  Stream Compression, found in the OnePlus 15.
+
 config DRM_PANEL_ORISETECH_OTA5601A
         tristate "Orise Technology ota5601a RGB/SPI panel"
         depends on SPI

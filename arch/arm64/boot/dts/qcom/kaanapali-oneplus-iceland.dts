@@ -61,9 +61,11 @@
 		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig hci_uart.pad4_peri_probe=1 hci_uart.pad4_peri_load_fw=1 btqca.pad4_factory_nvm=1 mem_sleep_default=s2idle";
 
 		fdt-handoff {
-			stock-compatible = "qcom,canoe";
-			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,iceland-O IN";
-			stock-bootargs = "oplusboot.prjname=25978";
+			stock-compatible = "qcom,canoe", "qcom,canoep";
+			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,iceland-O IN",
+				      "Qualcomm Technologies, Inc. Canoe MTP,iceland-O";
+			stock-bootargs = "oplusboot.prjname=25978",
+					 "oplusboot.prjname=25927";
 			keep-initrd;
 		};
 

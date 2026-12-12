@@ -143,6 +143,8 @@ static void pm_clk_op_unlock(struct pm_subsys_data *psd, unsigned long *flags)
  * __pm_clk_enable - Enable a clock, reporting any errors
  * @dev: The device for the given clock
  * @ce: PM clock entry corresponding to the clock.
+ *
+ * Return: 0 on success or the error from enabling the clock.
  */
 static inline int __pm_clk_enable(struct device *dev, struct pm_clock_entry *ce)
 {
@@ -167,10 +169,6 @@ static inline int __pm_clk_enable(struct device *dev, struct pm_clock_entry *ce)
 	return ret;
 }
 
-/**
- * __pm_clk_disable - Disable a clock enabled by __pm_clk_enable()
- * @ce: PM clock entry corresponding to the clock.
- */
 static inline void __pm_clk_disable(struct pm_clock_entry *ce)
 {
 	if (ce->status != PCE_STATUS_ENABLED)
@@ -516,9 +514,8 @@ EXPORT_SYMBOL_GPL(pm_clk_suspend);
  * pm_clk_resume - Enable clocks in a device's PM clock list.
  * @dev: Device to enable the clocks for.
  *
- * If a clock fails to enable, the clocks enabled before it are disabled
- * again and the error is returned: the device must not be used, as its
- * registers may not be accessible without that clock.
+ * Return: 0 on success or a negative error code. If a clock fails to start,
+ * the clocks started before it are stopped again.
  */
 int pm_clk_resume(struct device *dev)
 {
@@ -542,6 +539,10 @@ int pm_clk_resume(struct device *dev)
 			break;
 	}
 
+	/*
+	 * A device whose clocks are not running cannot be accessed. Do not
+	 * pretend it resumed, and leave its clocks off as it stays suspended.
+	 */
 	if (ret) {
 		list_for_each_entry_continue_reverse(ce, &psd->clock_list, node)
 			__pm_clk_disable(ce);
