@@ -259,6 +259,7 @@ struct qca_serdev {
 	u32 oper_speed;
 	bool bdaddr_property_broken;
 	bool no_ibs;
+	bool no_deep_sleep;
 	bool support_hfp_hw_offload;
 	const char *firmware_name[2];
 };
@@ -272,6 +273,17 @@ static bool qca_no_ibs(struct hci_uart *hu)
 		return false;
 	qcadev = serdev_device_get_drvdata(hu->serdev);
 	return qcadev && qcadev->no_ibs;
+}
+
+/* True when the board's controller cannot be woken from deep sleep (qcom,no-deep-sleep) */
+static bool qca_no_deep_sleep(struct hci_uart *hu)
+{
+	struct qca_serdev *qcadev;
+
+	if (!hu->serdev)
+		return false;
+	qcadev = serdev_device_get_drvdata(hu->serdev);
+	return qcadev && qcadev->no_deep_sleep;
 }
 
 /* In-band sleep back on after setup, recovery or a memory dump, unless the board runs without it */
@@ -2350,7 +2362,8 @@ retry:
 
 	/* Setup patch / NVM configurations */
 	ret = qca_uart_setup(hdev, qca_baudrate, soc_type, ver,
-			firmware_name, rampatch_name, qca_no_ibs(hu));
+			firmware_name, rampatch_name, qca_no_ibs(hu),
+			qca_no_deep_sleep(hu));
 	if (!ret) {
 		if (soc_type == QCA_WCN7860) {
 			bt_dev_info(hdev, "Pad4 Peri post-Bluetooth-firmware checkpoint");
@@ -2816,6 +2829,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	qcadev->bdaddr_property_broken = device_property_read_bool(&serdev->dev,
 			"qcom,local-bd-address-broken");
 	qcadev->no_ibs = device_property_read_bool(&serdev->dev, "qcom,no-inband-sleep");
+	qcadev->no_deep_sleep = device_property_read_bool(&serdev->dev,
+							  "qcom,no-deep-sleep");
 
 	/*
 	 * The controller stays awake with IBS disabled and keeps its wake
