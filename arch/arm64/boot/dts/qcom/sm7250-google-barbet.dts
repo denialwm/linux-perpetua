@@ -12,6 +12,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/clock/qcom,camcc-sm7250.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
@@ -639,6 +640,21 @@
 	/* Secure-world peripherals: do not read their pin configuration. */
 	gpio-reserved-ranges = <0 4>, <59 4>;
 
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_reset_sleep: cam-front-reset-sleep-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-low;
+	};
+
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
 			pins = "gpio38";
@@ -960,4 +976,241 @@
 			mode-recovery = <0x77665502>;
 		};
 	};
+};
+
+
+&camss {
+	refgen-supply = <&refgen>;
+	/* The 0.88V CSIPHY rail. */
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx363_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx481_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx355_ep>;
+				/*
+				 * This unit's front module does not respond on
+				 * CCI1. Keep the port inactive so CAMSS can
+				 * complete the media graph for the other
+				 * cameras; enable it once the module is fixed.
+				 */
+				status = "disabled";
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	camera@10 {
+		compatible = "sony,imx363";
+		reg = <0x10>;
+
+		/* CAM_RESET0 on TLMM 23, active high. */
+		reset-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-frequency = <24000000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk0_default>;
+		pinctrl-1 = <&cam_mclk0_sleep>;
+
+		vana-supply = <&slg51000_ldo3>;
+		vdig-supply = <&slg51000_ldo6>;
+		vif-supply = <&slg51000_ldo7>;
+
+		port {
+			imx363_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <636000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	camera@1a {
+		compatible = "sony,imx481";
+		reg = <0x1a>;
+
+		/* CAM_RESET1 on TLMM 25, active low. */
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk1_default>;
+		pinctrl-1 = <&cam_mclk1_sleep>;
+
+		vana-supply = <&slg51000_ldo1>;
+		vdig-supply = <&slg51000_ldo6>;
+		vio-supply = <&slg51000_ldo7>;
+
+		port {
+			imx481_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <654000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+
+		/* CAM_RESET2 on TLMM 21, active low. */
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk2_default>, <&cam_front_reset_default>;
+		pinctrl-1 = <&cam_mclk2_sleep>, <&cam_front_reset_sleep>;
+
+		avdd-supply = <&slg51000_ldo2>;
+		dvdd-supply = <&slg51000_ldo5>;
+		dovdd-supply = <&slg51000_ldo7>;
+
+		port {
+			imx355_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <360000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+/* Camera PMIC enables on PM7250B GPIO 2 and 3. */
+&pm7250b_gpios {
+	cam_pmic_en1: cam-pmic-en1-hog {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+
+	cam_pmic_en2: cam-pmic-en2-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+};
+
+&i2c9 {
+	slg51000: pmic@75 {
+		compatible = "dlg,slg51000";
+		reg = <0x75>;
+		dlg,cs-gpios = <&pm8150l_gpios 4 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			/*
+			 * The rear camera module's second analogue rail (the
+			 * stock kernel's cam_vdig for the main sensor and
+			 * cam_vana for the ultra-wide). The main camera does
+			 * not come up without it, and apart from the
+			 * ultra-wide's analogue rail no mainline device
+			 * consumes it yet.
+			 */
+			slg51000_ldo1: ldo1 {
+				regulator-name = "ldo1";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+				regulator-always-on;
+			};
+
+			/*
+			 * The rear camera module's custom rail (the stock
+			 * kernel's cam_v_custom1, feeding the module EEPROM
+			 * path). No mainline device consumes it yet, but the
+			 * module's I2C and CSI lines depend on it.
+			 */
+			slg51000_ldo4: ldo4 {
+				regulator-name = "ldo4";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			slg51000_ldo3: ldo3 {
+				regulator-name = "ldo3";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			slg51000_ldo2: ldo2 {
+				regulator-name = "ldo2";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			slg51000_ldo5: ldo5 {
+				regulator-name = "ldo5";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			slg51000_ldo6: ldo6 {
+				regulator-name = "ldo6";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			slg51000_ldo7: ldo7 {
+				regulator-name = "ldo7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
+	};
+};
+
+&cpas_cdm {
+	status = "okay";
 };

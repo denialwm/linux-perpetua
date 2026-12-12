@@ -1452,6 +1452,17 @@ config SM_CAMCC_8150
 	  Say Y if you want to support camera devices and functionality such as
 	  capturing pictures.
 
+config SM_CAMCC_7250
+	tristate "SM7250 Camera Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_7250
+	default m if ARCH_QCOM
+	help
+	  Support for the camera clock controller on SM7250 devices.
+	  It provides the clocks for the camera subsystem, the CSI PHYs
+	  and the camera control interface. Say Y here to support camera
+	  devices and camera functionality.
+
 config SM_CAMCC_8250
 	tristate "SM8250 Camera Clock Controller"
 	depends on ARM64 || COMPILE_TEST
