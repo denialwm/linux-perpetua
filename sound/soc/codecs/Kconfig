@@ -170,6 +170,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_MT6357
 	imply SND_SOC_MT6358
 	imply SND_SOC_MT6359
+	imply SND_SOC_MT6368
 	imply SND_SOC_MT6660
 	imply SND_SOC_NAU8315
 	imply SND_SOC_NAU8325
@@ -2896,6 +2897,12 @@ config SND_SOC_MT6359_ACCDET
 	  ACCDET means Accessory Detection technology, MediaTek develop it
 	  for ASoC codec soc-jack detection mechanism.
 	  Select N if you don't have jack on board.
+
+config SND_SOC_MT6368
+	tristate "MediaTek MT6368 PMIC Audio Codec"
+	depends on SPMI
+	help
+	  Enable support for the MediaTek MT6368 SPMI PMIC audio codec.
 
 config SND_SOC_MT6660
 	tristate "Mediatek MT6660 Speaker Amplifier"

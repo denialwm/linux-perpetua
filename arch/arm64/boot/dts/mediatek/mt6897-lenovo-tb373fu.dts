@@ -145,6 +145,15 @@
 		pinctrl-0 = <&fp_pins>;
 	};
 
+	sound {
+		compatible = "mediatek,mt6897-mt6368-sound";
+		model = "tb373fu-audio";
+		mediatek,platform = <&afe>;
+		mediatek,speaker-codecs = <&aw88395_0>, <&aw88395_1>,
+					  <&aw88395_2>, <&aw88395_3>;
+		mediatek,pmic-codec = <&mt6368_codec>;
+	};
+
 	i2c-sensor {
 		compatible = "i2c-gpio";
 		sda-gpios = <&pio 172 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
@@ -338,6 +347,58 @@
 	};
 };
 
+&afe {
+	pinctrl-names = "off", "i2s4", "mtkaif", "all";
+	pinctrl-0 = <&aud_i2s4_pins_off>, <&aud_mtkaif_pins_off>;
+	pinctrl-1 = <&aud_i2s4_pins_on>, <&aud_mtkaif_pins_off>;
+	pinctrl-2 = <&aud_i2s4_pins_off>, <&aud_mtkaif_pins_on>;
+	pinctrl-3 = <&aud_i2s4_pins_on>, <&aud_mtkaif_pins_on>;
+	status = "okay";
+};
+
+&i2c6 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	status = "okay";
+
+	aw88395_0: speaker-amp@34 {
+		compatible = "awinic,aw88395";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 78 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <0>;
+		sound-name-prefix = "Spk0";
+	};
+
+	aw88395_1: speaker-amp@35 {
+		compatible = "awinic,aw88395";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 79 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <1>;
+		sound-name-prefix = "Spk1";
+	};
+
+	aw88395_2: speaker-amp@36 {
+		compatible = "awinic,aw88395";
+		reg = <0x36>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 80 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <2>;
+		sound-name-prefix = "Spk2";
+	};
+
+	aw88395_3: speaker-amp@37 {
+		compatible = "awinic,aw88395";
+		reg = <0x37>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 81 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <3>;
+		sound-name-prefix = "Spk3";
+	};
+};
+
 &i2c10 {
 	clock-frequency = <1000000>;
 	status = "okay";
@@ -461,6 +522,12 @@
 	};
 };
 
+&mt6368_codec {
+	vaud18-supply = <&vaud18>;
+	mediatek,mt6685 = <&mt6685>;
+	status = "okay";
+};
+
 &mt6368_regulators {
 	vant18: vant18 {
 		regulator-name = "vant18";
@@ -496,6 +563,53 @@
 };
 
 &pio {
+	aud_i2s4_pins_on: aud-i2s4-pins-on {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_I2SIN4_LRCK>,
+				 <PINMUX_GPIO5__FUNC_I2SIN4_DATA0>,
+				 <PINMUX_GPIO62__FUNC_I2SOUT4_DATA0>,
+				 <PINMUX_GPIO65__FUNC_I2SIN4_BCK>;
+			drive-strength = <4>;
+		};
+	};
+
+	aud_i2s4_pins_off: aud-i2s4-pins-off {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>,
+				 <PINMUX_GPIO5__FUNC_GPIO5>,
+				 <PINMUX_GPIO62__FUNC_GPIO62>,
+				 <PINMUX_GPIO65__FUNC_GPIO65>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_mtkaif_pins_on: aud-mtkaif-pins-on {
+		pins {
+			pinmux = <PINMUX_GPIO222__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO223__FUNC_AUD_SYNC_MOSI>,
+				 <PINMUX_GPIO224__FUNC_AUD_DAT_MOSI0>,
+				 <PINMUX_GPIO225__FUNC_AUD_DAT_MOSI1>,
+				 <PINMUX_GPIO229__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO230__FUNC_AUD_DAT_MISO1>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_mtkaif_pins_off: aud-mtkaif-pins-off {
+		pins {
+			pinmux = <PINMUX_GPIO222__FUNC_GPIO222>,
+				 <PINMUX_GPIO223__FUNC_GPIO223>,
+				 <PINMUX_GPIO224__FUNC_GPIO224>,
+				 <PINMUX_GPIO225__FUNC_GPIO225>,
+				 <PINMUX_GPIO229__FUNC_GPIO229>,
+				 <PINMUX_GPIO230__FUNC_GPIO230>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
 	fp_pins: fp-pins {
 		pins-spi {
 			pinmux = <PINMUX_GPIO50__FUNC_SPI1_CLK>,
@@ -575,6 +689,13 @@
 		compatible = "invensense,icm42607p";
 		reg = <0>;
 		spi-max-frequency = <10000000>;
+	};
+};
+
+&spmi {
+	mt6685: pmic@9 {
+		compatible = "mediatek,mt6685";
+		reg = <0x9 SPMI_USID>;
 	};
 };
 

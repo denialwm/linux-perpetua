@@ -329,6 +329,13 @@
 						 <PINMUX_GPIO142__FUNC_SDA2>;
 				};
 			};
+
+			i2c6_pins: i2c6-pins {
+				pins {
+					pinmux = <PINMUX_GPIO149__FUNC_SCL6>,
+						 <PINMUX_GPIO150__FUNC_SDA6>;
+				};
+			};
 		};
 
 		apmixedsys: syscon@1000c000 {
@@ -382,6 +389,23 @@
 			status = "disabled";
 		};
 
+		pericfg_ao: syscon@11036000 {
+			compatible = "mediatek,mt6897-pericfg-ao", "syscon";
+			reg = <0 0x11036000 0 0x1000>;
+		};
+
+		afe: audio-controller@11050000 {
+			compatible = "mediatek,mt6897-audio";
+			reg = <0 0x11050000 0 0x9000>;
+			interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6897_POWER_DOMAIN_AUDIO>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,pericfg-ao = <&pericfg_ao>;
+			#sound-dai-cells = <1>;
+			status = "disabled";
+		};
+
 		ssusb: usb@11201000 {
 			compatible = "mediatek,mt6897-mtu3", "mediatek,mtu3";
 			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
@@ -390,6 +414,18 @@
 			phys = <&u2port0 PHY_TYPE_USB2>;
 			/* The USB3 port needs the Type-C mux, which has no driver yet. */
 			mediatek,u3p-dis-msk = <1>;
+			status = "disabled";
+		};
+
+		i2c6: i2c@11280000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11280000 0 0x1000>, <0 0x11300600 0 0x80>;
+			interrupts = <GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
@@ -642,6 +678,11 @@
 
 				power-domain@MT6897_POWER_DOMAIN_CONN {
 					reg = <MT6897_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6897_POWER_DOMAIN_AUDIO {
+					reg = <MT6897_POWER_DOMAIN_AUDIO>;
 					#power-domain-cells = <0>;
 				};
 
