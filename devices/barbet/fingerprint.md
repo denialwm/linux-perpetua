@@ -57,7 +57,12 @@ phonewave image, then check:
 - Both listeners register and the TA stores and reloads its template
   database through `0x7000` (`fpc_db_store`/`fpc_db_load` status 0).
 
-Status: capture, enrollment, verify and database persistence are verified
-on barbet. The commit needs the authorization token the stock system gets
-from Gatekeeper; the userspace provider for it is tracked with the
-Phonewave worker (PR #27), not with this driver.
+- Enroll a finger, reboot, and unlock with it: the worker reloads the
+  stored database through `0x7000` and verify matches.
+
+Status: fully tested on barbet: capture, enrollment, verify, delete,
+database persistence across reboots, and unlocking the phone with a
+finger enrolled from Denial's settings. The enrollment commit needs the
+authorization token the stock system gets from Gatekeeper; its
+userspace provider (`qsee-rpmbd`, `fpc-hatd` over this series'
+`qsee-rpmb` and `qsee-app`) is in Phonewave PR #44.
