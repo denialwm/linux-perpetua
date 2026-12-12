@@ -1900,7 +1900,18 @@ static int bq27xxx_battery_current_and_status(
 		val_curr->intval = curr;
 
 	if (val_status) {
-		if (bq27xxx_battery_is_full(di, flags))
+		/*
+		 * The gauge on the OnePlus 6 reports FULL as soon as the
+		 * charger terminates the charge cycle, while the phone is
+		 * still on external power.  Userspace then renders the
+		 * battery as discharging, so report CHARGING for as long as
+		 * a supply is present and only fall back to FULL when the
+		 * gauge says so and no external power is connected.
+		 */
+		if (bq27xxx_battery_is_full(di, flags) &&
+		    power_supply_is_system_supplied())
+			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
+		else if (bq27xxx_battery_is_full(di, flags))
 			val_status->intval = POWER_SUPPLY_STATUS_FULL;
 		else if (curr > 0)
 			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
