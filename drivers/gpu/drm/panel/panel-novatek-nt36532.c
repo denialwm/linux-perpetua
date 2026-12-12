@@ -21,7 +21,8 @@
 #include <drm/drm_probe_helper.h>
 
 struct nt36532_desc {
-	const struct drm_display_mode *mode;
+	const struct drm_display_mode *modes;
+	unsigned int num_modes;
 	unsigned long hs_rate;
 	void (*init)(struct mipi_dsi_multi_context *ctx);
 };
@@ -111,8 +112,9 @@ static void tb373fu_tianma_init(struct mipi_dsi_multi_context *ctx)
 	nt36532_write(ctx, 0x35, 0x00);
 	nt36532_write(ctx, 0x3b, 0x03, 0xb8, 0x1a, 0x0a, 0x0a, 0x00);
 	nt36532_write(ctx, 0x9d, 0x01);
-	nt36532_write(ctx, 0xb2, 0x80);
-	nt36532_write(ctx, 0xb3, 0x00);
+	/* 120/60 Hz timing table: wider H-blanking is required for active stylus decoding. */
+	nt36532_write(ctx, 0xb2, 0x91);
+	nt36532_write(ctx, 0xb3, 0x40);
 }
 
 static int nt36532_prepare(struct drm_panel *panel)
@@ -189,8 +191,23 @@ static int nt36532_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
 	struct nt36532 *nt = to_nt36532(panel);
+	unsigned int i;
 
-	return drm_connector_helper_get_modes_fixed(connector, nt->desc->mode);
+	for (i = 0; i < nt->desc->num_modes; i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &nt->desc->modes[i]);
+		if (!mode)
+			return -ENOMEM;
+
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+	}
+
+	connector->display_info.width_mm = nt->desc->modes[0].width_mm;
+	connector->display_info.height_mm = nt->desc->modes[0].height_mm;
+
+	return nt->desc->num_modes;
 }
 
 static const struct drm_panel_funcs nt36532_funcs = {
@@ -210,8 +227,8 @@ static int nt36532_dsc_init(struct nt36532 *nt)
 
 	dsc->dsc_version_major = 1;
 	dsc->dsc_version_minor = 1;
-	dsc->pic_width = nt->desc->mode->hdisplay / 2;
-	dsc->pic_height = nt->desc->mode->vdisplay;
+	dsc->pic_width = nt->desc->modes[0].hdisplay / 2;
+	dsc->pic_height = nt->desc->modes[0].vdisplay;
 	dsc->slice_count = 2;
 	dsc->slice_width = dsc->pic_width / dsc->slice_count;
 	dsc->slice_height = 20;
@@ -298,17 +315,32 @@ static void nt36532_remove(struct mipi_dsi_device *dsi)
 	drm_panel_remove(&nt->panel);
 }
 
-/* The 144 Hz mode; the frame is 2 x 1472 pixels wide, one stripe per link. */
-static const struct drm_display_mode tb373fu_tianma_mode = {
-	DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-		 890618, 2944, 2944 + 36, 2944 + 36 + 6, 2944 + 36 + 6 + 31, 0,
-		 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
-	.width_mm = 274,
-	.height_mm = 171,
+/*
+ * 120 Hz and 60 Hz modes; the frame is 2 x 1472 pixels wide, one stripe per
+ * link. The wider horizontal porches (hfp 90, hsa 10, hbp 88) give the
+ * NT36532 TDDI controller the line-blanking time needed for active stylus
+ * sensing, which its 144 Hz timing cannot carry.
+ */
+static const struct drm_display_mode tb373fu_tianma_modes[] = {
+	{
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+			 770472, 2944, 2944 + 90, 2944 + 90 + 10, 2944 + 90 + 10 + 88, 0,
+			 1840, 1840 + 26, 1840 + 26 + 2, 1840 + 26 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
+	{
+		DRM_MODE("2944x1840", DRM_MODE_TYPE_DRIVER,
+			 770472, 2944, 2944 + 90, 2944 + 90 + 10, 2944 + 90 + 10 + 88, 0,
+			 1840, 1840 + 2076, 1840 + 2076 + 2, 1840 + 2076 + 2 + 182, 0, 0),
+		.width_mm = 274,
+		.height_mm = 171,
+	},
 };
 
 static const struct nt36532_desc tb373fu_tianma = {
-	.mode = &tb373fu_tianma_mode,
+	.modes = tb373fu_tianma_modes,
+	.num_modes = ARRAY_SIZE(tb373fu_tianma_modes),
 	.hs_rate = 998137000,
 	.init = tb373fu_tianma_init,
 };

@@ -153,6 +153,9 @@ struct nvt_ts_data {
 	/* The stylus types of novatek,pen-type (0: no such commands) and in use. */
 	uint8_t pen_type_dt;
 	uint8_t pen_type;
+	/* Optional host command to enable/disable pen sensing (novatek,pen-enable-cmd). */
+	uint8_t pen_enable_cmd[4];
+	uint8_t pen_enable_cmd_len;
 	uint8_t x_gang_num;
 	uint8_t y_gang_num;
 	struct input_dev *pen_input_dev;

@@ -384,6 +384,15 @@ static int32_t nvt_set_pen_type(bool awake)
 	uint8_t cmd[3] = { NVT_CMD_EXT, 0, NVT_PEN_UPLINK_AWAKE };
 	uint8_t type = awake ? ts->pen_type : 0;
 
+	if (ts->pen_enable_cmd_len) {
+		uint8_t pcmd[4];
+
+		memcpy(pcmd, ts->pen_enable_cmd, ts->pen_enable_cmd_len);
+		if (!awake)
+			pcmd[ts->pen_enable_cmd_len - 1] = 0;
+		return nvt_cmd_write(pcmd, ts->pen_enable_cmd_len);
+	}
+
 	if (!ts->pen_type_dt)
 		return 0;
 
@@ -889,6 +898,18 @@ static int32_t nvt_parse_dt(struct device *dev)
 		      of_property_read_bool(np, "novatek,pen-opp");
 	NVT_LOG("novatek,pen-opp=%d\n", ts->pen_opp);
 
+	if (ts->pen_support) {
+		int len = of_property_count_u8_elems(np, "novatek,pen-enable-cmd");
+
+		if (len > 0 && len <= (int)sizeof(ts->pen_enable_cmd)) {
+			if (!of_property_read_u8_array(np, "novatek,pen-enable-cmd",
+						       ts->pen_enable_cmd, len))
+				ts->pen_enable_cmd_len = len;
+		} else if (len > (int)sizeof(ts->pen_enable_cmd)) {
+			NVT_ERR("novatek,pen-enable-cmd length %d is invalid\n", len);
+		}
+	}
+
 	ret = of_property_read_u32(np, "novatek,spi-rd-fast-addr", &SPI_RD_FAST_ADDR);
 	if (ret) {
 		NVT_LOG("not support novatek,spi-rd-fast-addr\n");
@@ -1165,16 +1186,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 	}
 
-	/* An uplink frame carries no touch data: its payload would parse as contacts. */
-	if (ts->pen_opp && (point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
-		nvt_pen_uplink_frame(point_data);
+	/* Protocol frames (input_id 30) carry no touch data: their payload would parse as contacts. */
+	if ((point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
+		if (ts->pen_opp)
+			nvt_pen_uplink_frame(point_data);
 		goto XFER_ERROR;
 	}
 
 	for (i = 0; i < ts->max_touch_num; i++) {
 		position = 1 + 6 * i;
 		input_id = (uint8_t)(point_data[position + 0] >> 3);
-		if (input_id > ts->max_touch_num)
+		if (!input_id || input_id > ts->max_touch_num)
 			continue;
 
 		if (((point_data[position] & 0x07) == 0x01) ||
@@ -1265,8 +1287,19 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				pen_btn2 |= ts->pen_inject_btn[1];
 				input_report_abs(ts->pen_input_dev, ABS_PRESSURE, pen_pressure);
 				input_report_key(ts->pen_input_dev, BTN_TOUCH, !!pen_pressure);
-				input_report_abs(ts->pen_input_dev, ABS_TILT_X, pen_tilt_x);
-				input_report_abs(ts->pen_input_dev, ABS_TILT_Y, pen_tilt_y);
+				{
+					int tilt_x = pen_tilt_x;
+					int tilt_y = pen_tilt_y;
+
+					if (ts->pen_prop.invert_x)
+						tilt_x = -tilt_x;
+					if (ts->pen_prop.invert_y)
+						tilt_y = -tilt_y;
+					if (ts->pen_prop.swap_x_y)
+						swap(tilt_x, tilt_y);
+					input_report_abs(ts->pen_input_dev, ABS_TILT_X, tilt_x);
+					input_report_abs(ts->pen_input_dev, ABS_TILT_Y, tilt_y);
+				}
 				input_report_abs(ts->pen_input_dev, ABS_DISTANCE, pen_distance);
 				if (pen_distance || pen_pressure) {
 					cancel_delayed_work(&ts->pen_out_work);
@@ -1280,8 +1313,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				input_report_key(ts->pen_input_dev, BTN_STYLUS2, pen_btn2);
 				// TBD: pen battery event report
 				// NVT_LOG("pen_battery=%d\n", pen_battery);
-			} else if (pen_format_id == 0xF0) {
-				// report Pen ID
+			} else if (pen_format_id == 0xF0 || pen_format_id == 0xF1) {
+				// Pen MAC address (0xF0) or Pen ID (0xF1) packet
 			} else {
 				dev_warn_ratelimited(&ts->client->dev,
 						     "unknown pen format id 0x%02x\n",

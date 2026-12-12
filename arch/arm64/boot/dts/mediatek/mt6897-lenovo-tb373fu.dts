@@ -474,10 +474,15 @@
 		irq-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
 		novatek,pen-support;
+		novatek,pen-max-pressure = <4095>;
+		novatek,pen-enable-cmd = [7b 01];
 		panel = <&panel>;
 		firmware-name = "novatek_ts_fw_tm.bin";
 		touchscreen-size-x = <18400>;
 		touchscreen-size-y = <29440>;
+		/* The 274 x 171 mm panel, in the controller's portrait axes. */
+		touchscreen-x-mm = <171>;
+		touchscreen-y-mm = <274>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
 	};
