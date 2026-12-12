@@ -18,7 +18,10 @@ device tree (reset on GPIO 16, interrupt on GPIO 112, the phone's own
 - registers the TA's two host services through
   `qcom_scm_qseecom_listener_register()`: the plain file service (ID
   `0xa`, 20 KiB) and the GlobalPlatform secure-file service (ID `0x7000`,
-  504 KiB) that carries the template database. When the TA asks for a file
+  504 KiB) that carries the template database. The GPFS buffer is
+  allocated first so it starts at the 1 MiB-aligned pool base: TZ accepts
+  the registration anywhere, but the TA's secure-file layer fails every
+  store and load (`-6`, no request sent) unless the buffer is there. When the TA asks for a file
   while a call runs, the SCM call returns INCOMPLETE with that ID and the
   kernel hands the request to the listener node,
 - exposes two misc devices:

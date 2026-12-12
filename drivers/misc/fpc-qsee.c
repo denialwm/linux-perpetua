@@ -415,14 +415,22 @@ static void fpc_free_buffers(struct fpc_qsee *d)
 
 static int fpc_listener_setup(struct fpc_qsee *d)
 {
-	int i, ret;
+	/*
+	 * GPFS first: the secure world only serves the 504 KiB GPFS listener
+	 * when its buffer starts at the pool base (1 MiB aligned).  Elsewhere
+	 * the registration still succeeds, but the application's secure-file
+	 * layer fails before it sends a request.
+	 */
+	static const int order[FPC_LISTENER_SLOTS] = { 1, 0 };
+	int k, i, ret;
 
 	d->lst_id[0] = FPC_FS_LISTENER_ID;
 	d->lst_size[0] = FPC_FS_LISTENER_SIZE;
 	d->lst_id[1] = FPC_GPFS_LISTENER_ID;
 	d->lst_size[1] = FPC_GPFS_LISTENER_SIZE;
 
-	for (i = 0; i < FPC_LISTENER_SLOTS; i++) {
+	for (k = 0; k < FPC_LISTENER_SLOTS; k++) {
+		i = order[k];
 		d->lst_buf[i] = qcom_tzmem_alloc(d->pool, d->lst_size[i],
 						 GFP_KERNEL);
 		if (!d->lst_buf[i]) {
@@ -462,6 +470,9 @@ static int fpc_listener_setup(struct fpc_qsee *d)
 		}
 
 		d->lst_registered[i] = true;
+		dev_dbg(d->dev, "listener %#x at %pa, %zu bytes\n", d->lst_id[i],
+			&(phys_addr_t){ qcom_tzmem_to_phys(d->lst_buf[i]) },
+			d->lst_size[i]);
 	}
 	return 0;
 
@@ -537,25 +548,27 @@ static int fpc_probe(struct platform_device *pdev)
 			ret = PTR_ERR(d->pool);
 			goto err_pool;
 		}
-		d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-		d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-		d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
-		if (!d->req || !d->rsp || !d->sh) {
-			ret = -ENOMEM;
-			goto err_pool;
-		}
 	}
 
 	/*
 	 * Register the host services before the application starts, the order
 	 * the listener was first verified in: the TA asks for them as soon as
-	 * it touches its database.
+	 * it touches its database.  The command buffers come after them, so
+	 * the GPFS buffer keeps the pool base.
 	 */
 	ret = fpc_listener_setup(d);
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "cannot register listener %#x\n",
 			      FPC_FS_LISTENER_ID);
 		goto err_pool;
+	}
+
+	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+	if (!d->req || !d->rsp || !d->sh) {
+		ret = -ENOMEM;
+		goto err_listener;
 	}
 
 	ret = request_firmware(&fw, firmware, &pdev->dev);
