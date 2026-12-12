@@ -180,6 +180,19 @@ static int ffa_version_check(u32 *version)
 		FFA_MINOR_VERSION(ver.a0));
 	*version = ffa_compatible_version_find(ver.a0);
 
+	/*
+	 * Some hypervisors (e.g. MediaTek GenieZone) record the caller's
+	 * requested version from FFA_VERSION even when returning a lower
+	 * firmware version, and reject subsequent calls if the requested
+	 * version was newer than they recognize. Re-negotiate with the
+	 * downgraded version so both sides agree.
+	 */
+	if (*version < FFA_DRIVER_VERSION) {
+		invoke_ffa_fn((ffa_value_t){
+			      .a0 = FFA_VERSION, .a1 = *version,
+			      }, &ver);
+	}
+
 	return 0;
 }
 
