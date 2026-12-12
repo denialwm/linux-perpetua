@@ -2251,7 +2251,7 @@ static int ov50d40_init_controls(struct ov50d40 *ov50d40)
 						OV50D40_PIXEL_RATE);
 
 	hblank = mode->hts - mode->width;
-	ov50d40->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &ov50d40_ctrl_ops,
+	ov50d40->hblank = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
 					    V4L2_CID_HBLANK, hblank,
 					    hblank, 1, hblank);
 	if (ov50d40->hblank)
