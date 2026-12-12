@@ -284,7 +284,9 @@ static void dpu_dp_unmute_work_fn(struct work_struct *work)
 
 static void dpu_dp_apply(struct dpu *dpu)
 {
-	dpu_ovl_scanout_one(dpu, dpu->ovl2, &dpu->dp_pending);
+	dpu_ovl_scanout_one(dpu, dpu->ovl2, &dpu->dp_pending, 0);
+	if (dpu->dp_dual)
+		dpu_ovl_scanout_one(dpu, dpu->ovl6, &dpu->dp_pending, 1);
 	dpu->dp_has_pending = false;
 	dpu->dp_armed = true;
 	dpu->dp_armed_event = dpu->dp_pending_event;
@@ -346,6 +348,12 @@ static irqreturn_t dpu_dp_intf_irq(int irq, void *data)
 	status = dpu_dp_intf_irq_status(dpu);
 	if (!status)
 		return IRQ_NONE;
+
+	if (dpu_dp_intf_underflow(status)) {
+		dpu_dp_intf_mask_underflow(dpu);
+		dev_warn(dpu->drm.dev, "DP_INTF0 underflow (dual=%d)\n",
+			 dpu->dp_dual);
+	}
 
 	if (dpu_dp_intf_vsync(status)) {
 		if (dpu->dp_vsync_count < 4) {
@@ -833,6 +841,8 @@ static void dpu_dp_plane_atomic_update(struct drm_plane *plane,
 	layer->height = drm_rect_height(&plane_state->dst);
 	layer->pitch = fb->pitches[0];
 	layer->addr[0] = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+	layer->addr[1] = layer->addr[0] +
+			 (layer->width / 2) * fb->format->cpp[0];
 }
 
 static void dpu_dp_plane_atomic_disable(struct drm_plane *plane,
@@ -900,11 +910,21 @@ static void dpu_dp_crtc_atomic_enable(struct drm_crtc *crtc,
 				      struct drm_atomic_commit *state)
 {
 	struct dpu *dpu = to_dpu(crtc->dev);
+	struct drm_crtc_state *crtc_state =
+		drm_atomic_get_new_crtc_state(state, crtc);
 
+	dpu->dp_dual = dpu->ovl6 && dpu->dp_merge &&
+		       crtc_state->adjusted_mode.clock > 600000 &&
+		       (crtc_state->adjusted_mode.hdisplay % 2) == 0;
 	dpu->dp_active = true;
 	dpu->dp_vsync_count = 0;
 	dpu_route_dp_clocks_on(dpu);
 	drm_crtc_vblank_on(crtc);
+	dev_info(dpu->drm.dev, "DP CRTC enable: %dx%d@%d pclk=%u kHz dual=%d\n",
+		 crtc_state->adjusted_mode.hdisplay,
+		 crtc_state->adjusted_mode.vdisplay,
+		 drm_mode_vrefresh(&crtc_state->adjusted_mode),
+		 crtc_state->adjusted_mode.clock, dpu->dp_dual);
 }
 
 static void dpu_dp_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -932,7 +952,9 @@ static void dpu_dp_crtc_atomic_disable(struct drm_crtc *crtc,
 	}
 	spin_unlock_irq(&crtc->dev->event_lock);
 
-	dpu_ovl_scanout_one(dpu, dpu->ovl2, &off);
+	dpu_ovl_scanout_one(dpu, dpu->ovl2, &off, 0);
+	if (dpu->dp_dual)
+		dpu_ovl_scanout_one(dpu, dpu->ovl6, &off, 1);
 	drm_crtc_vblank_off(crtc);
 
 	spin_lock_irq(&crtc->dev->event_lock);
@@ -946,6 +968,7 @@ static void dpu_dp_crtc_atomic_disable(struct drm_crtc *crtc,
 	synchronize_irq(dpu->ovl2_irq);
 	synchronize_irq(dpu->dp_intf_irq);
 	dpu_route_dp_clocks_off(dpu);
+	dpu->dp_dual = false;
 }
 
 static int dpu_dp_crtc_enable_vblank(struct drm_crtc *crtc)
@@ -966,10 +989,12 @@ static void dpu_dp_crtc_disable_vblank(struct drm_crtc *crtc)
 static enum drm_mode_status dpu_dp_crtc_mode_valid(struct drm_crtc *crtc,
 						   const struct drm_display_mode *mode)
 {
+	struct dpu *dpu = to_dpu(crtc->dev);
+
+	if (dpu->dp)
+		return dpu_dp_mode_valid(dpu->dp, mode);
 	if (mode->hdisplay > 3840 || mode->vdisplay > 2160)
 		return MODE_BAD;
-	if (mode->clock > 600000)
-		return MODE_CLOCK_HIGH;
 	return MODE_OK;
 }
 
@@ -1395,6 +1420,11 @@ static int dpu_probe(struct platform_device *pdev)
 				dpu->hwv = NULL;
 
 			dpu->ovl2 = dpu->ovlsys[0] + dpu->soc->ovl2_offset;
+			if (dpu->soc->num_pipes > 1 && dpu->soc->dp_merge_offset) {
+				dpu->ovl6 = dpu->ovlsys[1] + dpu->soc->ovl2_offset;
+				dpu->dp_merge = dpu->dispsys[0] +
+						dpu->soc->dp_merge_offset;
+			}
 			dpu->dp_intf = dpu->dispsys[0] + dpu->soc->dp_intf_offset;
 			INIT_WORK(&dpu->dp_unmute_work, dpu_dp_unmute_work_fn);
 
@@ -1481,6 +1511,7 @@ static const struct dpu_soc mt6897_dpu = {
 	.ovl_offset = 0x2000,
 	.ovl2_offset = 0x4000,
 	.dp_intf_offset = 0xb000,
+	.dp_merge_offset = 0x11000,
 	.dsc_offset = 0xc000,
 	.dsi_offset = 0xd000,
 	.cmdq_offset = 0xd00,

@@ -44,6 +44,7 @@ struct dpu_soc {
 	unsigned int ovl_2l_offset;
 	unsigned int ovl2_offset;
 	unsigned int dp_intf_offset;
+	unsigned int dp_merge_offset;
 	unsigned int rdma_offset;
 	unsigned int postmask_offset;
 	unsigned int smi_common_offset;
@@ -109,7 +110,9 @@ struct dpu {
 	void __iomem *dispsys[DPU_MAX_PIPES];
 	void __iomem *ovl[DPU_MAX_PIPES];
 	void __iomem *ovl2;
+	void __iomem *ovl6;
 	void __iomem *dp_intf;
+	void __iomem *dp_merge;
 	void __iomem *dsc[DPU_MAX_PIPES];
 	void __iomem *dsi[DPU_MAX_PIPES];
 	struct regmap *topckgen;
@@ -120,6 +123,7 @@ struct dpu {
 	bool dsi_powered;
 	bool dsi_active;
 	bool dp_active;
+	bool dp_dual;
 	int irq;
 	int dsi_irq;
 	int ovl2_irq;
@@ -210,11 +214,15 @@ void dpu_dp_intf_start(struct dpu *dpu);
 void dpu_dp_intf_stop(struct dpu *dpu);
 u32 dpu_dp_intf_irq_status(struct dpu *dpu);
 bool dpu_dp_intf_vsync(u32 status);
+bool dpu_dp_intf_underflow(u32 status);
+void dpu_dp_intf_mask_underflow(struct dpu *dpu);
 
 extern struct platform_driver dpu_dp_platform_driver;
 struct dpu_dp *dpu_dp_find_by_of_node(struct device_node *np);
 void dpu_dp_attach_dpu(struct dpu_dp *dp, struct dpu *dpu);
 bool dpu_dp_is_connected(struct dpu_dp *dp);
+enum drm_mode_status dpu_dp_mode_valid(struct dpu_dp *dp,
+				       const struct drm_display_mode *mode);
 const struct drm_edid *dpu_dp_read_edid(struct dpu_dp *dp,
 					struct drm_connector *connector);
 int dpu_dp_enable(struct dpu_dp *dp, const struct drm_display_mode *mode);
@@ -248,7 +256,8 @@ void dpu_ovl_disable_layers(void __iomem *ovl);
 void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 		     unsigned int pipe);
 void dpu_ovl_scanout_one(struct dpu *dpu, void __iomem *ovl,
-			 const struct dpu_scanout *scanout);
+			 const struct dpu_scanout *scanout,
+			 unsigned int pipe);
 void dpu_ovl_irq_enable(void __iomem *ovl, bool enable);
 void dpu_ovl_irq_enable_start(void __iomem *ovl, bool enable);
 bool dpu_ovl_frame_start_pending(void __iomem *ovl);

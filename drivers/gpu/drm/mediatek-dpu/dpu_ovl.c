@@ -218,18 +218,19 @@ void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 }
 
 void dpu_ovl_scanout_one(struct dpu *dpu, void __iomem *ovl,
-			 const struct dpu_scanout *scanout)
+			 const struct dpu_scanout *scanout,
+			 unsigned int pipe)
 {
 	const struct dpu_layer *layer = &scanout->layers[0];
 	u32 src_con = 0;
 
 	if (layer->enabled) {
 		src_con = OVL_SRC_CON_LAYER_EN(0);
-		writel(lower_32_bits(layer->addr[0]), ovl + OVL_L_ADDR(0));
+		writel(lower_32_bits(layer->addr[pipe]), ovl + OVL_L_ADDR(0));
 		if (dpu->soc->dma_bits > 32)
 			ovl_update_bits(ovl, OVL_L_ADDR_MSB(0),
 					OVL_L_ADDR_MSB_BODY,
-					upper_32_bits(layer->addr[0]));
+					upper_32_bits(layer->addr[pipe]));
 		writel(FIELD_PREP(OVL_L_PITCH_MSB_SRC, layer->pitch >> 16),
 		       ovl + OVL_L_PITCH_MSB(0));
 		writel(0, ovl + OVL_L_CLIP(0));

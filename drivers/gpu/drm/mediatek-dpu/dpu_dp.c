@@ -1071,16 +1071,15 @@ int dpu_dp_enable(struct dpu_dp *dp, const struct drm_display_mode *mode)
 		return ret;
 	}
 
-	/* Refresh DPCD caps and wake sink */
-	ret = drm_dp_dpcd_read(&dp->aux, DP_DPCD_REV, dp->rx_cap,
-			       sizeof(dp->rx_cap));
+	/* Wake sink and refresh DPCD caps (including DP 1.4 extended caps) */
+	drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER, DP_SET_POWER_D0);
+	usleep_range(1000, 2000);
+	ret = drm_dp_read_dpcd_caps(&dp->aux, dp->rx_cap);
 	if (ret < 0) {
 		dev_err(dp->dev, "DPCD read failed: %d\n", ret);
 		mutex_unlock(&dp->lock);
 		return ret;
 	}
-	drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER, DP_SET_POWER_D0);
-	usleep_range(1000, 2000);
 
 	max_lanes = min_t(unsigned int, dp->typec_lanes ? dp->typec_lanes : 4,
 			  drm_dp_max_lane_count(dp->rx_cap));
@@ -1097,7 +1096,7 @@ int dpu_dp_enable(struct dpu_dp *dp, const struct drm_display_mode *mode)
 				continue;
 			link_kbps = (u64)drm_dp_bw_code_to_link_rate(rates[i]) *
 				    lanes * 8ULL;
-			if (link_kbps < req_kbps)
+			if (link_kbps * 97ULL / 100ULL < req_kbps)
 				continue;
 			ret = dp_train_rate_lanes(dp, rates[i], lanes);
 			if (!ret)
@@ -1241,6 +1240,39 @@ bool dpu_dp_is_connected(struct dpu_dp *dp)
 	return conn;
 }
 
+enum drm_mode_status dpu_dp_mode_valid(struct dpu_dp *dp,
+				       const struct drm_display_mode *mode)
+{
+	unsigned int max_lanes;
+	u8 max_rate;
+	u64 link_kbps, req_kbps;
+
+	if (mode->hdisplay > 3840 || mode->vdisplay > 2160)
+		return MODE_BAD;
+
+	mutex_lock(&dp->lock);
+	if (!dp->connected) {
+		mutex_unlock(&dp->lock);
+		return MODE_OK;
+	}
+	max_lanes = min_t(unsigned int, dp->typec_lanes ? dp->typec_lanes : 4,
+			  drm_dp_max_lane_count(dp->rx_cap));
+	max_rate = min_t(u8, dp->rx_cap[DP_MAX_LINK_RATE], DP_LINK_BW_8_1);
+	mutex_unlock(&dp->lock);
+
+	if (!max_lanes || !max_rate)
+		return MODE_CLOCK_HIGH;
+
+	/* 8bpc RGB = 24 bpp, with 3% margin for DP TU framing overhead */
+	link_kbps = (u64)drm_dp_bw_code_to_link_rate(max_rate) *
+		    max_lanes * 8ULL;
+	req_kbps = (u64)mode->clock * 24ULL;
+	if (req_kbps > link_kbps * 97ULL / 100ULL)
+		return MODE_CLOCK_HIGH;
+
+	return MODE_OK;
+}
+
 const struct drm_edid *dpu_dp_read_edid(struct dpu_dp *dp,
 					struct drm_connector *connector)
 {
@@ -1281,8 +1313,7 @@ static void dp_hpd_work(struct work_struct *work)
 			drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER,
 					   DP_SET_POWER_D0);
 			mdelay(2);
-			ret = drm_dp_dpcd_read(&dp->aux, DP_DPCD_REV,
-					       dp->rx_cap, sizeof(dp->rx_cap));
+			ret = drm_dp_read_dpcd_caps(&dp->aux, dp->rx_cap);
 			mutex_lock(&dp->lock);
 			if (ret < 0) {
 				dev_warn(dp->dev,
@@ -1295,9 +1326,8 @@ static void dp_hpd_work(struct work_struct *work)
 				drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER,
 						   DP_SET_POWER_D0);
 				mdelay(2);
-				ret = drm_dp_dpcd_read(&dp->aux, DP_DPCD_REV,
-						       dp->rx_cap,
-						       sizeof(dp->rx_cap));
+				ret = drm_dp_read_dpcd_caps(&dp->aux,
+							    dp->rx_cap);
 				mutex_lock(&dp->lock);
 			}
 			if (ret >= 0) {

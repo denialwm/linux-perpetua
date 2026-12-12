@@ -176,7 +176,7 @@ void dpu_dp_intf_config(struct dpu *dpu, const struct drm_display_mode *mode)
 	writel(rw_times, base + DP_INTF_BUF_RW_TIMES);
 	writel(readl(base + DP_INTF_BUF_CON0) | DP_INTF_BUF_EN |
 	       DP_INTF_BUF_UF_NO_BLOCK, base + DP_INTF_BUF_CON0);
-	writel(0, base + DP_INTF_SW_NP_SEL);
+	writel(dpu->dp_dual ? 1 : 0, base + DP_INTF_SW_NP_SEL);
 }
 
 void dpu_dp_intf_start(struct dpu *dpu)
@@ -186,7 +186,7 @@ void dpu_dp_intf_start(struct dpu *dpu)
 	writel(readl(base + DP_INTF_INTSTA) & ~0xfU, base + DP_INTF_INTSTA);
 	writel(readl(base + DP_INTF_RST) | DP_INTF_RST_BIT, base + DP_INTF_RST);
 	writel(readl(base + DP_INTF_RST) & ~DP_INTF_RST_BIT, base + DP_INTF_RST);
-	writel(DP_INTF_INT_VSYNC, base + DP_INTF_INTEN);
+	writel(DP_INTF_INT_VSYNC | DP_INTF_INT_UNDERFLOW, base + DP_INTF_INTEN);
 	writel(DP_INTF_EN_BIT, base + DP_INTF_EN);
 }
 
@@ -207,10 +207,23 @@ u32 dpu_dp_intf_irq_status(struct dpu *dpu)
 	if (status)
 		writel(readl(base + DP_INTF_INTSTA) & ~status,
 		       base + DP_INTF_INTSTA);
-	return status;
+	return status & readl(base + DP_INTF_INTEN);
 }
 
 bool dpu_dp_intf_vsync(u32 status)
 {
 	return !!(status & DP_INTF_INT_VSYNC);
+}
+
+bool dpu_dp_intf_underflow(u32 status)
+{
+	return !!(status & DP_INTF_INT_UNDERFLOW);
+}
+
+void dpu_dp_intf_mask_underflow(struct dpu *dpu)
+{
+	void __iomem *base = dpu->dp_intf;
+
+	writel(readl(base + DP_INTF_INTEN) & ~DP_INTF_INT_UNDERFLOW,
+	       base + DP_INTF_INTEN);
 }
