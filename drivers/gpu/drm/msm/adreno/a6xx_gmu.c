@@ -1857,14 +1857,19 @@ static int a6xx_gmu_rpmh_arc_votes_init(struct device *dev, u32 *votes,
 		}
 
 		if (j == pri_count) {
-			DRM_DEV_ERROR(dev,
-				      "Level %u not found in the RPMh list\n",
-				      level);
-			DRM_DEV_ERROR(dev, "Available levels:\n");
-			for (j = 0; j < pri_count; j++)
-				DRM_DEV_ERROR(dev, "  %u\n", pri[j]);
+			/*
+			 * Some devices (e.g. OnePlus 6 / SDM845) expose fewer
+			 * RPMh corners than the generic OPP table asks for.
+			 * Clamp to the highest corner the firmware advertises
+			 * instead of failing the whole GPU probe.
+			 */
+			u8 best = 0;
 
-			return -EINVAL;
+			for (j = 0; j < pri_count; j++)
+				if (pri[j] > pri[best])
+					best = j;
+			pindex = best;
+			j = 0;
 		}
 
 		/*
@@ -1927,14 +1932,14 @@ static int a6xx_gmu_rpmh_dep_votes_init(struct device *dev, u32 *votes,
 		}
 
 		if (j == count) {
-			DRM_DEV_ERROR(dev,
-				      "Mx Level %u not found in the RPMh list\n",
-				      level);
-			DRM_DEV_ERROR(dev, "Available levels:\n");
-			for (j = 0; j < count; j++)
-				DRM_DEV_ERROR(dev, "  %u\n", mx[j]);
+			/* Clamp to the highest MX corner the firmware has. */
+			u8 best = 0;
 
-			return -EINVAL;
+			for (j = 0; j < count; j++)
+				if (mx[j] > mx[best])
+					best = j;
+			index = best;
+			j = 0;
 		}
 
 		/*
