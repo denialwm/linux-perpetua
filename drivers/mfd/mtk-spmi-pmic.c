@@ -9,6 +9,7 @@
  * AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
  */
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/gfp.h>
@@ -246,7 +247,12 @@ static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 
 			status &= ~BIT(bit);
 
-			generic_handle_domain_irq_safe(pmic->dom, hwirq);
+			if (generic_handle_domain_irq_safe(pmic->dom, hwirq) < 0) {
+				unsigned int con_reg = irq_grp->con_reg +
+						       pmic->variant->con_reg_len * i;
+
+				regmap_clear_bits(regmap, con_reg, BIT(bit));
+			}
 		} while (status);
 	}
 
@@ -274,8 +280,14 @@ static void mtk_spmi_pmic_handle_chained_irq(struct irq_desc *desc)
 			return;
 		}
 
-		/* This is very unlikely to happen */
+		/*
+		 * Always acknowledge RCS even when no group status bit is set,
+		 * otherwise the PMIC stops raising all future RCS interrupts.
+		 */
 		if (val == 0) {
+			ret = regmap_write(regmap, MTK_SPMI_PMIC_RCS_IRQ_DONE, 1);
+			if (ret)
+				dev_warn(pmic->dev, "Could not clear RCS flag!\n");
 			chained_irq_exit(chip, desc);
 			return;
 		}
@@ -318,6 +330,7 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 {
 	struct fwnode_handle *fwnode = of_fwnode_handle(dev->of_node);
 	struct mtk_spmi_pmic *pmic;
+	unsigned int i, j;
 	int ret;
 
 	pmic = devm_kzalloc(dev, sizeof(*pmic), GFP_KERNEL);
@@ -340,7 +353,25 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 	if (ret)
 		return ret;
 
-	irq_set_chained_handler_and_data(pmic->irq, mtk_spmi_pmic_handle_chained_irq, pmic);
+	/*
+	 * Mask and clear all PMIC interrupts before enabling the chained
+	 * handler so unmapped interrupts left enabled by the bootloader
+	 * cannot storm the host CPU. Wait for the PMIC's slow clock domain
+	 * to drop pending status before acknowledging RCS.
+	 */
+	for (i = 0; i < variant->num_groups; i++) {
+		const struct mtk_spmi_pmic_irq_grp *irq_grp = &variant->pmic_irq[i];
+
+		for (j = 0; j < irq_grp->num_int_regs; j++) {
+			unsigned int con_reg = irq_grp->con_reg +
+					       variant->con_reg_len * j;
+
+			regmap_write(regmap, con_reg, 0);
+			regmap_write(regmap, irq_grp->sta_reg + j, 0xff);
+		}
+	}
+
+	usleep_range(200, 300);
 
 	/*
 	 * The PMIC raises no new RCS until the last one is acknowledged, and
@@ -350,6 +381,8 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 	ret = regmap_write(regmap, MTK_SPMI_PMIC_RCS_IRQ_DONE, 1);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot acknowledge RCS\n");
+
+	irq_set_chained_handler_and_data(pmic->irq, mtk_spmi_pmic_handle_chained_irq, pmic);
 
 	return 0;
 }
