@@ -79,10 +79,16 @@ static ssize_t qsee_app_write(struct file *file, const char __user *ubuf,
 static ssize_t qsee_app_read(struct file *file, char __user *ubuf, size_t n,
 			     loff_t *pos)
 {
+	/*
+	 * The channel carries one command at a time: every read returns the
+	 * whole reply from its start, whatever the file position is, so a
+	 * client simply writes and reads.
+	 */
 	if (n < QSEE_APP_BUF_SIZE)
 		return -EINVAL;
-	return simple_read_from_buffer(ubuf, n, pos, qsee_app.rsp,
-				       QSEE_APP_BUF_SIZE);
+	if (copy_to_user(ubuf, qsee_app.rsp, QSEE_APP_BUF_SIZE))
+		return -EFAULT;
+	return QSEE_APP_BUF_SIZE;
 }
 
 static long qsee_app_ioctl(struct file *file, unsigned int cmd,
