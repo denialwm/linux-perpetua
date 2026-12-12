@@ -399,11 +399,16 @@ void hci_uart_unregister_device(struct hci_uart *hu)
 	cancel_work_sync(&hu->init_ready);
 	if (test_bit(HCI_UART_REGISTERED, &hu->flags))
 		hci_unregister_dev(hdev);
-	hci_free_dev(hdev);
 
 	cancel_work_sync(&hu->write_work);
 
+	/*
+	 * Close the protocol before dropping the last reference to hdev: a
+	 * protocol may keep files in hdev's debugfs directory, which goes
+	 * when hdev is released.
+	 */
 	hu->proto->close(hu);
+	hci_free_dev(hdev);
 
 	if (test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
 		clear_bit(HCI_UART_PROTO_READY, &hu->flags);
