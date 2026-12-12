@@ -326,9 +326,9 @@ mt7921_mcu_rx_unsolicited_event(struct mt792x_dev *dev, struct sk_buff *skb)
 	struct mt76_connac2_mcu_rxd *rxd;
 
 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
-	dev_info(dev->mt76.dev, "EXPERIMENT event %02x ext %02x seq %u len %u data %*ph\n",
-		 rxd->eid, rxd->ext_eid, rxd->seq, skb->len,
-		 min_t(int, skb->len - (int)sizeof(*rxd), 8), skb->data + sizeof(*rxd));
+	dev_dbg(dev->mt76.dev, "EXPERIMENT event %02x ext %02x seq %u len %u data %*ph\n",
+		rxd->eid, rxd->ext_eid, rxd->seq, skb->len,
+		min_t(int, skb->len - (int)sizeof(*rxd), 8), skb->data + sizeof(*rxd));
 	switch (rxd->eid) {
 	case MCU_EVENT_BSS_BEACON_LOSS:
 		mt7921_mcu_connection_loss_event(dev, skb);
@@ -391,11 +391,11 @@ void mt7921_mcu_rx_event(struct mt792x_dev *dev, struct sk_buff *skb)
 	}
 
 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
-	dev_info(dev->mt76.dev, "EXPERIMENT rxev eid %02x ext %02x seq %u opt %02x len %u\n",
-		 rxd->eid, rxd->ext_eid, rxd->seq, rxd->option, skb->len);
+	dev_dbg(dev->mt76.dev, "EXPERIMENT rxev eid %02x ext %02x seq %u opt %02x len %u\n",
+		rxd->eid, rxd->ext_eid, rxd->seq, rxd->option, skb->len);
 	if (rxd->eid == 0x0d)
-		dev_info(dev->mt76.dev, "EXPERIMENT scan done %*ph\n", 24,
-			 skb->data + sizeof(*rxd));
+		dev_dbg(dev->mt76.dev, "EXPERIMENT scan done %*ph\n", 24,
+			skb->data + sizeof(*rxd));
 
 	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
 		mt7921_mcu_uni_rx_unsolicited_event(dev, skb);
