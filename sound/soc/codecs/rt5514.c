@@ -112,7 +112,7 @@ int rt5514_set_gpio(int gpio, bool output)
 			 * any wait the transfer is dropped.
 			 */
 			if (rt5514_hs_gpiod)
-				gpiod_set_value(rt5514_hs_gpiod, 1);
+				gpiod_set_value_cansleep(rt5514_hs_gpiod, 1);
 			usleep_range(2000, 3000);
 			regmap_update_bits(rt5514_g_i2c_regmap, 0x18002070,
 					   1 << 8, 1 << 8);
@@ -127,7 +127,7 @@ int rt5514_set_gpio(int gpio, bool output)
 					   (1 << 21) | (1 << 22),
 					   (1 << 21) | (1 << 22));
 			if (rt5514_hs_gpiod)
-				gpiod_set_value(rt5514_hs_gpiod, 0);
+				gpiod_set_value_cansleep(rt5514_hs_gpiod, 0);
 		}
 		break;
 	default:
