@@ -24,8 +24,10 @@
 #include <linux/platform_device.h>
 
 #include <drm/drm_atomic.h>
+#include <drm/drm_encoder.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_modes.h>
 #include <drm/drm_print.h>
 #include <drm/drm_vblank.h>
 
@@ -33,6 +35,7 @@
 #include "exynos_drm_drv.h"
 #include "exynos_drm_plane.h"
 #include "gs101_drm_dpp.h"
+#include "gs101_drm_dsi.h"
 
 /* main bank */
 #define DECON_VERSION			0x0000
@@ -62,6 +65,13 @@
 #define  WIN_EN				BIT(0)
 
 #define GS101_DECON_WINDOWS		6
+#define GS101_DECON_BOOT_HZ		60
+
+struct gs101_decon_soc {
+	bool win_optional;
+	unsigned long mif_floor_hz;
+	unsigned long disp_floor_hz;
+};
 
 /*
  * Window blending is not programmed yet, so formats with alpha are not
@@ -73,6 +83,7 @@ static const uint32_t gs101_decon_formats[] = {
 
 struct gs101_decon {
 	struct device *dev;
+	const struct gs101_decon_soc *soc;
 	void __iomem *main;
 	void __iomem *win;
 	void __iomem *wincon;
@@ -81,12 +92,48 @@ struct gs101_decon {
 	struct exynos_drm_crtc *crtc;
 	struct exynos_drm_plane plane;
 	struct exynos_drm_plane_config config;
+	struct clk *mif;
+	struct clk *disp;
+	unsigned long mif_rest;
+	unsigned int vrefresh;
 	/* The window the bootloader left scanning out, and its size. */
 	unsigned int window;
 	unsigned int width;
 	unsigned int height;
 	bool active;
 };
+
+static void gs101_decon_set_floors(struct gs101_decon *decon, unsigned int hz)
+{
+	bool high = hz > GS101_DECON_BOOT_HZ;
+	int ret;
+
+	if (!decon->soc)
+		return;
+
+	if (decon->mif && decon->soc->mif_floor_hz) {
+		if (high && !decon->mif_rest)
+			decon->mif_rest = clk_get_rate(decon->mif);
+
+		ret = clk_set_min_rate(decon->mif,
+				       high ? decon->soc->mif_floor_hz : 0);
+		if (ret)
+			dev_warn(decon->dev, "MIF floor for %u Hz: %d\n",
+				 hz, ret);
+
+		if (!high && decon->mif_rest &&
+		    clk_get_rate(decon->mif) > decon->mif_rest)
+			clk_set_rate(decon->mif, decon->mif_rest);
+	}
+
+	if (decon->disp && decon->soc->disp_floor_hz) {
+		ret = clk_set_min_rate(decon->disp,
+				       high ? decon->soc->disp_floor_hz : 0);
+		if (ret)
+			dev_warn(decon->dev, "DISP floor for %u Hz: %d\n",
+				 hz, ret);
+	}
+}
 
 static int gs101_decon_enable_vblank(struct exynos_drm_crtc *crtc)
 {
@@ -104,24 +151,84 @@ static void gs101_decon_disable_vblank(struct exynos_drm_crtc *crtc)
 	writel(0, decon->main + DECON_INT_EN);
 }
 
+/* Let the DECON start a frame: unmask the trigger and enable it. */
+static void gs101_decon_start(struct gs101_decon *decon)
+{
+	u32 val;
+
+	/*
+	 * The windows latch separately from the global request; ask for all
+	 * of them, or the window keeps what the bootloader latched.
+	 */
+	writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
+	       SHD_REG_UP_REQ_WIN_ALL,
+	       decon->main + DECON_SHD_REG_UP_REQ);
+
+	val = readl(decon->main + DECON_TRIG_CON);
+	val &= ~HW_TRIG_MASK_DECON;
+	val |= HW_TRIG_EN;
+	writel(val, decon->main + DECON_TRIG_CON);
+}
+
 static void gs101_decon_atomic_enable(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
+	unsigned int vrefresh =
+		drm_mode_vrefresh(&crtc->base.state->adjusted_mode);
 
-	/* The trigger is unmasked by the flush that follows. */
+	decon->vrefresh = vrefresh ?: GS101_DECON_BOOT_HZ;
+	gs101_decon_set_floors(decon, decon->vrefresh);
+
 	decon->active = true;
+
+	/*
+	 * The trigger is armed by panel_prepared(), not here: the bridge chain
+	 * prepares the panel after this, and a frame asked for before the panel
+	 * is awake never completes. See gs101_decon_panel_prepared().
+	 */
+}
+
+/*
+ * The bridge chain has just prepared the panel, which is the first point at
+ * which the DECON can finish a frame: in command mode a frame only completes
+ * once the panel is awake and sending TE. Starting it any earlier leaves it
+ * waiting forever, and no later rewrite of TRIG_CON makes it move again.
+ */
+static void gs101_decon_panel_prepared(struct exynos_drm_crtc *crtc)
+{
+	struct gs101_decon *decon = crtc->ctx;
+
+	if (decon->active)
+		gs101_decon_start(decon);
+}
+
+/*
+ * The panel holds its always-on picture itself, so the DECON may stop: this
+ * is the vendor driver's screen_off mode where it stops sending frames. Doing
+ * it here, rather than in atomic_disable(), keeps the link alive for an
+ * ordinary blank, which is the case that used to wedge the display.
+ */
+static void gs101_decon_panel_off(struct exynos_drm_crtc *crtc)
+{
+	struct gs101_decon *decon = crtc->ctx;
+	u32 val = readl(decon->main + DECON_TRIG_CON);
+
+	writel(val | HW_TRIG_MASK_DECON, decon->main + DECON_TRIG_CON);
 }
 
 static void gs101_decon_atomic_disable(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
-	u32 val;
 
-	/* Stop transferring; the panel keeps showing the last frame. */
-	val = readl(decon->main + DECON_TRIG_CON);
-	writel(val | HW_TRIG_MASK_DECON, decon->main + DECON_TRIG_CON);
-
+	/*
+	 * Keep sending frames: the DPP is already pointed at a black buffer, so
+	 * the output goes dark without stopping the pipeline. The vendor driver
+	 * does the same by default, because a DECON whose trigger is masked here
+	 * never starts again once the panel has been put to sleep.
+	 */
 	decon->active = false;
+	gs101_decon_set_floors(decon, GS101_DECON_BOOT_HZ);
+	decon->vrefresh = GS101_DECON_BOOT_HZ;
 }
 
 static enum drm_mode_status
@@ -143,6 +250,31 @@ static int gs101_decon_atomic_check(struct exynos_drm_crtc *crtc,
 	struct gs101_decon *decon = crtc->ctx;
 	struct drm_plane_state *plane_state;
 	struct exynos_drm_plane_state *state;
+
+	if (crtc_state->mode_changed) {
+		struct drm_crtc_state *old_state =
+			drm_atomic_get_old_crtc_state(crtc_state->state,
+						      &decon->crtc->base);
+		const struct drm_display_mode *a = &old_state->mode;
+		const struct drm_display_mode *b = &crtc_state->mode;
+		struct drm_encoder *encoder;
+
+		if (old_state->enable && old_state->active &&
+		    crtc_state->enable && crtc_state->active &&
+		    !crtc_state->active_changed &&
+		    !crtc_state->connectors_changed &&
+		    !crtc_state->color_mgmt_changed &&
+		    a->hdisplay == b->hdisplay &&
+		    a->vdisplay == b->vdisplay &&
+		    a->vscan == b->vscan && a->flags == b->flags) {
+			drm_for_each_encoder_mask(encoder,
+						  decon->crtc->base.dev,
+						  crtc_state->encoder_mask) {
+				if (gs101_dsi_can_set_refresh(encoder, a, b))
+					crtc_state->mode_changed = false;
+			}
+		}
+	}
 
 	plane_state = drm_atomic_get_new_plane_state(crtc_state->state,
 						     &decon->plane.base);
@@ -180,27 +312,53 @@ static void gs101_decon_disable_plane(struct exynos_drm_crtc *crtc,
 	struct gs101_decon *decon = crtc->ctx;
 
 	gs101_dpp_disable(decon->dpp);
+
+	/*
+	 * Latch the black buffer here, because a CRTC that is being disabled
+	 * gets no atomic_flush(). The DECON keeps scanning with the output off,
+	 * so without this the channel would go on fetching the framebuffer that
+	 * has just been released.
+	 */
+	writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
+	       SHD_REG_UP_REQ_WIN_ALL,
+	       decon->main + DECON_SHD_REG_UP_REQ);
 }
 
 static void gs101_decon_atomic_flush(struct exynos_drm_crtc *crtc)
 {
 	struct gs101_decon *decon = crtc->ctx;
-	u32 val;
 
 	if (decon->active) {
+		unsigned int vrefresh =
+			drm_mode_vrefresh(&crtc->base.state->adjusted_mode);
+
+		if (vrefresh && vrefresh != decon->vrefresh) {
+			struct drm_encoder *encoder;
+
+			if (vrefresh > decon->vrefresh)
+				gs101_decon_set_floors(decon, vrefresh);
+
+			drm_for_each_encoder_mask(encoder, crtc->base.dev,
+						  crtc->base.state->encoder_mask)
+				gs101_dsi_set_refresh(encoder,
+						      &crtc->base.state->adjusted_mode);
+
+			drm_calc_timestamping_constants(&crtc->base,
+							&crtc->base.state->adjusted_mode);
+			drm_mode_copy(&crtc->base.mode,
+				      &crtc->base.state->mode);
+
+			if (vrefresh < decon->vrefresh)
+				gs101_decon_set_floors(decon, vrefresh);
+			decon->vrefresh = vrefresh;
+		}
+
 		/*
 		 * The windows latch separately from the global request; ask
 		 * for all of them, or the window keeps what the bootloader
 		 * latched.
 		 */
-		writel(SHD_REG_UP_REQ_GLOBAL | SHD_REG_UP_REQ_CMP |
-		       SHD_REG_UP_REQ_WIN_ALL,
-		       decon->main + DECON_SHD_REG_UP_REQ);
-
-		val = readl(decon->main + DECON_TRIG_CON);
-		val &= ~HW_TRIG_MASK_DECON;
-		val |= HW_TRIG_EN;
-		writel(val, decon->main + DECON_TRIG_CON);
+		gs101_decon_start(decon);
 	}
 
 	exynos_crtc_handle_event(crtc);
@@ -216,6 +374,8 @@ static const struct exynos_drm_crtc_ops gs101_decon_crtc_ops = {
 	.update_plane		= gs101_decon_update_plane,
 	.disable_plane		= gs101_decon_disable_plane,
 	.atomic_flush		= gs101_decon_atomic_flush,
+	.panel_prepared		= gs101_decon_panel_prepared,
+	.panel_off		= gs101_decon_panel_off,
 };
 
 static irqreturn_t gs101_decon_irq(int irq, void *data)
@@ -306,8 +466,13 @@ static int gs101_decon_find_window(struct gs101_decon *decon)
 
 static int gs101_decon_probe(struct platform_device *pdev)
 {
+	static const struct clk_bulk_data decon_clks[] = {
+		{ .id = "pclk" },
+		{ .id = "busp" },
+		{ .id = "busd" },
+	};
 	struct device *dev = &pdev->dev;
-	struct clk_bulk_data *clks;
+	struct clk_bulk_data clks[ARRAY_SIZE(decon_clks)];
 	struct device_node *np;
 	struct gs101_decon *decon;
 	int ret;
@@ -317,18 +482,27 @@ static int gs101_decon_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	decon->dev = dev;
+	decon->soc = device_get_match_data(dev);
+	decon->vrefresh = GS101_DECON_BOOT_HZ;
 
 	decon->main = devm_platform_ioremap_resource_byname(pdev, "main");
 	if (IS_ERR(decon->main))
 		return PTR_ERR(decon->main);
 
-	decon->win = devm_platform_ioremap_resource_byname(pdev, "win");
-	if (IS_ERR(decon->win))
-		return PTR_ERR(decon->win);
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "win") &&
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "wincon")) {
+		decon->win = devm_platform_ioremap_resource_byname(pdev, "win");
+		if (IS_ERR(decon->win))
+			return PTR_ERR(decon->win);
 
-	decon->wincon = devm_platform_ioremap_resource_byname(pdev, "wincon");
-	if (IS_ERR(decon->wincon))
-		return PTR_ERR(decon->wincon);
+		decon->wincon = devm_platform_ioremap_resource_byname(pdev,
+								      "wincon");
+		if (IS_ERR(decon->wincon))
+			return PTR_ERR(decon->wincon);
+	} else if (!decon->soc->win_optional) {
+		decon->win = devm_platform_ioremap_resource_byname(pdev, "win");
+		return PTR_ERR(decon->win);
+	}
 
 	decon->irq = platform_get_irq_byname(pdev, "frame-done");
 	if (decon->irq < 0)
@@ -344,9 +518,19 @@ static int gs101_decon_probe(struct platform_device *pdev)
 				     "DPP channel 0 not available\n");
 
 	/* The registers only answer with the DPU clocks running. */
-	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
+	memcpy(clks, decon_clks, sizeof(clks));
+	ret = devm_clk_bulk_get_enable(dev, ARRAY_SIZE(clks), clks);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to enable clocks\n");
+
+	decon->mif = devm_clk_get_optional(dev, "mif");
+	if (IS_ERR(decon->mif))
+		return dev_err_probe(dev, PTR_ERR(decon->mif),
+				     "failed to get MIF clock\n");
+	decon->disp = devm_clk_get_optional(dev, "disp");
+	if (IS_ERR(decon->disp))
+		return dev_err_probe(dev, PTR_ERR(decon->disp),
+				     "failed to get DISP clock\n");
 
 	dev_info(dev, "version %#010x global %#010x trigger %#010x int %#010x\n",
 		 readl(decon->main + DECON_VERSION),
@@ -354,7 +538,13 @@ static int gs101_decon_probe(struct platform_device *pdev)
 		 readl(decon->main + DECON_TRIG_CON),
 		 readl(decon->main + DECON_INT_EN));
 
-	ret = gs101_decon_find_window(decon);
+	ret = (decon->win && decon->wincon) ? gs101_decon_find_window(decon) :
+					      -ENODEV;
+	if (ret < 0 && decon->soc->win_optional) {
+		gs101_dpp_size(decon->dpp, &decon->width, &decon->height);
+		if (decon->width && decon->height)
+			ret = 0;
+	}
 	if (ret < 0)
 		return dev_err_probe(dev, ret,
 				     "no window set up by the bootloader\n");
@@ -382,8 +572,18 @@ static void gs101_decon_remove(struct platform_device *pdev)
 	component_del(&pdev->dev, &gs101_decon_component_ops);
 }
 
+static const struct gs101_decon_soc gs101_decon_soc = {
+};
+
+static const struct gs101_decon_soc gs201_decon_soc = {
+	.win_optional = true,
+	.mif_floor_hz = 1352000000UL,
+	.disp_floor_hz = 310000000UL,
+};
+
 static const struct of_device_id gs101_decon_of_match[] = {
-	{ .compatible = "google,gs101-decon" },
+	{ .compatible = "google,gs101-decon", .data = &gs101_decon_soc },
+	{ .compatible = "google,gs201-decon", .data = &gs201_decon_soc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gs101_decon_of_match);

@@ -149,6 +149,15 @@ struct exynos_drm_crtc_ops {
 	void (*disable_plane)(struct exynos_drm_crtc *crtc,
 			      struct exynos_drm_plane *plane);
 	void (*atomic_flush)(struct exynos_drm_crtc *crtc);
+	/*
+	 * The panel has just been prepared. Some controllers must not start a
+	 * frame until then: enabling a CRTC calls atomic_enable() before the
+	 * bridge chain prepares the panel, so anything that has to happen
+	 * after it belongs here.
+	 */
+	void (*panel_prepared)(struct exynos_drm_crtc *crtc);
+	/* The panel is taking over the picture itself (always-on mode). */
+	void (*panel_off)(struct exynos_drm_crtc *crtc);
 	void (*te_handler)(struct exynos_drm_crtc *crtc);
 };
 

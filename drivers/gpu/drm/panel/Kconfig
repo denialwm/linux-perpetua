@@ -1124,6 +1124,19 @@ config DRM_PANEL_SAMSUNG_S6E3FC3
 	  in DSI command mode, as found in the Google Pixel 6. The panel
 	  is taken over in the state the bootloader leaves it in.
 
+config DRM_PANEL_SAMSUNG_S6E3HC4
+	tristate "Samsung S6E3HC4 DSI command-mode panel (Google Pixel 7 Pro)"
+	depends on GPIOLIB
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here if you want to enable support for the
+	  Samsung S6E3HC4 DDIC and the 1440x3120 AMOLED panel it drives
+	  in DSI command mode, as found in the Google Pixel 7 Pro.
+
 	  If M is selected the module will be called panel-samsung-s6e3fc3.
 
 config DRM_PANEL_SAMSUNG_S6E3FC2X01
