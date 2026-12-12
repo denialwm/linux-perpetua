@@ -125,6 +125,8 @@ struct camss_resources {
 	const unsigned int tpg_num;
 	const unsigned int csid_num;
 	const unsigned int vfe_num;
+	/* The widest frame the pipeline takes, if more than 8191 */
+	const unsigned int max_width;
 };
 
 struct camss_cdm;
@@ -174,6 +176,14 @@ struct parent_dev_ops {
 	int (*put)(struct camss *camss, int id);
 	void __iomem *(*get_base_address)(struct camss *camss, int id);
 };
+
+#define CAMSS_FRAME_MAX_WIDTH		8191
+
+/* The widest frame the pipeline takes */
+static inline u32 camss_max_width(const struct camss *camss)
+{
+	return camss->res->max_width ?: CAMSS_FRAME_MAX_WIDTH;
+}
 
 void camss_add_clock_margin(u64 *rate);
 int camss_enable_clocks(int nclocks, struct camss_clock *clock,

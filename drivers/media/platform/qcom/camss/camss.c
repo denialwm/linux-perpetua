@@ -6192,6 +6192,7 @@ static const struct camss_resources eliza_resources = {
 	.csiphy_num = ARRAY_SIZE(csiphy_res_eliza),
 	.csid_num = ARRAY_SIZE(csid_res_eliza),
 	.vfe_num = ARRAY_SIZE(vfe_res_eliza),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources kaanapali_resources = {
@@ -6208,6 +6209,7 @@ static const struct camss_resources kaanapali_resources = {
 	.tpg_num = ARRAY_SIZE(tpg_res_x1e80100),
 	.csid_num = ARRAY_SIZE(csid_res_kaanapali),
 	.vfe_num = ARRAY_SIZE(vfe_res_kaanapali),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources msm8916_resources = {
@@ -6288,6 +6290,7 @@ static const struct camss_resources qcs8300_resources = {
 	.csid_num = ARRAY_SIZE(csid_res_8775p),
 	.vfe_num = ARRAY_SIZE(vfe_res_8775p),
 	.icc_path_num = ARRAY_SIZE(icc_res_qcs8300),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources sa8775p_resources = {
@@ -6305,6 +6308,7 @@ static const struct camss_resources sa8775p_resources = {
 	.csid_num = ARRAY_SIZE(csid_res_8775p),
 	.vfe_num = ARRAY_SIZE(vfe_res_8775p),
 	.icc_path_num = ARRAY_SIZE(icc_res_sa8775p),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources sdm660_resources = {
@@ -6629,6 +6633,7 @@ static const struct camss_resources sm8550_resources = {
 	.csiphy_num = ARRAY_SIZE(csiphy_res_8550),
 	.csid_num = ARRAY_SIZE(csid_res_8550),
 	.vfe_num = ARRAY_SIZE(vfe_res_8550),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources sm8650_resources = {
@@ -6644,6 +6649,7 @@ static const struct camss_resources sm8650_resources = {
 	.csiphy_num = ARRAY_SIZE(csiphy_res_sm8650),
 	.csid_num = ARRAY_SIZE(csid_res_sm8650),
 	.vfe_num = ARRAY_SIZE(vfe_res_sm8650),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources sm8750_resources = {
@@ -6660,6 +6666,7 @@ static const struct camss_resources sm8750_resources = {
 	.csid_num = ARRAY_SIZE(csid_res_sm8750),
 	.vfe_num = ARRAY_SIZE(vfe_res_kaanapali),
 	.icc_path_num = ARRAY_SIZE(icc_res_sm8750),
+	.max_width = U16_MAX,
 };
 
 static const struct camss_resources x1e80100_resources = {
