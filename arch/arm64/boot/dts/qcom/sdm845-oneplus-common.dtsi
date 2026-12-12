@@ -72,6 +72,19 @@
 
 		stdout-path = "serial0:115200n8";
 
+		/* The first boot has no USB or serial: messages go to the screen. */
+		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			/*
+			 * The board tree the bootloader passes, captured from the
+			 * running device. Its root is the SoC's MTP tree whatever
+			 * the board, which the board-id names.
+			 */
+			stock-compatible = "qcom,sdm845-mtp", "qcom,sdm845";
+			keep-initrd;
+		};
+
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";
 			memory-region = <&cont_splash_mem>;
@@ -159,7 +172,6 @@
 			console-size = <0x40000>;
 			ftrace-size = <0x40000>;
 			pmsg-size = <0x200000>;
-			ecc-size = <16>;
 		};
 	};
 
@@ -234,8 +246,6 @@
 	wcn3990-pmu {
 		compatible = "qcom,wcn3990-pmu";
 
-		pinctrl-0 = <&sw_ctrl_default>;
-		pinctrl-names = "default";
 
 		vddio-supply = <&vreg_s4a_1p8>;
 		vddxo-supply = <&vreg_l7a_1p8>;
@@ -248,22 +258,27 @@
 		regulators {
 			vreg_pmu_io: ldo0 {
 				regulator-name = "vreg_pmu_io";
+				regulator-always-on;
 			};
 
 			vreg_pmu_xo: ldo1 {
 				regulator-name = "vreg_pmu_xo";
+				regulator-always-on;
 			};
 
 			vreg_pmu_rf: ldo2 {
 				regulator-name = "vreg_pmu_rf";
+				regulator-always-on;
 			};
 
 			vreg_pmu_ch0: ldo3 {
 				regulator-name = "vreg_pmu_ch0";
+				regulator-always-on;
 			};
 
 			vreg_pmu_ch1: ldo4 {
 				regulator-name = "vreg_pmu_ch1";
+				regulator-always-on;
 			};
 		};
 	};
@@ -481,7 +496,7 @@
 };
 
 &gpu_zap_shader {
-	firmware-name = "qcom/sdm845/OnePlus/enchilada/a630_zap.mbn";
+	firmware-name = "qcom/sdm845/OnePlus/enchilada/a630_zap.mdt";
 };
 
 &i2c3 {
