@@ -1767,12 +1767,6 @@
 			#interconnect-cells = <2>;
 			qcom,bcm-voters = <&apps_bcm_voter>;
 
-			ipa_virt: interconnect-0 {
-				compatible = "qcom,sm7250-ipa-virt";
-				#interconnect-cells = <2>;
-				qcom,bcm-voters = <&apps_bcm_voter>;
-			};
-
 			qup_virt: interconnect-1 {
 				compatible = "qcom,sm7250-qup-virt";
 				#interconnect-cells = <2>;
