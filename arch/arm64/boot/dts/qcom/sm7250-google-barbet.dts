@@ -57,6 +57,26 @@
 			stock-compatible = "google,barbet-sm7250";
 			stock-model = "Google Inc. MSM sm7250 v2 Barbet MP";
 			keep-initrd;
+
+			/*
+			 * The bootloader passes the phone's own addresses as
+			 * text in /chosen/cdt/cdb2, where the stock system
+			 * reads them (ro.vendor.bt.bdaddr_path).
+			 */
+			wifi-address {
+				stock-path = "/chosen/cdt/cdb2";
+				stock-property = "wlan_mac1";
+				target = <&wifi>;
+				target-property = "local-mac-address";
+			};
+
+			bluetooth-address {
+				stock-path = "/chosen/cdt/cdb2";
+				stock-property = "bt_addr";
+				target = <&bluetooth>;
+				target-property = "local-bd-address";
+				reverse-bytes;
+			};
 		};
 	};
 
@@ -990,7 +1010,7 @@
 	pinctrl-0 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
 	pinctrl-1 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
 
-	bluetooth {
+	bluetooth: bluetooth {
 		/*
 		 * The BT ROM answers the version request with a Command
 		 * Complete packet, the WCN3991 form, not the WCN3990 vendor
