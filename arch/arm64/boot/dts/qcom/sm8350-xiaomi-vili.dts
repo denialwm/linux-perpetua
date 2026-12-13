@@ -7,8 +7,11 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm8350.dtsi"
 #include "pm8350.dtsi"
 #include "pm8350b.dtsi"
@@ -276,6 +279,54 @@
 
 			vreg_pmu_rfa_1p7: ldo9 {
 				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+		};
+	};
+
+	sound {
+		compatible = "qcom,sm8250-sndcard";
+		model = "Xiaomi 11T Pro";
+
+		pinctrl-0 = <&tert_mi2s_active>;
+		pinctrl-names = "default";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Tertiary MI2S Playback";
+
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
 			};
 		};
 	};
@@ -571,7 +622,20 @@
 	};
 };
 
+&cdsp {
+	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/cdsp.mdt";
+	status = "okay";
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
 &gpi_dma1 {
+	status = "okay";
+};
+
+&gpi_dma2 {
 	status = "okay";
 };
 
@@ -581,6 +645,47 @@
 
 &gpu_zap_shader {
 	firmware-name = "qcom/sm8350/xiaomi/vili/a660_zap.mbn";
+};
+
+&i2c8 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	cs35l41_l: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <44 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&vreg_s10b_1p8>;
+		VP-supply = <&vph_pwr>;
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "Left";
+		#sound-dai-cells = <1>;
+	};
+
+	cs35l41_r: speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <79 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&vreg_s10b_1p8>;
+		VP-supply = <&vph_pwr>;
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "Right";
+		#sound-dai-cells = <1>;
+	};
 };
 
 &i2c13 {
@@ -602,6 +707,35 @@
 			};
 		};
 	};
+};
+
+&i2c15 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,pn553", "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_EDGE_RISING>;
+
+		enable-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&ipa {
+	firmware-name = "qcom/sm8350/xiaomi/vili/ipa_fws.mbn";
+	status = "okay";
+};
+
+&iris {
+	firmware-name = "qcom/sm8350/xiaomi/vili/vpu20_1v.mbn";
+	status = "okay";
 };
 
 &mdss {
@@ -641,6 +775,11 @@
 
 &mdss_dsi0_phy {
 	vdds-supply = <&vreg_l5b_0p88>;
+	status = "okay";
+};
+
+&mpss {
+	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/modem.mdt";
 	status = "okay";
 };
 
@@ -688,6 +827,28 @@
 	};
 };
 
+&pm8350c_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_YELLOW>;
+		led-sources = <2>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &pmk8350_rtc {
 	status = "okay";
 };
@@ -701,6 +862,13 @@
 	linux,code = <KEY_VOLUMEDOWN>;
 };
 
+&q6afedai {
+	dai@20 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -711,6 +879,23 @@
 
 &qupv3_id_2 {
 	status = "okay";
+};
+
+&slpi {
+	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/slpi.mdt";
+	status = "okay";
+};
+
+&spi1 {
+	pinctrl-0 = <&qup_spi1_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	irled@0 {
+		compatible = "ir-spi-led";
+		reg = <0>;
+		spi-max-frequency = <19200000>;
+	};
 };
 
 &spi11 {
@@ -748,6 +933,36 @@
 		bias-pull-down;
 	};
 
+	nfc_default: nfc-default-state {
+		clkreq-pins {
+			pins = "gpio63";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		enable-pins {
+			pins = "gpio62";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		fwdl-pins {
+			pins = "gpio86";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		int-pins {
+			pins = "gpio87";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
 	pcie0_default_state: pcie0-default-state {
 		perst-pins {
 			pins = "gpio94";
@@ -771,11 +986,41 @@
 		};
 	};
 
+	qup_spi1_default: qup-spi1-default-state {
+		pins = "gpio8", "gpio9", "gpio10", "gpio11";
+		function = "qup1";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
 	qup_spi11_default: qup-spi11-default-state {
 		pins = "gpio48", "gpio49", "gpio50", "gpio51";
 		function = "qup11";
 		drive-strength = <6>;
 		bias-disable;
+	};
+
+	qup_uart18_bt: qup-uart18-bt-state {
+		cts-rx-pins {
+			pins = "gpio68", "gpio71";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio69";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio70";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
 	};
 
 	sde_dsi_active: sde-dsi-active-state {
@@ -806,34 +1051,41 @@
 		bias-pull-down;
 	};
 
+	tert_mi2s_active: tert-mi2s-active-state {
+		sck-pins {
+			pins = "gpio120";
+			function = "mi2s2_sck";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio121";
+			function = "mi2s2_data0";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio122";
+			function = "mi2s2_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "mi2s2_data1";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
 	ts_default: ts-default-state {
 		pins = "gpio22", "gpio23";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
-	};
-
-	qup_uart18_bt: qup-uart18-bt-state {
-		cts-rx-pins {
-			pins = "gpio68", "gpio71";
-			function = "qup18";
-			drive-strength = <2>;
-			bias-disable;
-		};
-
-		rts-pins {
-			pins = "gpio69";
-			function = "qup18";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
-
-		tx-pins {
-			pins = "gpio70";
-			function = "qup18";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
 	};
 
 	wlan_en_state: wlan-en-state {
