@@ -1218,6 +1218,13 @@
 	};
 };
 
+/* OnePlus's signed VPU 4.0 firmware for SoC revision 2, from vendor's firmware/ */
+&iris {
+	firmware-name = "qcom/kaanapali/oneplus/infiniti-vendor/vpu40_2v.mbn";
+
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
