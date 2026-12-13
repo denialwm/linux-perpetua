@@ -550,6 +550,35 @@ int iris_set_stage(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id
 					     &work_mode, sizeof(u32));
 }
 
+int iris_set_stage_enc_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
+{
+	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+	u32 hfi_id = inst->fw_caps[cap_id].hfi_id;
+	u32 work_mode = STAGE_1;
+
+	/*
+	 * In two-stage mode the gen1 encoder learns how big a frame is only
+	 * after the entropy stage, and drops a frame that overshoots its
+	 * budget by too much without feeding the size back to rate control.
+	 * On content that compresses badly at a high target bitrate it then
+	 * restarts with an IDR frame at the same low QP, drops that again,
+	 * and never returns another frame. Single-stage mode gets the size
+	 * to rate control in time, and still encodes 4K at over 100 fps, but
+	 * it doesn't do B-frames, so keep two stages when they're asked for.
+	 * The internal buffers are sized for the mode chosen here.
+	 */
+	if (inst->fw_caps[B_FRAME].value)
+		work_mode = STAGE_2;
+
+	inst->fw_caps[cap_id].value = work_mode;
+
+	return hfi_ops->session_set_property(inst, hfi_id,
+					     HFI_HOST_FLAGS_NONE,
+					     iris_get_port_info(inst, cap_id),
+					     HFI_PAYLOAD_U32,
+					     &work_mode, sizeof(u32));
+}
+
 int iris_set_pipe(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
