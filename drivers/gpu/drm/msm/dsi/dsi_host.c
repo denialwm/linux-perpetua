@@ -706,6 +706,28 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	return pclk_bpp;
 }
 
+unsigned long dsi_cmd_pixel_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
+				 const struct drm_display_mode *mode)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	unsigned long byte_clk = dsi_byte_clk_get_rate(host, is_bonded_dsi, mode);
+	u64 bits_per_sec;
+	u32 bpp;
+
+	bits_per_sec = (u64)byte_clk * msm_host->lanes *
+		       (msm_host->cphy_mode ? 16 : 8);
+
+	if (msm_host->dsc) {
+		if (!msm_host->dsc->bits_per_pixel)
+			return 0;
+
+		return div_u64(bits_per_sec << 4, msm_host->dsc->bits_per_pixel);
+	}
+
+	bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+	return bpp ? div_u64(bits_per_sec, bpp) : 0;
+}
+
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
 	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host, msm_host->mode, is_bonded_dsi);
