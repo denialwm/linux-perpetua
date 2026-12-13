@@ -403,11 +403,26 @@ static int __init fdt_handoff_read_memory(const void *stock,
 	node = fdt_path_offset(stock, "/reserved-memory");
 	if (node < 0)
 		return node;
+	ret = fdt_address_cells(stock, node);
+	if (ret < 1 || ret > 2)
+		return -FDT_ERR_BADNCELLS;
+	ret = fdt_size_cells(stock, node);
+	if (ret < 1 || ret > 2)
+		return -FDT_ERR_BADNCELLS;
 	fdt_for_each_subnode(child, stock, node) {
 		if (!fdt_handoff_enabled(stock, child))
 			continue;
 		ret = fdt_handoff_ranges(stock, child, work->reserved,
 					 &work->nr_reserved);
+		/*
+		 * Some vendor overlays ship a malformed reg property on a
+		 * mapped reserved-memory child (for example Xiaomi SM8350's
+		 * 2-cell disp_rdump_region under a 4-cell parent), which
+		 * of_reserved_mem ignores. Skip those instead of aborting.
+		 */
+		if (ret == -FDT_ERR_BADNCELLS &&
+		    !fdt_getprop(stock, child, "no-map", NULL))
+			continue;
 		if (ret)
 			return ret;
 		if (!fdt_getprop(stock, child, "no-map", NULL))
