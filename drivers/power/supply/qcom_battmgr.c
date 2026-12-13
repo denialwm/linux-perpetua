@@ -1873,9 +1873,6 @@ static bool qcom_battmgr_oplus_follow_policy(struct qcom_battmgr *battmgr)
 	if (charging == battmgr->oplus.charging)
 		return false;
 
-	/* And the input: a held charge needs no more than 5 V. */
-	schedule_work(&battmgr->oplus_charging_work);
-
 	return !qcom_battmgr_oplus_set_charging(battmgr);
 }
 
@@ -1924,8 +1921,7 @@ static int qcom_battmgr_oplus_set_behaviour(struct qcom_battmgr *battmgr, int be
 		oplus->behaviour = old;
 	mutex_unlock(&battmgr->lock);
 
-	/* The charging work follows the input as well. */
-	if (!ret || resume)
+	if (resume)
 		schedule_work(&battmgr->oplus_charging_work);
 	power_supply_changed(battmgr->bat_psy);
 
@@ -3973,9 +3969,9 @@ static u32 qcom_battmgr_oplus_pd_9v_limit_ma(struct qcom_battmgr *battmgr)
  * wait for the source; with the bus collapsed there is nothing to ask.
  */
 /*
- * A held charge or a connector being cooled needs no more than 5 V: as the
- * stock charger does, take the input down to 500 mA and ask the source for
- * 5 V again. The input then ramps at 5 V.
+ * A connector being cooled needs no more than 5 V: as the stock charger does,
+ * take the input down to 500 mA and ask the source for 5 V again. The input
+ * then ramps at 5 V.
  */
 static void qcom_battmgr_oplus_pd_5v(struct qcom_battmgr *battmgr)
 {
@@ -3984,7 +3980,7 @@ static void qcom_battmgr_oplus_pd_5v(struct qcom_battmgr *battmgr)
 	    battmgr->usb.voltage_now >= OPLUS_PD_9V_MIN_UV &&
 	    !qcom_battmgr_oplus_set_input_limit(battmgr, 500000) &&
 	    !qcom_battmgr_oplus_set_pdo(battmgr, 5000))
-		dev_info(battmgr->dev, "charge held or connector cooled: PD source back at 5 V\n");
+		dev_info(battmgr->dev, "connector cooled: PD source back at 5 V\n");
 	mutex_unlock(&battmgr->lock);
 }
 
@@ -4243,7 +4239,7 @@ static int qcom_battmgr_oplus_ramp_input(struct qcom_battmgr *battmgr)
 	case POWER_SUPPLY_USB_TYPE_PD_DRP:
 	case POWER_SUPPLY_USB_TYPE_PD_PPS:
 		mutex_lock(&battmgr->lock);
-		low = qcom_battmgr_oplus_charge_held(battmgr) || battmgr->oplus.input_state;
+		low = battmgr->oplus.input_state;
 		mutex_unlock(&battmgr->lock);
 		if (low) {
 			qcom_battmgr_oplus_pd_5v(battmgr);
