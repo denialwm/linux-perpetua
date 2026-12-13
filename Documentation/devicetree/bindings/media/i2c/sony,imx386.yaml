@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/sony,imx386.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony IMX386 image sensor
+
+description: |
+  The Sony IMX386 is a 12 MP sensor with a CCS-style register map, outputting
+  RAW10 over a MIPI D-PHY interface (four lanes on the Pixel 7 Pro ultrawide).
+  Its mode settings come from a firmware file, as the sensor keeps them in an
+  internal ROM otherwise.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    enum:
+      - sony,imx386
+      - sony,imx712
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    description: MCLK supply clock.
+    maxItems: 1
+
+  reset-gpios:
+    description: Active low GPIO connected to the RESET pad of the sensor.
+    maxItems: 1
+
+  firmware-name:
+    description: |
+      The settings file with the sensor's register sequences, relative to the
+      firmware search path.
+
+  vbb-supply:
+    description: Board boost supply, when the module has one.
+
+  vbuck-supply:
+    description: Board buck supply, when the module has one.
+
+  vif-supply:
+    description: I/O supply, 1.8 volts.
+
+  vdig-supply:
+    description: Digital core supply.
+
+  vana-supply:
+    description: Analogue supply.
+
+  sony,power-delays-us:
+    description: |
+      Three delays in microseconds: after the supplies, after the clock is on
+      and after reset is released.
+        minItems: 3
+    maxItems: 3
+
+  sony,max-line-throughput:
+    description: The highest line rate the link may run at, in Mbps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            const: 4 # MEDIA_BUS_TYPE_CSI2_DPHY
+
+          data-lanes:
+            minItems: 1
+            maxItems: 4
+
+        required:
+          - bus-type
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - reset-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-sensor@1a {
+            compatible = "sony,imx386";
+            reg = <0x1a>;
+            clocks = <&cmu_top 8>;
+            reset-gpios = <&gpp2 3 GPIO_ACTIVE_LOW>;
+            vbb-supply = <&pp3200_bb_cam>;
+            vif-supply = <&ldo12s>;
+            vdig-supply = <&cam_ldo6>;
+            vana-supply = <&cam_ldo2>;
+            firmware-name = "omamobile/camera/imx386-uw.bin";
+
+            port {
+                camera_out: endpoint {
+                    remote-endpoint = <&csis2_in>;
+                    bus-type = <4>;
+                    data-lanes = <1 2 3 4>;
+                    link-frequencies = /bits/ 64 <794624000>;
+                };
+            };
+        };
+    };
+...
