@@ -480,6 +480,18 @@
 	status = "okay";
 };
 
+&gpi_dma1 {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8350/xiaomi/vili/a660_zap.mbn";
+};
+
 &i2c13 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -572,8 +584,40 @@
 	status = "okay";
 };
 
+&spi11 {
+	pinctrl-0 = <&qup_spi11_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "st,fts-spi";
+		reg = <0>;
+		spi-max-frequency = <7000000>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <23 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l7c_3p3>;
+		vio-supply = <&vreg_l2c_1p8>;
+
+		pinctrl-0 = <&ts_default>;
+		pinctrl-names = "default";
+
+		touchscreen-size-x = <10800>;
+		touchscreen-size-y = <24000>;
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <52 8>;
+
+	qup_spi11_default: qup-spi11-default-state {
+		pins = "gpio48", "gpio49", "gpio50", "gpio51";
+		function = "qup11";
+		drive-strength = <6>;
+		bias-disable;
+	};
 
 	sde_dsi_active: sde-dsi-active-state {
 		pins = "gpio24";
@@ -601,6 +645,13 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	ts_default: ts-default-state {
+		pins = "gpio22", "gpio23";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
 	};
 };
 
