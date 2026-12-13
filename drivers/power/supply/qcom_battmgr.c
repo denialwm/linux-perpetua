@@ -3524,14 +3524,15 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		/*
 		 * A sink attached before the service came up sent its OTG
 		 * notification to nobody; a boost left by an earlier kernel
-		 * stays on without one. Ask the port, and set the boost again.
+		 * stays on without one. Ask the port, and set the boost again:
+		 * taken as on for a sink only, a stale one goes off unreported.
 		 */
 		battmgr->oplus.otg_state =
 			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_CID_STATUS, &cid) &&
 			cid == 1 &&
 			!qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status) &&
 			!in_status;
-		battmgr->oplus.otg_on = true;
+		battmgr->oplus.otg_on = battmgr->oplus.otg_state;
 		schedule_work(&battmgr->oplus_otg_work);
 
 		qcom_battmgr_kaanapali_check_limit(battmgr);
