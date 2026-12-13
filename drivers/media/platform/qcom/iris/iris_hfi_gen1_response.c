@@ -424,6 +424,19 @@ error:
 	dev_err(inst->core->dev, "error in etb done\n");
 }
 
+/* The client's timestamp for an encoder input frame (iris_hfi_gen1_enc_fw_ts()) */
+static u64 iris_hfi_gen1_enc_client_ts(struct iris_inst *inst, u64 fw_ts)
+{
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(inst->enc_ts); i++) {
+		if (i < inst->enc_ts_count && inst->enc_ts[i].fw == fw_ts)
+			return inst->enc_ts[i].client;
+	}
+
+	return fw_ts * NSEC_PER_USEC;
+}
+
 static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 {
 	struct hfi_msg_session_fbd_uncompressed_plane0_pkt *uncom_pkt = packet;
@@ -517,6 +530,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 	if (filled_len) {
 		timestamp_us = timestamp_hi;
 		timestamp_us = (timestamp_us << 32) | timestamp_lo;
+		if (inst->domain == ENCODER)
+			timestamp_us = iris_hfi_gen1_enc_client_ts(inst, timestamp_us);
 	} else {
 		if (inst->domain == DECODER && uncom_pkt->stream_id == 1 &&
 		    !inst->last_buffer_dequeued) {
