@@ -298,10 +298,42 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
 	return iris_hfi_queue_cmd_write(inst->core, &packet, packet.shdr.hdr.size);
 }
 
+/*
+ * The firmware takes timestamps in microseconds, and its rate control
+ * budgets each frame from the time since the previous one. vb2 timestamps
+ * are in nanoseconds, and some clients don't put times in them at all
+ * (GStreamer's V4L2 encoders send the frame number in seconds), so passed
+ * on as they are, frames look seconds apart and rate control stops
+ * limiting the bitrate. With a constant frame rate rate control mode, send
+ * timestamps spaced by the configured frame rate; otherwise send the
+ * client's timestamp in microseconds. The client's own timestamp is put
+ * back on the output buffer (iris_hfi_gen1_enc_client_ts()).
+ */
+static u64 iris_hfi_gen1_enc_fw_ts(struct iris_inst *inst, u64 timestamp)
+{
+	u32 slot = inst->enc_ts_count++ % ARRAY_SIZE(inst->enc_ts);
+	u64 fw_ts;
+
+	if (inst->hfi_rc_type == HFI_RATE_CONTROL_VBR_CFR ||
+	    inst->hfi_rc_type == HFI_RATE_CONTROL_CBR_CFR) {
+		fw_ts = inst->enc_ts_next;
+		inst->enc_ts_next += DIV_ROUND_CLOSEST(USEC_PER_SEC,
+						       max_t(u32, inst->frame_rate, 1));
+	} else {
+		fw_ts = div_u64(timestamp, NSEC_PER_USEC);
+	}
+
+	inst->enc_ts[slot].fw = fw_ts;
+	inst->enc_ts[slot].client = timestamp;
+
+	return fw_ts;
+}
+
 static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_buffer *buf)
 {
 	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt;
 	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt;
+	u64 fw_ts;
 
 	if (inst->domain == DECODER) {
 		com_ip_pkt.shdr.hdr.size = sizeof(struct hfi_session_empty_buffer_compressed_pkt);
@@ -324,8 +356,9 @@ static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_
 			sizeof(struct hfi_session_empty_buffer_uncompressed_pkt);
 		uncom_ip_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_EMPTY_BUFFER;
 		uncom_ip_pkt.shdr.session_id = inst->session_id;
-		uncom_ip_pkt.time_stamp_hi = upper_32_bits(buf->timestamp);
-		uncom_ip_pkt.time_stamp_lo = lower_32_bits(buf->timestamp);
+		fw_ts = iris_hfi_gen1_enc_fw_ts(inst, buf->timestamp);
+		uncom_ip_pkt.time_stamp_hi = upper_32_bits(fw_ts);
+		uncom_ip_pkt.time_stamp_lo = lower_32_bits(fw_ts);
 		uncom_ip_pkt.view_id = 0;
 		uncom_ip_pkt.flags = buf->flags;
 		uncom_ip_pkt.mark_target = 0;

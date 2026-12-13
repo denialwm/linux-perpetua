@@ -482,6 +482,9 @@ int iris_venc_streamon_input(struct iris_inst *inst)
 {
 	int ret;
 
+	inst->enc_ts_count = 0;
+	inst->enc_ts_next = 0;
+
 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
 	if (ret)
 		return ret;
