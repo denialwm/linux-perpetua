@@ -813,11 +813,46 @@ static int iris_hfi_gen1_session_set_property(struct iris_inst *inst, u32 packet
 	return hfi_gen1_set_property(inst, packet_type, payload, payload_size);
 }
 
+/*
+ * The encoder is given the visible picture size for both ports, as the
+ * venus driver does; the padded input buffer layout is described by
+ * HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_INFO. Given the padded
+ * size instead, the HEVC encoder codes the padding (1920x1088 with no
+ * conformance window). The output size must not exceed the input size:
+ * the firmware can't upscale and raises a system error.
+ */
+static int iris_hfi_gen1_set_enc_resolution(struct iris_inst *inst)
+{
+	u32 ptype = HFI_PROPERTY_PARAM_FRAME_SIZE;
+	struct hfi_framesize fs;
+	u32 width, height;
+	int ret;
+
+	width = min(inst->crop.width, inst->enc_raw_width);
+	height = min(inst->crop.height, inst->enc_raw_height);
+
+	fs.buffer_type = HFI_BUFFER_INPUT;
+	fs.width = width;
+	fs.height = height;
+	ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+	if (ret)
+		return ret;
+
+	fs.buffer_type = HFI_BUFFER_OUTPUT;
+	fs.width = min(inst->enc_scale_width, width);
+	fs.height = min(inst->enc_scale_height, height);
+
+	return hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+}
+
 static int iris_hfi_gen1_set_resolution(struct iris_inst *inst, u32 plane)
 {
 	u32 ptype = HFI_PROPERTY_PARAM_FRAME_SIZE;
 	struct hfi_framesize fs;
 	int ret;
+
+	if (inst->domain == ENCODER)
+		return iris_hfi_gen1_set_enc_resolution(inst);
 
 	if (!iris_drc_pending(inst) && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
 		fs.buffer_type = HFI_BUFFER_INPUT;
