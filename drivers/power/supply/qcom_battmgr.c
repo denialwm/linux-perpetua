@@ -3490,9 +3490,14 @@ static int qcom_battmgr_charge_limit_init(struct qcom_battmgr *battmgr)
  */
 static void qcom_battmgr_kaanapali_check_limit(struct qcom_battmgr *battmgr)
 {
-	if (qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
-					  BATT_KAANAPALI_CHG_LIMIT_EN, 0))
+	int ret;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+					    BATT_KAANAPALI_CHG_LIMIT_EN, 0);
+	if (ret) {
+		dev_dbg(battmgr->dev, "failed to read the firmware charge limit: %d\n", ret);
 		return;
+	}
 
 	if (battmgr->oplus.value)
 		dev_warn(battmgr->dev,
