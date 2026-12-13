@@ -1018,7 +1018,7 @@
 		qcom,tdm-sync-src = <1>;
 		qcom,tdm-data-out = <0>;
 		qcom,tdm-invert-sync = <0>;
-		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-delay = <2>;
 		qcom,tdm-data-align = <0>;
 	};
 
