@@ -47,6 +47,18 @@
 		mode-bootloader = <0x02>;
 	};
 
+	fingerprint {
+		compatible = "oneplus,infiniti-fingerprint";
+
+		reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+
+		vdd-supply = <&vreg_l9b_3p2>;
+
+		pinctrl-0 = <&fingerprint_default>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -1486,6 +1498,24 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	fingerprint_default: fingerprint-default-state {
+		reset-pins {
+			pins = "gpio82";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+
+		interrupt-pins {
+			pins = "gpio99";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
 	};
 
 	ir_mosi_default: ir-mosi-default-state {
