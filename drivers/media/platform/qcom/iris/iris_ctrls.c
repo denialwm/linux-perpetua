@@ -606,19 +606,61 @@ int iris_set_level(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id
 					     &hfi_value, sizeof(u32));
 }
 
+/*
+ * Gen1 firmware takes HFI profile and level values, not V4L2 enums: profiles
+ * are one-hot (HEVC Main is 0x1, 0x4 is Main Still Picture) and levels are
+ * one bit per level, in the same order as the V4L2 level enums.
+ */
+static u32 iris_hfi_gen1_profile(u32 codec, u32 profile)
+{
+	if (codec == V4L2_PIX_FMT_H264) {
+		switch (profile) {
+		case V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE:
+			return 0x01;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
+			return 0x02;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_STEREO_HIGH:
+			return 0x08;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_MULTIVIEW_HIGH:
+			return 0x10;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE:
+			return 0x20;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH:
+			return 0x40;
+		case V4L2_MPEG_VIDEO_H264_PROFILE_HIGH:
+		default:
+			return 0x04;
+		}
+	}
+
+	switch (profile) {
+	case V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10:
+		return 0x02;
+	case V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE:
+		return 0x04;
+	case V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN:
+	default:
+		return 0x01;
+	}
+}
+
 int iris_set_profile_level_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	u32 hfi_id = inst->fw_caps[cap_id].hfi_id;
 	struct hfi_profile_level pl;
+	u32 profile, level;
 
 	if (inst->codec == V4L2_PIX_FMT_H264) {
-		pl.profile = inst->fw_caps[PROFILE_H264].value;
-		pl.level = inst->fw_caps[LEVEL_H264].value;
+		profile = inst->fw_caps[PROFILE_H264].value;
+		level = inst->fw_caps[LEVEL_H264].value;
 	} else {
-		pl.profile = inst->fw_caps[PROFILE_HEVC].value;
-		pl.level = inst->fw_caps[LEVEL_HEVC].value;
+		profile = inst->fw_caps[PROFILE_HEVC].value;
+		level = inst->fw_caps[LEVEL_HEVC].value;
 	}
+
+	pl.profile = iris_hfi_gen1_profile(inst->codec, profile);
+	pl.level = level < 32 ? BIT(level) : 1;
 
 	return hfi_ops->session_set_property(inst, hfi_id,
 					     HFI_HOST_FLAGS_NONE,
