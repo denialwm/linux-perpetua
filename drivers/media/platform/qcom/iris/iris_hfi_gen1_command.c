@@ -552,6 +552,7 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	packet->data[0] = ptype;
 
 	switch (ptype) {
+	case HFI_PROPERTY_CONFIG_VENC_BLUR_FRAME_SIZE:
 	case HFI_PROPERTY_PARAM_FRAME_SIZE: {
 		struct hfi_framesize *in = pdata, *fsize = prop_data;
 
@@ -868,6 +869,18 @@ static int iris_hfi_gen1_set_enc_resolution(struct iris_inst *inst)
 	fs.width = width;
 	fs.height = height;
 	ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+	if (ret)
+		return ret;
+
+	/*
+	 * A blur size equal to the input size turns blurring off, including
+	 * the firmware's own adaptive blur: that one switches on when the
+	 * bitrate is low for the frame size (1 Mbit/s at 1080p) and then
+	 * raises a system error (0xdeadbead). The downstream driver turns it
+	 * off the same way whenever it can't use it.
+	 */
+	ret = hfi_gen1_set_property(inst, HFI_PROPERTY_CONFIG_VENC_BLUR_FRAME_SIZE,
+				    &fs, sizeof(fs));
 	if (ret)
 		return ret;
 
