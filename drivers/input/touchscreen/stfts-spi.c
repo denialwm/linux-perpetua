@@ -103,6 +103,7 @@ struct stfts_spi {
 	struct gpio_desc *lpi2ap;
 	struct gpio_desc *ap2lpi;
 	struct regulator *vdd;
+	struct regulator *vio;
 	unsigned long active;
 	bool irq_requested;
 	bool irq_enabled;
@@ -660,8 +661,17 @@ static irqreturn_t stfts_irq(int irq, void *data)
 
 		if ((id & STFTS_EVT_MASK) == STFTS_EVT_ENTER ||
 		    (id & STFTS_EVT_MASK) == STFTS_EVT_MOTION) {
-			int x = ((e[3] & 0x0f) << 8) | e[2];
-			int y = (e[4] << 4) | ((e[3] & 0xf0) >> 4);
+			int x, y, pressure;
+
+			if (st->prop.max_x > 4095 || st->prop.max_y > 4095) {
+				x = (e[3] << 8) | e[2];
+				y = (e[5] << 8) | e[4];
+				pressure = ((e[0] & 0x0c) << 2) | ((e[6] & 0xf0) >> 4);
+			} else {
+				x = ((e[3] & 0x0f) << 8) | e[2];
+				y = (e[4] << 4) | ((e[3] & 0xf0) >> 4);
+				pressure = e[5];
+			}
 
 			if (x > st->prop.max_x || y > st->prop.max_y)
 				continue;
@@ -669,7 +679,7 @@ static irqreturn_t stfts_irq(int irq, void *data)
 			input_mt_slot(st->input, touch);
 			input_mt_report_slot_state(st->input, MT_TOOL_FINGER, true);
 			touchscreen_report_pos(st->input, &st->prop, x, y, true);
-			input_report_abs(st->input, ABS_MT_PRESSURE, e[5]);
+			input_report_abs(st->input, ABS_MT_PRESSURE, pressure);
 			__set_bit(touch, &st->active);
 		} else if ((id & STFTS_EVT_MASK) == STFTS_EVT_LEAVE) {
 			input_mt_slot(st->input, touch);
@@ -857,6 +867,8 @@ static void stfts_power_off(void *data)
 
 	gpiod_set_value_cansleep(st->reset, 1);
 	regulator_disable(st->vdd);
+	if (st->vio)
+		regulator_disable(st->vio);
 }
 
 static int stfts_spi_probe(struct spi_device *spi)
@@ -885,9 +897,24 @@ static int stfts_spi_probe(struct spi_device *spi)
 	st->vdd = devm_regulator_get(&spi->dev, "vdd");
 	if (IS_ERR(st->vdd))
 		return dev_err_probe(&spi->dev, PTR_ERR(st->vdd), "analog supply\n");
+	st->vio = devm_regulator_get_optional(&spi->dev, "vio");
+	if (IS_ERR(st->vio)) {
+		if (PTR_ERR(st->vio) == -ENODEV)
+			st->vio = NULL;
+		else
+			return dev_err_probe(&spi->dev, PTR_ERR(st->vio), "io supply\n");
+	}
+	if (st->vio) {
+		ret = regulator_enable(st->vio);
+		if (ret)
+			return dev_err_probe(&spi->dev, ret, "enable io supply\n");
+	}
 	ret = regulator_enable(st->vdd);
-	if (ret)
+	if (ret) {
+		if (st->vio)
+			regulator_disable(st->vio);
 		return dev_err_probe(&spi->dev, ret, "enable analog supply\n");
+	}
 	ret = devm_add_action_or_reset(&spi->dev, stfts_power_off, st);
 	if (ret)
 		return ret;
