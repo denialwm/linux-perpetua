@@ -644,6 +644,104 @@ static u32 iris_hfi_gen1_profile(u32 codec, u32 profile)
 	}
 }
 
+struct iris_level_limit {
+	u32 level;	/* V4L2 level enum */
+	u64 max_rate;	/* H.264: MBs per second; HEVC: luma samples per second */
+	u32 max_size;	/* H.264: MBs per frame; HEVC: luma samples per frame */
+	u32 max_br;	/* kbit/s (H.264 Baseline/Main, HEVC Main tier) */
+};
+
+/* ITU-T H.264 table A-1 */
+static const struct iris_level_limit iris_h264_levels[] = {
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_1_0, 1485, 99, 64 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_1_1, 3000, 396, 192 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_1_2, 6000, 396, 384 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_1_3, 11880, 396, 768 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_2_0, 11880, 396, 2000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_2_1, 19800, 792, 4000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_2_2, 20250, 1620, 4000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_3_0, 40500, 1620, 10000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_3_1, 108000, 3600, 14000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_3_2, 216000, 5120, 20000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_4_0, 245760, 8192, 20000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_4_1, 245760, 8192, 50000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_4_2, 522240, 8704, 50000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_5_0, 589824, 22080, 135000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_5_1, 983040, 36864, 240000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_5_2, 2073600, 36864, 240000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_6_0, 4177920, 139264, 240000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_6_1, 8355840, 139264, 480000 },
+	{ V4L2_MPEG_VIDEO_H264_LEVEL_6_2, 16711680, 139264, 800000 },
+};
+
+/* ITU-T H.265 tables A.8 and A.9, Main tier */
+static const struct iris_level_limit iris_hevc_levels[] = {
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_1, 552960, 36864, 128 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_2, 3686400, 122880, 1500 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_2_1, 7372800, 245760, 3000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_3, 16588800, 552960, 6000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_3_1, 33177600, 983040, 10000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_4, 66846720, 2228224, 12000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1, 133693440, 2228224, 20000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_5, 267386880, 8912896, 25000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1, 534773760, 8912896, 40000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_5_2, 1069547520, 8912896, 60000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_6, 1069547520, 35651584, 60000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_6_1, 2139095040, 35651584, 120000 },
+	{ V4L2_MPEG_VIDEO_HEVC_LEVEL_6_2, 4278190080ULL, 35651584, 240000 },
+};
+
+/*
+ * The lowest level whose limits cover the stream's frame size, frame rate
+ * and bitrate. Used when the client doesn't set a level: the control's
+ * default is level 1, which the gen1 firmware writes into the stream as is
+ * (it doesn't pick a level itself, not even for HFI_LEVEL_UNKNOWN).
+ */
+static u32 iris_venc_auto_level(struct iris_inst *inst)
+{
+	const struct iris_level_limit *table;
+	u32 width, height, size, side, br_factor, count, i;
+	u32 fps = max_t(u32, inst->frame_rate, 1);
+	u64 br = DIV_ROUND_UP_ULL(inst->fw_caps[BITRATE].value, 1000);
+	u64 rate;
+
+	width = min3(inst->crop.width, inst->enc_raw_width, inst->enc_scale_width);
+	height = min3(inst->crop.height, inst->enc_raw_height, inst->enc_scale_height);
+
+	if (inst->codec == V4L2_PIX_FMT_H264) {
+		u32 profile = inst->fw_caps[PROFILE_H264].value;
+
+		table = iris_h264_levels;
+		count = ARRAY_SIZE(iris_h264_levels);
+		width = DIV_ROUND_UP(width, 16);	/* in macroblocks */
+		height = DIV_ROUND_UP(height, 16);
+		/* cpbBrVclFactor: 1250 for the High profiles, 1000 below */
+		br_factor = (profile == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH ||
+			     profile == V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH) ?
+			    1250 : 1000;
+	} else {
+		table = iris_hevc_levels;
+		count = ARRAY_SIZE(iris_hevc_levels);
+		width = ALIGN(width, 32);	/* coded size, in luma samples */
+		height = ALIGN(height, 32);
+		br_factor = 1000;
+	}
+
+	size = width * height;
+	rate = (u64)size * fps;
+	side = max(width, height);
+
+	for (i = 0; i < count; i++) {
+		if (size <= table[i].max_size &&
+		    (u64)side * side <= 8ULL * table[i].max_size &&
+		    rate <= table[i].max_rate &&
+		    br * 1000 <= (u64)table[i].max_br * br_factor)
+			return table[i].level;
+	}
+
+	return table[count - 1].level;
+}
+
 int iris_set_profile_level_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
@@ -654,9 +752,13 @@ int iris_set_profile_level_gen1(struct iris_inst *inst, enum platform_inst_fw_ca
 	if (inst->codec == V4L2_PIX_FMT_H264) {
 		profile = inst->fw_caps[PROFILE_H264].value;
 		level = inst->fw_caps[LEVEL_H264].value;
+		if (!(inst->fw_caps[LEVEL_H264].flags & CAP_FLAG_CLIENT_SET))
+			level = iris_venc_auto_level(inst);
 	} else {
 		profile = inst->fw_caps[PROFILE_HEVC].value;
 		level = inst->fw_caps[LEVEL_HEVC].value;
+		if (!(inst->fw_caps[LEVEL_HEVC].flags & CAP_FLAG_CLIENT_SET))
+			level = iris_venc_auto_level(inst);
 	}
 
 	pl.profile = iris_hfi_gen1_profile(inst->codec, profile);
