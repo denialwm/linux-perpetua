@@ -1120,7 +1120,7 @@
 };
 
 &iris {
-	firmware-name = "qcom/sm8350/xiaomi/vili/vpu20_1v.mbn";
+	firmware-name = "qcom/sm8350/xiaomi/vili/vpu20_4v.mbn";
 	status = "okay";
 };
 
