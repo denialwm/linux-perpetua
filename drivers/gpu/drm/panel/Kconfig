@@ -1012,6 +1012,18 @@ config DRM_PANEL_SAMSUNG_AMS639RQ08
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMS639RQ08 FHD Plus (2340x1080@60Hz) CMD mode panel.
 
+config DRM_PANEL_SAMSUNG_ANA6707
+	tristate "Samsung ANA6707 dual DSI command mode panel"
+	depends on GPIOLIB && OF && BACKLIGHT_CLASS_DEVICE
+	depends on DRM_MIPI_DSI && DRM_MSM=y && DRM_MSM_DPU && QCOM_RPMH=y
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Enable the 1644x3840 DSC panel on the Sony Xperia 1 V.
+	  This driver expects the bootloader to leave the display powered.
+	  It checks the supply votes before starting the two DSI links.
+	  The module is called panel-samsung-ana6707.
+
 config DRM_PANEL_SAMSUNG_AMS643AG01
 	tristate "Samsung AMS643AG01 AMOLED panel"
 	depends on OF
