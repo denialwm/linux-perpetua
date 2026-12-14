@@ -75,7 +75,12 @@ The bootloader keeps booting its own images. The kernel replaces the
 bootloader's device tree with its built-in one (ARM64_FDT_HANDOFF), and
 devices/boot holds one tool per boot chain that writes the images:
 
-  android-gki   The GKI layout of Android 13 and later: a boot image with
+  android-gki   For Android header version 3 use boot with --ramdisk
+                and the original boot image as template. Keep vendor_boot
+                unchanged. The header, partition size, AVB salt and properties
+                are preserved. The new hash footer is unsigned.
+
+                The GKI layout of Android 13 and later: a boot image with
                 only the kernel and an init_boot image with only the
                 ramdisk. It writes either from the device's own stock
                 image, keeping its header and AVB properties. A device

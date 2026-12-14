@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Writes a boot or init_boot image for the GKI boot chain: Android 13 and
-later, and with --ramdisk devices launched with Android 12, which have no
-init_boot partition.
+"""Writes a boot or init_boot image for the GKI boot chain: Android header
+versions 3 and 4. For version 3 use boot with --ramdisk and keep the
+stock vendor_boot, which supplies the vendor ramdisk and device tree.
 
-The device's own stock image of the partition is the template: its version 4
+The device's own stock image of the partition is the template: its original
 header, partition size, AVB salt and properties are kept, and only the
 payload changes, the kernel for boot or the ramdisk for init_boot. The
 image gets an unsigned AVB hash footer, as the stock GKI images have. A
@@ -40,9 +40,10 @@ import sys
 import tempfile
 
 PAGE = 4096
-# Version 4 header offsets: the kernel and ramdisk sizes, the header
-# version and the boot signature size.
-KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, 1580
+HEADER_SIZE, V3_SIZE = 20, 1580
+# Versions 3 and 4 share the size and version fields. Only version 4
+# has a signature size, immediately after the version 3 header.
+KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, V3_SIZE
 LEGACY_LZ4 = b'\x02\x21\x4c\x18'
 
 
@@ -87,8 +88,17 @@ def main():
 
     header = bytearray(stock[:PAGE])
     assert header[:8] == b'ANDROID!', 'template is not an Android boot image'
-    assert struct.unpack_from('<I', header, HEADER_VERSION)[0] == 4, 'template header is not version 4'
-    assert struct.unpack_from('<I', header, SIGNATURE_SIZE)[0] == 0, 'template has a boot signature'
+    version = struct.unpack_from('<I', header, HEADER_VERSION)[0]
+    if version == 3:
+        if partition != 'boot' or not ramdisk:
+            sys.exit('version 3 requires boot with --ramdisk')
+        if struct.unpack_from('<I', header, HEADER_SIZE)[0] != V3_SIZE:
+            sys.exit('invalid version 3 header size')
+    elif version == 4:
+        if struct.unpack_from('<I', header, SIGNATURE_SIZE)[0]:
+            sys.exit('template has a boot signature')
+    else:
+        sys.exit(f'unsupported boot header version {version}')
     if ramdisk is None:
         assert struct.unpack_from('<I', header, other)[0] == 0, f'template {partition} carries another payload'
     else:
