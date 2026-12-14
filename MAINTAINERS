@@ -20403,6 +20403,7 @@ ONEPLUS ALERT SLIDER DRIVER
 L:	linux-input@vger.kernel.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/input/oneplus,alert-slider.yaml
+F:	drivers/input/misc/oneplus-alert-slider.c
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
