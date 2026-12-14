@@ -21,8 +21,11 @@
 /* TODO: Only one SID of PMR735D seems accessible? */
 
 /delete-node/ &hwfence_shbuf;
-/delete-node/ &mpss_mem;
 /delete-node/ &rmtfs_mem;
+/* The generic OEM VM reservation overlaps the Xperia's RMTFS area. */
+/delete-node/ &oem_vm_mem;
+/delete-node/ &oem_vm_vblk0_ring;
+/delete-node/ &oem_vm_swiotlb;
 / {
 	model = "Sony Xperia 1 V";
 	compatible = "sony,pdx234", "qcom,sm8550";
@@ -39,6 +42,14 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
+		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig";
+
+		/* XQ-DQ72, Sony 67.2.A.3.178, base DTB 1 and overlay 7. */
+		fdt-handoff {
+			stock-compatible = "somc,pdx234-generic";
+			stock-model = "Sony Corporation. PDX-234(Kalama QRD)";
+			keep-initrd;
+		};
 	};
 
 	gpio-keys {
@@ -112,11 +123,6 @@
 	};
 
 	reserved-memory {
-		mpss_mem: mpss-region@89800000 {
-			reg = <0x0 0x89800000 0x0 0x10800000>;
-			no-map;
-		};
-
 		splash@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
 			no-map;
@@ -714,14 +720,14 @@
 };
 
 &remoteproc_adsp {
-	firmware-name = "qcom/sm8550/Sony/yodo/adsp.mbn",
-			"qcom/sm8550/Sony/yodo/adsp_dtb.mbn";
+	firmware-name = "qcom/sm8550/Sony/yodo/adsp.mdt",
+			"qcom/sm8550/Sony/yodo/adsp_dtb.mdt";
 	status = "okay";
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm8550/Sony/yodo/cdsp.mbn",
-			"qcom/sm8550/Sony/yodo/cdsp_dtb.mbn";
+	firmware-name = "qcom/sm8550/Sony/yodo/cdsp.mdt",
+			"qcom/sm8550/Sony/yodo/cdsp_dtb.mdt";
 	status = "okay";
 };
 
@@ -746,6 +752,26 @@
 };
 
 &uart7 {
+	status = "okay";
+};
+
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
+	limit-hs-gear = <4>;
+	vcc-supply = <&pm8550_l17>;
+	vcc-max-microamp = <1300000>;
+	vccq-supply = <&pm8550vs_3_l1>;
+	vccq-max-microamp = <1200000>;
+	/* L3G supplies the UFS reference clock on this board. */
+	vdd-hba-supply = <&pm8550vs_3_l3>;
+
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&pm8550vs_1_l1>;
+	vdda-pll-supply = <&pm8550vs_2_l3>;
+
 	status = "okay";
 };
 
