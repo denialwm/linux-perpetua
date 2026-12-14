@@ -22391,6 +22391,8 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	Documentation/devicetree/bindings/clock/qcom,sm8350-camcc.yaml
+F:	include/dt-bindings/clock/qcom,sm8350-camcc.h
 F:	include/dt-bindings/clock/qcom,sm8350-lpassaudiocc.h
 F:	drivers/clk/qcom/
 F:	include/dt-bindings/clock/qcom,*
