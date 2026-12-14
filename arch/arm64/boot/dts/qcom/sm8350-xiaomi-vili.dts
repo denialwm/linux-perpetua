@@ -397,10 +397,10 @@
 		};
 
 		speaker-dai-link {
-			link-name = "Tertiary MI2S Playback";
+			link-name = "Tertiary TDM0 Playback";
 
 			cpu {
-				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+				sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
 			};
 
 			platform {
@@ -982,12 +982,14 @@
 		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vreg_s10b_1p8>;
 		VP-supply = <&vph_pwr>;
+		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4000>;
 		cirrus,boost-ind-nanohenry = <1000>;
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "vili";
 		sound-name-prefix = "Left";
 		#sound-dai-cells = <1>;
 	};
@@ -1000,12 +1002,14 @@
 		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vreg_s10b_1p8>;
 		VP-supply = <&vph_pwr>;
+		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4000>;
 		cirrus,boost-ind-nanohenry = <1000>;
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "vili";
 		sound-name-prefix = "Right";
 		#sound-dai-cells = <1>;
 	};
@@ -1252,9 +1256,14 @@
 };
 
 &q6afedai {
-	dai@20 {
-		reg = <TERTIARY_MI2S_RX>;
-		qcom,sd-lines = <0>;
+	dai@38 {
+		reg = <TERTIARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
 	};
 };
 
@@ -1345,6 +1354,13 @@
 
 &tlmm {
 	gpio-reserved-ranges = <52 8>;
+
+	spk-sw-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "spk-rev-sw";
+	};
 
 	bt_en_state: bt-en-state {
 		pins = "gpio65";
