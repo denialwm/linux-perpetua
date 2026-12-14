@@ -22403,6 +22403,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	drivers/soc/qcom/oplus-sensor-devinfo.c
 F:	Documentation/devicetree/bindings/soc/qcom/oneplus,sensor-devinfo.yaml
 F:	drivers/media/i2c/imx789.c
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx471.yaml
