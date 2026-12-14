@@ -8,6 +8,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
@@ -239,6 +240,26 @@
 
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	camera_wide_vana_ldo: regulator-camera-wide-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_wide_vana_ldo";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+	};
+
+	camera_macro_vdig_ldo: regulator-camera-macro-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_macro_vdig_ldo";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&tlmm 74 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_s12b_1p25>;
 	};
 
 	wcn6855-pmu {
@@ -715,6 +736,215 @@
 	};
 };
 
+&camss {
+	vdda-phy-supply = <&vreg_l5b_0p88>;
+	vdda-pll-supply = <&vreg_l6b_1p2>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_macro_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_ultra_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1 2>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				remote-endpoint = <&cam_wide_ep>;
+			};
+		};
+
+		port@3 {
+			reg = <3>;
+
+			csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	camera@10 {
+		compatible = "ovti,ov16a1q";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 17 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		dvdd-supply = <&vreg_l1i>;
+		avdd-supply = <&vreg_l5i>;
+		dovdd-supply = <&vreg_l6i>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <400000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	vcm_wide: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_l7i>;
+		vio-supply = <&vreg_l6i>;
+
+		dongwoon,sac-mode = <2>;
+		dongwoon,vcm-prescale = <7>;
+	};
+
+	camera@10 {
+		compatible = "samsung,s5khm2";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 16 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_wide_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&camera_wide_vana_ldo>;
+		dvdd-supply = <&vreg_l2i>;
+		dovdd-supply = <&vreg_l6i>;
+
+		lens-focus = <&vcm_wide>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_wide_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <449600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	vcm_macro: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_l7i>;
+		vio-supply = <&vreg_l6i>;
+
+		dongwoon,sac-mode = <2>;
+		dongwoon,vcm-prescale = <3>;
+	};
+
+	camera@2d {
+		compatible = "samsung,s5k5e9";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_macro_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_l3i>;
+		dvdd-supply = <&camera_macro_vdig_ldo>;
+		dovdd-supply = <&vreg_l6i>;
+
+		lens-focus = <&vcm_macro>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_macro_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <438400000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci1_i2c1 {
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_ultra_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_l4i>;
+		dvdd-supply = <&vreg_l1i>;
+		dovdd-supply = <&vreg_l6i>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_ultra_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <360000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
 &cdsp {
 	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/cdsp.mdt";
 	status = "okay";
@@ -784,6 +1014,65 @@
 &i2c13 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	pm8008i: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+
+		reset-gpios = <&tlmm 33 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&pm8008i_default>;
+		pinctrl-names = "default";
+
+		vdd-l1-l2-supply = <&vreg_s12b_1p25>;
+		vdd-l3-l4-supply = <&vreg_bob>;
+		vdd-l5-supply = <&vreg_bob>;
+		vdd-l6-supply = <&vreg_s1c_1p86>;
+		vdd-l7-supply = <&vreg_bob>;
+
+		regulators {
+			vreg_l1i: ldo1 {
+				regulator-name = "vreg_l1i";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			vreg_l2i: ldo2 {
+				regulator-name = "vreg_l2i";
+				regulator-min-microvolt = <1056000>;
+				regulator-max-microvolt = <1056000>;
+			};
+
+			vreg_l3i: ldo3 {
+				regulator-name = "vreg_l3i";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_l4i: ldo4 {
+				regulator-name = "vreg_l4i";
+				regulator-min-microvolt = <2704000>;
+				regulator-max-microvolt = <2704000>;
+			};
+
+			vreg_l5i: ldo5 {
+				regulator-name = "vreg_l5i";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_l6i: ldo6 {
+				regulator-name = "vreg_l6i";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			vreg_l7i: ldo7 {
+				regulator-name = "vreg_l7i";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+		};
+	};
 
 	typec-mux@42 {
 		compatible = "fcs,fsa4480";
@@ -1246,6 +1535,77 @@
 		function = "gpio";
 		drive-strength = <16>;
 		bias-pull-up;
+	};
+
+	pm8008i_default: pm8008i-default-state {
+		pins = "gpio33";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio100";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio17";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_macro_default: cam-macro-default-state {
+		mclk-pins {
+			pins = "gpio102";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio106";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_ultra_default: cam-ultra-default-state {
+		mclk-pins {
+			pins = "gpio103";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio117";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_wide_default: cam-wide-default-state {
+		mclk-pins {
+			pins = "gpio101";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio16";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 };
 
