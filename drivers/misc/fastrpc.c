@@ -36,6 +36,12 @@
 #define CDSP_DOMAIN_ID (3)
 #define GDSP_DOMAIN_ID (4)
 #define FASTRPC_MAX_SESSIONS	14
+/*
+ * Start client IDs well above 1: some DSP firmware passes the client ID
+ * as the wake count to qurt_futex_wake() when the default listener
+ * registers, so client_id = 1 leaves a second waiting DSP thread asleep.
+ */
+#define FASTRPC_CLIENT_ID_BASE	1000
 #define FASTRPC_MAX_VMIDS	16
 #define FASTRPC_ALIGN		128
 #define FASTRPC_MAX_FDLIST	16
@@ -1791,8 +1797,7 @@ static struct fastrpc_session_ctx *fastrpc_session_alloc(
 		if (!cctx->session[i].used && cctx->session[i].valid) {
 			cctx->session[i].used = true;
 			session = &cctx->session[i];
-			/* any non-zero ID will work, session_idx + 1 is the simplest one */
-			fl->client_id = i + 1;
+			fl->client_id = FASTRPC_CLIENT_ID_BASE + i;
 			break;
 		}
 	}
