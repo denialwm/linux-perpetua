@@ -28,6 +28,7 @@
 
 	aliases {
 		serial0 = &uart2;
+		serial1 = &uart18;
 	};
 
 	bat: battery {
@@ -764,6 +765,36 @@
 		};
 	};
 
+	qup_uart18_4pin: qup-uart18-4pin-state {
+		cts-pins {
+			pins = "gpio68";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio69";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		tx-pins {
+			pins = "gpio70";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio71";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
 	sde_dsi_active: sde-dsi-active-state {
 		pins = "gpio24";
 		function = "gpio";
@@ -826,6 +857,27 @@
 
 &uart2 {
 	status = "disabled";
+};
+
+&uart18 {
+	pinctrl-0 = <&qup_uart18_4pin>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn6855-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+
+		max-speed = <3200000>;
+	};
 };
 
 &ufs_mem_hc {
