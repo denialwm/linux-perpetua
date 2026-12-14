@@ -622,6 +622,37 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	vreg->always_wait_for_ack = of_property_read_bool(node,
 						"qcom,always-wait-for-ack");
 
+	/* PDX234 requests non-grid millivolt votes for two dedicated
+	 * SEM52BC0 rails. Describe only those votes, never an expanded
+	 * range. RPMh still owns physical rounding and sequencing.
+	 */
+	if (of_device_is_compatible(dev->of_node, "qcom,pm8010-rpmh-regulators") &&
+	    (!strcmp(rpmh_resource_name, "ldom1") ||
+	     !strcmp(rpmh_resource_name, "ldom5"))) {
+		static const struct linear_range l1[] = {
+			REGULATOR_LINEAR_RANGE(870000, 0, 0, 0),
+		};
+		static const struct linear_range l5[] = {
+			REGULATOR_LINEAR_RANGE(2900000, 0, 0, 0),
+		};
+
+		u32 low, high;
+		u32 uv = rpmh_data->index == 1 ? 870000 : 2900000;
+
+		if (of_property_read_u32(node, "regulator-min-microvolt", &low) ||
+		    of_property_read_u32(node, "regulator-max-microvolt", &high) ||
+		    low != uv || high != uv)
+			goto normal_range;
+		vreg->rdesc.linear_ranges = rpmh_data->index == 1 ? l1 : l5;
+		vreg->rdesc.n_linear_ranges = 1;
+		vreg->rdesc.n_voltages = 1;
+		/* Submit the stock vote on first enable, even if disabled
+		 * hardware reports a stale selection.
+		 */
+		vreg->voltage_selector = 0;
+		vreg->always_wait_for_ack = true;
+	}
+normal_range:
 	vreg->rdesc.owner	= THIS_MODULE;
 	vreg->rdesc.type	= REGULATOR_VOLTAGE;
 	vreg->rdesc.ops		= vreg->hw_data->ops;
