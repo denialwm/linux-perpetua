@@ -1333,6 +1333,7 @@
 
 		vdd-supply = <&vreg_l7c_3p3>;
 		vio-supply = <&vreg_l2c_1p8>;
+		panel = <&display_panel>;
 
 		pinctrl-0 = <&ts_default>;
 		pinctrl-names = "default";
