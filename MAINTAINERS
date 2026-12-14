@@ -20414,6 +20414,11 @@ S:	Maintained
 F:	drivers/mtd/nand/onenand/
 F:	include/linux/mtd/onenand*.h
 
+ONEPLUS 9 DISPLAY PANEL
+L:	dri-devel@lists.freedesktop.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
 L:	linux-input@vger.kernel.org
