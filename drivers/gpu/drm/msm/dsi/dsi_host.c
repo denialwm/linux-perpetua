@@ -185,6 +185,7 @@ struct msm_dsi_host {
 
 	bool registered;
 	bool power_on;
+	bool pdx234_power_cycled;
 	/*
 	 * Until the first power-on the panel may still show the bootloader's
 	 * splash: a PHY or controller reset under it turned it white.
@@ -1195,7 +1196,7 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	}
 }
 
-static void dsi_sw_reset(struct msm_dsi_host *msm_host)
+static void dsi_sw_reset(struct msm_dsi_host *msm_host, bool short_reset)
 {
 	u32 ctrl;
 
@@ -1215,7 +1216,16 @@ static void dsi_sw_reset(struct msm_dsi_host *msm_host)
 
 	/* dsi controller can only be reset while clocks are running */
 	dsi_write(msm_host, REG_DSI_RESET, 1);
-	msleep(DSI_RESET_TOGGLE_DELAY_MS); /* make sure reset happen */
+	if (short_reset) {
+		/* Sony's SM8550 DSI host uses a 1 us pulse at 0x118.
+		 * Match it only for bonded command-mode re-enable.
+		 * The panel reset GPIO and DCS delays are independent.
+		 */
+		wmb();
+		udelay(1);
+	} else {
+		msleep(DSI_RESET_TOGGLE_DELAY_MS);
+	}
 	dsi_write(msm_host, REG_DSI_RESET, 0);
 	wmb(); /* controller out of reset */
 
@@ -1649,7 +1659,7 @@ static void dsi_err_worker(struct work_struct *work)
 
 	pr_err_ratelimited("%s: status=%x\n", __func__, status);
 	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW)
-		dsi_sw_reset(msm_host);
+		dsi_sw_reset(msm_host, false);
 
 	/* It is safe to clear here because error irq is disabled. */
 	msm_host->err_work_state = 0;
@@ -2728,7 +2738,7 @@ int msm_dsi_host_disable(struct mipi_dsi_host *host)
 	 * the cmd engine will be blocked.
 	 * Reset to disable video engine so that we can send off cmd.
 	 */
-	dsi_sw_reset(msm_host);
+	dsi_sw_reset(msm_host, false);
 
 	return 0;
 }
@@ -2828,11 +2838,14 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 			msm_host->splash = false;
 			dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
 		} else {
-			dsi_sw_reset(msm_host);
+			dsi_sw_reset(msm_host, msm_host->pdx234_power_cycled &&
+				     is_bonded_dsi &&
+				     !(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO));
 		}
 		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
 	}
 
+	msm_host->pdx234_power_cycled = false;
 	msm_host->power_on = true;
 	mutex_unlock(&msm_host->dev_mutex);
 
@@ -2874,6 +2887,14 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 
 	DBG("-");
 
+	{
+		struct device_node *remote;
+
+		remote = of_graph_get_remote_node(msm_host->pdev->dev.of_node, 1, 0);
+		msm_host->pdx234_power_cycled =
+			remote && of_device_is_compatible(remote, "sony,pdx234-ana6707");
+		of_node_put(remote);
+	}
 	msm_host->power_on = false;
 	host->boot_stream = false;
 
