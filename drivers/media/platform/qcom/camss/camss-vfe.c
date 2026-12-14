@@ -951,6 +951,46 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 }
 
 /*
+ * vfe_link_pixel_rate - Pixels per second the CSI-2 link into an RDI line carries
+ * @line: VFE RDI line
+ * @bpp: bits per pixel
+ *
+ * A binning sensor reads its array (V4L2_CID_PIXEL_RATE) much faster than it
+ * sends pixels, and RDI only has to keep up with what arrives.
+ *
+ * Return the rate, or U64_MAX when it is not known
+ */
+static u64 vfe_link_pixel_rate(struct vfe_line *line, u8 bpp)
+{
+	struct media_pad *pad;
+	struct csid_device *csid;
+	bool cphy;
+	s64 link_freq;
+	u64 bits;
+
+	pad = media_pad_remote_pad_first(&line->pads[MSM_VFE_PAD_SINK]);
+	if (!pad || !is_media_entity_v4l2_subdev(pad->entity) || !bpp)
+		return U64_MAX;
+
+	csid = v4l2_get_subdevdata(media_entity_to_v4l2_subdev(pad->entity));
+	if (!csid || !csid->phy.lane_cnt)
+		return U64_MAX;
+
+	cphy = csid->phy.phy_sel == CSID_PHY_SEL_CPHY;
+	link_freq = camss_get_link_freq(&csid->subdev.entity, bpp,
+					csid->phy.lane_cnt, cphy);
+	if (link_freq <= 0)
+		return U64_MAX;
+
+	/* two bits (D-PHY) or symbols (C-PHY) per clock; 16 bits per 7 symbols */
+	bits = (u64)link_freq * 2 * csid->phy.lane_cnt;
+	if (cphy)
+		bits = div_u64(bits * 16, 7);
+
+	return div_u64(bits, bpp);
+}
+
+/*
  * vfe_set_clock_rates - Calculate and set clock rates on VFE module
  * @vfe: VFE device
  *
@@ -989,7 +1029,9 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 					bpp = camss_format_get_bpp(l->formats,
 								   l->nformats,
 								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
+					tmp = min(pixel_clock[j],
+						  vfe_link_pixel_rate(l, bpp)) *
+					      bpp / 64;
 				}
 
 				if (min_rate < tmp)
@@ -1070,7 +1112,9 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 					bpp = camss_format_get_bpp(l->formats,
 								   l->nformats,
 								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
+					tmp = min(pixel_clock[j],
+						  vfe_link_pixel_rate(l, bpp)) *
+					      bpp / 64;
 				}
 
 				if (min_rate < tmp)
