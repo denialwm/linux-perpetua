@@ -813,3 +813,126 @@
 &xo_board {
 	clock-frequency = <76800000>;
 };
+
+// PDX234 has two 4-lane D-PHY links. Only PHY0 is the PLL source.
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&pm8550vs_2_l1>;
+	status = "okay";
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&pm8550vs_2_l1>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8550vs_2_l3>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	qcom,master-dsi;
+	status = "okay";
+	pdx234_panel: panel@0 {
+		compatible = "sony,pdx234-ana6707", "samsung,ana6707-amb650yl01";
+		reg = <0>;
+		reset-gpios = <&tlmm 133 GPIO_ACTIVE_LOW>;
+		touch-reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx_te &pdx_rst>;
+		vddio-supply = <&pm8550_l12>;
+		vddr-supply = <&panel_vddr>;
+		vci-supply = <&pm8550_l13>;
+		ts-vddh-supply = <&pm8550_l14>;
+		ts-io-supply = <&panel_ts_io>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 {
+				reg = <0>;
+				pdx_left: endpoint { remote-endpoint = <&mdss_dsi0_out>; };
+			};
+			port@1 {
+				reg = <1>;
+				pdx_right: endpoint { remote-endpoint = <&mdss_dsi1_out>; };
+			};
+		};
+	};
+};
+
+&mdss_dsi1 {
+	vdda-supply = <&pm8550vs_2_l3>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+	status = "okay";
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_left>;
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_right>;
+};
+
+/* Keep the two boot-held providers off until late supply validation. */
+&apps_rsc {
+	regulators-6 {
+		compatible = "qcom,pm8550-rpmh-regulators";
+		qcom,pmic-id = "b";
+		status = "disabled";
+		panel_ts_io: ldo4 {
+			regulator-name = "pm8550_l4";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+	regulators-7 {
+		compatible = "qcom,pm8550vs-rpmh-regulators";
+		qcom,pmic-id = "d";
+		status = "disabled";
+		panel_vddr: ldo3 {
+			regulator-name = "pm8550vs_1_l3";
+			regulator-min-microvolt = <1600000>;
+			regulator-max-microvolt = <1600000>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx_te: pdx-te-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+	pdx_rst: pdx-rst-state {
+		pins = "gpio133";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+// XQ-DQ72, stock sw82907@28. GPIO24 remains exclusively owned by the panel.
+&i2c4 {
+	touchscreen@28 {
+		compatible = "lxs,sw82907";
+		reg = <0x28>;
+		interrupts-extended = <&tlmm 25 IRQ_TYPE_EDGE_FALLING>;
+		panel = <&pdx234_panel>;
+		touchscreen-size-x = <1644>;
+		touchscreen-size-y = <3840>;
+	};
+};
