@@ -1039,6 +1039,8 @@ patternProperties:
     description: Linux Automation GmbH
   "^lxd,.*":
     description: LXD Research & Display, LLC
+  "^lxs,.*":
+    description: LX Semicon
   "^m5stack,.*":
     description: M5Stack
   "^macnica,.*":
