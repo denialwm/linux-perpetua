@@ -89,6 +89,7 @@
 #define STFTS_EVT_STATUS_WATER	0x06
 
 #define STFTS_ID0		0x36
+#define STFTS_ID_SALIXP		0x3640
 #define STFTS_MAX_FINGERS	10
 
 #define STFTS_INIT_NONE		0
@@ -114,6 +115,7 @@ struct stfts_spi {
 	struct mutex lifecycle_lock;
 	struct mutex lock;
 	u32 panel_index;
+	u16 chip_id;
 
 	u8 sysinfo[STFTS_SYS_INFO_SIZE];
 	bool sysinfo_valid;
@@ -538,11 +540,16 @@ static int stfts_save_golden_ms_raw(struct stfts_spi *st)
 	return ret;
 }
 
+static int stfts_read_chip_id(struct stfts_spi *st);
+
 static int stfts_scan_mode(struct stfts_spi *st, u8 mode, u8 settings)
 {
 	static const u8 preamble[7] = { 0xFA, 0x20, 0, 0, 0, 0, 0 };
 	u8 cmd[3] = { 0xA0, mode, settings };
 	int ret;
+
+	if (st->chip_id == STFTS_ID_SALIXP)
+		return stfts_write(st, cmd, sizeof(cmd));
 
 	ret = stfts_write(st, preamble, sizeof(preamble));
 	if (ret)
@@ -552,16 +559,39 @@ static int stfts_scan_mode(struct stfts_spi *st, u8 mode, u8 settings)
 	return stfts_write(st, cmd, sizeof(cmd));
 }
 
+static int stfts_sense_on(struct stfts_spi *st)
+{
+	int ret;
+
+	if (st->chip_id == STFTS_ID_SALIXP) {
+		dev_info(&st->spi->dev, "sense on (multi-touch)\n");
+		ret = stfts_scan_mode(st, 0x00, 0x00);
+		if (ret)
+			return ret;
+		msleep(50);
+		return stfts_scan_mode(st, 0x00, 0x01);
+	}
+
+	dev_info(&st->spi->dev, "sense on (all scan types)\n");
+	return stfts_scan_mode(st, 0x00, 0xff);
+}
+
 /* Vendor fts_init_sensing(): reset, initialize if needed, then sense on. */
 static int stfts_initialize(struct stfts_spi *st)
 {
 	int init_type = STFTS_INIT_NONE;
-	int ret;
+	int id, ret;
 
 	ret = stfts_system_reset(st);
 	if (ret) {
 		dev_err(&st->spi->dev, "initial reset failed: %d\n", ret);
 		return ret;
+	}
+
+	if (!st->chip_id) {
+		id = stfts_read_chip_id(st);
+		if (id >= 0 && (id >> 8) == STFTS_ID0)
+			st->chip_id = id;
 	}
 
 	ret = stfts_read_sysinfo(st);
@@ -594,8 +624,7 @@ static int stfts_initialize(struct stfts_spi *st)
 				 "cannot re-read sysinfo after init\n");
 	}
 
-	dev_info(&st->spi->dev, "sense on (all scan types)\n");
-	ret = stfts_scan_mode(st, 0x00, 0xff);
+	ret = stfts_sense_on(st);
 	if (ret)
 		dev_err(&st->spi->dev, "scan mode failed: %d\n", ret);
 
@@ -830,7 +859,7 @@ static ssize_t init_store(struct device *dev, struct device_attribute *attr,
 		if (!ret) {
 			ret = stfts_system_reset(st);
 			if (!ret)
-				ret = stfts_scan_mode(st, 0x00, 0xff);
+				ret = stfts_sense_on(st);
 		}
 	}
 
