@@ -278,7 +278,7 @@ config INPUT_QCOM_SPMI_HAPTICS
 	depends on MFD_SPMI_PMIC
 	help
 	  Say Y to enable support for the haptics module of the Qualcomm
-	  PM8550B and PMIH0108 SPMI PMICs. Supports DIRECT_PLAY, FIFO
+	  PM8350B, PM8550B and PMIH0108 SPMI PMICs. Supports DIRECT_PLAY, FIFO
 	  streaming play modes via the Linux input force-feedback framework.
 
 	  To compile this driver as a module, choose M here: the module will
