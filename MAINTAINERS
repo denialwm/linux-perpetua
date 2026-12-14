@@ -20397,6 +20397,7 @@ ONEPLUS 9 DISPLAY PANEL
 L:	dri-devel@lists.freedesktop.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
