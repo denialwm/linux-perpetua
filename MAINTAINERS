@@ -20393,6 +20393,11 @@ S:	Maintained
 F:	drivers/mtd/nand/onenand/
 F:	include/linux/mtd/onenand*.h
 
+ONEPLUS 9 DISPLAY PANEL
+L:	dri-devel@lists.freedesktop.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
 L:	linux-input@vger.kernel.org
@@ -22391,6 +22396,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	Documentation/devicetree/bindings/media/qcom,sm8350-camss.yaml
 F:	drivers/clk/qcom/camcc-sm8350.c
 F:	Documentation/devicetree/bindings/clock/qcom,sm8350-camcc.yaml
 F:	include/dt-bindings/clock/qcom,sm8350-camcc.h
