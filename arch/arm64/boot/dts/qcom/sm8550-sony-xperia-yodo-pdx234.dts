@@ -7,6 +7,7 @@
 
 #include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/cs35l45.h>
@@ -934,5 +935,187 @@
 		panel = <&pdx234_panel>;
 		touchscreen-size-x = <1644>;
 		touchscreen-size-y = <3840>;
+	};
+};
+
+// XQ-DQ72 67.2.A.3.178. No changes to the two shared CSI/DSI supplies.
+/ {
+	pdx234_vin7: regulator-camera-vin7 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_pmic0_vin7_supply";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_vin7_default>;
+		gpio = <&pm8550ve_gpios 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		off-on-delay-us = <5000>;
+	};
+};
+
+&pm8550ve_gpios {
+	pdx234_vin7_default: cam-vin7-state {
+		pins = "gpio8";
+		function = "normal";
+		output-low;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		power-source = <1>;
+	};
+};
+
+&i2c_hub_2 {
+	pmic@75 {
+		vin7-supply = <&pdx234_vin7>;
+	};
+};
+
+&apps_rsc {
+	regulators-8 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "m";
+		pdx234_l6m: ldo6 {
+			regulator-name = "pm8010m_l6";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		pdx234_l7m: ldo7 {
+			regulator-name = "pm8010m_l7";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx234_rst2: cam2-rst-state {
+		pins = "gpio118";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	clock-frequency = <400000>;
+	pdx234_imx563: camera@10 {
+		compatible = "sony,pdx234-imx563";
+		reg = <0x10>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		clock-names = "xclk";
+		reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam2_default &pdx234_rst2>;
+		pinctrl-1 = <&cam2_sleep &pdx234_rst2>;
+		pinctrl-names = "default", "sleep";
+		vio-supply = <&slg51000_a_ldo7>;
+		vana-supply = <&pdx234_l6m>;
+		vana2-supply = <&pdx234_l7m>;
+		vdig-supply = <&slg51000_a_ldo6>;
+		vaf-supply = <&slg51000_a_ldo4>;
+	};
+};
+
+// Sony ResourceMgr::startSensorCsi selects CSIPHY2 for slot 3.
+&pdx234_imx563 {
+	port {
+		imx563_ep: endpoint {
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <0 1 2>;
+			link-frequencies = /bits/ 64 <742500000>;
+			remote-endpoint = <&isp2_ep>;
+		};
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&pm8550vs_2_l1>;
+	vdda-pll-supply = <&pm8550vs_2_l3>;
+	status = "okay";
+	ports {
+		port@2 {
+			isp2_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx563_ep>;
+			};
+		};
+	};
+};
+
+// SEM52BC0 on XQ-DQ72. The second analog rail is a GPIO switch.
+&apps_rsc {
+	regulators-8 {
+		pdx234_l1m: ldo1 {
+			regulator-name = "pm8010m_l1";
+			regulator-min-microvolt = <870000>;
+			regulator-max-microvolt = <870000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		pdx234_l5m: ldo5 {
+			regulator-name = "pm8010m_l5";
+			regulator-min-microvolt = <2900000>;
+			regulator-max-microvolt = <2900000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx234_main_low: cam-main-low-state {
+		pins = "gpio72", "gpio117";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+	camera@1a {
+		compatible = "sony,pdx234-imx888";
+		reg = <0x1a>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "xclk";
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		vana2-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&cam1_default &pdx234_main_low>;
+		pinctrl-1 = <&cam1_sleep &pdx234_main_low>;
+		pinctrl-names = "default", "sleep";
+		gyro-supply = <&pm8550_l1>;
+		vio-supply = <&slg51000_a_ldo7>;
+		vana-supply = <&slg51000_a_ldo1>;
+		vdig-supply = <&pdx234_l1m>;
+		vaf-supply = <&pdx234_l5m>;
+		port {
+			imx888_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <390000000>;
+				remote-endpoint = <&isp1_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@1 {
+			isp1_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx888_ep>;
+			};
+		};
 	};
 };
