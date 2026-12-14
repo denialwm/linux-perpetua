@@ -67,6 +67,7 @@
 					 "androidboot.product.hardware.sku=vilijp",
 					 "androidboot.product.hardware.sku=vili";
 			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
 		};
 
 		framebuffer: framebuffer@ea600000 {
@@ -825,6 +826,13 @@
 		bias-pull-up;
 		input-enable;
 	};
+};
+
+&pm8350b_haptics {
+	qcom,vmax-microvolt = <1650000>;
+	qcom,lra-period-us = <5880>;
+
+	status = "okay";
 };
 
 &pm8350c_flash {
