@@ -1719,8 +1719,10 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 
 	req.num_clients_valid = 1;
 	req.num_clients = 1;
-	req.mem_cfg_mode = ab->qmi.target_mem_mode;
-	req.mem_cfg_mode_valid = 1;
+	if (!ab->qca6490_v1) {
+		req.mem_cfg_mode = ab->qmi.target_mem_mode;
+		req.mem_cfg_mode_valid = 1;
+	}
 	req.bdf_support_valid = 1;
 	req.bdf_support = 1;
 
@@ -1739,7 +1741,7 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 	req.cal_done_valid = 1;
 	req.cal_done = ab->qmi.cal_done;
 
-	if (ab->hw_params.internal_sleep_clock) {
+	if (ab->hw_params.internal_sleep_clock && !ab->qca6490_v1) {
 		req.nm_modem_valid = 1;
 
 		/* Notify firmware that this is non-qualcomm platform. */
@@ -1756,7 +1758,8 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 	if (ab->hw_params.global_reset)
 		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
 
-	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
+	if (!ab->qca6490_v1)
+		req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
 
@@ -2984,7 +2987,7 @@ static int ath11k_qmi_event_load_bdf(struct ath11k_qmi *qmi)
 		return ret;
 	}
 
-	if (ab->hw_params.supports_regdb)
+	if (ab->hw_params.supports_regdb && !ab->qca6490_v1)
 		ath11k_qmi_load_bdf_qmi(ab, true);
 
 	ret = ath11k_qmi_load_bdf_qmi(ab, false);

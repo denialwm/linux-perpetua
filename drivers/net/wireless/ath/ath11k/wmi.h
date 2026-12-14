@@ -2353,6 +2353,7 @@ struct wmi_init_cmd {
 } __packed;
 
 #define WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 BIT(5)
+#define WMI_RSRC_CFG_FLAG1_IPA_DISABLE BIT(30)
 #define WMI_RSRC_CFG_FLAG2_CALC_NEXT_DTIM_COUNT_SET BIT(9)
 #define WMI_RSRC_CFG_FLAG1_ACK_RSSI BIT(18)
 
@@ -5862,6 +5863,13 @@ struct ath11k_wmi_base {
 	u32 num_mem_chunks;
 	u32 rx_decap_mode;
 	struct wmi_host_mem_chunk mem_chunks[WMI_MAX_MEM_REQS];
+	u32 num_mem_reqs;
+	struct wmi_host_mem_req {
+		u32 req_id;
+		u32 unit_size;
+		u32 num_unit_info;
+		u32 num_units;
+	} mem_reqs[WMI_MAX_MEM_REQS];
 
 	enum wmi_host_hw_mode_config_type preferred_hw_mode;
 	struct target_resource_config  wlan_resource_config;

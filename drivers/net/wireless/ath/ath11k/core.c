@@ -2618,6 +2618,12 @@ static int ath11k_init_hw_params(struct ath11k_base *ab)
 
 	ab->hw_params = *hw_params;
 
+	if (ab->qca6490_v1) {
+		ab->hw_params.fix_l1ss = false;
+		ab->hw_params.cfr_support = false;
+		ab->hw_params.num_vdevs = 3;
+	}
+
 	ath11k_info(ab, "%s\n", ab->hw_params.name);
 
 	return 0;

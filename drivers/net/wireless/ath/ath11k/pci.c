@@ -1035,6 +1035,12 @@ static int ath11k_pci_probe(struct pci_dev *pdev,
 		ath11k_pci_read_hw_version(ab, &soc_hw_version_major,
 					   &soc_hw_version_minor);
 		switch (soc_hw_version_major) {
+		case 1:
+			if (soc_hw_version_minor != 0x10)
+				goto unsupported_wcn6855_soc;
+			ab->hw_rev = ATH11K_HW_WCN6855_HW21;
+			ab->qca6490_v1 = true;
+			break;
 		case 2:
 			switch (soc_hw_version_minor) {
 			case 0x00:

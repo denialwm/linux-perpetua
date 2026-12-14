@@ -573,6 +573,97 @@ static void ath11k_wmi_service_bitmap_copy(struct ath11k_pdev_wmi *wmi,
 	}
 }
 
+#define WMI_NUM_UNITS_IS_NUM_PEERS		BIT(1)
+#define WMI_NUM_UNITS_IS_NUM_ACTIVE_PEERS	BIT(2)
+#define WMI_REQ_TO_HOST_FOR_CONT_MEMORY		BIT(3)
+#define WMI_HOST_MEM_CHUNK_MAX_SIZE		(256 * 1024)
+
+static int ath11k_wmi_tlv_mem_req_parse(struct ath11k_base *ab, u16 tag, u16 len,
+					const void *ptr, void *data)
+{
+	struct ath11k_wmi_base *wmi_ab = &ab->wmi_ab;
+	const __le32 *req = ptr;
+
+	if (tag != WMI_TAG_WLAN_HOST_MEM_REQ || len < 4 * sizeof(u32))
+		return 0;
+
+	if (wmi_ab->num_mem_reqs >= WMI_MAX_MEM_REQS) {
+		ath11k_warn(ab, "too many host memory requests\n");
+		return 0;
+	}
+
+	wmi_ab->mem_reqs[wmi_ab->num_mem_reqs++] = (struct wmi_host_mem_req) {
+		.req_id = le32_to_cpu(req[0]),
+		.unit_size = le32_to_cpu(req[1]),
+		.num_unit_info = le32_to_cpu(req[2]),
+		.num_units = le32_to_cpu(req[3]),
+	};
+
+	return 0;
+}
+
+static void ath11k_wmi_free_host_mem(struct ath11k_base *ab)
+{
+	struct ath11k_wmi_base *wmi_ab = &ab->wmi_ab;
+	u32 i;
+
+	for (i = 0; i < wmi_ab->num_mem_chunks; i++)
+		dma_free_coherent(ab->dev, wmi_ab->mem_chunks[i].len,
+				  wmi_ab->mem_chunks[i].vaddr,
+				  wmi_ab->mem_chunks[i].paddr);
+	wmi_ab->num_mem_chunks = 0;
+}
+
+static int ath11k_wmi_alloc_host_mem(struct ath11k_base *ab,
+				     const struct target_resource_config *config)
+{
+	struct ath11k_wmi_base *wmi_ab = &ab->wmi_ab;
+	u32 i;
+
+	ath11k_wmi_free_host_mem(ab);
+
+	for (i = 0; i < wmi_ab->num_mem_reqs; i++) {
+		const struct wmi_host_mem_req *req = &wmi_ab->mem_reqs[i];
+		u32 unit_len = round_up(req->unit_size, 4);
+		u32 units = req->num_units;
+		u32 max_units;
+
+		if (req->num_unit_info & (WMI_NUM_UNITS_IS_NUM_PEERS |
+					  WMI_NUM_UNITS_IS_NUM_ACTIVE_PEERS))
+			units = config->num_peers + 1;
+
+		if (!units || !unit_len)
+			continue;
+
+		max_units = units;
+		if (!(req->num_unit_info & WMI_REQ_TO_HOST_FOR_CONT_MEMORY))
+			max_units = max_t(u32, 1,
+					  WMI_HOST_MEM_CHUNK_MAX_SIZE / unit_len);
+
+		while (units) {
+			struct wmi_host_mem_chunk *chunk;
+			u32 n = min(units, max_units);
+
+			if (wmi_ab->num_mem_chunks == WMI_MAX_MEM_REQS) {
+				ath11k_warn(ab, "out of host memory chunks\n");
+				return -ENOMEM;
+			}
+
+			chunk = &wmi_ab->mem_chunks[wmi_ab->num_mem_chunks];
+			chunk->vaddr = dma_alloc_coherent(ab->dev, n * unit_len,
+							  &chunk->paddr, GFP_KERNEL);
+			if (!chunk->vaddr)
+				return -ENOMEM;
+			chunk->len = n * unit_len;
+			chunk->req_id = req->req_id;
+			wmi_ab->num_mem_chunks++;
+			units -= n;
+		}
+	}
+
+	return 0;
+}
+
 static int ath11k_wmi_tlv_svc_rdy_parse(struct ath11k_base *ab, u16 tag, u16 len,
 					const void *ptr, void *data)
 {
@@ -600,6 +691,9 @@ static int ath11k_wmi_tlv_svc_rdy_parse(struct ath11k_base *ab, u16 tag, u16 len
 			svc_ready->wmi_svc_bitmap_done = true;
 		}
 		break;
+	case WMI_TAG_ARRAY_STRUCT:
+		return ath11k_wmi_tlv_iter(ab, ptr, len,
+					   ath11k_wmi_tlv_mem_req_parse, NULL);
 	default:
 		break;
 	}
@@ -611,6 +705,8 @@ static int ath11k_service_ready_event(struct ath11k_base *ab, struct sk_buff *sk
 {
 	struct wmi_tlv_svc_ready_parse svc_ready = { };
 	int ret;
+
+	ab->wmi_ab.num_mem_reqs = 0;
 
 	ret = ath11k_wmi_tlv_iter(ab, skb->data, skb->len,
 				  ath11k_wmi_tlv_svc_rdy_parse,
@@ -4471,6 +4567,7 @@ int ath11k_wmi_cmd_init(struct ath11k_base *ab)
 	struct ath11k_wmi_base *wmi_ab = &ab->wmi_ab;
 	struct wmi_init_cmd_param init_param;
 	struct target_resource_config  config;
+	int ret;
 
 	memset(&init_param, 0, sizeof(init_param));
 	memset(&config, 0, sizeof(config));
@@ -4481,7 +4578,23 @@ int ath11k_wmi_cmd_init(struct ath11k_base *ab)
 		     ab->wmi_ab.svc_map))
 		config.is_reg_cc_ext_event_supported = 1;
 
+	if (ab->qca6490_v1) {
+		config.flag1 |= WMI_RSRC_CFG_FLAG1_IPA_DISABLE;
+		config.num_wow_filters = 0;
+		config.num_keep_alive_pattern = 0;
+		config.gtk_offload_max_vdev = 3;
+		config.beacon_tx_offload_max_vdev = 3;
+		config.num_offload_peers = 2;
+		config.num_offload_reorder_buffs = 2;
+		config.num_tdls_conn_table_entries = 2;
+		config.num_multicast_filter_entries = 8;
+	}
+
 	memcpy(&wmi_ab->wlan_resource_config, &config, sizeof(config));
+
+	ret = ath11k_wmi_alloc_host_mem(ab, &config);
+	if (ret)
+		return ret;
 
 	init_param.res_cfg = &wmi_ab->wlan_resource_config;
 	init_param.num_mem_chunks = wmi_ab->num_mem_chunks;
@@ -9329,6 +9442,7 @@ void ath11k_wmi_detach(struct ath11k_base *ab)
 		ath11k_wmi_pdev_detach(ab, i);
 
 	ath11k_wmi_free_dbring_caps(ab);
+	ath11k_wmi_free_host_mem(ab);
 }
 
 int ath11k_wmi_hw_data_filter_cmd(struct ath11k *ar, u32 vdev_id,
