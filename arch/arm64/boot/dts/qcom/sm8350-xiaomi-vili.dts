@@ -48,12 +48,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		/*
-		 * clk_ignore_unused, pd_ignore_unused: the bootloader's
-		 * framebuffer stays alive until a native display driver
-		 * takes over.
-		 */
-		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M mem_sleep_default=s2idle";
 
 		/*
 		 * Xiaomi reused the Odin root model string in vili's Android 13
@@ -989,6 +984,8 @@
 		reg = <0x40>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <44 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&cs35l41_l_int_default>;
+		pinctrl-names = "default";
 		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vreg_s10b_1p8>;
 		VP-supply = <&vph_pwr>;
@@ -1009,6 +1006,8 @@
 		reg = <0x41>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <79 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&cs35l41_r_int_default>;
+		pinctrl-names = "default";
 		reset-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vreg_s10b_1p8>;
 		VP-supply = <&vph_pwr>;
@@ -1378,6 +1377,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	cs35l41_l_int_default: cs35l41-l-int-default-state {
+		pins = "gpio44";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cs35l41_r_int_default: cs35l41-r-int-default-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	fingerprint_irq_default: fingerprint-irq-default-state {
