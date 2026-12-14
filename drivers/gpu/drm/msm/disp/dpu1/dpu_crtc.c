@@ -764,9 +764,10 @@ void dpu_crtc_complete_commit(struct drm_crtc *crtc)
 	trace_dpu_crtc_complete_commit(DRMID(crtc));
 
 	/* The frame with a refresh switch's timing is out. */
-	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed)
+	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed) {
 		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
 			dpu_encoder_refresh_done(encoder);
+	}
 
 	dpu_core_perf_crtc_update(crtc, 0);
 	_dpu_crtc_complete_flip(crtc);
