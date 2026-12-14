@@ -36,6 +36,8 @@ struct sm8250_snd_data {
 	unsigned int pri_mi2s_users;
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	struct snd_soc_dai *tert_tdm_cpu_dai;
+	bool tert_tdm_clk_on;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -70,10 +72,55 @@ static const int tdm_clk_rate = 12288000;
  * the vendor driver), not through the LPASS TDM IBIT clock id. */
 static const int tdm_pri_clk_id = LPAIF_DIG_CLK;
 
+static int sm8250_tert_tdm_set_clk(struct sm8250_snd_data *data, bool enable)
+{
+	unsigned int rate = enable ? (tdm_slots * tdm_slot_width * 48000) : 0;
+	int ret;
+
+	if (!data->tert_tdm_cpu_dai || data->tert_tdm_clk_on == enable)
+		return 0;
+
+	ret = snd_soc_dai_set_sysclk(data->tert_tdm_cpu_dai,
+				     Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT,
+				     rate, SNDRV_PCM_STREAM_PLAYBACK);
+	if (!ret)
+		data->tert_tdm_clk_on = enable;
+
+	return ret;
+}
+
+static int sm8250_tert_tdm_clk_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		return sm8250_tert_tdm_set_clk(data, true);
+	case SND_SOC_DAPM_POST_PMD:
+		return sm8250_tert_tdm_set_clk(data, false);
+	default:
+		return 0;
+	}
+}
+
+static const struct snd_soc_dapm_widget sm8250_tert_tdm_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("TERT_TDM_CLK", SND_SOC_NOPM, 0, 0,
+			    sm8250_tert_tdm_clk_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+};
+
+static const struct snd_soc_dapm_route sm8250_tert_tdm_routes[] = {
+	{ "Tertiary TDM0 Playback", NULL, "TERT_TDM_CLK" },
+};
+
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dapm_context *dapm;
+	int ret;
 
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX:
@@ -81,6 +128,17 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 	case USB_RX:
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
+	case TERTIARY_TDM_RX_0:
+		data->tert_tdm_cpu_dai = cpu_dai;
+		dapm = snd_soc_card_to_dapm(rtd->card);
+		ret = snd_soc_dapm_new_controls(dapm,
+						sm8250_tert_tdm_widgets,
+						ARRAY_SIZE(sm8250_tert_tdm_widgets));
+		if (ret)
+			return ret;
+		return snd_soc_dapm_add_routes(dapm,
+					       sm8250_tert_tdm_routes,
+					       ARRAY_SIZE(sm8250_tert_tdm_routes));
 	default:
 		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
 	}
@@ -119,6 +177,16 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	if (data->is_hawao && cpu_dai && (cpu_dai->id == PRIMARY_MI2S_RX ||
 					  cpu_dai->id == PRIMARY_MI2S_TX))
 		format = SNDRV_PCM_FORMAT_S24_LE;
+
+	if (cpu_dai && cpu_dai->id == TERTIARY_TDM_RX_0) {
+		rate->min = 48000;
+		rate->max = 48000;
+		channels->min = 2;
+		channels->max = 2;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		return 0;
+	}
 
 	rate->min = rate->max = 48000;
 	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
@@ -260,6 +328,37 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	}
 
+	case TERTIARY_TDM_RX_0: {
+		unsigned int rx_slots[] = { 0, tdm_slot_width / 8 };
+		unsigned int tdm_mask = (1U << 2) - 1;
+		int ret;
+		int i;
+
+		ret = sm8250_tert_tdm_set_clk(data, true);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, tdm_mask,
+					       tdm_slots, tdm_slot_width);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, 2, rx_slots);
+		if (ret)
+			return ret;
+
+		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
+		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+			unsigned int slot = i;
+
+			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+			if (ret)
+				return ret;
+			ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL,
+							  1, &slot);
+			if (ret && ret != -ENOTSUPP)
+				return ret;
+		}
+		break;
+	}
 	case QUINARY_TDM_RX_0: {
 		unsigned int rx_slots[] = { 0, tdm_slot_width / 8 };
 		unsigned int quin_slots = quin_tdm_slots;
@@ -325,6 +424,33 @@ static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_prepare(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	unsigned int bclk_rate;
+	int i, ret;
+
+	if (cpu_dai->id != TERTIARY_TDM_RX_0)
+		return 0;
+
+	bclk_rate = tdm_slots * tdm_slot_width * params_rate(params);
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		ret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk_rate,
+					     SND_SOC_CLOCK_IN);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
+		ret = snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
+						   bclk_rate, SND_SOC_CLOCK_IN);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
@@ -351,6 +477,7 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
 	.shutdown = sm8250_snd_shutdown,
+	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
