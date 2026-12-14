@@ -526,6 +526,23 @@
 	};
 };
 
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* Two IST8801 Hall sensors: upper at 0x19, lower at 0x18 */
+	alert-slider@19 {
+		compatible = "oneplus,alert-slider";
+		reg = <0x19>;
+
+		interrupts-extended = <&tlmm 50 IRQ_TYPE_LEVEL_LOW>,
+				      <&tlmm 51 IRQ_TYPE_LEVEL_LOW>;
+
+		pinctrl-0 = <&alert_slider_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &mdss {
 	status = "okay";
 };
@@ -657,6 +674,13 @@
 		pins = "gpio23";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	alert_slider_default: alert-slider-default-state {
+		pins = "gpio50", "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-pull-up;
 	};
 
