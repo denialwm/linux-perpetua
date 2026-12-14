@@ -207,6 +207,19 @@
 		oneplus,fuel-gauge = <&bq27541>;
 	};
 
+	vreg_cam_front_vana: regulator-cam-front-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_vana";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 125 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+		pinctrl-0 = <&cam_front_vana_en>;
+		pinctrl-names = "default";
+	};
+
+
 	vreg_cam_wide_avdd: regulator-cam-wide-avdd {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_wide_avdd";
@@ -850,6 +863,16 @@
 			};
 		};
 
+		/* Front camera (IMX471) on CSIPHY5, 4 lanes */
+		port@5 {
+			reg = <5>;
+
+			csiphy5_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx471_ep>;
+			};
+		};
 	};
 };
 
@@ -886,6 +909,42 @@
 				data-lanes = <0 1 2>;
 				link-frequencies = /bits/ 64 <537600000>;
 				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	/* Front camera (IMX471), 4-lane D-PHY on CSIPHY5 */
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 115 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk3_active>, <&cam_front_reset>;
+		pinctrl-names = "default";
+
+		vddl-supply = <&vreg_l5i>;
+		vana-supply = <&vreg_cam_front_vana>;
+		vdig-supply = <&vreg_l2i>;
+
+		rotation = <270>;
+		orientation = <0>;
+
+		port {
+			imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <200000000>;
+				remote-endpoint = <&csiphy5_ep>;
 			};
 		};
 	};
@@ -1429,12 +1488,35 @@
 		output-high;
 	};
 
+	cam_front_reset: cam-front-reset-state {
+		pins = "gpio115";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_vana_en: cam-front-vana-en-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	cam_mclk1_active: cam-mclk1-active-state {
 		pins = "gpio101";
 		function = "cam_mclk";
 		drive-strength = <2>;
 		bias-disable;
 	};
+
+
+	cam_mclk3_active: cam-mclk3-active-state {
+		pins = "gpio103";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 
 
 	cam_wide_avdd_en: cam-wide-avdd-en-state {
