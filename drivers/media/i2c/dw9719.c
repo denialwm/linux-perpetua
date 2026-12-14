@@ -109,7 +109,7 @@ struct dw9719_device {
 	struct v4l2_subdev sd;
 	struct device *dev;
 	struct regmap *regmap;
-	struct regulator *regulator;
+	struct regulator_bulk_data supplies[2];
 	enum dw9719_model model;
 	u32 mode_low_bits;
 	u32 sac_mode;
@@ -131,7 +131,8 @@ static int dw9719_power_down(struct dw9719_device *dw9719)
 	 */
 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
 		dev_err(dw9719->dev, "Error writing to power register\n");
-	return regulator_disable(dw9719->regulator);
+	return regulator_bulk_disable(ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
 }
 
 static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
@@ -141,7 +142,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 	int ret;
 	int err;
 
-	ret = regulator_enable(dw9719->regulator);
+	ret = regulator_bulk_enable(ARRAY_SIZE(dw9719->supplies),
+				    dw9719->supplies);
 	if (ret)
 		return ret;
 
@@ -269,7 +271,7 @@ props:
 	return ret;
 
 err_regulator_disable:
-	regulator_disable(dw9719->regulator);
+	regulator_bulk_disable(ARRAY_SIZE(dw9719->supplies), dw9719->supplies);
 	return ret;
 }
 
@@ -464,10 +466,13 @@ static int dw9719_probe(struct i2c_client *client)
 
 	dw9719->dev = &client->dev;
 
-	dw9719->regulator = devm_regulator_get(&client->dev, "vdd");
-	if (IS_ERR(dw9719->regulator))
-		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),
-				     "getting regulator\n");
+	/* Boards that do not switch the I/O supply get a dummy one */
+	dw9719->supplies[0].supply = "vdd";
+	dw9719->supplies[1].supply = "vio";
+	ret = devm_regulator_bulk_get(&client->dev, ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "getting regulators\n");
 
 	v4l2_i2c_subdev_init(&dw9719->sd, client, &dw9719_ops);
 	dw9719->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
