@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/refcount.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -21,6 +22,7 @@
 #include <soc/qcom/rpmh.h>
 
 #include "rpmh-internal.h"
+#include <soc/qcom/pdx234-sample.h>
 
 #define RPMH_TIMEOUT_MS			msecs_to_jiffies(10000)
 
@@ -76,12 +78,36 @@ static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
 	return &drv->client;
 }
 
+/* One reference for the reader, another for a possibly late IRQ. */
+struct pdx234_transaction {
+	struct rpmh_request req;
+	struct completion done;
+	struct pdx234_sample sample;
+	refcount_t refs;
+};
+
+static void pdx234_put(struct pdx234_transaction *tx)
+{
+	if (refcount_dec_and_test(&tx->refs))
+		kfree(tx);
+}
+
 void rpmh_tx_done(const struct tcs_request *msg)
 {
 	struct rpmh_request *rpm_msg = container_of(msg, struct rpmh_request,
 						    msg);
 	struct completion *compl = rpm_msg->completion;
 	bool free = rpm_msg->needs_free;
+
+	if (msg->is_read && rpm_msg->sample) {
+		struct pdx234_transaction *tx;
+
+		tx = container_of(rpm_msg, struct pdx234_transaction, req);
+
+		complete(&tx->done);
+		pdx234_put(tx);
+		return;
+	}
 
 	if (!compl)
 		goto exit;
@@ -213,6 +239,44 @@ static int __fill_rpmh_msg(struct rpmh_request *req, enum rpmh_state state,
 	return 0;
 }
 
+static bool pdx234_panel_client(const struct device *dev, u32 addr)
+{
+	struct device_node *node;
+	bool match;
+	const char *path;
+
+	if (!dev || !dev->parent || !dev->of_node || !dev_get_drvdata(dev->parent) ||
+	    !of_device_is_compatible(dev->parent->of_node, "qcom,rpmh-rsc"))
+		return false;
+	switch (addr) {
+	case 0x40c00: case 0x40c04: case 0x40c08:
+		path = "/soc@0/rsc@17a00000/regulators-7";
+		break;
+	case 0x40900: case 0x40904: case 0x40908:
+		path = "/soc@0/rsc@17a00000/regulators-6";
+		break;
+	case 0x40a00: case 0x40a04: case 0x40a08:
+	case 0x41600: case 0x41604: case 0x41608:
+	case 0x41700: case 0x41704: case 0x41708:
+		path = "/soc@0/rsc@17a00000/regulators-0";
+		break;
+	case 0x43300: case 0x43304: case 0x43308:
+		path = "/soc@0/rsc@17a00000/regulators-3";
+		break;
+	default:
+		return false;
+	}
+	node = of_find_node_by_path(path);
+	match = node == dev->of_node;
+	of_node_put(node);
+	if (!match)
+		return false;
+	node = of_find_compatible_node(NULL, NULL, "sony,pdx234-ana6707");
+	match = node && of_device_is_available(node);
+	of_node_put(node);
+	return match;
+}
+
 /**
  * rpmh_read: Read a resource value
  *
@@ -232,6 +296,21 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 	DEFINE_RPMH_MSG_ONSTACK(dev, RPMH_ACTIVE_ONLY_STATE, &compl, rpm_msg);
 	int ret;
 
+	if (cmd && ((cmd->addr & ~0xff) == 0x40c00 ||
+		    (cmd->addr & ~0xff) == 0x40900 ||
+		    (cmd->addr & ~0xff) == 0x43300) &&
+	    pdx234_panel_client(dev, cmd->addr)) {
+		struct pdx234_sample s;
+
+		ret = pdx234_sample_vrm(dev, cmd->addr, &s);
+		if (ret)
+			return ret;
+		if (!(s.first & BIT(31)))
+			return -ENODATA;
+		cmd->data = s.first;
+		return 0;
+	}
+
 	ret = __fill_rpmh_msg(&rpm_msg, RPMH_ACTIVE_ONLY_STATE, cmd, 1, true);
 	if (ret)
 		return ret;
@@ -246,6 +325,44 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 	return (ret > 0) ? 0 : -ETIMEDOUT;
 }
 EXPORT_SYMBOL_GPL(rpmh_read);
+
+/* Site-specific read-only instrument. All ordinary RPMh requests are unchanged. */
+int pdx234_sample_vrm(const struct device *dev, u32 addr, struct pdx234_sample *sample)
+{
+	struct pdx234_transaction *tx;
+	struct tcs_cmd cmd = { .addr = addr };
+	int ret;
+
+	if (!sample || !pdx234_panel_client(dev, addr))
+		return -EINVAL;
+	tx = kzalloc_obj(*tx);
+	if (!tx)
+		return -ENOMEM;
+	init_completion(&tx->done);
+	refcount_set(&tx->refs, 2);
+	tx->req.dev = dev;
+	tx->req.msg.wait_for_compl = true;
+	tx->req.sample = &tx->sample;
+	ret = __fill_rpmh_msg(&tx->req, RPMH_ACTIVE_ONLY_STATE, &cmd, 1, true);
+	if (!ret)
+		ret = __rpmh_write(dev, RPMH_ACTIVE_ONLY_STATE, &tx->req);
+	if (ret) {
+		kfree(tx);
+		return ret;
+	}
+	if (!wait_for_completion_timeout(&tx->done, RPMH_TIMEOUT_MS)) {
+		ret = -ETIMEDOUT;
+	} else {
+		*sample = tx->sample;
+		if (sample->addr != addr || sample->tcs || sample->msgid != 0x108 ||
+		    sample->status != 0x10101 || sample->first != sample->second)
+			ret = -EIO;
+	}
+	pdx234_put(tx);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(pdx234_sample_vrm);
+
 
 /**
  * rpmh_write_async: Write a set of RPMH commands
