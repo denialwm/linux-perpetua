@@ -67,6 +67,140 @@
 		};
 	};
 
+	oplus-sensor {
+		compatible = "oneplus,sensor-devinfo";
+		als-row-coe = <0x3e8>;
+
+		gsensor-0 {
+			sensor-name = <0x02>;
+			sensor-direction = <0x00>;
+			sensor-index = <0x00>;
+			sensor-type = <0x00>;
+		};
+
+		gsensor-1 {
+			sensor-name = <0x20>;
+			sensor-direction = <0x01>;
+			sensor-index = <0x01>;
+			sensor-type = <0x00>;
+		};
+
+		msensor-0 {
+			sensor-name = <0x01>;
+			sensor-direction = <0x00>;
+			sensor-index = <0x00>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x2180 0x00 0x76f 0x00 0x05 0x00
+					      0x736 0x00 0x2829 0x00 0x172 0x01
+					      0x62f 0x00 0x588 0x01 0x28c9 0x00>;
+		};
+
+		msensor-1 {
+			sensor-name = <0x02>;
+			sensor-direction = <0x00>;
+			sensor-index = <0x01>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x1caa 0x00 0x60c 0x00 0x2a 0x01
+					      0x507 0x00 0x24f5 0x00 0x99 0x01
+					      0x41a 0x00 0x637 0x01 0x2830 0x00>;
+		};
+
+		lsensor-0 {
+			sensor-name = <0x08>;
+			sensor-index = <0x00>;
+			sensor-type = <0x03>;
+			als-type = <0x00>;
+			is-unit-device = <0x00>;
+			is-als-dri = <0x00>;
+			als-factor = <0x3e8>;
+			is-als-initialed = <0x00>;
+			als-buffer-length = <0x0a>;
+		};
+
+		psensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x04>;
+			bus-number = <0x05>;
+			irq-number = <0x59>;
+			ps-type = <0x01>;
+			ps-saturation = <0xa28>;
+			is-need-close-pd = <0x00>;
+			parameter-number = <0x04>;
+			sensor-reg = <0x01 0x31 0x03 0x60 0xdb 0x00>;
+		};
+
+		bsensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x08>;
+		};
+
+		bsensor-1 {
+			sensor-name = <0x02>;
+			sensor-index = <0x01>;
+			sensor-type = <0x08>;
+		};
+
+		ssensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x05>;
+			parameter-number = <0x12>;
+			sensor-reg = <0x24 0x47 0x27 0x14 0x28 0x3d 0x29 0x1f 0x2a 0x37
+				      0x40 0x0b 0x41 0x0b 0x45 0x23 0x11 0x27>;
+		};
+
+		sdsensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x09>;
+			parameter-number = <0x12>;
+			sensor-reg = <0x24 0x47 0x27 0x14 0x28 0x3d 0x29 0x37 0x2a 0x1f
+				      0x40 0x0b 0x41 0x0b 0x45 0x23 0x11 0x27>;
+		};
+
+		cctrsensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x07>;
+			bus-number = <0x01>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+			para-matrix = <0x01>;
+		};
+
+		pickup-detect {
+			sensor-type = <0x00>;
+			is-virtual-sensor;
+			is-need-prox = <0x01>;
+			prox-type = <0x00>;
+		};
+
+		free-fall {
+			sensor-type = <0x04>;
+			is-virtual-sensor;
+		};
+
+		lux-aod {
+			sensor-type = <0x01>;
+			is-virtual-sensor;
+			thrd-low = <0x0c>;
+			thrd-high = <0x32>;
+			als-type = <0x00>;
+		};
+
+		fp-display {
+			sensor-type = <0x03>;
+			is-virtual-sensor;
+			prox-type = <0x00>;
+		};
+	};
+
 	pmic-glink {
 		compatible = "oneplus,sm8350-pmic-glink", "qcom,sm8350-pmic-glink",
 			     "qcom,pmic-glink";
@@ -737,6 +871,11 @@
 		pmsg-size = <0x200000>;
 		ecc-size = <0>;
 	};
+};
+
+&slpi {
+	firmware-name = "qcom/sm8350/OnePlus/lemonade/slpi.mbn";
+	status = "okay";
 };
 
 &tlmm {
