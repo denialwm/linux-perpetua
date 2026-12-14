@@ -22403,6 +22403,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	drivers/media/i2c/imx789.c
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx471.yaml
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx789.yaml
 F:	Documentation/devicetree/bindings/media/qcom,sm8350-camss.yaml
