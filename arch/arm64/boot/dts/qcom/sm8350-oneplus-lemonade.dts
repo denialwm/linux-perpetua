@@ -207,6 +207,30 @@
 		oneplus,fuel-gauge = <&bq27541>;
 	};
 
+	vreg_cam_wide_avdd: regulator-cam-wide-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_wide_avdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&pm8350c_s1>;
+		pinctrl-0 = <&cam_wide_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	vreg_cam_wide_dvdd: regulator-cam-wide-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_wide_dvdd";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		gpio = <&tlmm 97 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+		pinctrl-0 = <&cam_wide_dvdd_en>;
+		pinctrl-names = "default";
+	};
+
 	display_panel_avdd: regulator-display {
 		compatible = "regulator-fixed";
 		regulator-name = "display_panel_avdd";
@@ -805,6 +829,68 @@
 	};
 };
 
+&camcc {
+	status = "okay";
+};
+
+&camss {
+	vdda-phy-supply = <&pm8350_l5>;
+	vdda-pll-supply = <&pm8350_l6>;
+	status = "okay";
+
+	ports {
+		/* Rear ultrawide camera (IMX766) on CSIPHY2, 3-trio C-PHY */
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx766_ep>;
+			};
+		};
+
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	/* Rear ultrawide camera (IMX766), 3-trio C-PHY on CSIPHY2 */
+	camera@1a {
+		compatible = "sony,imx766";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk1_active>, <&cam_wide_reset>;
+		pinctrl-names = "default";
+
+		vio-supply = <&vreg_l5i>;
+		vana-supply = <&vreg_cam_wide_avdd>;
+		vana1-supply = <&vreg_l7i>;
+		vdig-supply = <&vreg_cam_wide_dvdd>;
+
+		rotation = <90>;
+		orientation = <1>;
+
+		port {
+			imx766_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <537600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
 &cdsp {
 	firmware-name = "qcom/sm8350/OnePlus/lemonade/cdsp.mbn";
 	status = "okay";
@@ -1341,6 +1427,35 @@
 		drive-strength = <8>;
 		bias-disable;
 		output-high;
+	};
+
+	cam_mclk1_active: cam-mclk1-active-state {
+		pins = "gpio101";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+
+	cam_wide_avdd_en: cam-wide-avdd-en-state {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_wide_dvdd_en: cam-wide-dvdd-en-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_wide_reset: cam-wide-reset-state {
+		pins = "gpio106";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	pm8008i_reset_n: pm8008i-reset-n-state {
