@@ -38,6 +38,8 @@ struct sm8250_snd_data {
 	struct snd_soc_card *card;
 	struct snd_soc_dai *tert_tdm_cpu_dai;
 	bool tert_tdm_clk_on;
+	bool tert_tdm_stream_on;
+	bool tert_tdm_dapm_on;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -89,6 +91,12 @@ static int sm8250_tert_tdm_set_clk(struct sm8250_snd_data *data, bool enable)
 	return ret;
 }
 
+static int sm8250_tert_tdm_update_clk(struct sm8250_snd_data *data)
+{
+	return sm8250_tert_tdm_set_clk(data, data->tert_tdm_stream_on ||
+					     data->tert_tdm_dapm_on);
+}
+
 static int sm8250_tert_tdm_clk_event(struct snd_soc_dapm_widget *w,
 				     struct snd_kcontrol *kcontrol, int event)
 {
@@ -97,9 +105,11 @@ static int sm8250_tert_tdm_clk_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		return sm8250_tert_tdm_set_clk(data, true);
+		data->tert_tdm_dapm_on = true;
+		return sm8250_tert_tdm_update_clk(data);
 	case SND_SOC_DAPM_POST_PMD:
-		return sm8250_tert_tdm_set_clk(data, false);
+		data->tert_tdm_dapm_on = false;
+		return sm8250_tert_tdm_update_clk(data);
 	default:
 		return 0;
 	}
@@ -334,16 +344,19 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		int ret;
 		int i;
 
-		ret = sm8250_tert_tdm_set_clk(data, true);
-		if (ret)
+		data->tert_tdm_stream_on = true;
+		ret = sm8250_tert_tdm_update_clk(data);
+		if (ret) {
+			data->tert_tdm_stream_on = false;
 			return ret;
+		}
 		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, tdm_mask,
 					       tdm_slots, tdm_slot_width);
 		if (ret)
-			return ret;
+			goto err_tert_tdm;
 		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, 2, rx_slots);
 		if (ret)
-			return ret;
+			goto err_tert_tdm;
 
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
 		for_each_rtd_codec_dais(rtd, i, codec_dai) {
@@ -351,13 +364,18 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 
 			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 			if (ret)
-				return ret;
+				goto err_tert_tdm;
 			ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL,
 							  1, &slot);
 			if (ret && ret != -ENOTSUPP)
-				return ret;
+				goto err_tert_tdm;
 		}
 		break;
+
+err_tert_tdm:
+		data->tert_tdm_stream_on = false;
+		sm8250_tert_tdm_update_clk(data);
+		return ret;
 	}
 	case QUINARY_TDM_RX_0: {
 		unsigned int rx_slots[] = { 0, tdm_slot_width / 8 };
@@ -472,6 +490,11 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 		pinctrl_select_state(data->pinctrl, data->mi2s_sleep);
 
 	qcom_snd_sdw_shutdown(substream);
+
+	if (cpu_dai->id == TERTIARY_TDM_RX_0) {
+		data->tert_tdm_stream_on = false;
+		sm8250_tert_tdm_update_clk(data);
+	}
 }
 
 static const struct snd_soc_ops sm8250_be_ops = {
