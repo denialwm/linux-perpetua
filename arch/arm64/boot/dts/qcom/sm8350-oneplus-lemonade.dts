@@ -83,6 +83,11 @@
 	};
 };
 
+&adsp {
+	firmware-name = "qcom/sm8350/OnePlus/lemonade/adsp.mbn";
+	status = "okay";
+};
+
 &apps_rsc {
 	regulators-0 {
 		compatible = "qcom,pm8350-rpmh-regulators";
@@ -451,6 +456,11 @@
 			regulator-always-on;
 		};
 	};
+};
+
+&cdsp {
+	firmware-name = "qcom/sm8350/OnePlus/lemonade/cdsp.mbn";
+	status = "okay";
 };
 
 &gpi_dma0 {
