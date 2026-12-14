@@ -231,6 +231,10 @@ static int pm8008_probe(struct i2c_client *client)
 	 */
 	usleep_range(1000, 2000);
 
+	if (client->irq <= 0)
+		return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
+					    pm8008_cells, 1, NULL, 0, NULL);
+
 	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
 	if (!name)
 		return -ENOMEM;
