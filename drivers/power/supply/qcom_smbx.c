@@ -9,6 +9,7 @@
  */
 
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
@@ -337,6 +338,10 @@
 #define CDP_CURRENT_UA					1500000
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
+#define USB3_SDP_CURRENT_UA				900000
+#define TYPEC_1P5_CURRENT_UA				1500000
+#define TYPEC_3P0_CURRENT_UA				3000000
+
 
 /* pmi8998 registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR				25000
@@ -541,6 +546,40 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+/*
+ * A plain data port: the hardware follows the USB 100/500/900 mode unless
+ * USBIN_MODE_CHG_BIT selects the programmed limit. Use what the port
+ * advertises on CC (Type-C Rp 1.5 A / 3.0 A), else the USB 3.x default
+ * 900 mA. AICL still backs off if VBUS sags.
+ */
+static void smb_set_sdp_current(struct smb_chip *chip)
+{
+	unsigned int typec = 0, current_ua;
+
+	regmap_read(chip->regmap, chip->base + TYPE_C_STATUS_1, &typec);
+
+	if (typec & (UFP_TYPEC_RD3P0_BIT | UFP_TYPEC_RD1P5_BIT)) {
+		current_ua = (typec & UFP_TYPEC_RD3P0_BIT) ?
+			     TYPEC_3P0_CURRENT_UA : TYPEC_1P5_CURRENT_UA;
+	} else {
+		current_ua = USB3_SDP_CURRENT_UA;
+	}
+	smb_set_current_limit(chip, current_ua);
+
+	regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
+			   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT | USBIN_MODE_CHG_BIT,
+			   USBIN_MODE_CHG_BIT);
+
+	/* AICL has settled at the old limit and does not rerun by itself: toggle it */
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, 0);
+	msleep(20);
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, USBIN_AICL_EN_BIT);
+	dev_info(chip->dev, "data port, Type-C status %#x: input limit %u mA\n",
+		 typec, current_ua / 1000);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
 	unsigned int charger_type, current_ua;
@@ -551,8 +590,12 @@ static void smb_status_change_work(struct work_struct *work)
 	chip = container_of(work, struct smb_chip, status_change_work.work);
 
 	smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online)
+	if (!usb_online) {
+		regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
+				   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT |
+				   USBIN_MODE_CHG_BIT, USB51_MODE_BIT);
 		return;
+	}
 
 	for (count = 0; count < 3; count++) {
 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
@@ -585,8 +628,9 @@ static void smb_status_change_work(struct work_struct *work)
 		break;
 	case POWER_SUPPLY_USB_TYPE_SDP:
 	default:
-		current_ua = SDP_CURRENT_UA;
-		break;
+		smb_set_sdp_current(chip);
+		power_supply_changed(chip->chg_psy);
+		return;
 	}
 
 	smb_set_current_limit(chip, current_ua);
