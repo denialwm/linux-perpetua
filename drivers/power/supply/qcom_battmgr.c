@@ -33,6 +33,7 @@ enum qcom_battmgr_variant {
 	QCOM_BATTMGR_SM8550,
 	QCOM_BATTMGR_X1E80100,
 	OPLUS_BATTMGR_KAANAPALI,
+	OPLUS_BATTMGR_SM8350,
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
 };
@@ -4504,6 +4505,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 }
 
 static const struct of_device_id qcom_battmgr_of_variants[] = {
+	{ .compatible = "oneplus,sm8350-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8350 },
 	{ .compatible = "oneplus,sm8550-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8550 },
 	{ .compatible = "oneplus,sm8750-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8750 },
 	{ .compatible = "qcom,glymur-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
@@ -4667,7 +4669,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	    !battmgr->oplus.series_cells)
 		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+	if (battmgr->variant == OPLUS_BATTMGR_SM8350 ||
+	    battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
 		if (ret)
 			return ret;
@@ -4734,11 +4737,16 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					battmgr->design_uah = info->charge_full_design_uah;
 			}
 			psy_desc = &sm8350_usb_psy_desc;
-		} else {
+		} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 			ret = qcom_battmgr_gauge_battery(battmgr, &psy_cfg_supply);
 			if (ret)
 				return ret;
 			psy_desc = &oplus_sm8750_gauge_usb_psy_desc;
+		} else {
+			battmgr->bat_psy = battmgr->gauge;
+			battmgr->gauge_supplicant[0] = (char *)battmgr->gauge->desc->name;
+			psy_cfg_supply.supplied_to = battmgr->gauge_supplicant;
+			psy_desc = &sm8350_usb_psy_desc;
 		}
 
 		battmgr->usb_psy = devm_power_supply_register(dev, psy_desc, &psy_cfg_supply);
