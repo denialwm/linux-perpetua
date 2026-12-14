@@ -1420,7 +1420,7 @@
 			pins = "gpio87";
 			function = "gpio";
 			drive-strength = <2>;
-			bias-pull-up;
+			bias-pull-down;
 		};
 	};
 
