@@ -30,6 +30,14 @@
 		serial0 = &uart2;
 	};
 
+	bat: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		voltage-min-design-microvolt = <6700000>;
+		energy-full-design-microwatt-hours = <15840000>;
+		charge-full-design-microamp-hours = <2225000>;
+	};
+
 	chosen {
 		bootargs = "rdinit=/init panic=0 loglevel=7 log_buf_len=2M";
 
@@ -56,6 +64,12 @@
 			linux,can-disable;
 			wakeup-source;
 		};
+	};
+
+	pmic-glink {
+		compatible = "oneplus,sm8350-pmic-glink", "qcom,sm8350-pmic-glink",
+			     "qcom,pmic-glink";
+		oneplus,fuel-gauge = <&bq27541>;
 	};
 
 	vph_pwr: regulator-vph-pwr {
@@ -449,6 +463,17 @@
 
 &gpi_dma2 {
 	status = "okay";
+};
+
+&i2c2 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	bq27541: fuel-gauge@55 {
+		compatible = "ti,bq28z610";
+		reg = <0x55>;
+		monitored-battery = <&bat>;
+	};
 };
 
 &pm8350_gpios {
