@@ -156,8 +156,8 @@
 		rmtfs_mem: rmtfs-region {
 			compatible = "qcom,rmtfs-mem";
 			size = <0x0 0x300000>;
-			alignment = <0x0 0x10000>;
-			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			alloc-ranges = <0x0 0x00000000 0x0 0xdfffffff>;
 			no-map;
 
 			qcom,client-id = <1>;
@@ -284,9 +284,48 @@
 		};
 	};
 
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9380-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 88 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_s10b_1p8>;
+		vdd-rxtx-supply = <&vreg_s10b_1p8>;
+		vdd-io-supply = <&vreg_s10b_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2750000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000
+							  500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "Xiaomi 11T Pro";
+
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"AMIC4", "MIC BIAS3",
+				"AMIC5", "MIC BIAS4",
+				"TX SWR_INPUT4", "ADC1_OUTPUT",
+				"TX SWR_INPUT5", "ADC2_OUTPUT",
+				"TX SWR_INPUT4", "ADC3_OUTPUT",
+				"TX SWR_INPUT5", "ADC4_OUTPUT";
 
 		pinctrl-0 = <&tert_mi2s_active>;
 		pinctrl-names = "default";
@@ -328,6 +367,38 @@
 
 			codec {
 				sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
 			};
 		};
 	};
@@ -889,6 +960,10 @@
 	status = "okay";
 };
 
+&rxmacro {
+	status = "okay";
+};
+
 &slpi {
 	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/slpi.mdt";
 	status = "okay";
@@ -928,6 +1003,26 @@
 
 		touchscreen-size-x = <10800>;
 		touchscreen-size-y = <24000>;
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 2 3 4>;
 	};
 };
 
@@ -1096,12 +1191,24 @@
 		bias-disable;
 	};
 
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
 	wlan_en_state: wlan-en-state {
 		pins = "gpio64";
 		function = "gpio";
 		drive-strength = <16>;
 		bias-pull-up;
 	};
+};
+
+&txmacro {
+	status = "okay";
 };
 
 &uart2 {
@@ -1171,4 +1278,8 @@
 	vdda-pll-supply = <&vreg_l5b_0p88>;
 	vdda18-supply = <&vreg_l1c_1p8>;
 	vdda33-supply = <&vreg_l2b_3p07>;
+};
+
+&vamacro {
+	status = "okay";
 };
