@@ -6705,6 +6705,8 @@ static const struct of_device_id camss_dt_match[] = {
 	{ .compatible = "qcom,sm6350-camss", .data = &sm6350_resources },
 	{ .compatible = "qcom,sm7250-camss", .data = &sm7250_resources },
 	{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },
+	/* Titan 580: CSID/VFE 580 use the 480 register layout, same bases as SM8250 */
+	{ .compatible = "qcom,sm8350-camss", .data = &sm8250_resources },
 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
 	{ .compatible = "qcom,sm8650-camss", .data = &sm8650_resources },
 	{ .compatible = "qcom,sm8750-camss", .data = &sm8750_resources },
