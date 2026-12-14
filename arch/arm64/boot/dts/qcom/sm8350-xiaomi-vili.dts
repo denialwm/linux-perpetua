@@ -154,7 +154,7 @@
 
 		rmtfs_mem: rmtfs-region {
 			compatible = "qcom,rmtfs-mem";
-			size = <0x0 0x280000>;
+			size = <0x0 0x300000>;
 			alignment = <0x0 0x10000>;
 			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
 			no-map;
