@@ -483,11 +483,43 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	int clk_id = 0, dir = SNDRV_PCM_STREAM_PLAYBACK;
 
-	if ((cpu_dai->id == PRIMARY_MI2S_RX ||
-	     (cpu_dai->id == PRIMARY_MI2S_TX && data->is_hawao)) &&
-	    data->mi2s_active && !--data->pri_mi2s_users)
-		pinctrl_select_state(data->pinctrl, data->mi2s_sleep);
+	/* Stop the MI2S bit clock so the ADSP can sleep between streams */
+	switch (cpu_dai->id) {
+	case PRIMARY_MI2S_TX:
+		if (!data->is_hawao)
+			break;
+		fallthrough;
+	case PRIMARY_MI2S_RX:
+		if (data->mi2s_active && !--data->pri_mi2s_users)
+			pinctrl_select_state(data->pinctrl, data->mi2s_sleep);
+		/* On hawao RX and TX share the bit clock: the last one stops it */
+		if (!data->pri_mi2s_users)
+			clk_id = Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT;
+		break;
+	case SECONDARY_MI2S_RX:
+		clk_id = Q6AFE_LPASS_CLK_ID_SEC_MI2S_IBIT;
+		break;
+	case TERTIARY_MI2S_RX:
+		clk_id = Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT;
+		break;
+	case QUINARY_MI2S_RX:
+		clk_id = Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT;
+		break;
+	case LPI_MI2S_RX_0:
+		clk_id = Q6AFE_LPASS_CLK_ID_INT0_MI2S_IBIT;
+		break;
+	case LPI_MI2S_TX_3:
+		clk_id = Q6AFE_LPASS_CLK_ID_INT3_MI2S_IBIT;
+		dir = SNDRV_PCM_STREAM_CAPTURE;
+		break;
+	default:
+		break;
+	}
+
+	if (clk_id)
+		snd_soc_dai_set_sysclk(cpu_dai, clk_id, 0, dir);
 
 	qcom_snd_sdw_shutdown(substream);
 
