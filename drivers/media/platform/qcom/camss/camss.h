@@ -152,6 +152,7 @@ struct camss {
 	struct icc_path *icc_path[ICC_SM8250_COUNT];
 	const struct camss_resources *res;
 	bool legacy_phy;
+	bool xperia_cphy;
 };
 
 struct camss_camera_interface {

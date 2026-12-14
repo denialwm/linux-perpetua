@@ -5387,6 +5387,9 @@ static void camss_detect_legacy_phy(struct camss *camss)
 			continue;
 
 		camss->legacy_phy = !of_node_name_eq(remote, "phy");
+		camss->xperia_cphy =
+			of_device_is_compatible(remote, "sony,pdx234-imx563") ||
+			of_device_is_compatible(remote, "sony,pdx234-imx888");
 		of_node_put(remote);
 		of_node_put(ep);
 		break;
@@ -5841,6 +5844,7 @@ static const struct media_device_ops camss_media_ops = {
 	.link_notify = v4l2_pipeline_link_notify,
 };
 
+/* Only sample a new profile at a runtime resume. Never raise other paths. */
 static int camss_icc_set(struct camss *camss, bool on)
 {
 	const struct resources_icc *icc_res = camss->res->icc_res;
@@ -5848,9 +5852,21 @@ static int camss_icc_set(struct camss *camss, bool on)
 	int ret;
 
 	for (i = 0; i < camss->res->icc_path_num; i++) {
-		ret = icc_set_bw(camss->icc_path[i],
-				 on ? icc_res[i].icc_bw_tbl.avg : 0,
-				 on ? icc_res[i].icc_bw_tbl.peak : 0);
+		u32 avg = icc_res[i].icc_bw_tbl.avg;
+		u32 peak = icc_res[i].icc_bw_tbl.peak;
+
+		/* IMX563 C-PHY bursts reach 2.546 GB/s before protocol
+		 * overhead. Account for concurrent display and ISP traffic.
+		 * This only affects the board's capture path while powered.
+		 */
+		if (on && camss->res->version == CAMSS_8550 &&
+		    camss->xperia_cphy &&
+		    !strcmp(icc_res[i].name, "hf_0_mnoc")) {
+			avg = 6400000;
+			peak = 9600000;
+			dev_info(camss->dev, "pdx234 mnoc avg=%u peak=%u\n", avg, peak);
+		}
+		ret = icc_set_bw(camss->icc_path[i], on ? avg : 0, on ? peak : 0);
 		if (ret)
 			return ret;
 	}
