@@ -1286,9 +1286,31 @@ static const struct snd_soc_dapm_widget va_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_SUPPLY_S("VA_MCLK", -1, SND_SOC_NOPM, 0, 0,
 			      va_macro_mclk_event,
 			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+
+	/*
+	 * DMIC clocks are generated here but also feed the TX macro DMIC
+	 * inputs; boards route "TX DMICn" to these supplies.
+	 */
+	SND_SOC_DAPM_SUPPLY("VA DMIC01 CLK", SND_SOC_NOPM, 0, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC23 CLK", SND_SOC_NOPM, 2, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC45 CLK", SND_SOC_NOPM, 4, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC67 CLK", SND_SOC_NOPM, 6, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 };
 
 static const struct snd_soc_dapm_route va_audio_map[] = {
+	{"VA DMIC01 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC23 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC45 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC67 CLK", NULL, "VA_MCLK"},
+
 	{"VA_AIF1 CAP", NULL, "VA_MCLK"},
 	{"VA_AIF2 CAP", NULL, "VA_MCLK"},
 	{"VA_AIF3 CAP", NULL, "VA_MCLK"},
