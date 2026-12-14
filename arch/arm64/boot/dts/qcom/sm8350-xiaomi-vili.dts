@@ -82,6 +82,16 @@
 		};
 	};
 
+	fingerprint {
+		compatible = "fpc,fpc1542";
+		reset-gpios = <&tlmm 39 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp_3p0>;
+
+		pinctrl-0 = <&fingerprint_irq_default>, <&fingerprint_reset_default>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -215,6 +225,17 @@
 		regulator-name = "vph_pwr";
 		regulator-min-microvolt = <3700000>;
 		regulator-max-microvolt = <3700000>;
+
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* Side capacitive fingerprint sensor 3.0 V rail is always on at boot. */
+	vreg_fp_3p0: regulator-vreg-fp {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp_3p0";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
 
 		regulator-always-on;
 		regulator-boot-on;
@@ -964,6 +985,13 @@
 	status = "okay";
 };
 
+&scm {
+	clocks = <&rpmhcc RPMH_HWKM_CLK>;
+	clock-names = "core";
+	interconnects = <&aggre2_noc MASTER_CRYPTO QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+};
+
 &slpi {
 	firmware-name = "qcom/sm8350/xiaomi/vili/dsp/slpi.mdt";
 	status = "okay";
@@ -1034,6 +1062,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	fingerprint_irq_default: fingerprint-irq-default-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fingerprint_reset_default: fingerprint-reset-default-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	nfc_default: nfc-default-state {
