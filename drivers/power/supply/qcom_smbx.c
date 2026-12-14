@@ -1027,6 +1027,36 @@ static int smb_init_irq(struct smb_chip *chip, int *irq, const char *name,
 	return 0;
 }
 
+/*
+ * The init sequence caps the battery at 1 A. Take the battery's
+ * constant-charge-current-max instead (at most 2 A), but only while the
+ * PMIC's JEITA hard limit is on, so a hot or cold battery is still cut off
+ * and its soft limits still take the compensation off the current.
+ */
+static void smb_set_fast_charge_current(struct smb_chip *chip)
+{
+	unsigned int jeita = 0;
+	int ua;
+
+	if (!power_supply_battery_info_has_prop(chip->batt_info,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX))
+		return;
+	if (regmap_read(chip->regmap, chip->base + JEITA_EN_CFG, &jeita) ||
+	    !(jeita & JEITA_EN_HARDLIMIT_BIT)) {
+		dev_info(chip->dev, "JEITA hard limit off: battery stays at 1 A\n");
+		return;
+	}
+
+	ua = min(chip->batt_info->constant_charge_current_max_ua, 2000000);
+	if (ua <= 0)
+		return;
+	regmap_update_bits(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+			   FAST_CHARGE_CURRENT_SETTING_MASK,
+			   ua / CURRENT_SCALE_FACTOR);
+	dev_info(chip->dev, "battery charge current %d mA (JEITA %#x)\n",
+		 ua / 1000, jeita);
+}
+
 static int smb_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -1140,6 +1170,8 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
 
 skip_float_voltage:
+	smb_set_fast_charge_current(chip);
+
 	rc = smb_init_irq(chip, &irq, "bat-ov", smb_handle_batt_overvoltage);
 	if (rc < 0)
 		return rc;
