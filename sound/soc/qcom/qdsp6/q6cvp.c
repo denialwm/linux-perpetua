@@ -35,7 +35,6 @@
 
 #define PCM_CHANNEL_L		1
 #define PCM_CHANNEL_R		2
-#define GAIN_Q14_UNITY		0x4000
 #define VSS_NUM_CHANNELS_MAX	32
 
 struct vss_ivocproc_cmd_create_full_control_session {
@@ -218,16 +217,24 @@ int q6cvp_set_media_format(struct q6voice_session *cvp, const struct q6voice_por
 	return q6cvp_send_media_format(cvp, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO, tx);
 }
 
-/* The vocproc's RX output is mono: spread it over both channels of the port */
-int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx)
+/* Spread the vocproc's mono RX output over both channels, at a Q14 gain */
+int q6cvp_set_rx_gain(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain)
 {
 	struct vss_param_channel_mixer_info mixer = {
 		.num_output_channels = rx->channels,
 		.num_input_channels = 1,
 		.out_channel_map = { PCM_CHANNEL_L, PCM_CHANNEL_R },
 		.in_channel_map = { PCM_CHANNEL_L },
-		.channel_weight_coeff = { { GAIN_Q14_UNITY }, { GAIN_Q14_UNITY } },
+		.channel_weight_coeff = { { gain }, { gain } },
 	};
+
+	return q6cvp_set_param(cvp, AUDPROC_MODULE_ID_MFC, AUDPROC_CHMIXER_PARAM_ID_COEFF,
+			       &mixer, sizeof(mixer));
+}
+
+/* The vocproc's RX output is mono: spread it over both channels of the port */
+int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain)
+{
 	struct vss_param_mfc_config_info mfc = {
 		.sample_rate = rx->rate,
 		.bits_per_sample = 16,
@@ -236,8 +243,7 @@ int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx)
 	};
 	int ret;
 
-	ret = q6cvp_set_param(cvp, AUDPROC_MODULE_ID_MFC, AUDPROC_CHMIXER_PARAM_ID_COEFF,
-			      &mixer, sizeof(mixer));
+	ret = q6cvp_set_rx_gain(cvp, rx, gain);
 	if (ret)
 		return ret;
 

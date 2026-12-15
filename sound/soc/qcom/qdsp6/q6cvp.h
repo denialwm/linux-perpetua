@@ -18,7 +18,8 @@ int q6cvp_set_channel_info(struct q6voice_session *cvp, const struct q6voice_por
 			   const struct q6voice_port *rx);
 int q6cvp_set_media_format(struct q6voice_session *cvp, const struct q6voice_port *tx,
 			   const struct q6voice_port *rx);
-int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx);
+int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain);
+int q6cvp_set_rx_gain(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain);
 int q6cvp_topology_commit(struct q6voice_session *cvp);
 int q6cvp_enable(struct q6voice_session *cvp, bool enable);
 

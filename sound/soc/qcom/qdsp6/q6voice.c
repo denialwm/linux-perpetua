@@ -32,12 +32,19 @@ struct q6voice_path {
 	struct q6voice_port port[2];	/* indexed by capture */
 	u32 topology[2];
 	bool mute[2];
+	unsigned int volume;		/* RX, 0 to Q6VOICE_VOLUME_MAX */
+	bool rx_mixer;			/* the running call has the RX channel mixer */
 	unsigned int ready;		/* directions with a running port */
 	struct q6voice_session *mvm, *cvs, *cvp;
 };
 
 struct q6voice {
 	struct q6voice_path paths[Q6VOICE_PATH_COUNT];
+};
+
+/* Q14 RX gains from -21 dB to 0 dB in 3 dB steps */
+static const u16 q6voice_volume_q14[Q6VOICE_VOLUME_MAX + 1] = {
+	1460, 2063, 2914, 4115, 5813, 8211, 11599, 16384,
 };
 
 static void q6voice_path_stop(struct q6voice_path *p)
@@ -132,8 +139,13 @@ static int q6voice_path_start(struct q6voice_path *p)
 			goto err_cvp;
 	}
 
-	if (rx->channels > 1 && cvp_api.api_version >= 2 && q6cvp_set_rx_mfc(cvp, rx))
-		dev_warn(p->dev, "failed to configure the RX channel mixer\n");
+	p->rx_mixer = false;
+	if (rx->channels > 1 && cvp_api.api_version >= 2) {
+		if (q6cvp_set_rx_mfc(cvp, rx, q6voice_volume_q14[p->volume]))
+			dev_warn(p->dev, "failed to configure the RX channel mixer\n");
+		else
+			p->rx_mixer = true;
+	}
 
 	ret = q6cvp_enable(cvp, true);
 	if (ret)
@@ -258,6 +270,50 @@ int q6voice_set_mute(struct q6voice *v, enum q6voice_path_type path, bool captur
 	return 1;
 }
 
+unsigned int q6voice_get_volume(struct q6voice *v, enum q6voice_path_type path)
+{
+	guard(mutex)(&v->paths[path].lock);
+	return v->paths[path].volume;
+}
+
+/**
+ * q6voice_set_volume() - set the RX volume of a voice path
+ * @v: voice driver
+ * @path: voice path
+ * @volume: 0 to Q6VOICE_VOLUME_MAX, -21 dB to 0 dB in 3 dB steps
+ *
+ * The gain is that of the RX channel mixer, which runs where the vocproc's
+ * mono output is spread over a stereo port; a call on a mono port keeps
+ * full scale. Applies to the running call, if there is one, and to the next
+ * ones.
+ *
+ * Return: 1 if the setting changed, 0 if not or a negative error code
+ */
+int q6voice_set_volume(struct q6voice *v, enum q6voice_path_type path,
+		       unsigned int volume)
+{
+	struct q6voice_path *p = &v->paths[path];
+	int ret;
+
+	if (volume > Q6VOICE_VOLUME_MAX)
+		return -EINVAL;
+
+	guard(mutex)(&p->lock);
+
+	if (p->volume == volume)
+		return 0;
+
+	if (p->cvp && p->rx_mixer) {
+		ret = q6cvp_set_rx_gain(p->cvp, &p->port[0], q6voice_volume_q14[volume]);
+		if (ret)
+			return ret;
+	}
+
+	p->volume = volume;
+
+	return 1;
+}
+
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path, bool capture)
 {
 	return v->paths[path].topology[capture];
@@ -298,6 +354,7 @@ struct q6voice *q6voice_create(struct device *dev)
 		p->topology[0] = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
 		/* Like downstream without calibration data */
 		p->topology[1] = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
+		p->volume = Q6VOICE_VOLUME_MAX;
 		mutex_init(&p->lock);
 	}
 

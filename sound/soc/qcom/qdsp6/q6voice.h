@@ -29,6 +29,12 @@ bool q6voice_get_mute(struct q6voice *v, enum q6voice_path_type path, bool captu
 int q6voice_set_mute(struct q6voice *v, enum q6voice_path_type path, bool capture,
 		     bool mute);
 
+#define Q6VOICE_VOLUME_MAX	7
+
+unsigned int q6voice_get_volume(struct q6voice *v, enum q6voice_path_type path);
+int q6voice_set_volume(struct q6voice *v, enum q6voice_path_type path,
+		       unsigned int volume);
+
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path, bool capture);
 void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path, bool capture,
 			  u32 topology);

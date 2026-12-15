@@ -14,6 +14,7 @@
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/soc-dpcm.h>
+#include <sound/tlv.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
 #include "q6afe.h"
@@ -242,11 +243,69 @@ static int q6voice_put_mute_ctl(struct snd_kcontrol *kcontrol,
 				ucontrol->value.integer.value[0]);
 }
 
+/* The same TX mute, the other way round: a capture switch, on when heard */
+static int q6voice_get_capture_switch(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice_dai_data *data = snd_soc_component_get_drvdata(c);
+	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
+
+	ucontrol->value.integer.value[0] =
+		!q6voice_get_mute(data->v, q6voice_dai_path(mc->reg), true);
+	return 0;
+}
+
+static int q6voice_put_capture_switch(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice_dai_data *data = snd_soc_component_get_drvdata(c);
+	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
+
+	return q6voice_set_mute(data->v, q6voice_dai_path(mc->reg), true,
+				!ucontrol->value.integer.value[0]);
+}
+
+static int q6voice_get_volume_ctl(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice_dai_data *data = snd_soc_component_get_drvdata(c);
+	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
+
+	ucontrol->value.integer.value[0] =
+		q6voice_get_volume(data->v, q6voice_dai_path(mc->reg));
+	return 0;
+}
+
+static int q6voice_put_volume_ctl(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice_dai_data *data = snd_soc_component_get_drvdata(c);
+	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
+	long val = ucontrol->value.integer.value[0];
+
+	if (val < 0 || val > Q6VOICE_VOLUME_MAX)
+		return -EINVAL;
+
+	return q6voice_set_volume(data->v, q6voice_dai_path(mc->reg), val);
+}
+
+static const DECLARE_TLV_DB_SCALE(q6voice_volume_tlv, -2100, 300, 0);
+
 static const struct snd_kcontrol_new q6voice_controls[] = {
 	SOC_SINGLE_EXT("VoiceMMode1 TX Mute", VOICEMMODE1, 1, 1, 0,
 		       q6voice_get_mute_ctl, q6voice_put_mute_ctl),
 	SOC_SINGLE_EXT("VoiceMMode1 RX Mute", VOICEMMODE1, 0, 1, 0,
 		       q6voice_get_mute_ctl, q6voice_put_mute_ctl),
+	/* For UCM's CaptureSwitch and PlaybackVolume */
+	SOC_SINGLE_EXT("VoiceMMode1 Capture Switch", VOICEMMODE1, 1, 1, 0,
+		       q6voice_get_capture_switch, q6voice_put_capture_switch),
+	SOC_SINGLE_EXT_TLV("VoiceMMode1 Playback Volume", VOICEMMODE1, 0,
+			   Q6VOICE_VOLUME_MAX, 0, q6voice_get_volume_ctl,
+			   q6voice_put_volume_ctl, q6voice_volume_tlv),
 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
 		       q6voice_get_topology_ctl, q6voice_put_topology_ctl),
 	SOC_SINGLE_EXT("VoiceMMode1 RX Topology", VOICEMMODE1, 0, S32_MAX, 0,
