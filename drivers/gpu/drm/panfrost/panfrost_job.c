@@ -32,8 +32,12 @@ const char * const panfrost_engine_names[] = {
 	"fragment", "vertex-tiler", "compute-only"
 };
 
-/* How long before a fence's deadline a pending fence raises the clock. */
-#define PANFROST_DEADLINE_LEAD_MS 3
+/*
+ * How long before a fence's deadline a pending fence raises the clock. At
+ * 120 Hz a frame has 8.3 ms; a longer lead boosts frames that still finish
+ * in time.
+ */
+#define PANFROST_DEADLINE_LEAD_US 1000
 
 struct panfrost_queue_state {
 	struct drm_gpu_scheduler sched;
@@ -106,7 +110,7 @@ static const char *panfrost_fence_get_timeline_name(struct dma_fence *fence)
  * the next refresh that can show it. simple_ondemand sees only how busy the
  * GPU was over its window. A frame whose GPU work starts late in its period
  * leaves the GPU far from busy, and the frame misses at the clock the
- * governor keeps. A fence still pending PANFROST_DEADLINE_LEAD_MS before
+ * governor keeps. A fence still pending PANFROST_DEADLINE_LEAD_US before
  * its deadline raises the clock one OPP (panfrost_devfreq_boost_step).
  */
 static void panfrost_fence_set_deadline(struct dma_fence *fence, ktime_t deadline)
@@ -140,7 +144,7 @@ static void panfrost_fence_set_deadline(struct dma_fence *fence, ktime_t deadlin
 	}
 
 	if (arm) {
-		deadline = ktime_sub(deadline, ms_to_ktime(PANFROST_DEADLINE_LEAD_MS));
+		deadline = ktime_sub_us(deadline, PANFROST_DEADLINE_LEAD_US);
 		if (ktime_after(now, deadline))
 			queue_work(system_highpri_wq, &q->deadline_work);
 		else
