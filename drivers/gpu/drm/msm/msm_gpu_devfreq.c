@@ -442,6 +442,37 @@ void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor)
 			       HRTIMER_MODE_REL);
 }
 
+/*
+ * A fence still pending 3ms before its deadline: the clock running its work
+ * was not enough. Raise the floor one OPP above that clock for a polling
+ * window. Doubling it sent a 645 MHz Adreno to its 1150 MHz top whenever a
+ * frame ran late, and a boost doubled an already boosted clock. A frame still
+ * late one step up raises it again at its own deadline.
+ */
+void msm_devfreq_boost_step(struct msm_gpu *gpu)
+{
+	struct msm_gpu_devfreq *df = &gpu->devfreq;
+	struct dev_pm_opp *opp;
+	unsigned long now, freq;
+
+	if (!has_devfreq(gpu))
+		return;
+
+	now = get_freq(gpu);
+	freq = now + 1;
+	opp = dev_pm_opp_find_freq_ceil(&gpu->pdev->dev, &freq);
+	if (IS_ERR(opp))
+		freq = now;
+	else
+		dev_pm_opp_put(opp);
+
+	dev_pm_qos_update_request(&df->boost_freq, DIV_ROUND_UP(freq, HZ_PER_KHZ));
+
+	msm_hrtimer_queue_work(&df->boost_work,
+			       ms_to_ktime(msm_devfreq_profile.polling_ms),
+			       HRTIMER_MODE_REL);
+}
+
 void msm_devfreq_active(struct msm_gpu *gpu)
 {
 	struct msm_gpu_devfreq *df = &gpu->devfreq;
