@@ -167,6 +167,18 @@ static int iris_hfi_gen2_session_set_property(struct iris_inst *inst, u32 packet
 					inst_hfi_gen2->packet->size);
 }
 
+static int iris_hfi_gen2_set_enc_csc(struct iris_inst *inst, u32 plane)
+{
+	u32 src = inst->fmt_src->fmt.pix_mp.colorspace;
+	u32 dst = inst->fmt_dst->fmt.pix_mp.colorspace;
+	u32 csc = src != dst && dst == V4L2_COLORSPACE_REC709;
+
+	return iris_hfi_gen2_session_set_property(inst, HFI_PROP_CSC,
+						  HFI_HOST_FLAGS_NONE,
+						  iris_hfi_gen2_get_port(inst, plane),
+						  HFI_PAYLOAD_U32, &csc, sizeof(csc));
+}
+
 static int iris_hfi_gen2_set_raw_resolution(struct iris_inst *inst, u32 plane)
 {
 	u32 resolution = inst->enc_raw_width << 16 | inst->enc_raw_height;
@@ -673,6 +685,7 @@ static int iris_hfi_gen2_session_set_config_params(struct iris_inst *inst, u32 p
 	int ret;
 
 	static const struct iris_hfi_prop_type_handle prop_type_handle_arr[] = {
+		{HFI_PROP_CSC,                        iris_hfi_gen2_set_enc_csc                },
 		{HFI_PROP_RAW_RESOLUTION,             iris_hfi_gen2_set_raw_resolution         },
 		{HFI_PROP_BITSTREAM_RESOLUTION,       iris_hfi_gen2_set_bitstream_resolution   },
 		{HFI_PROP_CROP_OFFSETS,               iris_hfi_gen2_set_crop_offsets           },

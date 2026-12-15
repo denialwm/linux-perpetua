@@ -1862,6 +1862,13 @@ static const u32 sm8550_venc_output_config_params[] = {
 	HFI_PROP_FRAME_RATE,
 };
 
+static const u32 sm8450_venc_output_config_params[] = {
+	HFI_PROP_BITSTREAM_RESOLUTION,
+	HFI_PROP_CROP_OFFSETS,
+	HFI_PROP_FRAME_RATE,
+	HFI_PROP_CSC,
+};
+
 static const u32 sm8550_vdec_subscribe_input_properties[] = {
 	HFI_PROP_NO_OUTPUT,
 };
@@ -2085,9 +2092,9 @@ const struct iris_firmware_data iris_hfi_sm8450_data = {
 	.enc_input_config_params_size =
 		ARRAY_SIZE(sm8450_venc_input_config_params),
 	.enc_output_config_params =
-		sm8550_venc_output_config_params,
+		sm8450_venc_output_config_params,
 	.enc_output_config_params_size =
-		ARRAY_SIZE(sm8550_venc_output_config_params),
+		ARRAY_SIZE(sm8450_venc_output_config_params),
 
 	.dec_input_prop = sm8550_vdec_subscribe_input_properties,
 	.dec_input_prop_size = ARRAY_SIZE(sm8550_vdec_subscribe_input_properties),
