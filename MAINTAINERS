@@ -19538,10 +19538,11 @@ F:	drivers/nubus/
 F:	include/linux/nubus.h
 F:	include/uapi/linux/nubus.h
 
-NUVOLTA NU1669 WIRELESS POWER RECEIVER DRIVER
+NUVOLTA NU1669 WIRELESS POWER DRIVER
 M:	taygoth <taygoth@gmail.com>
 L:	linux-pm@vger.kernel.org
 S:	Maintained
+F:	Documentation/ABI/testing/sysfs-class-power-nu1669
 F:	Documentation/devicetree/bindings/power/supply/nuvolta,nu1669.yaml
 F:	drivers/power/supply/nu1669-charger.c
 
