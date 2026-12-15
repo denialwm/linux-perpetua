@@ -1155,6 +1155,7 @@ properties:
 
       - items:
           - enum:
+              - asus,ai2202
               - nothing,pong
           - const: qcom,sm8475
 
