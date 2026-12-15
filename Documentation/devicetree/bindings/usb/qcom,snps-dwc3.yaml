@@ -148,6 +148,12 @@ properties:
     minItems: 3
     maxItems: 19
 
+  qcom,sdp-charger:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      PMIC GLINK provider for the USB standard downstream port input
+      current limit. Other charger types negotiate their own limits.
+
   qcom,select-utmi-as-pipe-clk:
     description:
       If present, disable USB3 pipe_clk requirement.
@@ -167,6 +173,14 @@ required:
 
 allOf:
   - $ref: snps,dwc3-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,sm8550-dwc3
+    else:
+      properties:
+        qcom,sdp-charger: false
   - if:
       properties:
         compatible:
