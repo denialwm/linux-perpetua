@@ -8,6 +8,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/thermal/thermal.h>
 
@@ -1044,6 +1045,16 @@
 		function = "normal";
 		bias-high-impedance;
 	};
+
+	/* The wireless receiver's enable (gpio2) and force power-down (gpio8) */
+	wls_ctrl_default: wls-ctrl-default-state {
+		pins = "gpio2", "gpio8";
+		function = "normal";
+		power-source = <2>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		bias-disable;
+		output-low;
+	};
 };
 
 &pmih0108_e1_haptics {
@@ -1584,6 +1595,30 @@
 			};
 		};
 	};
+};
+
+&i2c_hub_1 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	wireless-charger@36 {
+		compatible = "nuvolta,nu1669";
+		reg = <0x36>;
+
+		interrupts-extended = <&tlmm 169 IRQ_TYPE_EDGE_FALLING>;
+
+		pg-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&pmih0108_e1_gpios 2 GPIO_ACTIVE_LOW>;
+		force-pd-gpios = <&pmih0108_e1_gpios 8 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&wls_rx_default>, <&wls_ctrl_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c_master_hub {
+	status = "okay";
 };
 
 &ipa {
@@ -2211,6 +2246,14 @@
 		pins = "gpio161";
 		function = "gpio";
 		drive-strength = <16>;
+		bias-disable;
+	};
+
+	/* The wireless receiver's power good (gpio57) and event (gpio169) */
+	wls_rx_default: wls-rx-default-state {
+		pins = "gpio57", "gpio169";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 };
