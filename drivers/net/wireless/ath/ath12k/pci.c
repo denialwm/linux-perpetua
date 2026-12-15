@@ -5,6 +5,8 @@
  */
 
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/iommu.h>
 #include <linux/interrupt.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
@@ -47,6 +49,30 @@ static const struct ath12k_msi_config msi_config_one_msi = {
 		{ .name = "DP", .num_vectors = 1, .base_vector = 0 },
 	},
 };
+
+/*
+ * CNSS2's msi_config for the paired Kiwi v2. Request the full set from
+ * PCI and use the resulting message data, never an Android IRQ number.
+ */
+#define ATH12K_KIWI_WAKE_VECTOR 13
+static const struct ath12k_msi_config ath12k_kiwi_msi = {
+	.total_vectors = 32,
+	.total_users = 4,
+	.users = (const struct ath12k_msi_user[]) {
+		{ .name = "MHI",  .num_vectors = 3,  .base_vector = 0 },
+		{ .name = "CE",   .num_vectors = 10, .base_vector = 3 },
+		{ .name = "WAKE", .num_vectors = 1,  .base_vector = ATH12K_KIWI_WAKE_VECTOR },
+		{ .name = "DP",   .num_vectors = 18, .base_vector = 14 },
+	},
+};
+
+static irqreturn_t ath12k_kiwi_wake_handler(int irq, void *arg)
+{
+	struct ath12k_base *ab = arg;
+
+	pm_wakeup_event(ab->dev, 0);
+	return IRQ_HANDLED;
+}
 
 static const char *irq_name[ATH12K_IRQ_NUM_MAX] = {
 	"bhi",
@@ -343,6 +369,10 @@ static void ath12k_pci_free_ext_irq(struct ath12k_base *ab, int num_ext_irq_grp)
 
 static void ath12k_pci_free_irq(struct ath12k_base *ab)
 {
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	if (ab_pci->msi_config == &ath12k_kiwi_msi)
+		free_irq(pci_irq_vector(ab_pci->pdev, ATH12K_KIWI_WAKE_VECTOR), ab);
 	ath12k_pci_free_ce_irq(ab, ab->hw_params->ce_count);
 	ath12k_pci_free_ext_irq(ab, ATH12K_EXT_IRQ_GRP_NUM_MAX);
 }
@@ -693,6 +723,17 @@ static int ath12k_pci_config_irq(struct ath12k_base *ab)
 		return ret;
 	}
 
+	if (ab_pci->msi_config == &ath12k_kiwi_msi) {
+		irq = pci_irq_vector(ab_pci->pdev, ATH12K_KIWI_WAKE_VECTOR);
+		ret = irq < 0 ? irq : request_irq(irq, ath12k_kiwi_wake_handler, 0,
+						  "ath12k-wake", ab);
+		if (ret) {
+			ath12k_pci_free_ext_irq(ab, ATH12K_EXT_IRQ_GRP_NUM_MAX);
+			ath12k_pci_free_ce_irq(ab, ab->hw_params->ce_count);
+			return ret;
+		}
+	}
+
 	return 0;
 }
 
@@ -769,6 +810,12 @@ static int ath12k_pci_msi_alloc(struct ath12k_pci *ab_pci)
 					    msi_config->total_vectors,
 					    PCI_IRQ_MSI);
 
+	if (msi_config == &ath12k_kiwi_msi && num_vectors < 0) {
+		ath12k_warn(ab, "WCN 32 MSI unavailable (%d), retaining family layout\n",
+			    num_vectors);
+		return num_vectors;
+	}
+
 	if (num_vectors == msi_config->total_vectors) {
 		set_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags);
 		ab_pci->irq_flags = IRQF_SHARED;
@@ -825,7 +872,6 @@ static int ath12k_pci_config_msi_data(struct ath12k_pci *ab_pci)
 	msi_desc = irq_get_msi_desc(ab_pci->pdev->irq);
 	if (!msi_desc) {
 		ath12k_err(ab_pci->ab, "msi_desc is NULL!\n");
-		pci_free_irq_vectors(ab_pci->pdev);
 		return -EINVAL;
 	}
 
@@ -834,6 +880,93 @@ static int ath12k_pci_config_msi_data(struct ath12k_pci *ab_pci)
 	ath12k_dbg(ab_pci->ab, ATH12K_DBG_PCI, "pci after request_irq msi_ep_base_data %d\n",
 		   ab_pci->msi_ep_base_data);
 
+	return 0;
+}
+
+static bool ath12k_pci_mobile_kiwi(struct device *dev)
+{
+	struct device_node *rail __free(device_node) =
+		of_parse_phandle(dev->of_node, "vddaon-supply", 0);
+	struct device_node *regulators __free(device_node) = of_get_parent(rail);
+	struct device_node *pmu __free(device_node) = of_get_parent(regulators);
+
+	return of_device_is_compatible(pmu, "sony,pdx234-wcn7850-pmu");
+}
+
+struct ath12k_kiwi_dma_state {
+	struct device *dev;
+	u64 limit;
+};
+
+static void ath12k_kiwi_dma_restore(void *data)
+{
+	struct ath12k_kiwi_dma_state *saved = data;
+
+	saved->dev->bus_dma_limit = saved->limit;
+}
+
+/*
+ * Mobile Kiwi v2 uses a separate inbound WMI diagnostic CE.
+ * Drain diagnostic packets without exporting raw firmware data.
+ */
+static void ath12k_kiwi_diag_rx(struct ath12k_base *ab, struct sk_buff *skb)
+{
+	dev_kfree_skb_any(skb);
+}
+
+static int ath12k_kiwi_ce(struct ath12k_base *ab)
+{
+	const struct ath12k_hw_params *old = ab->hw_params;
+	struct ath12k_hw_params *hw;
+	struct service_to_pipe *map;
+	struct ce_pipe_config *target;
+	struct ce_attr *host;
+
+	if (ab->hw_rev != ATH12K_HW_WCN7850_HW20 ||
+	    !ab->mobile_kiwi)
+		return 0;
+
+	if (old->ce_count != 9 || old->target_ce_count != 9 ||
+	    old->svc_to_ce_map_len != 14)
+		return -EINVAL;
+
+	/* Leave the shared Wi-Fi 7 tables intact. */
+	hw = devm_kmemdup(ab->dev, old, sizeof(*hw), GFP_KERNEL);
+	host = devm_kmemdup(ab->dev, old->host_ce_config,
+			    sizeof(*host) * old->ce_count, GFP_KERNEL);
+	target = devm_kmemdup(ab->dev, old->target_ce_config,
+			      sizeof(*target) * old->target_ce_count, GFP_KERNEL);
+	map = devm_kcalloc(ab->dev, old->svc_to_ce_map_len + 2,
+			   sizeof(*map), GFP_KERNEL);
+	if (!hw || !host || !target || !map)
+		return -ENOMEM;
+
+	memcpy(map, old->svc_to_ce_map, sizeof(*map) * old->svc_to_ce_map_len);
+	map[14].service_id = cpu_to_le32(ATH12K_HTC_SVC_ID_WMI_CONTROL_DIAG);
+	map[14].pipedir = cpu_to_le32(PIPEDIR_IN);
+	map[14].pipenum = cpu_to_le32(7);
+
+	host[2].dest_nentries = 256;
+	host[2].src_sz_max = 3520;
+	host[3].src_sz_max = 3520;
+	host[4].src_nentries = 256;
+	/* Move the fifth CE interrupt from the unused packet log to CE7. */
+	host[5].flags |= CE_ATTR_DIS_INTR;
+	host[7].flags = CE_ATTR_FLAGS;
+	host[7].dest_nentries = 32;
+	host[7].recv_cb = ath12k_kiwi_diag_rx;
+	target[2].nbytes_max = cpu_to_le32(3520);
+	target[3].nbytes_max = cpu_to_le32(3520);
+	target[5].nentries = 0;
+	target[7].pipedir = cpu_to_le32(PIPEDIR_IN);
+	target[7].nentries = cpu_to_le32(32);
+	target[7].nbytes_max = cpu_to_le32(2048);
+	target[7].flags = 0;
+	hw->host_ce_config = host;
+	hw->target_ce_config = target;
+	hw->svc_to_ce_map = map;
+	hw->svc_to_ce_map_len++;
+	ab->hw_params = hw;
 	return 0;
 }
 
@@ -1562,6 +1695,30 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	pci_set_drvdata(pdev, ab);
 	spin_lock_init(&ab_pci->window_lock);
 
+	/* Only the Sony WLAN endpoint. Never broaden a parent limit. */
+	ab->mobile_kiwi = pdev->vendor == 0x17cb && pdev->device == 0x1107 &&
+			  ath12k_pci_mobile_kiwi(ab->dev);
+	if (ab->mobile_kiwi) {
+		struct ath12k_kiwi_dma_state *saved;
+
+		if (!device_iommu_mapped(ab->dev) ||
+		    (ab->dev->bus_dma_limit && ab->dev->bus_dma_limit < 0xafffffffULL)) {
+			ret = -ERANGE;
+			goto err_free_core;
+		}
+		saved = devm_kmalloc(ab->dev, sizeof(*saved), GFP_KERNEL);
+		if (!saved) {
+			ret = -ENOMEM;
+			goto err_free_core;
+		}
+		saved->dev = ab->dev;
+		saved->limit = ab->dev->bus_dma_limit;
+		ab->dev->bus_dma_limit = 0xafffffffULL;
+		ret = devm_add_action_or_reset(ab->dev, ath12k_kiwi_dma_restore, saved);
+		if (ret)
+			goto err_free_core;
+	}
+
 	ret = ath12k_pci_claim(ab_pci, pdev);
 	if (ret) {
 		ath12k_err(ab, "failed to claim device: %d\n", ret);
@@ -1599,7 +1756,23 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		goto err_pci_free_region;
 	}
 
-	ret = ath12k_pci_msi_alloc(ab_pci);
+	ret = ath12k_kiwi_ce(ab);
+	if (ret)
+		goto err_pci_free_region;
+
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    ab->mobile_kiwi) {
+		const struct ath12k_msi_config *original = ab_pci->msi_config;
+
+		ab_pci->msi_config = &ath12k_kiwi_msi;
+		ret = ath12k_pci_msi_alloc(ab_pci);
+		if (ret) {
+			ab_pci->msi_config = original;
+			ret = ath12k_pci_msi_alloc(ab_pci);
+		}
+	} else {
+		ret = ath12k_pci_msi_alloc(ab_pci);
+	}
 	if (ret) {
 		ath12k_err(ab, "failed to alloc msi: %d\n", ret);
 		goto err_pci_free_region;
