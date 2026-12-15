@@ -1339,6 +1339,25 @@
 	gpio-reserved-ranges = <36 8>, <74 1>, <119 2>, <144 4>;
 };
 
+&i2c21 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 75 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 35 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &i2c3 {
 	clock-frequency = <100000>;
 
@@ -1894,6 +1913,29 @@
 };
 
 &tlmm {
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio75";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		en-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		clkreq-pins {
+			pins = "gpio35";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	ts_int_default: ts-int-default-state {
 		pins = "gpio158";
 		function = "gpio";
