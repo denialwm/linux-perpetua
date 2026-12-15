@@ -1178,6 +1178,7 @@ static int iris_hfi_gen2_session_pause(struct iris_inst *inst, u32 plane)
 static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	bool no_payload = inst->core->iris_firmware_data->resume_without_payload;
 	u32 payload = HFI_CMD_SETTINGS_CHANGE;
 
 	iris_hfi_gen2_packet_session_command(inst,
@@ -1186,9 +1187,9 @@ static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 					     HFI_HOST_FLAGS_INTR_REQUIRED),
 					     iris_hfi_gen2_get_port(inst, plane),
 					     inst->session_id,
-					     HFI_PAYLOAD_U32,
-					     &payload,
-					     sizeof(u32));
+					     no_payload ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
+					     no_payload ? NULL : &payload,
+					     no_payload ? 0 : sizeof(u32));
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
@@ -1197,6 +1198,7 @@ static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 static int iris_hfi_gen2_session_resume_drain(struct iris_inst *inst, u32 plane)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	bool no_payload = inst->core->iris_firmware_data->resume_without_payload;
 	u32 payload = HFI_CMD_DRAIN;
 
 	iris_hfi_gen2_packet_session_command(inst,
@@ -1205,9 +1207,9 @@ static int iris_hfi_gen2_session_resume_drain(struct iris_inst *inst, u32 plane)
 					     HFI_HOST_FLAGS_INTR_REQUIRED),
 					     iris_hfi_gen2_get_port(inst, plane),
 					     inst->session_id,
-					     HFI_PAYLOAD_U32,
-					     &payload,
-					     sizeof(u32));
+					     no_payload ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
+					     no_payload ? NULL : &payload,
+					     no_payload ? 0 : sizeof(u32));
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
@@ -1315,7 +1317,7 @@ static int iris_hfi_gen2_session_queue_buffer(struct iris_inst *inst, struct iri
 	int ret;
 
 	iris_hfi_gen2_get_buffer(inst->domain, buffer, &hfi_buffer);
-	if (buffer->type == BUF_COMV) {
+	if (buffer->type == BUF_COMV && !inst->core->iris_firmware_data->no_comv_buffer_count) {
 		ret = iris_hfi_gen2_set_num_comv(inst);
 		if (ret)
 			return ret;
