@@ -1053,6 +1053,21 @@ config DRM_PANEL_SAMSUNG_AMB655X
 	  The panel supports 120 Hz with a four-lane DSI link.
 	  The module is called panel-samsung-amb655x.
 
+config DRM_PANEL_SAMSUNG_AMB670YF01
+	tristate "Samsung AMB670YF01 AMOLED panel"
+	depends on OF && GPIOLIB
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y to drive the Samsung AMB670YF01 LTPO AMOLED panel used in
+	  the OnePlus 9 Pro. The panel takes command-mode DSC over four
+	  MIPI DSI lanes and provides its own DCS backlight.
+
+	  To build as a module, choose M. The module will be called
+	  panel-samsung-amb670yf01.
+
 config DRM_PANEL_SAMSUNG_AMS581VF01
 	tristate "Samsung AMS581VF01 panel"
 	depends on OF
