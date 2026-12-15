@@ -139,6 +139,25 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 	struct dev_pm_opp *opp;
 	bool probed = false;
 
+	/*
+	 * A QoS change between polls (msm_devfreq_get_dev_status): keep the
+	 * clock the last full window chose, within the QoS bounds. A boost
+	 * raises it to its floor and, once it ends, drops back.
+	 */
+	if (df->repeated_window) {
+		unsigned long lo, hi;
+
+		df->repeated_window = false;
+		lo = (unsigned long)dev_pm_qos_read_value(dev,
+				DEV_PM_QOS_MIN_FREQUENCY) * HZ_PER_KHZ;
+		hi = (unsigned long)dev_pm_qos_read_value(dev,
+				DEV_PM_QOS_MAX_FREQUENCY) * HZ_PER_KHZ;
+		lo = max(lo, df->devfreq->scaling_min_freq);
+		hi = min(hi, df->devfreq->scaling_max_freq);
+		*freq = min(max(df->governor_freq, lo), hi);
+		return msm_devfreq_target(dev, freq, flags);
+	}
+
 	if (now && *freq > now && window->total_time &&
 	    window->busy_time * 100 < window->total_time * MSM_DEVFREQ_SATURATED) {
 		cap = mult_frac(now, 100, tuning->upthreshold -
@@ -197,8 +216,19 @@ static int msm_devfreq_governor_target(struct device *dev, unsigned long *freq,
 	df->was_light = light;
 	df->active_sample = false;
 
+	/*
+	 * A boost floor hides how far below it the governor went: keep the
+	 * earlier choice when it was no higher.
+	 */
+	boost = (unsigned long)dev_pm_qos_read_value(dev,
+			DEV_PM_QOS_MIN_FREQUENCY) * HZ_PER_KHZ;
+	df->governor_freq = *freq > boost ? *freq :
+			    min(df->governor_freq, *freq);
+
 	return msm_devfreq_target(dev, freq, flags);
 }
+
+static struct devfreq_dev_profile msm_devfreq_profile;
 
 static int msm_devfreq_get_dev_status(struct device *dev,
 		struct devfreq_dev_status *status)
@@ -208,12 +238,35 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	u64 busy_cycles, busy_time;
 	unsigned long sample_rate;
 	ktime_t time;
+	s64 elapsed;
 
 	mutex_lock(&df->lock);
 
 	status->current_frequency = get_freq(gpu);
 	time = ktime_get();
-	status->total_time = ktime_us_delta(time, df->time);
+	elapsed = ktime_us_delta(time, df->time);
+
+	/*
+	 * A PM QoS change, a deadline boost starting or ending, runs the
+	 * governor between polls. Judged on the few milliseconds since the
+	 * last sample, a GPU in the middle of a frame looks saturated and goes
+	 * to its top OPP, and the next poll sees only the rest of its window:
+	 * at 120 Hz with deadline boosts, roadstr's Adreno spent 7-11 % of the
+	 * time at its top for work that needs a third of it. Repeat the last
+	 * full window and leave the counters running. The QoS bounds still
+	 * apply at once.
+	 */
+	if (!df->suspended && df->window_total &&
+	    elapsed < msm_devfreq_profile.polling_ms * USEC_PER_MSEC / 2) {
+		status->total_time = df->window_total;
+		status->busy_time = df->window_busy;
+		df->active_sample = false;
+		df->repeated_window = true;
+		mutex_unlock(&df->lock);
+		return 0;
+	}
+
+	status->total_time = elapsed;
 	df->time = time;
 	df->active_sample = status->total_time && !df->suspended &&
 			    !df->idle_freq && READ_ONCE(gpu->active_submits);
@@ -228,14 +281,16 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	busy_time = busy_cycles - df->busy_cycles;
 	df->busy_cycles = busy_cycles;
 
-	mutex_unlock(&df->lock);
-
 	busy_time *= USEC_PER_SEC;
 	busy_time = div64_ul(busy_time, sample_rate);
 	if (WARN_ON(busy_time > ~0LU))
 		busy_time = ~0LU;
 
 	status->busy_time = busy_time;
+	df->window_total = status->total_time;
+	df->window_busy = status->busy_time;
+
+	mutex_unlock(&df->lock);
 
 	return 0;
 }
