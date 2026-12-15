@@ -498,6 +498,12 @@ struct qcom_battmgr {
 	struct power_supply *usb_psy;
 	struct power_supply *wls_psy;
 	/*
+	 * The wireless receiver a Kaanapali board names, whose input its
+	 * firmware does not report, and the notifier that follows it.
+	 */
+	struct fwnode_handle *wls_rx;
+	struct notifier_block wls_nb;
+	/*
 	 * The pack fuel gauge measuring the battery, if the board has one:
 	 * then it is the battery, @bat_psy, and the firmware's is not shown.
 	 */
@@ -570,6 +576,7 @@ struct qcom_battmgr {
 	int poll_status;
 	int poll_percent;
 	bool poll_online;
+	bool poll_wls;
 	unsigned int poll_usb_type;
 	/* Polls in a row that found the battery below its voltage floor. */
 	unsigned int vbat_low;
@@ -1082,13 +1089,35 @@ static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
 	}
 }
 
+/* Whether the wireless receiver the board names feeds the charger now. */
+static bool qcom_battmgr_oplus_wls_online(struct qcom_battmgr *battmgr)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	bool online = false;
+
+	if (!battmgr->wls_rx)
+		return false;
+
+	psy = power_supply_get_by_reference(dev_fwnode(battmgr->dev),
+					    "oneplus,wireless-receiver");
+	if (IS_ERR_OR_NULL(psy))
+		return false;
+
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val))
+		online = val.intval;
+	power_supply_put(psy);
+
+	return online;
+}
+
 /* Called with @battmgr->lock held. Whether a source is attached now. */
 static bool qcom_battmgr_oplus_source_online(struct qcom_battmgr *battmgr)
 {
 	/* A failed read keeps the state read before. */
 	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
 
-	return battmgr->usb.online;
+	return battmgr->usb.online || qcom_battmgr_oplus_wls_online(battmgr);
 }
 
 /*
@@ -2773,7 +2802,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
-		power_supply_changed(battmgr->wls_psy);
+		if (battmgr->wls_psy)
+			power_supply_changed(battmgr->wls_psy);
 		break;
 	default:
 		dev_err(battmgr->dev, "unknown notification: %#x\n", notification);
@@ -4441,11 +4471,13 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	bool bat_changed, usb_changed, policy_changed;
 	unsigned int usb_type;
 	int status, percent;
-	bool online;
+	bool online, wls;
 
 	/* The enable worker starts polling again when the service is back. */
 	if (!battmgr->service_up)
 		return;
+
+	wls = qcom_battmgr_oplus_wls_online(battmgr);
 
 	if (qcom_battmgr_bat_oplus_update(battmgr, POWER_SUPPLY_PROP_STATUS) ||
 	    qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CAPACITY) ||
@@ -4473,10 +4505,11 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	usb_changed = online != battmgr->poll_online ||
 		      usb_type != battmgr->poll_usb_type;
 	bat_changed = usb_changed || policy_changed || status != battmgr->poll_status ||
-		      percent != battmgr->poll_percent;
+		      percent != battmgr->poll_percent || wls != battmgr->poll_wls;
 	battmgr->poll_status = status;
 	battmgr->poll_percent = percent;
 	battmgr->poll_online = online;
+	battmgr->poll_wls = wls;
 	battmgr->poll_usb_type = usb_type;
 
 	if (usb_changed)
@@ -4496,7 +4529,7 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 out:
 	schedule_delayed_work(&battmgr->oplus_poll_work,
 			      battmgr->vbat_low ? OPLUS_SM8750_POLL_LOW :
-			      battmgr->poll_online ||
+			      battmgr->poll_online || battmgr->poll_wls ||
 			      (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
 			       READ_ONCE(battmgr->oplus.otg_on)) ?
 			      OPLUS_SM8750_POLL_ONLINE :
@@ -4556,6 +4589,29 @@ static void qcom_battmgr_detach(void *data)
 static void qcom_battmgr_put_gauge(void *data)
 {
 	power_supply_put(data);
+}
+
+static void qcom_battmgr_put_fwnode(void *data)
+{
+	fwnode_handle_put(data);
+}
+
+static void qcom_battmgr_unreg_notifier(void *data)
+{
+	power_supply_unreg_notifier(data);
+}
+
+/* Poll at once when the wireless receiver comes or goes. */
+static int qcom_battmgr_wls_notifier(struct notifier_block *nb,
+				     unsigned long event, void *data)
+{
+	struct qcom_battmgr *battmgr = container_of(nb, struct qcom_battmgr, wls_nb);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED && dev_fwnode(&psy->dev) == battmgr->wls_rx)
+		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
+
+	return NOTIFY_OK;
 }
 
 #if IS_ENABLED(CONFIG_I2C) && IS_ENABLED(CONFIG_OF_DYNAMIC)
@@ -4704,6 +4760,18 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	    !battmgr->oplus.series_cells)
 		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
+		struct fwnode_handle *rx;
+
+		rx = fwnode_find_reference(dev_fwnode(dev), "oneplus,wireless-receiver", 0);
+		if (!IS_ERR(rx)) {
+			battmgr->wls_rx = rx;
+			ret = devm_add_action_or_reset(dev, qcom_battmgr_put_fwnode, rx);
+			if (ret)
+				return ret;
+		}
+	}
+
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
 		if (ret)
@@ -4783,10 +4851,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			return dev_err_probe(dev, PTR_ERR(battmgr->usb_psy),
 					     "failed to register USB power supply\n");
 
-		battmgr->wls_psy = devm_power_supply_register(dev, &sm8350_wls_psy_desc, &psy_cfg_supply);
-		if (IS_ERR(battmgr->wls_psy))
-			return dev_err_probe(dev, PTR_ERR(battmgr->wls_psy),
-					     "failed to register wireless charing power supply\n");
+		/* A named receiver reports the wireless input, not the firmware. */
+		if (!battmgr->wls_rx) {
+			battmgr->wls_psy = devm_power_supply_register(dev, &sm8350_wls_psy_desc,
+								      &psy_cfg_supply);
+			if (IS_ERR(battmgr->wls_psy))
+				return dev_err_probe(dev, PTR_ERR(battmgr->wls_psy),
+						     "failed to register wireless charing power supply\n");
+		}
 	}
 
 	ret = devm_work_autocancel(dev, &battmgr->enable_work,
@@ -4812,6 +4884,18 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					   qcom_battmgr_oplus_poll_worker);
 	if (ret)
 		return ret;
+
+	/* After the poll work, so the notifier goes away before it. */
+	if (battmgr->wls_rx) {
+		battmgr->wls_nb.notifier_call = qcom_battmgr_wls_notifier;
+		ret = power_supply_reg_notifier(&battmgr->wls_nb);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(dev, qcom_battmgr_unreg_notifier,
+					       &battmgr->wls_nb);
+		if (ret)
+			return ret;
+	}
 
 	ret = devm_work_autocancel(dev, &battmgr->oplus_cid_work,
 				   qcom_battmgr_oplus_cid_worker);
