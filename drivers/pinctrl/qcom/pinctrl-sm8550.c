@@ -540,6 +540,7 @@ static const unsigned int sdc2_data_pins[] = { 213 };
 enum sm8550_functions {
 	msm_mux_gpio,
 	msm_mux_aon_cci,
+	msm_mux_egpio,
 	msm_mux_aoss_cti,
 	msm_mux_atest_char,
 	msm_mux_atest_usb,
@@ -722,6 +723,8 @@ static const char * const gpio_groups[] = {
 	"gpio201", "gpio202", "gpio203", "gpio204", "gpio205", "gpio206",
 	"gpio207", "gpio208", "gpio209",
 };
+
+static const char * const egpio_groups[] = { "gpio208", "gpio209" };
 
 static const char * const aon_cci_groups[] = {
 	"gpio208", "gpio209",
@@ -1339,6 +1342,7 @@ static const char *const vsense_trigger_mirnat_groups[] = {
 static const struct pinfunction sm8550_functions[] = {
 	MSM_GPIO_PIN_FUNCTION(gpio),
 	MSM_PIN_FUNCTION(aon_cci),
+	MSM_PIN_FUNCTION(egpio),
 	MSM_PIN_FUNCTION(aoss_cti),
 	MSM_PIN_FUNCTION(atest_char),
 	MSM_PIN_FUNCTION(atest_usb),
@@ -1700,8 +1704,8 @@ static const struct msm_pingroup sm8550_groups[] = {
 	[205] = PINGROUP(205, _, _, _, _, _, _, _, _, _),
 	[206] = PINGROUP(206, i2chub0_se8, _, _, _, _, _, _, _, _),
 	[207] = PINGROUP(207, i2chub0_se8, _, _, _, _, _, _, _, _),
-	[208] = PINGROUP(208, aon_cci, _, _, _, _, _, _, _, _),
-	[209] = PINGROUP(209, aon_cci, _, _, _, _, _, _, _, _),
+	[208] = PINGROUP(208, aon_cci, _, _, _, _, _, _, _, egpio),
+	[209] = PINGROUP(209, aon_cci, _, _, _, _, _, _, _, egpio),
 	[210] = UFS_RESET(ufs_reset, 0xde000),
 	[211] = SDC_QDSD_PINGROUP(sdc2_clk, 0xd6000, 14, 6),
 	[212] = SDC_QDSD_PINGROUP(sdc2_cmd, 0xd6000, 11, 3),
