@@ -1837,6 +1837,13 @@ static const u32 sm8550_venc_input_config_params[] = {
 	HFI_PROP_SIGNAL_COLOR_INFO,
 };
 
+static const u32 sm8450_venc_input_config_params[] = {
+	HFI_PROP_COLOR_FORMAT,
+	HFI_PROP_RAW_RESOLUTION,
+	HFI_PROP_LINEAR_STRIDE_SCANLINE,
+	HFI_PROP_SIGNAL_COLOR_INFO,
+};
+
 static const u32 sm8550_vdec_output_config_params[] = {
 	HFI_PROP_OPB_ENABLE,
 	HFI_PROP_COLOR_FORMAT,
@@ -2074,9 +2081,9 @@ const struct iris_firmware_data iris_hfi_sm8450_data = {
 		ARRAY_SIZE(sm8450_vdec_output_config_params),
 
 	.enc_input_config_params =
-		sm8550_venc_input_config_params,
+		sm8450_venc_input_config_params,
 	.enc_input_config_params_size =
-		ARRAY_SIZE(sm8550_venc_input_config_params),
+		ARRAY_SIZE(sm8450_venc_input_config_params),
 	.enc_output_config_params =
 		sm8550_venc_output_config_params,
 	.enc_output_config_params_size =
