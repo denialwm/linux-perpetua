@@ -19,6 +19,7 @@
 #include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/nfc.h>
+#include <linux/property.h>
 #include <linux/gpio/consumer.h>
 #include <linux/unaligned.h>
 
@@ -187,6 +188,17 @@ nci_read_exit:
 	return r;
 }
 
+/*
+ * The controller asks for its reference clock on CLKREQ. Where that line
+ * reaches the clock buffer through the SoC's interrupt controller, as with
+ * the Qualcomm PDC, it only gets there while an interrupt is requested on
+ * it; nothing has to be done with the edges themselves.
+ */
+static irqreturn_t nxp_nci_i2c_clkreq_irq(int irq, void *phy_id)
+{
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
 {
 	struct nxp_nci_i2c_phy *phy = phy_id;
@@ -277,6 +289,7 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct nxp_nci_i2c_phy *phy;
 	unsigned long irqflags;
+	int clkreq_irq;
 	int r;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
@@ -306,6 +319,16 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 	if (IS_ERR(phy->gpiod_fw)) {
 		nfc_err(dev, "Failed to get FW gpio\n");
 		return PTR_ERR(phy->gpiod_fw);
+	}
+
+	clkreq_irq = fwnode_irq_get_byname(dev_fwnode(dev), "clkreq");
+	if (clkreq_irq > 0) {
+		r = devm_request_irq(dev, clkreq_irq, nxp_nci_i2c_clkreq_irq, 0,
+				     "nxp-nci-clkreq", phy);
+		if (r)
+			return dev_err_probe(dev, r, "Failed to request CLKREQ IRQ\n");
+	} else if (clkreq_irq == -EPROBE_DEFER) {
+		return clkreq_irq;
 	}
 
 	r = nxp_nci_probe(phy, &client->dev, &i2c_phy_ops,
