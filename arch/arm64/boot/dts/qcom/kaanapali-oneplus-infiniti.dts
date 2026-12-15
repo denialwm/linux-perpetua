@@ -352,6 +352,15 @@
 		oneplus,pd-9v-input-limit-microamp = <2000000>;
 		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
 
+		/* 7 V and 1.5 A, as stock transmits. */
+		wls_boost: regulator-wls-boost {
+			regulator-name = "wls_boost";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <7000000>;
+			regulator-min-microamp = <500000>;
+			regulator-max-microamp = <1500000>;
+		};
+
 		connector@0 {
 			compatible = "usb-c-connector";
 			reg = <0>;
@@ -1612,6 +1621,7 @@
 		pg-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
 		enable-gpios = <&pmih0108_e1_gpios 2 GPIO_ACTIVE_LOW>;
 		force-pd-gpios = <&pmih0108_e1_gpios 8 GPIO_ACTIVE_HIGH>;
+		tx-supply = <&wls_boost>;
 
 		pinctrl-0 = <&wls_rx_default>, <&wls_ctrl_default>;
 		pinctrl-names = "default";
