@@ -373,6 +373,33 @@ static void nxp_nci_i2c_remove(struct i2c_client *client)
 	free_irq(client->irq, phy);
 }
 
+/*
+ * While the controller polls it keeps raising its level interrupt. Once the
+ * I2C bus is suspended the handler can no longer read the frame, so the line
+ * stays high and the interrupt fires again until resume. Hold it off across
+ * system sleep; frames the controller queued meanwhile are read on resume.
+ */
+static int nxp_nci_i2c_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+
+	disable_irq(client->irq);
+
+	return 0;
+}
+
+static int nxp_nci_i2c_resume(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+
+	enable_irq(client->irq);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(nxp_nci_i2c_pm_ops, nxp_nci_i2c_suspend,
+				nxp_nci_i2c_resume);
+
 static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
 	{ .name = "nxp-nci_i2c" },
 	{ }
@@ -400,6 +427,7 @@ static struct i2c_driver nxp_nci_i2c_driver = {
 		   .name = NXP_NCI_I2C_DRIVER_NAME,
 		   .acpi_match_table = ACPI_PTR(acpi_id),
 		   .of_match_table = of_nxp_nci_i2c_match,
+		   .pm = pm_sleep_ptr(&nxp_nci_i2c_pm_ops),
 		  },
 	.probe = nxp_nci_i2c_probe,
 	.id_table = nxp_nci_i2c_id_table,
