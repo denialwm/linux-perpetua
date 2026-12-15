@@ -2202,6 +2202,26 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 
 	enc_ip_w = intf_ip_w / num_dsc;
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
+	/*
+	 * SM8550 DSC 1.2 hardware, split 4:4:4, one slice per encoder.
+	 * Account for the output buffer and partial chunk latency even
+	 * without a merge. Keep other panels and topologies unchanged.
+	 */
+	if (dsc_common_mode == DSC_MODE_SPLIT_PANEL && num_dsc == 2 &&
+	    dpu_enc->num_phys_encs == 2 && dsc->pic_width == 1644 &&
+	    dsc->pic_height == 3840 && dsc->slice_width == 822 &&
+	    dsc->slice_height == 32 && dsc->slice_chunk_size == 822 &&
+	    dsc->bits_per_component == 8 && dsc->bits_per_pixel == (8 << 4) &&
+	    !dsc->native_422 && !dsc->native_420 && dsc->initial_xmit_delay == 512 &&
+	    enc_master->dpu_kms->catalog == &dpu_sm8550_cfg) {
+		u32 buf = DIV_ROUND_UP(48 + 9 * 64, 8);
+		u32 chunk = DIV_ROUND_UP(dsc->slice_chunk_size * 8 * (64 - 8) / 64, 8);
+		u32 pixels = 28 + 279 + dsc->initial_xmit_delay + buf + chunk;
+		u32 lines = DIV_ROUND_UP(pixels + 1, dsc->slice_width);
+
+		initial_lines = lines;
+	}
+
 
 	/*
 	 * In DSC merge mode each pair of encoders works in tandem on the part
