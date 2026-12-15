@@ -978,6 +978,7 @@
 		compatible = "sony,pdx234-ana6707", "samsung,ana6707-amb650yl01";
 		reg = <0>;
 		reset-gpios = <&tlmm 133 GPIO_ACTIVE_LOW>;
+		te-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
 		touch-reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pdx_te &pdx_rst>;
