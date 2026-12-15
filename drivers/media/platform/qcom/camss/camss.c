@@ -5389,7 +5389,9 @@ static void camss_detect_legacy_phy(struct camss *camss)
 		camss->legacy_phy = !of_node_name_eq(remote, "phy");
 		camss->xperia_cphy =
 			of_device_is_compatible(remote, "sony,pdx234-imx563") ||
-			of_device_is_compatible(remote, "sony,pdx234-imx888");
+			of_device_is_compatible(remote, "sony,pdx234-imx888") ||
+			of_device_is_compatible(remote, "sony,pdx234-imx663") ||
+			of_device_is_compatible(remote, "sony,pdx234-imx650");
 		of_node_put(remote);
 		of_node_put(ep);
 		break;

@@ -142,7 +142,8 @@ static int video_queue_setup(struct vb2_queue *q,
 	 * queue_setup after partial allocation must accept a smaller pool.
 	 */
 	if (q->memory == VB2_MEMORY_MMAP && !vb2_get_num_buffers(q) &&
-	    ((format->width == 4032 && format->height == 3024) ||
+	    ((format->width == 4048 && format->height == 3024) ||
+	     (format->width == 4032 && format->height == 3024) ||
 	     (format->width == 4000 && format->height == 3000)) &&
 	    format->pixelformat == V4L2_PIX_FMT_SRGGB10P &&
 	    video->camss->xperia_cphy) {
@@ -150,6 +151,8 @@ static int video_queue_setup(struct vb2_queue *q,
 
 		if (pad && is_media_entity_v4l2_subdev(pad->entity) &&
 		    (!strncmp(pad->entity->name, "imx563 ", 7) ||
+		     !strncmp(pad->entity->name, "imx663 ", 7) ||
+		     !strncmp(pad->entity->name, "imx650 ", 7) ||
 		     !strncmp(pad->entity->name, "imx888 ", 7)))
 			*num_buffers = max_t(unsigned int, *num_buffers, 10);
 	}
@@ -608,7 +611,7 @@ static int video_s_input(struct file *file, void *fh, unsigned int input)
 	return input == 0 ? 0 : -EINVAL;
 }
 
-/* Notify only the two PDX234 sensors of successful user dequeues. This is a
+/* Notify only the PDX234 sensors of successful user dequeues. This is a
  * kernel-to-kernel subdevice command, never a userspace ioctl.
  */
 #define PDX234_FRAME_READ 0x2340563
@@ -624,6 +627,8 @@ static int pdx234_dqbuf(struct file *file, void *fh, struct v4l2_buffer *buf)
 	pad = camss_find_sensor_pad(&video->vdev.entity);
 	if (pad && is_media_entity_v4l2_subdev(pad->entity) &&
 	    (!strncmp(pad->entity->name, "imx563 ", 7) ||
+	     !strncmp(pad->entity->name, "imx663 ", 7) ||
+	     !strncmp(pad->entity->name, "imx650 ", 7) ||
 	     !strncmp(pad->entity->name, "imx888 ", 7)))
 		v4l2_subdev_call(media_entity_to_v4l2_subdev(pad->entity),
 				 core, command, PDX234_FRAME_READ, NULL);

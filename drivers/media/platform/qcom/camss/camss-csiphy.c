@@ -159,7 +159,15 @@ static int csiphy_set_clock_rates_legacy(struct csiphy_device *csiphy)
 			u64 min_rate = link_freq / 4;
 			long round_rate;
 
-			camss_add_clock_margin(&min_rate);
+			/* PDX234 IMX650 mode 0 needs 387 MHz. The only
+			 * PHY0 timer rate is 400 MHz at both Sony OPPs.
+			 * CSID / CPHY_RX still use their full margin at 480 MHz.
+			 */
+			if (!(csiphy->camss->res->version == CAMSS_8550 &&
+			      csiphy->camss->xperia_cphy && csiphy->id == 0 &&
+			      cphy && num_lanes == 3 && link_freq == 1548000000 &&
+			      clock->nfreqs == 1 && clock->freq[0] == 400000000))
+				camss_add_clock_margin(&min_rate);
 
 			for (j = 0; j < clock->nfreqs; j++)
 				if (min_rate < clock->freq[j])

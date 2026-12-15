@@ -115,7 +115,7 @@
 static bool xperia_cphy_rdi(struct csid_device *csid)
 {
 	return csid->id == 0 && csid->camss->res->version == CAMSS_8550 &&
-	       (csid->phy.csiphy_id == 1 || csid->phy.csiphy_id == 2) &&
+	       csid->phy.csiphy_id <= 2 &&
 	       csid->phy.phy_sel == CSID_PHY_SEL_CPHY &&
 	       csid->camss->xperia_cphy;
 }
