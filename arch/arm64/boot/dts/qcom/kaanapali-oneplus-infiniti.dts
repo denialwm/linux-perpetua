@@ -283,14 +283,19 @@
 	 * The front of the case, which no thermistor touches. Stock estimates
 	 * it as shell_front; under an all-core load from 30 °C, 40% of the
 	 * board thermistor and 60% of the battery followed it within 0.8 °C.
+	 * The battery is the charger firmware's thermal zone, which this
+	 * sensor cannot take as an input without a lock inversion against
+	 * cooling device registration. The wireless coil thermistor, between
+	 * the battery and the back cover, stands in for it: 45% of the board
+	 * and 55% of the coil matched that estimate under the same load with
+	 * an RMS difference of 0.7 °C, at most 1.3 °C.
 	 */
 	case_temp: thermal-sensor-case {
 		compatible = "weighted-thermal-sensor";
 		#thermal-sensor-cells = <0>;
-		io-channels = <&pmk8850_vadc 0x148>;
-		io-channel-weights = <40>;
-		zone-names = "qcom-battmgr-bat";
-		weights = <60>;
+		io-channels = <&pmk8850_vadc 0x148>,
+			      <&pmk8850_vadc 0x274d>;
+		io-channel-weights = <45 55>;
 	};
 
 	skin_temp: thermal-sensor-skin {
@@ -1694,6 +1699,14 @@
 	channel@148 {
 		reg = <0x148>;
 		label = "board_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	/* Wireless charging coil thermistor on PMIH0108: SPMI bus 1, SID 7 */
+	channel@274d {
+		reg = <0x274d>;
+		label = "wls_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
 	};
