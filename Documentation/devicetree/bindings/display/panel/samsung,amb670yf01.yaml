@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,amb670yf01.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung AMB670YF01 command-mode AMOLED panel
+
+maintainers:
+  - Denial OS <dev@denialwm.org>
+
+description:
+  A 6.7 inch 1440x3216 LTPO panel with a Samsung S6E3HC3 controller,
+  connected over four MIPI DSI data lanes. It supports DSC and an
+  internal scaler for 1080x2412 input.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,amb670yf01
+
+  reg:
+    maxItems: 1
+
+  reset-gpios: true
+
+  vddio-supply:
+    description: 1.8 V logic I/O supply.
+
+  vci-supply:
+    description: 3 V controller supply.
+
+  vddr-supply:
+    description: 1.2 V digital supply.
+
+  avdd-supply:
+    description: Positive panel bias supply.
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vci-supply
+  - vddr-supply
+  - avdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,amb670yf01";
+            reg = <0>;
+            reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+            vddio-supply = <&vreg_l12c_1p8>;
+            vci-supply = <&vreg_l13c_3p0>;
+            vddr-supply = <&vreg_disp_vddr>;
+            avdd-supply = <&vreg_disp_avdd>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...
