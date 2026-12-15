@@ -250,10 +250,10 @@ static bool pdx234_panel_client(const struct device *dev, u32 addr)
 		return false;
 	switch (addr) {
 	case 0x40c00: case 0x40c04: case 0x40c08:
-		path = "/soc@0/rsc@17a00000/regulators-7";
+		path = "/soc@0/rsc@17a00000/regulators-2";
 		break;
 	case 0x40900: case 0x40904: case 0x40908:
-		path = "/soc@0/rsc@17a00000/regulators-6";
+		path = "/soc@0/rsc@17a00000/regulators-0";
 		break;
 	case 0x40a00: case 0x40a04: case 0x40a08:
 	case 0x41600: case 0x41604: case 0x41608:

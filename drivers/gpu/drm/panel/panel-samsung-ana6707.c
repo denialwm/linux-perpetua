@@ -146,10 +146,10 @@ static int ana_sample_rails(void)
 	ret = read_rail("/soc@0/rsc@17a00000/regulators-0", "ldob14", 0x41700, 3300);
 	if (ret)
 		return ret;
-	ret = read_rail("/soc@0/rsc@17a00000/regulators-7", "ldod3", 0x40c00, 1600);
+	ret = read_rail("/soc@0/rsc@17a00000/regulators-2", "ldod3", 0x40c00, 1600);
 	if (ret)
 		return ret;
-	return read_rail("/soc@0/rsc@17a00000/regulators-6", "ldob4", 0x40900, 1800);
+	return read_rail("/soc@0/rsc@17a00000/regulators-0", "ldob4", 0x40900, 1800);
 }
 
 /* A zero word without the VRM response bit was observed at LDOB4.
@@ -339,7 +339,7 @@ static int ana_prepare_inner(struct drm_panel *panel)
 	ctx->start_at = ktime_get();
 	ret = ana_power_up(ctx);
 	if (ret < 0) {
-		dev_err(dev, "Failed to enable regulators: %d\n", ret);
+		dev_err(dev, "Panel handoff failed: %d\n", ret);
 		return ret;
 	}
 
@@ -665,7 +665,7 @@ static int samsung_ana6707_probe(struct mipi_dsi_device *dsi)
 
 	ret = ana_verify_boot(ctx);
 	if (ret)
-		return ret;
+		return dev_err_probe(dev, ret, "Boot supply validation failed\n");
 	ctx->frame_nb.notifier_call = ana_frame_done;
 	INIT_DELAYED_WORK(&ctx->unblank, ana_unblank);
 	ret = devm_add_action_or_reset(dev, ana_cancel_unblank, ctx);

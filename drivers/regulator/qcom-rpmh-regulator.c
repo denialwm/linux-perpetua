@@ -564,6 +564,53 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	return 0;
 }
 
+/*
+ * The ANA6707 module inherits VDDR and touch I/O from the bootloader.
+ * A normal RPMh regulator can issue a new vote during registration or
+ * unused-supply cleanup. Keep both resources immutable. The panel checks
+ * the live VRM responses before taking over, including after blanking.
+ */
+static const struct regulator_ops rpmh_inherited_ops = {};
+
+static int rpmh_inherited_panel_uv(struct device_node *node, const char *name)
+{
+	struct device_node *panel, *supply;
+	const char *prop;
+	u32 uv, low, high, addr;
+
+	if (!strcmp(name, "ldob4")) {
+		prop = "ts-io-supply";
+		uv = 1800000;
+		addr = 0x40900;
+	} else if (!strcmp(name, "ldod3")) {
+		prop = "vddr-supply";
+		uv = 1600000;
+		addr = 0x40c00;
+	} else {
+		return 0;
+	}
+
+	panel = of_find_compatible_node(NULL, NULL, "sony,pdx234-ana6707");
+	if (!panel)
+		return 0;
+	supply = of_parse_phandle(panel, prop, 0);
+	of_node_put(panel);
+	if (supply != node) {
+		of_node_put(supply);
+		return -EINVAL;
+	}
+	of_node_put(supply);
+
+	if (cmd_db_read_slave_id(name) != CMD_DB_HW_VRM ||
+	    cmd_db_read_addr(name) != addr ||
+	    of_property_read_u32(node, "regulator-min-microvolt", &low) ||
+	    of_property_read_u32(node, "regulator-max-microvolt", &high) ||
+	    low != uv || high != uv)
+		return -EINVAL;
+
+	return uv;
+}
+
 static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 			struct device_node *node, const char *pmic_id,
 			const struct rpmh_vreg_init_data *pmic_rpmh_data)
@@ -574,7 +621,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	const struct rpmh_vreg_init_data *rpmh_data;
 	struct regulator_init_data *init_data;
 	struct regulator_dev *rdev;
-	int ret;
+	int ret, inherited_uv;
 
 	vreg->dev = dev;
 
@@ -658,6 +705,18 @@ normal_range:
 	vreg->rdesc.ops		= vreg->hw_data->ops;
 	vreg->rdesc.of_map_mode	= vreg->hw_data->of_map_mode;
 
+	inherited_uv = rpmh_inherited_panel_uv(node, rpmh_resource_name);
+	if (inherited_uv < 0)
+		return dev_err_probe(dev, inherited_uv, "Invalid inherited supply %s\n",
+				     rpmh_resource_name);
+	if (inherited_uv) {
+		vreg->rdesc.ops = &rpmh_inherited_ops;
+		vreg->rdesc.fixed_uV = inherited_uv;
+		vreg->rdesc.n_voltages = 1;
+		vreg->rdesc.linear_ranges = NULL;
+		vreg->rdesc.n_linear_ranges = 0;
+	}
+
 	init_data = of_get_regulator_init_data(dev, node, &vreg->rdesc);
 	if (!init_data)
 		return -ENOMEM;
@@ -673,9 +732,11 @@ normal_range:
 	 * Read back what the bootloader set before registering: registration
 	 * applies the initial mode, and that request then updates the cache.
 	 */
-	ret = rpmh_regulator_determine_initial_mode(vreg);
-	if (ret < 0)
-		dev_err(dev, "%pOFn: failed to read the initial mode\n", node);
+	if (!inherited_uv) {
+		ret = rpmh_regulator_determine_initial_mode(vreg);
+		if (ret < 0)
+			dev_err(dev, "%pOFn: failed to read the initial mode\n", node);
+	}
 
 	reg_config.dev		= dev;
 	reg_config.init_data	= init_data;
