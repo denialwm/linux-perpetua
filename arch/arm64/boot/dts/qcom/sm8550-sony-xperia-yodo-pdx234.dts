@@ -197,7 +197,12 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* L4 exists in cmd-db, but the board seems to crash on access */
+		/* Firmware-held, checked by the panel before reset. */
+		panel_ts_io: ldo4 {
+			regulator-name = "pm8550_l4";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
 
 		pm8550_l5: ldo5 {
 			regulator-name = "pm8550_l5";
@@ -321,7 +326,12 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* L3 exists in cmd-db, but the board seems to crash on access */
+		/* Firmware-held, checked by the panel before reset. */
+		panel_vddr: ldo3 {
+			regulator-name = "pm8550vs_1_l3";
+			regulator-min-microvolt = <1600000>;
+			regulator-max-microvolt = <1600000>;
+		};
 	};
 
 	regulators-3 {
@@ -881,34 +891,6 @@
 &mdss_dsi1_out {
 	data-lanes = <0 1 2 3>;
 	remote-endpoint = <&pdx_right>;
-};
-
-/* Keep the two boot-held providers off until late supply validation. */
-&apps_rsc {
-	regulators-6 {
-		compatible = "qcom,pm8550-rpmh-regulators";
-		qcom,pmic-id = "b";
-		status = "disabled";
-		panel_ts_io: ldo4 {
-			regulator-name = "pm8550_l4";
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-			regulator-allow-set-load;
-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_HPM>;
-		};
-	};
-	regulators-7 {
-		compatible = "qcom,pm8550vs-rpmh-regulators";
-		qcom,pmic-id = "d";
-		status = "disabled";
-		panel_vddr: ldo3 {
-			regulator-name = "pm8550vs_1_l3";
-			regulator-min-microvolt = <1600000>;
-			regulator-max-microvolt = <1600000>;
-			regulator-allow-set-load;
-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_HPM>;
-		};
-	};
 };
 
 &tlmm {
