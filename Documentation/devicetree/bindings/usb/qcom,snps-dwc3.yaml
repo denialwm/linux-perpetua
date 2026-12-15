@@ -176,9 +176,10 @@ allOf:
   - if:
       properties:
         compatible:
-          contains:
-            const: qcom,sm8550-dwc3
-    else:
+          not:
+            contains:
+              const: qcom,sm8550-dwc3
+    then:
       properties:
         qcom,sdp-charger: false
   - if:
