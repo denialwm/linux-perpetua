@@ -146,6 +146,7 @@ struct msm_dsi_host {
 	struct mutex cmd_mutex;
 	spinlock_t intr_lock; /* Protect interrupt ctrl register */
 
+	bool ana6707_120;
 	u32 err_work_state;
 	struct work_struct err_work;
 	struct workqueue_struct *workqueue;
@@ -653,12 +654,35 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 	return mult_frac(mode->clock * 1000u, new_htotal, mode->htotal);
 }
 
+static bool dsi_ana6707_120(struct msm_dsi_host *msm_host,
+			    const struct drm_display_mode *mode, bool bonded)
+{
+	struct device_node *panel;
+	bool match;
+
+	if (!bonded || !msm_host->dsc || msm_host->cphy_mode ||
+	    msm_host->mode_flags & MIPI_DSI_MODE_VIDEO ||
+	    msm_host->lanes != 4 || msm_host->format != MIPI_DSI_FMT_RGB888 ||
+	    !mode || mode->hdisplay != 1644 || mode->vdisplay != 3840 ||
+	    mode->htotal != 1860 || mode->vtotal != 3840 || mode->clock != 857088)
+		return false;
+
+	panel = of_graph_get_remote_node(msm_host->pdev->dev.of_node, 1, 0);
+	match = of_device_is_compatible(panel, "sony,pdx234-ana6707");
+	of_node_put(panel);
+	return match;
+}
+
 static unsigned long dsi_get_pclk_rate(struct msm_dsi_host *msm_host,
 		const struct drm_display_mode *mode, bool is_bonded_dsi)
 {
 	const struct drm_dsc_config *dsc = msm_host->dsc;
 	unsigned long pclk_rate;
 	unsigned int link_bpp;
+
+	/* The command transfer window is shorter than the DRM frame. */
+	if (dsi_ana6707_120(msm_host, mode, is_bonded_dsi))
+		return 1191321360UL / 6;
 
 	pclk_rate = mode->clock * 1000u;
 
@@ -934,6 +958,15 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 
 	data = DSI_CLKOUT_TIMING_CTRL_T_CLK_POST(phy_shared_timings->clk_post) |
 		DSI_CLKOUT_TIMING_CTRL_T_CLK_PRE(phy_shared_timings->clk_pre);
+	if (msm_host->ana6707_120) {
+		/* Host clock-out fields are independent of the PHY timings. */
+		data = 0;
+		dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL, 0x49c3c);
+		dsi_write(msm_host, REG_DSI_CMD_MDP_STREAM1_CTRL,
+			  dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_CTRL));
+		dsi_write(msm_host, REG_DSI_CMD_MDP_STREAM1_TOTAL,
+			  dsi_read(msm_host, REG_DSI_CMD_MDP_STREAM0_TOTAL));
+	}
 	dsi_write(msm_host, REG_DSI_CLKOUT_TIMING_CTRL, data);
 
 	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
@@ -2690,6 +2723,7 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 				       (msm_host->cphy_mode ? 7 : 8);
 	}
 	clk_req->boot_stream = host->boot_stream;
+	clk_req->ana6707_120 = dsi_ana6707_120(msm_host, msm_host->mode, is_bonded_dsi);
 }
 
 void msm_dsi_host_enable_irq(struct mipi_dsi_host *host)
@@ -2827,6 +2861,8 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 		goto fail_disable_clk;
 	}
 
+	msm_host->ana6707_120 = !host->boot_stream &&
+		dsi_ana6707_120(msm_host, msm_host->mode, is_bonded_dsi);
 	dsi_timing_setup(msm_host, is_bonded_dsi);
 	if (host->boot_stream) {
 		msm_host->splash = false;
