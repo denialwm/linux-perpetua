@@ -29,8 +29,14 @@
 		/*
 		 * The display, interconnect and regulator votes of the
 		 * bootloader stay until their drivers take them over.
+		 *
+		 * The firmware's Spectre-v4 call costs ~29000 cycles of EL2:
+		 * the default toggles it on every entry from and exit to EL0,
+		 * which made each syscall, fault and interrupt ~45 times
+		 * dearer. Keep the mitigation on instead, as Android's
+		 * seccomp-confined apps have it.
 		 */
-		bootargs = "console=tty0 loglevel=7 ignore_loglevel swiotlb=2048 clk_ignore_unused pd_ignore_unused regulator_ignore_unused plymouth.ignore-serial-consoles plymouth.prefer-fbcon";
+		bootargs = "console=tty0 loglevel=7 ignore_loglevel swiotlb=2048 clk_ignore_unused pd_ignore_unused regulator_ignore_unused plymouth.ignore-serial-consoles plymouth.prefer-fbcon ssbd=force-on";
 
 		/*
 		 * The bootloader boots the device tree of vendor_boot, whose root
