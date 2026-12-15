@@ -142,6 +142,13 @@ properties:
       The boost converter that OnePlus' charger firmware drives for the
       stylus charger coil.
 
+  regulator-wls-boost:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    description:
+      The boost converter that OnePlus' Kaanapali charger firmware drives
+      for the wireless charging coil while the phone transmits power.
+
   monitored-battery:
     description:
       The battery the charger firmware charges, for its design capacity.
@@ -218,6 +225,7 @@ allOf:
         monitored-battery: false
         oneplus,series-cells: false
         oneplus,wireless-receiver: false
+        regulator-wls-boost: false
   - if:
       not:
         properties:
