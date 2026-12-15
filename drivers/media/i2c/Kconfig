@@ -201,6 +201,17 @@ config VIDEO_PDX234_IMX650
 	  sony/pdx234/imx650.bin file. See devices/pdx234/extract-camera.py.
 	  The module is called imx650.
 
+config VIDEO_PDX234_IMX663
+	tristate "Sony Xperia 1 V IMX663 front camera"
+	depends on I2C && OF && VIDEO_V4L2_SUBDEV_API && MEDIA_CONTROLLER
+	select V4L2_FWNODE
+	select CRYPTO_LIB_SHA256
+	help
+	  Enable the Sony Xperia 1 V front camera with four D-PHY lanes
+	  and a 24 MHz input clock. Its RAW10 mode requires the local
+	  sony/pdx234/imx663.bin file. See devices/pdx234/extract-camera.py.
+	  The module is called imx663.
+
 config VIDEO_PDX234_IMX888
 	tristate "Sony Xperia 1 V IMX888 sensor and lens"
 	depends on I2C && OF && VIDEO_V4L2_SUBDEV_API && MEDIA_CONTROLLER
