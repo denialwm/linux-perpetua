@@ -15,6 +15,7 @@
 #include <linux/workqueue.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/gpio/driver.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -27,6 +28,8 @@
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/msm_frame_done.h>
 #include <drm/drm_modes.h>
@@ -34,6 +37,13 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+
+/*
+ * Sony XQ-DQ72 somc,brightness-max-level. Keep DBV below 0x800.
+ * No high-brightness mode, extra writes to 0x53 or power rail changes.
+ */
+#define ANA_NORMAL_MAX 2047
+#define ANA_BOOT_LEVEL 768
 
 #define WRITE_CONTROL_DISPLAY_BACKLIGHT BIT(5)
 
@@ -47,6 +57,7 @@ static const struct regulator_bulk_data samsung_ana6707_supplies[] = {
 
 struct samsung_ana6707 {
 	struct drm_panel panel;
+	struct drm_connector *connector;
 	struct mipi_dsi_device *dsi[2];
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
@@ -140,7 +151,8 @@ static int ana_sample_rails(void)
 	ret = read_rail("/soc@0/rsc@17a00000/regulators-0", "ldob13", 0x41600, 3000);
 	if (ret)
 		return ret;
-	/* The stock request is 3300 mV. PMIC5 PLDO maps that to the
+	/*
+	 * The stock request is 3300 mV. PMIC5 PLDO maps that to the
 	 * next 8 mV step (3304 mV) in ana_check_rails(), not in VRM.
 	 */
 	ret = read_rail("/soc@0/rsc@17a00000/regulators-0", "ldob14", 0x41700, 3300);
@@ -152,7 +164,8 @@ static int ana_sample_rails(void)
 	return read_rail("/soc@0/rsc@17a00000/regulators-0", "ldob4", 0x40900, 1800);
 }
 
-/* A zero word without the VRM response bit was observed at LDOB4.
+/*
+ * A zero word without the VRM response bit was observed at LDOB4.
  * Never accept it. Require two complete fresh reads of all five rails.
  * A valid response with any wrong value still fails immediately.
  */
@@ -192,7 +205,7 @@ static int ana_verify_boot(struct samsung_ana6707 *ctx)
 static void ana_power_down(struct samsung_ana6707 *ctx)
 {
 	ctx->powered = 0;
-	dev_notice(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 boot votes untouched, session closed\n");
+	dev_dbg(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 boot votes untouched, session closed\n");
 }
 
 static int ana_power_up(struct samsung_ana6707 *ctx)
@@ -209,7 +222,8 @@ static int ana_power_up(struct samsung_ana6707 *ctx)
 	ret = ana_boot_rails();
 	if (ret)
 		return ret;
-	/* The inherited 0x9c check applies only to the boot state.
+	/*
+	 * The inherited 0x9c check applies only to the boot state.
 	 * A cleanly sleeping panel is held in reset by this driver.
 	 */
 	ctx->waking = ctx->clean_sleep;
@@ -217,7 +231,8 @@ static int ana_power_up(struct samsung_ana6707 *ctx)
 		s64 off_ms = ktime_ms_delta(ktime_get_boottime(), ctx->asleep_at);
 
 		ctx->clean_sleep = false;
-		/* Keep the 100 ms minimum down period even on a fast double press.
+		/*
+		 * Keep the 100 ms minimum down period even on a fast double press.
 		 * The five supply votes have stayed enabled throughout.
 		 */
 		if (off_ms < 100)
@@ -227,14 +242,14 @@ static int ana_power_up(struct samsung_ana6707 *ctx)
 		if (ret)
 			return ret;
 		ctx->powered = 1;
-		dev_notice(dev, "pdx234-panel: ANA6707 resuming after clean sleep\n");
+		dev_dbg(dev, "pdx234-panel: ANA6707 resuming after clean sleep\n");
 		return 0;
 	}
-	dev_notice(dev, "pdx234-panel: ANA6707 five boot votes confirmed, querying DCS 0A\n");
+	dev_dbg(dev, "pdx234-panel: ANA6707 five boot votes confirmed, querying DCS 0A\n");
 	msleep(180);
 	ctx->dsi[0]->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_get_power_mode(ctx->dsi[0], &mode);
-	dev_notice(dev, "pdx234-panel: ANA6707 inherited read=%d mode=%#x\n", ret, mode);
+	dev_dbg(dev, "pdx234-panel: ANA6707 inherited read=%d mode=%#x\n", ret, mode);
 	if (ret || mode != 0x9c)
 		return ret ? ret : -EIO;
 	msleep(150);
@@ -259,7 +274,61 @@ static int samsung_ana6707_reset(struct samsung_ana6707 *ctx)
 	return ret;
 }
 
-static int samsung_ana6707_program(struct samsung_ana6707 *ctx)
+/*
+ * Command-mode transfer overhead from the ANA6707 dual-link modes.
+ * Use the full panel width. The MSM host splits and compresses each half.
+ */
+static const struct drm_display_mode samsung_ana6707_mode_4k = {
+	.clock = (1644 + 120) * 3840 * 60 / 1000,
+	.hdisplay = 1644,
+	.hsync_start = 1644,
+	.hsync_end = 1644,
+	.htotal = 1644 + 120,
+	.vdisplay = 3840,
+	.vsync_start = 3840,
+	.vsync_end = 3840,
+	.vtotal = 3840,
+	.width_mm = 65,
+	.height_mm = 152,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+static const struct drm_display_mode samsung_ana6707_mode_4k_120 = {
+	.clock = (1644 + 216) * 3840 * 120 / 1000,
+	.hdisplay = 1644,
+	.hsync_start = 1644,
+	.hsync_end = 1644,
+	.htotal = 1644 + 216,
+	.vdisplay = 3840,
+	.vsync_start = 3840,
+	.vsync_end = 3840,
+	.vtotal = 3840,
+	.width_mm = 65,
+	.height_mm = 152,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+/*
+ * Full modesets only. Like nt37705, use the committed mode at prepare.
+ * The panel and both DSI hosts must move together, including after blank.
+ */
+static int ana_refresh(struct samsung_ana6707 *ctx)
+{
+	struct drm_connector *conn = READ_ONCE(ctx->connector);
+	const struct drm_display_mode *mode;
+	unsigned int match = DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_CLOCK;
+
+	if (!conn || !conn->state || !conn->state->crtc || !conn->state->crtc->state)
+		return -ENODEV;
+	mode = &conn->state->crtc->state->mode;
+	if (drm_mode_match(mode, &samsung_ana6707_mode_4k_120, match))
+		return 120;
+	if (drm_mode_match(mode, &samsung_ana6707_mode_4k, match))
+		return 60;
+	return -EINVAL;
+}
+
+static int samsung_ana6707_program(struct samsung_ana6707 *ctx, int hz)
 {
 	const u16 hdisplay = 1644;
 	const u16 vdisplay = 3840;
@@ -292,7 +361,10 @@ static int samsung_ana6707_program(struct samsung_ana6707 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00, 0xc0);
+	if (hz == 120)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00, 0x00);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00, 0xc0);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_set_column_address_multi(&dsi_ctx, 0, hdisplay - 1);
@@ -334,8 +406,12 @@ static int ana_prepare_inner(struct drm_panel *panel)
 	struct mipi_dsi_device *dsi = ctx->dsi[0];
 	struct device *dev = &dsi->dev;
 	struct drm_dsc_picture_parameter_set pps;
+	int hz = ana_refresh(ctx);
 	int ret;
 
+	if (hz < 0)
+		return dev_err_probe(dev, hz, "ANA6707 no matching mode\n");
+	dev_dbg(dev, "pdx234-panel: ANA6707 preparing 1644x3840 %d Hz\n", hz);
 	ctx->start_at = ktime_get();
 	ret = ana_power_up(ctx);
 	if (ret < 0) {
@@ -346,16 +422,17 @@ static int ana_prepare_inner(struct drm_panel *panel)
 	ret = samsung_ana6707_reset(ctx);
 	if (ret)
 		goto fail;
-	/* On resume the stock reset delay is already in samsung_ana6707_reset().
+	/*
+	 * On resume the stock reset delay is already in samsung_ana6707_reset().
 	 * The 4K program itself includes 15 + 110 ms after sleep-out.
 	 * Preserve the upstream margins on initial handoff.
 	 */
-	dev_notice(dev, "pdx234-panel: ANA6707 reset released\n");
+	dev_dbg(dev, "pdx234-panel: ANA6707 reset released\n");
 
 	if (!ctx->waking)
 		msleep(120);
 
-	ret = samsung_ana6707_program(ctx);
+	ret = samsung_ana6707_program(ctx, hz);
 	if (ret < 0) {
 		dev_err(dev, "pdx234-panel: ANA6707 initialization failed %d\n", ret);
 		goto fail;
@@ -369,11 +446,12 @@ static int ana_prepare_inner(struct drm_panel *panel)
 		ret = -EINVAL;
 		goto fail;
 	}
-	dev_notice(dev, "pdx234-panel: ANA6707 commands complete, sending PPS\n");
+	dev_dbg(dev, "pdx234-panel: ANA6707 commands complete, sending PPS\n");
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
-	/* Sony's 4K mode uses the default zero PPS post-wait. Keep
+	/*
+	 * Sony's 4K mode uses the default zero PPS post-wait. Keep
 	 * the original delay on initial handoff and after a fault.
 	 */
 	if (!ctx->waking)
@@ -393,7 +471,8 @@ fail:
 	return ret;
 }
 
-/* Keep the latency request local to the synchronous preparation.
+/*
+ * Keep the latency request local to the synchronous preparation.
  * Never hold it across a failure, a DPU callback or a subsequent idle.
  */
 static int samsung_ana6707_prepare(struct drm_panel *panel)
@@ -411,6 +490,41 @@ static int samsung_ana6707_prepare(struct drm_panel *panel)
 	return ret;
 }
 
+/* Only while the backlight is gated. GPIO remains owned by MDP. */
+static unsigned int ana_first_te(struct samsung_ana6707 *ctx, unsigned int ms)
+{
+	struct device_node *np = ctx->dsi[0]->dev.of_node;
+	struct of_phandle_args te;
+	struct gpio_device *gd;
+	struct gpio_desc *pin;
+	unsigned int n = 0, samples = 0;
+	int val, prev = -1;
+	ktime_t end;
+
+	if (of_parse_phandle_with_args(np, "te-gpios", "#gpio-cells", 0, &te))
+		return 0;
+	gd = gpio_device_find_by_fwnode(of_fwnode_handle(te.np));
+	of_node_put(te.np);
+	if (!gd)
+		return 0;
+	pin = gpio_device_get_desc(gd, te.args[0]);
+	if (!IS_ERR(pin) && !gpiod_cansleep(pin)) {
+		end = ktime_add_ms(ktime_get(), ms);
+		do {
+			val = gpiod_get_raw_value(pin);
+			if (val < 0)
+				break;
+			if (!prev && val)
+				n++;
+			prev = val;
+			if (!(++samples % 128))
+				cond_resched();
+		} while (n < 3 && ktime_before(ktime_get(), end));
+	}
+	gpio_device_put(gd);
+	return n;
+}
+
 /* Never sleep or send DSI commands in the DPU event worker. */
 static int ana_frame_done(struct notifier_block *nb, unsigned long crtc, void *data)
 {
@@ -418,7 +532,7 @@ static int ana_frame_done(struct notifier_block *nb, unsigned long crtc, void *d
 
 	if (ktime_after(*(ktime_t *)data, ctx->enabled_at) &&
 	    atomic_cmpxchg(&ctx->waiting, 1, 2) == 1)
-		mod_delayed_work(system_wq, &ctx->unblank, msecs_to_jiffies(18));
+		mod_delayed_work(system_percpu_wq, &ctx->unblank, msecs_to_jiffies(18));
 	return NOTIFY_OK;
 }
 
@@ -426,13 +540,17 @@ static void ana_unblank(struct work_struct *work)
 {
 	struct samsung_ana6707 *ctx = container_of(to_delayed_work(work),
 						    struct samsung_ana6707, unblank);
-	int state = atomic_xchg(&ctx->waiting, 0);
-	int ret;
+	int state, ret;
+
+	/* Recheck TE after the first DPU completion, before unblank. */
+	if (!ctx->waking && ana_first_te(ctx, 150) < 3)
+		return;
+	state = atomic_xchg(&ctx->waiting, 0);
 
 	if (!state)
 		return;
 	ret = backlight_update_status(ctx->panel.backlight);
-	dev_notice(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 wake brightness %s ret=%d elapsed=%lld ms prepare_to_light=%lld ms\n",
+	dev_dbg(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 wake brightness %s ret=%d elapsed=%lld ms prepare_to_light=%lld ms\n",
 		   state == 2 ? "frame" : "timeout", ret,
 		   ktime_ms_delta(ktime_get(), ctx->enabled_at),
 		   ktime_ms_delta(ktime_get(), ctx->start_at));
@@ -460,12 +578,10 @@ static int samsung_ana6707_enable(struct drm_panel *panel)
 
 	if (!ctx->powered)
 		return -EIO;
-	if (ctx->waking) {
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi[0], 0);
-		if (ret < 0)
-			return ret;
-	}
-	dev_notice(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 sending display on\n");
+	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi[0], 0);
+	if (ret < 0)
+		return ret;
+	dev_dbg(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 sending display on\n");
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	if (ctx->waking)
 		mipi_dsi_usleep_range(&dsi_ctx, 10000, 10500);
@@ -474,22 +590,24 @@ static int samsung_ana6707_enable(struct drm_panel *panel)
 	if (dsi_ctx.accum_err)
 		return dsi_ctx.accum_err;
 	ret = mipi_dsi_dcs_get_power_mode(ctx->dsi[0], &mode);
-	dev_notice(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 status read=%d mode=%#x\n",
+	dev_dbg(&ctx->dsi[0]->dev, "pdx234-panel: ANA6707 status read=%d mode=%#x\n",
 		   ret, mode);
 	if (ret || mode != 0x9c) {
 		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 		return ret ? ret : -EIO;
 	}
-	if (ctx->waking) {
-		ctx->enabled_at = ktime_get();
-		ret = blocking_notifier_chain_register(&pdx234_frame_done, &ctx->frame_nb);
-		if (!ret) {
-			ctx->listening = true;
-			atomic_set(&ctx->waiting, 1);
-			/* Fall back to the last working sequence if the DPU is silent. */
-			schedule_delayed_work(&ctx->unblank, msecs_to_jiffies(700));
-		}
+	/*
+	 * Even the first modeset needs a completed frame. No timer
+	 * fallback to a potentially incomplete image on timeout.
+	 */
+	ctx->enabled_at = ktime_get();
+	ret = blocking_notifier_chain_register(&pdx234_frame_done, &ctx->frame_nb);
+	if (ret) {
+		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+		return ret;
 	}
+	ctx->listening = true;
+	atomic_set(&ctx->waiting, 1);
 	ctx->verified_on = true;
 	ctx->active = true;
 	return 0;
@@ -538,32 +656,29 @@ static int samsung_ana6707_unprepare(struct drm_panel *panel)
 	return dsi_ctx.accum_err;
 }
 
-static const int fake_porch_4k = 120;
-
-/*
- * All of the horizontal values here are x2 of what's specified in the downstream device-tree,
- * as the information there has already been pre-divided by the number of DSI hosts
- */
-
-static const struct drm_display_mode samsung_ana6707_mode_4k = {
-	.clock = (1644 + fake_porch_4k) * 3840 * 60 / 1000,
-	.hdisplay = 1644,
-	.hsync_start = 1644,
-	.hsync_end = 1644,
-	.htotal = 1644 + fake_porch_4k,
-	.vdisplay = 3840,
-	.vsync_start = 3840,
-	.vsync_end = 3840,
-	.vtotal = 3840,
-	.width_mm = 65,
-	.height_mm = 152,
-	.type = DRM_MODE_TYPE_DRIVER,
-};
-
 static int samsung_ana6707_get_modes(struct drm_panel *panel,
 				     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &samsung_ana6707_mode_4k);
+	struct samsung_ana6707 *ctx = to_samsung_ana6707(panel);
+	const struct drm_display_mode *modes[] = {
+		&samsung_ana6707_mode_4k_120, &samsung_ana6707_mode_4k,
+	};
+	struct drm_display_mode *mode;
+	int i;
+
+	WRITE_ONCE(ctx->connector, connector);
+	connector->display_info.width_mm = 65;
+	connector->display_info.height_mm = 152;
+	for (i = 0; i < ARRAY_SIZE(modes); i++) {
+		mode = drm_mode_duplicate(connector->dev, modes[i]);
+		if (!mode)
+			return i ? i : -ENOMEM;
+		drm_mode_set_name(mode);
+		if (!i)
+			mode->type |= DRM_MODE_TYPE_PREFERRED;
+		drm_mode_probed_add(connector, mode);
+	}
+	return i;
 }
 
 static const struct drm_panel_funcs samsung_ana6707_panel_funcs = {
@@ -583,7 +698,7 @@ static int samsung_ana6707_bl_update_status(struct backlight_device *bl)
 
 	if (!ctx->active || (brightness && atomic_read(&ctx->waiting)))
 		return 0;
-	return mipi_dsi_dcs_set_display_brightness_large(dsi, min_t(u16, brightness, 0x101));
+	return mipi_dsi_dcs_set_display_brightness_large(dsi, min_t(u16, brightness, ANA_NORMAL_MAX));
 }
 
 static const struct backlight_ops samsung_ana6707_bl_ops = {
@@ -594,8 +709,8 @@ static int samsung_ana6707_probe(struct mipi_dsi_device *dsi)
 {
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = 0x101,
-		.max_brightness = 0x101,
+		.brightness = ANA_BOOT_LEVEL,
+		.max_brightness = ANA_NORMAL_MAX,
 	};
 	const u16 hdisplay = 1644;
 	struct mipi_dsi_host *dsi_sec_host;
@@ -701,7 +816,7 @@ static int samsung_ana6707_probe(struct mipi_dsi_device *dsi)
 		}
 	}
 
-	dev_notice(dev, "pdx234-panel: ANA6707 dual DSI attached, 1644x3840 60 Hz\n");
+	dev_dbg(dev, "pdx234-panel: ANA6707 dual DSI attached, 1644x3840 120/60 Hz\n");
 	return 0;
 }
 
