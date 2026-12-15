@@ -25,7 +25,7 @@ static const struct iris_firmware_desc iris_milos_desc = {
 
 static const struct iris_firmware_desc iris_sm8450_desc = {
 	.firmware_data = &iris_hfi_sm8450_data,
-	.get_vpu_buffer_size = iris_vpu_buf_size,
+	.get_vpu_buffer_size = iris_vpu2_sm8450_buf_size,
 	.fwname = "qcom/vpu/vpu20_4v.mbn",
 };
 

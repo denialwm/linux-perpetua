@@ -1909,6 +1909,15 @@ static const u32 sm8550_enc_op_int_buf_tbl[] = {
 	BUF_SCRATCH_2,
 };
 
+/* BUF_SCRATCH_2 maps to HFI_BUFFER_DPB and is allocated once per recon. */
+static const u32 sm8450_enc_op_int_buf_tbl[] = {
+	BUF_BIN,
+	BUF_COMV,
+	BUF_NON_COMV,
+	BUF_LINE,
+	BUF_SCRATCH_2,
+};
+
 const struct iris_firmware_data iris_hfi_gen2_data = {
 	.init_hfi_ops = iris_hfi_gen2_sys_ops_init,
 
@@ -2040,6 +2049,7 @@ const struct iris_firmware_data iris_hfi_sm8450_data = {
 	.core_arch = VIDEO_ARCH_LX,
 	.no_comv_buffer_count = true,
 	.resume_without_payload = true,
+	.iris2_enc_recon_buffers = true,
 
 	.inst_fw_caps_dec = inst_fw_cap_milos_dec,
 	.inst_fw_caps_dec_size = ARRAY_SIZE(inst_fw_cap_milos_dec),
@@ -2091,6 +2101,6 @@ const struct iris_firmware_data iris_hfi_sm8450_data = {
 
 	.enc_ip_int_buf_tbl = sm8550_enc_ip_int_buf_tbl,
 	.enc_ip_int_buf_tbl_size = ARRAY_SIZE(sm8550_enc_ip_int_buf_tbl),
-	.enc_op_int_buf_tbl = sm8550_enc_op_int_buf_tbl,
-	.enc_op_int_buf_tbl_size = ARRAY_SIZE(sm8550_enc_op_int_buf_tbl),
+	.enc_op_int_buf_tbl = sm8450_enc_op_int_buf_tbl,
+	.enc_op_int_buf_tbl_size = ARRAY_SIZE(sm8450_enc_op_int_buf_tbl),
 };
