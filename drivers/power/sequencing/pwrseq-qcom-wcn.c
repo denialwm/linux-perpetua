@@ -77,30 +77,77 @@ static const struct pwrseq_unit_data pwrseq_qcom_wcn_vddio_unit_data = {
 	.disable = pwrseq_qcom_wcn_vddio_disable,
 };
 
+/*
+ * Sony chip_cfg@1 for 17cb:1107. A bootloader minimum (500 mV) is
+ * not the active Wi-Fi vote. Apply these only to the WCN consumer,
+ * keeping both shared RPMh providers and their constraints unchanged.
+ */
+static int pdx234_wcn_votes(struct pwrseq_qcom_wcn_ctx *ctx, bool enable)
+{
+	struct regulator *vdd = NULL, *aon = NULL;
+	int ret, err;
+	size_t i;
+
+	if (!of_device_is_compatible(ctx->of_node, "sony,pdx234-wcn7850-pmu"))
+		return 0;
+
+	for (i = 0; i < ctx->pdata->num_vregs; ++i) {
+		if (!strcmp(ctx->regs[i].supply, "vdd"))
+			vdd = ctx->regs[i].consumer;
+		if (!strcmp(ctx->regs[i].supply, "vddaon"))
+			aon = ctx->regs[i].consumer;
+	}
+	if (!vdd || !aon)
+		return -ENODEV;
+	if (!enable) {
+		ret = regulator_set_voltage(aon, 0, INT_MAX);
+		err = regulator_set_voltage(vdd, 0, INT_MAX);
+		return ret ?: err;
+	}
+	ret = regulator_set_voltage(vdd, 1000000, 1000000);
+	if (ret)
+		return ret;
+	ret = regulator_set_voltage(aon, 980000, 980000);
+	if (ret)
+		regulator_set_voltage(vdd, 0, INT_MAX);
+	return ret;
+}
+
 static int pwrseq_qcom_wcn_vregs_enable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
 	int ret;
 
-	ret = regulator_bulk_enable(ctx->pdata->num_vregs, ctx->regs);
-	if (ret || !ctx->vddipa)
-		return ret;
-
-	ret = regulator_enable(ctx->vddipa);
+	ret = pdx234_wcn_votes(ctx, true);
 	if (ret)
-		regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
+		return ret;
+	ret = regulator_bulk_enable(ctx->pdata->num_vregs, ctx->regs);
+	if (ret)
+		goto unwind;
 
+	if (!ctx->vddipa)
+		return 0;
+	ret = regulator_enable(ctx->vddipa);
+	if (!ret)
+		return 0;
+	regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
+unwind:
+	pdx234_wcn_votes(ctx, false);
 	return ret;
 }
 
 static int pwrseq_qcom_wcn_vregs_disable(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
+	int ret;
 
 	if (ctx->vddipa)
 		regulator_disable(ctx->vddipa);
 
-	return regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
+	ret = regulator_bulk_disable(ctx->pdata->num_vregs, ctx->regs);
+	if (ret)
+		return ret;
+	return pdx234_wcn_votes(ctx, false);
 }
 
 static const struct pwrseq_unit_data pwrseq_qcom_wcn_vregs_unit_data = {
