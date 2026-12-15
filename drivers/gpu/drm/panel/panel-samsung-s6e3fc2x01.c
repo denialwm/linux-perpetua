@@ -5,6 +5,14 @@
  */
 
 #include <linux/delay.h>
+#include <linux/fp_illumination.h>
+#include <linux/fs.h>
+#include <linux/kref.h>
+#include <linux/miscdevice.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -29,7 +37,10 @@ struct samsung_s6e3fc2x01 {
 	struct mipi_dsi_device *dsi;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	struct s6e3fc2x01_fp *fp;
 };
+
+struct s6e3fc2x01_fp;
 
 static const struct regulator_bulk_data s6e3fc2x01_supplies[] = {
 	{ .supply = "vddio" },
@@ -42,6 +53,8 @@ struct samsung_s6e3fc2x01 *to_samsung_s6e3fc2x01(struct drm_panel *panel)
 {
 	return container_of(panel, struct samsung_s6e3fc2x01, panel);
 }
+
+#include "panel-samsung-s6e3fc2x01-fp.h"
 
 static void s6e3fc2x01_reset(struct samsung_s6e3fc2x01 *ctx)
 {
@@ -152,6 +165,9 @@ static int s6e3fc2x01_enable(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	samsung_dsi_test_key_off_lvl1(&dsi_ctx);
 
+	if (!dsi_ctx.accum_err)
+		s6e3fc2x01_fp_panel(ctx->fp, true);
+
 	return dsi_ctx.accum_err;
 }
 
@@ -189,6 +205,7 @@ static int s6e3fc2x01_disable(struct drm_panel *panel)
 {
 	struct samsung_s6e3fc2x01 *ctx = to_samsung_s6e3fc2x01(panel);
 
+	s6e3fc2x01_fp_panel(ctx->fp, false);
 	s6e3fc2x01_off(ctx);
 
 	return 0;
@@ -219,6 +236,7 @@ static int s6e3fc2x01_unprepare(struct drm_panel *panel)
 {
 	struct samsung_s6e3fc2x01 *ctx = to_samsung_s6e3fc2x01(panel);
 
+	s6e3fc2x01_fp_panel(ctx->fp, false);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(s6e3fc2x01_supplies), ctx->supplies);
 
@@ -256,18 +274,29 @@ static const struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs = {
 static int s6e3fc2x01_panel_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct samsung_s6e3fc2x01 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
-	int err;
+	int err = 0;
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (!ctx || !ctx->fp)
+		return 0;
 
-	err = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	if (err < 0)
-		return err;
+	/*
+	 * The compositor may write a level while the display is being switched
+	 * off or is off. The DSI link is going down then: the transfer times
+	 * out and its clocks are left stuck. The backlight core keeps the level
+	 * and sends it again once the panel is enabled. While the fingerprint
+	 * light is on the highest level stays; off restores this one.
+	 */
+	mutex_lock(&ctx->fp->lock);
+	if (ctx->fp->panel_on && !ctx->fp->active) {
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		err = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	}
+	mutex_unlock(&ctx->fp->lock);
 
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return 0;
+	return err < 0 ? err : 0;
 }
 
 static const struct backlight_ops s6e3fc2x01_panel_bl_ops = {
@@ -328,6 +357,11 @@ static int s6e3fc2x01_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 				     "Failed to create backlight\n");
+
+	ret = s6e3fc2x01_fp_init(ctx);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "Failed to register fingerprint illumination\n");
 
 	ret = devm_drm_panel_add(dev, &ctx->panel);
 	if (ret)
