@@ -700,6 +700,52 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 		vreg->always_wait_for_ack = true;
 	}
 normal_range:
+	if (of_device_is_compatible(dev->of_node, "qcom,pm8010-rpmh-regulators")) {
+		static const struct {
+			const char *name;
+			const char *sensor;
+			const char *supply;
+			struct linear_range range;
+		} votes[] = {
+			{ "ldom2", "sony,pdx234-imx663", "vdig-supply",
+			  REGULATOR_LINEAR_RANGE(1050000, 0, 0, 0) },
+			{ "ldon1", "sony,pdx234-imx650", "vdig-supply",
+			  REGULATOR_LINEAR_RANGE(810000, 0, 0, 0) },
+			{ "ldon2", "sony,pdx234-imx650", "vdig2-supply",
+			  REGULATOR_LINEAR_RANGE(900000, 0, 0, 0) },
+			{ "ldon5", "sony,pdx234-imx650", "vio-supply",
+			  REGULATOR_LINEAR_RANGE(1860000, 0, 0, 0) },
+		};
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(votes); i++) {
+			struct device_node *sensor, *supply;
+			u32 low, high;
+
+			if (strcmp(rpmh_resource_name, votes[i].name))
+				continue;
+			sensor = of_find_compatible_node(NULL, NULL, votes[i].sensor);
+			if (!sensor)
+				break;
+			supply = of_parse_phandle(sensor, votes[i].supply, 0);
+			of_node_put(sensor);
+			if (supply != node) {
+				of_node_put(supply);
+				return -EINVAL;
+			}
+			of_node_put(supply);
+			if (of_property_read_u32(node, "regulator-min-microvolt", &low) ||
+			    of_property_read_u32(node, "regulator-max-microvolt", &high) ||
+			    low != high || low != votes[i].range.min)
+				return -EINVAL;
+			vreg->rdesc.linear_ranges = &votes[i].range;
+			vreg->rdesc.n_linear_ranges = 1;
+			vreg->rdesc.n_voltages = 1;
+			vreg->voltage_selector = 0;
+			vreg->always_wait_for_ack = true;
+			break;
+		}
+	}
 	vreg->rdesc.owner	= THIS_MODULE;
 	vreg->rdesc.type	= REGULATOR_VOLTAGE;
 	vreg->rdesc.ops		= vreg->hw_data->ops;
