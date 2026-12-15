@@ -604,10 +604,15 @@ static int mdss_probe(struct platform_device *pdev)
 	 * enable after the splash (command DMA busy, CTL reset incomplete).
 	 * On SM8550 the panel's first answer after the splash arrives garbled;
 	 * on SM8475 the first frames do, until a screen-off cycles the block.
+	 * SDM845 has no MDSS core reset at all: what the bootloader leaves
+	 * (an MDP FIFO underflow in the DSI host) loses one of the panel's
+	 * init commands, and every frame then waits for the kickoff timeout,
+	 * 4 fps on the OnePlus 6T in about a third of the boots.
 	 * One power-off of the MDSS domain clears it: suspend once now, the
 	 * first user powers it back on.
 	 */
 	if (of_device_is_compatible(dev->of_node, "qcom,eliza-mdss") ||
+	    of_device_is_compatible(dev->of_node, "qcom,sdm845-mdss") ||
 	    of_device_is_compatible(dev->of_node, "qcom,sm8550-mdss") ||
 	    of_device_is_compatible(dev->of_node, "qcom,sm8475-mdss")) {
 		dev_pm_genpd_release_boot_on(dev);
