@@ -21034,6 +21034,7 @@ ONEPLUS 9 DISPLAY PANEL
 L:	dri-devel@lists.freedesktop.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb670yf01.yaml
 F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
 
 ONEPLUS ALERT SLIDER DRIVER
