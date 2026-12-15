@@ -34,6 +34,12 @@ properties:
       port@1:
         $ref: /schemas/graph.yaml#/properties/port
     required: [ "port@0", "port@1" ]
+  te-gpios:
+    maxItems: 1
+    description:
+      Tearing effect signal routed to MDP. Sample the input without
+      switching the pin out of its display function.
+
   touch-reset-gpios:
     maxItems: 1
   vddr-supply: true
@@ -58,6 +64,7 @@ required:
   - vddr-supply
   - ts-io-supply
   - ts-vddh-supply
+  - te-gpios
   - touch-reset-gpios
   - reg
   - reset-gpios
