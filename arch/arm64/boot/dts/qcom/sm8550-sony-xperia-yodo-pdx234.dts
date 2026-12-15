@@ -88,7 +88,7 @@
 		};
 	};
 
-	pmic-glink {
+	pdx234_glink: pmic-glink {
 		compatible = "qcom,sm8550-pmic-glink", "qcom,pmic-glink";
 		orientation-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		#address-cells = <1>;
@@ -795,6 +795,7 @@
 };
 
 &usb_1 {
+	qcom,sdp-charger = <&pdx234_glink>;
 	status = "okay";
 };
 
