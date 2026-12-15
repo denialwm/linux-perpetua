@@ -828,6 +828,11 @@
 	status = "okay";
 };
 
+/* Explicit reboot reason from the Sony PMK8550 reason table. */
+&{/reboot-mode} {
+	mode-dm-verity-enforcing = <0x05>;
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8550/Sony/yodo/adsp.mdt",
 			"qcom/sm8550/Sony/yodo/adsp_dtb.mdt";
