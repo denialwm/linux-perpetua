@@ -156,6 +156,13 @@ properties:
       properties and both in its own gauge readings, which the host then
       reports for the pack.
 
+  oneplus,wireless-receiver:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The wireless charging receiver whose output feeds one of the
+      charger's inputs. OnePlus' Kaanapali charger firmware does not
+      report that input.
+
   oneplus,fuel-gauge:
     $ref: /schemas/types.yaml#/definitions/phandle
     description:
@@ -210,6 +217,7 @@ allOf:
       properties:
         monitored-battery: false
         oneplus,series-cells: false
+        oneplus,wireless-receiver: false
   - if:
       not:
         properties:
