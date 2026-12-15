@@ -61,6 +61,25 @@ def mode(data, main):
     return blob
 
 
+def additional_mode(data, tele):
+    if tele:
+        sequence, params = 0x1d0438, 0x1c6fa0
+        checks = [0x124, 0x125, 0xb12, 0xb13, 0xb14, 0x155, 0x156, 0x157,
+                  0x15a, 0x15b, 0x178, 0x179, 0x17a, 0x17b, 0x14d, 0x14e,
+                  0x14f, 0x149]
+    else:
+        sequence, params = 0x1e3828, 0x1da390
+        checks = [0x136, 0x137, 0x112, 0x113, 0x114, *range(0x340, 0x344),
+                  *range(0x34c, 0x350), *range(0x202, 0x206)]
+    checks.extend([0x306, 0x307, 0x30e, 0x30f])
+    rows = table(data, sequence) + table(data, params + 0x968)
+    if len(rows) != (1439 if tele else 111):
+        raise ValueError("unexpected mode length")
+    values = dict(rows)
+    rows.extend((reg, values[reg]) for reg in checks)
+    return b"".join(struct.pack(">HB", *row) for row in rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("libcammw", type=Path)
@@ -71,8 +90,11 @@ def main():
         parser.error("unsupported libcammw.so")
     directory = args.firmware_root / "sony/pdx234"
     directory.mkdir(parents=True, exist_ok=True)
-    for sensor in ("imx563", "imx888"):
-        blob = mode(data, sensor == "imx888")
+    for sensor in ("imx563", "imx888", "imx650", "imx663"):
+        if sensor in ("imx650", "imx663"):
+            blob = additional_mode(data, sensor == "imx650")
+        else:
+            blob = mode(data, sensor == "imx888")
         path = directory / (sensor + ".bin")
         path.write_bytes(blob)
         print(hashlib.sha256(blob).hexdigest(), path)
