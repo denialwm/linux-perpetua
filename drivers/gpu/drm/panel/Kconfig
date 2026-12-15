@@ -1003,6 +1003,19 @@ config DRM_PANEL_SAMSUNG_AMS581VF01
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMS581VF01 FHD Plus (2340x1080@60Hz) CMD mode panel.
 
+config DRM_PANEL_SAMSUNG_AMS592YP01
+	tristate "Samsung AMS592YP01 panel"
+	depends on OF && GPIOLIB
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y or M here to enable the Samsung AMS592YP01 1080x2400
+	  120 Hz command mode OLED panel found in the ASUS Zenfone 9.
+	  This panel uses four MIPI DSI data lanes and VESA DSC 1.1
+	  compression, with brightness controlled through DCS.
+
 config DRM_PANEL_SAMSUNG_AMS639RQ08
 	tristate "Samsung AMS639RQ08 panel"
 	depends on OF

@@ -8445,6 +8445,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/raydium,rm67191.yaml
 F:	drivers/gpu/drm/panel/panel-raydium-rm67191.c
 
+DRM DRIVER FOR SAMSUNG AMS592YP01 PANELS
+M:	Martin Farias <dev@farias.me>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ams592yp01.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-ams592yp01.c
+
 DRM DRIVER FOR SAMSUNG DB7430 PANELS
 M:	Linus Walleij <linusw@kernel.org>
 S:	Maintained
