@@ -341,6 +341,7 @@
 
 		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
+		oneplus,wireless-receiver = <&wls_rx>;
 
 		/*
 		 * The stock charger's input budget: 2 A from a wall charger and
@@ -1602,7 +1603,7 @@
 
 	status = "okay";
 
-	wireless-charger@36 {
+	wls_rx: wireless-charger@36 {
 		compatible = "nuvolta,nu1669";
 		reg = <0x36>;
 
