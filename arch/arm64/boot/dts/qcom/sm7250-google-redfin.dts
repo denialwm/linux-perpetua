@@ -85,6 +85,14 @@
 		reg = <0 0x80000000 0 0>;
 	};
 
+	battery {
+		compatible = "google,redfin-battery";
+		io-channels = <&pm7250b_adc ADC5_VBAT_SNS>;
+		power-supplies = <&pm7250b_charger>;
+		qcom,qg-base = <0x4800>;
+		voltage-min-microvolt = <3200000>;
+		voltage-max-microvolt = <4350000>;
+	};
 
 	gpio-keys {
 		compatible = "gpio-keys";
