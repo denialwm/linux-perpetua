@@ -17,9 +17,11 @@ properties:
     const: qcom,sm8550-camss
 
   reg:
-    maxItems: 19
+    minItems: 19
+    maxItems: 20
 
   reg-names:
+    minItems: 19
     items:
       - const: csid0
       - const: csid1
@@ -40,6 +42,8 @@ properties:
       - const: vfe2
       - const: vfe_lite0
       - const: vfe_lite1
+      - const: camnoc-rt4
+        description: CAMNOC real-time IFE RDI priority and urgency registers
 
   clocks:
     maxItems: 36
