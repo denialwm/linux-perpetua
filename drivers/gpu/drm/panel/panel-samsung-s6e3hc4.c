@@ -63,6 +63,11 @@
  * sleep path on the next blank.
  */
 static bool ambient;
+static bool live_ambient;
+module_param(live_ambient, bool, 0444);
+MODULE_PARM_DESC(live_ambient,
+		 "Switch immediately for compositors that keep scanning in AOD");
+
 static struct s6e3hc4 *s6e3hc4_active;
 static int s6e3hc4_ambient_set(const char *val,
 			       const struct kernel_param *kp);
@@ -72,7 +77,7 @@ static const struct kernel_param_ops s6e3hc4_ambient_ops = {
 };
 module_param_cb(ambient, &s6e3hc4_ambient_ops, &ambient, 0644);
 MODULE_PARM_DESC(ambient,
-		 "Low-power always-on picture: on turns the panel's own mode on while lit");
+		 "Hold the last picture in low-power mode on output disable");
 
 struct s6e3hc4 {
 	struct drm_panel panel;
@@ -431,7 +436,13 @@ static int s6e3hc4_ambient_set(const char *val, const struct kernel_param *kp)
 	if (ret)
 		return ret;
 	WRITE_ONCE(ambient, on);
-	if (!ctx)
+	/*
+	 * Denial writes the switch just before DPMS off. Let disable()
+	 * stop frame transfers before programming AOD, and let prepare()
+	 * restore the panel on wake. Entering here as well reprograms
+	 * the panel mid-scan and then enters AOD a second time.
+	 */
+	if (!live_ambient || !ctx)
 		return 0;
 
 	guard(mutex)(&ctx->lock);
