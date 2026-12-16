@@ -26,4 +26,14 @@ struct tee_fp_state {
 
 #define TEE_FP_IOC_GET_STATE _IOR('G', 0, struct tee_fp_state)
 
+/*
+ * Level-high sensors only. Arming delivers at most one event. A high
+ * line at arm time also fires. This is not a finger-present assertion.
+ */
+#define TEE_FP_IOC_ARM_HIGH _IO('G', 1)
+#define TEE_FP_IOC_DISARM   _IO('G', 2)
+
+/* Egis only. Power up with reset asserted until TEE_FP_IOC_RESET. */
+#define TEE_FP_IOC_ENABLE_HELD _IO('G', 3)
+
 #endif
