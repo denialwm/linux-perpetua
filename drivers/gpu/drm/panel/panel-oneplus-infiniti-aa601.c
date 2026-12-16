@@ -25,7 +25,8 @@
 #include <drm/drm_panel.h>
 #include <video/mipi_display.h>
 
-#define AA601_MAX_BRIGHTNESS	3515
+/* Above 3515, the stock normal maximum, is the high brightness range. */
+#define AA601_MAX_BRIGHTNESS	4094
 #define AA601_DEFAULT_BRIGHTNESS	1638
 
 static const struct regulator_bulk_data oneplus_aa601_supplies[] = {
