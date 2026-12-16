@@ -712,6 +712,35 @@
 		bias-pull-down;
 		output-low;
 	};
+
+	nfc_int_default: nfc-int-default-state {
+		pins = "gpio34";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_reset_default: nfc-reset-default-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	ctdl_ap_irq_default: ctdl-ap-irq-default-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ap_ctdl_irq_default: ap-ctdl-irq-default-state {
+		pins = "gpio4";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-high;
+	};
 };
 
 /*
@@ -755,6 +784,29 @@
 	};
 };
 
+&spi6 {
+	status = "okay";
+
+	ese@1 {
+		compatible = "st,st54j_se";
+		reg = <1>;
+		spi-max-frequency = <8000000>;
+		reset-gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
+	};
+
+	citadel@0 {
+		compatible = "google,citadel";
+		reg = <0>;
+		spi-max-frequency = <1200000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <26 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ctdl_ap_irq_default>, <&ap_ctdl_irq_default>;
+	};
+};
+
 &i2c1 {
 	status = "okay";
 
@@ -768,6 +820,17 @@
 		pinctrl-0 = <&audio_ldo1>, <&rt5514_reset>,
 			    <&pri_tdm_active>, <&pri_tdm_ws_active>,
 			    <&pri_tdm_din_active>, <&pri_tdm_dout_active>;
+	};
+
+	st21nfc@8 {
+		compatible = "st,st21nfc";
+		reg = <0x8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <34 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+		irq-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_int_default>, <&nfc_reset_default>;
 	};
 };
 
