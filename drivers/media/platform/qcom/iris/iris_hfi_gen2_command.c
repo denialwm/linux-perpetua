@@ -845,9 +845,16 @@ static int iris_hfi_gen2_session_open(struct iris_inst *inst)
 
 	if (inst->domain == DECODER) {
 		ret = iris_hfi_gen2_session_set_default_header(inst);
-		if (ret)
-			goto fail_free_packet;
+	} else if (inst->core->iris_platform_data->isolated_arp) {
+		/* ARP lives in CP_NON_PIXEL, but the session itself is non-secure. */
+		u32 secure = 0;
+
+		ret = iris_hfi_gen2_session_set_property(inst, HFI_PROP_SECURE,
+							 HFI_HOST_FLAGS_NONE, HFI_PORT_NONE,
+							 HFI_PAYLOAD_U32, &secure, sizeof(secure));
 	}
+	if (ret)
+		goto fail_free_packet;
 
 	return 0;
 

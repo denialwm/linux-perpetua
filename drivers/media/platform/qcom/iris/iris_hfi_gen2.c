@@ -2064,6 +2064,7 @@ const struct iris_firmware_data iris_hfi_sm8450_data = {
 	.no_comv_buffer_count = true,
 	.resume_without_payload = true,
 	.iris2_enc_recon_buffers = true,
+	.drain_without_success_flag = true,
 
 	.inst_fw_caps_dec = inst_fw_cap_milos_dec,
 	.inst_fw_caps_dec_size = ARRAY_SIZE(inst_fw_cap_milos_dec),
