@@ -59,6 +59,14 @@ properties:
       The /chosen/bootargs of the bootloader's tree have one of these as a
       word, separated by spaces or newlines.
 
+  stock-device-compatible:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      At least one non-root node in the bootloader tree must have a compatible
+      from this list and a status of "okay", "ok" or no status property.
+      This further constrains the required root identity on boards where
+      the vendor tree names only the SoC and the boot arguments lack a SKU.
+
   keep-initrd:
     type: boolean
     description:
