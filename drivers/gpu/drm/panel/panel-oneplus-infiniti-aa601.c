@@ -62,16 +62,23 @@ struct oneplus_aa601_rate {
 	u8 hs;		/* page 00 reg 0x7d: high speed scan */
 	u8 rate_reg;	/* page 2d */
 	u8 rate_arg;
-	bool f2;	/* page 2d reg 0xf2, written at 60/120 Hz only */
+	u8 idle_skip;	/* rate_reg: frames skipped while no new frame comes */
+	bool f2;	/* page 2d reg 0xf2 = rate_arg, written at 60/120 Hz only */
 };
 
-/* From the timing@sdc_fhd_* nodes of the downstream panel DT */
+/*
+ * From the timing@sdc_fhd_* nodes of the downstream panel DT. The idle skip
+ * count is qcom,mdss-dsi-adfr-min-fps-5-command of the 60, 90 and 120 Hz
+ * timings: without new frames the panel refreshes a static picture at 1 Hz,
+ * and goes back to the full rate with the next frame. 144 and 165 Hz have
+ * no refresh floor.
+ */
 static const struct oneplus_aa601_rate oneplus_aa601_rates[] = {
-	{ AA601_MODE(60, 7844), 0x00, 0x00, 0x83, 0x01, true },
-	{ AA601_MODE(90, 5229), 0x02, 0x00, 0x85, 0x00, false },
-	{ AA601_MODE(120, 3922), 0x00, 0x00, 0x83, 0x00, true },
-	{ AA601_MODE(144, 4005), 0x04, 0x01, 0x87, 0x00, false },
-	{ AA601_MODE(165, 3495), 0x06, 0x01, 0x89, 0x00, false },
+	{ AA601_MODE(60, 7844), 0x00, 0x00, 0x83, 0x01, 0x77, true },
+	{ AA601_MODE(90, 5229), 0x02, 0x00, 0x85, 0x00, 0x59, false },
+	{ AA601_MODE(120, 3922), 0x00, 0x00, 0x83, 0x00, 0x77, true },
+	{ AA601_MODE(144, 4005), 0x04, 0x01, 0x87, 0x00, 0x00, false },
+	{ AA601_MODE(165, 3495), 0x06, 0x01, 0x89, 0x00, 0x00, false },
 };
 
 struct oneplus_aa601 {
@@ -271,7 +278,7 @@ static int oneplus_aa601_on(struct oneplus_aa601 *ctx,
 	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, rate->vpulse);
 	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x7d, rate->hs);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x5a, 0xa5, 0x2d);
-	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, rate->rate_reg, rate->rate_arg, 0x00);
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, rate->rate_reg, rate->idle_skip, 0x00);
 	if (rate->f2)
 		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xf2, rate->rate_arg);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x5a, 0xa5, 0x00);
