@@ -253,6 +253,7 @@ struct iris_firmware_data {
 	bool no_comv_buffer_count;
 	bool resume_without_payload;
 	bool iris2_enc_recon_buffers;
+	bool drain_without_success_flag;
 
 	const struct platform_inst_fw_cap *inst_fw_caps_dec;
 	u32 inst_fw_caps_dec_size;
