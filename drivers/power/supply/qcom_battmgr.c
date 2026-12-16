@@ -484,6 +484,12 @@ struct qcom_battmgr_charge_limit {
 struct qcom_battmgr {
 	struct device *dev;
 	struct pmic_glink_client *client;
+	/*
+	 * Held across a request; @detached is set before the client is
+	 * released, while the power supplies may still be read.
+	 */
+	struct mutex send_lock;
+	bool detached;
 
 	enum qcom_battmgr_variant variant;
 
@@ -630,6 +636,10 @@ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t
 	unsigned long left;
 	u32 opcode = le32_to_cpu(request->hdr.opcode);
 	int ret;
+
+	guard(mutex)(&battmgr->send_lock);
+	if (battmgr->detached)
+		return -ENODEV;
 
 	spin_lock_irqsave(&battmgr->rx_lock, flags);
 	reinit_completion(&battmgr->ack);
@@ -4534,6 +4544,15 @@ static const struct of_device_id qcom_battmgr_of_variants[] = {
 
 static char *qcom_battmgr_battery[] = { "battery" };
 
+/* Fail the requests to come: the client goes away right after this. */
+static void qcom_battmgr_detach(void *data)
+{
+	struct qcom_battmgr *battmgr = data;
+
+	guard(mutex)(&battmgr->send_lock);
+	battmgr->detached = true;
+}
+
 static void qcom_battmgr_put_gauge(void *data)
 {
 	power_supply_put(data);
@@ -4664,6 +4683,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	psy_cfg_supply.num_supplicants = 1;
 
 	mutex_init(&battmgr->lock);
+	ret = devm_mutex_init(dev, &battmgr->send_lock);
+	if (ret)
+		return ret;
 	spin_lock_init(&battmgr->rx_lock);
 	init_completion(&battmgr->ack);
 	init_completion(&battmgr->service_ready);
@@ -4807,6 +4829,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 						       battmgr);
 	if (IS_ERR(battmgr->client))
 		return PTR_ERR(battmgr->client);
+
+	/*
+	 * The power supplies are registered before the client and go away
+	 * after it: a read in between must not reach the released client.
+	 */
+	ret = devm_add_action_or_reset(dev, qcom_battmgr_detach, battmgr);
+	if (ret)
+		return ret;
 
 	/* After the client, so the cooling device goes away before it. */
 	ret = qcom_battmgr_charge_limit_init(battmgr);
