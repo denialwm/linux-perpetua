@@ -187,7 +187,7 @@ struct imx650 {
 	unsigned long link_normal;
 	int link_direction;
 	u32 link_checks, link_ok;
-	bool early_pending, live_near;
+	bool early_pending, live_near, startup_axis_retry;
 	unsigned int start_z, hold_z;
 	unsigned long z_start, z_first, z_ready;
 	bool z_trace, z_started, z_ref;
@@ -561,14 +561,21 @@ static int axis_check(struct imx650 *cam, int z, int p, int y, bool *marginal)
 		return -ERANGE;
 	predicted = lo + DIV_ROUND_CLOSEST((p - AF_REF) * (hi - lo),
 					   AF_HIGH - AF_REF);
-	if (marginal && abs(y - predicted) == 9)
+	/*
+	 * Short-end transients may request one more stationary sample.
+	 * The return criterion below stays at eight codes, on every read.
+	 */
+	if (marginal && (abs(y - predicted) == 9 ||
+			 (p == 512 && z < x[1] && abs(y - predicted) == 10) ||
+			 (p == AF_REF && z < x[1] && abs(y - predicted) > 9 &&
+			  abs(y - predicted) <= 13)))
 		*marginal = true;
 	return abs(y - predicted) > 8 ? -ERANGE : 0;
 }
 
 /* DW9841. Sony onMoveFocus, constant-speed branch (1.25 codes/ms). */
 static int focus_read(struct imx650 *cam, int expected, bool *drift,
-		      bool *marginal)
+		      bool *marginal, bool through_probe)
 {
 	const u16 regs[] = { 0x7010, 0x71d4, 0x72d4, 0x70c1, 0x70cc,
 			     0x70cd, 0x70c8, 0x71c1, 0x72c1, 0x72d2 };
@@ -586,6 +593,13 @@ static int focus_read(struct imx650 *cam, int expected, bool *drift,
 		"imx650: camino AF n=%u goal=%d latch=%u read=%u,%u zoom=%d xy=%d,%d status=%04x,%04x,%04x mode=%04x\n",
 		cam->frames, expected, v[3], v[4], v[5], (s16)v[6], (s16)v[7],
 		(s16)v[8], v[0], v[1], v[2], v[9]);
+	/*
+	 * The actuator status at 0x72d4 includes two state bits.
+	 * Permit an early continuation only for our observed quiet value.
+	 * Other values defer to normal sampling with the same tolerances.
+	 */
+	if (through_probe && (v[2] != 0x2000 || v[9] != 0x4000))
+		return -ERANGE;
 	if (expected < 127 &&
 	    (abs((int)v[4] - expected) > 4 || abs((int)v[5] - expected) > 4))
 		return -ERANGE;
@@ -606,7 +620,7 @@ static int focus_read(struct imx650 *cam, int expected, bool *drift,
 
 static int focus_position(struct imx650 *cam, int expected)
 {
-	return focus_read(cam, expected, NULL, NULL);
+	return focus_read(cam, expected, NULL, NULL, false);
 }
 
 /*
@@ -618,7 +632,7 @@ static int park_position(struct imx650 *cam, int expected)
 	bool drift = false;
 	int ret;
 
-	ret = focus_read(cam, expected, &drift, NULL);
+	ret = focus_read(cam, expected, &drift, NULL, false);
 	if (!drift)
 		return ret;
 	msleep(50);
@@ -683,12 +697,24 @@ static int zoom_anchor(const struct imx650 *cam)
 	return cam->z_ref && cam->focus_enabled ? AF_REF : 512;
 }
 
-static void zoom_select(struct imx650 *cam)
+/*
+ * Pick the established 255 rail for long traversals even if the last
+ * focus was above it. At most 257 extra focus codes in either direction.
+ * Include the default mid-focus position for drags that start with
+ * a short step. Keep startup and mid-leg retargeting rules intact.
+ */
+static bool use_lower_line(int focus, int start, int dest)
+{
+	return focus <= (AF_LOW + AF_HIGH) / 2 ||
+	       abs(dest - start) >= 16 * ZLINK_STEP;
+}
+
+static void zoom_select(struct imx650 *cam, int dest)
 {
 	/* A reversal changes only the destination, not an in-flight anchor. */
 	if (!cam->combined || cam->zoom_ready)
 		cam->z_ref = cam->combined && cam->zoom_ready && cam->moves &&
-			     cam->focus_goal <= AF_REF;
+			     use_lower_line(cam->focus_goal, cam->goal, dest);
 }
 
 /*
@@ -730,6 +756,13 @@ static int zoom_leg(struct imx650 *cam, int dest)
 	 */
 	start = jiffies;
 	cam->settle = start + msecs_to_jiffies(zoom_wait(cam, next));
+	/*
+	 * Slow down into the first calibration interval to avoid
+	 * a transient on the first short leg after a long traverse.
+	 */
+	if (zoom_anchor(cam) == AF_REF && step < 0 && step >= -ZSTEP &&
+	    next < cam->zoom_curve[1])
+		cam->settle = start + msecs_to_jiffies(66);
 	cam->link_direction = 0;
 	/*
 	 * Allow 47 ms before probing an inner 108-code through leg.
@@ -742,6 +775,7 @@ static int zoom_leg(struct imx650 *cam, int dest)
 		cam->link_normal = cam->settle;
 		cam->settle = start + msecs_to_jiffies(47);
 	}
+	cam->startup_axis_retry = false;
 	cam->ztries = 0;
 	return 0;
 }
@@ -783,6 +817,35 @@ static bool startup_recheck(int ret, bool near, int tries, int anchor,
 }
 
 /*
+ * The parked group can lag the zoom axis at the short end on startup.
+ * Allow one stationary remeasurement per leg.
+ * Never turn a failed measurement into a successful position check.
+ */
+static bool axis_recheck(const struct imx650 *cam, int ret, bool marginal)
+{
+	if (ret != -ERANGE || !marginal || cam->ztries)
+		return false;
+	if (zoom_anchor(cam) == AF_REF)
+		return !cam->hold_z;
+	return !cam->moves && cam->focus_enabled && !cam->startup_axis_retry &&
+	       cam->goal < cam->zoom_curve[1] &&
+	       ((!cam->hold_z && cam->end_z < cam->goal) ||
+		(cam->goal == cam->zoom_curve[0] && cam->end_z == cam->goal));
+}
+
+/*
+ * At the short stop the low-focus axis can lag a small step.
+ * Leave the ordinary retry budget and position checks unchanged.
+ */
+static unsigned int focus_retry_ms(const struct imx650 *cam, bool marginal)
+{
+	if (marginal && cam->zoom_ready && cam->goal == cam->zoom_curve[0] &&
+	    cam->focus_goal >= AF_LOW && cam->focus_goal < 127)
+		return 86;
+	return 36;
+}
+
+/*
  * One small nonblocking leg per settle interval. Replacing the ultimate
  * goal never interrupts a leg, even if a tap arrives during the scan.
  */
@@ -793,13 +856,17 @@ static void focus_step(struct imx650 *cam)
 	if (cam->af_error || cam->frames < 6)
 		return;
 	if (cam->pending) {
+		bool marginal = false;
+
 		if (time_before(jiffies, cam->settle))
 			return;
-		ret = focus_position(cam, cam->focus_goal);
+		ret = focus_read(cam, cam->focus_goal, NULL, &marginal, false);
 		if (ret == -ERANGE && !cam->retried) {
 			cam->lens_retries++;
 			cam->retried = true;
-			cam->settle = jiffies + msecs_to_jiffies(36);
+			cam->settle =
+				jiffies +
+				msecs_to_jiffies(focus_retry_ms(cam, marginal));
 			return;
 		}
 		if (ret)
@@ -840,7 +907,7 @@ static void focus_step(struct imx650 *cam)
 						return;
 					goto fail;
 				}
-				ret = focus_position(cam, AF_REF);
+				ret = focus_read(cam, AF_REF, NULL, NULL, true);
 				if (ret) {
 					cam->settle = cam->link_normal;
 					if (ret == -ERANGE)
@@ -908,18 +975,24 @@ static void focus_step(struct imx650 *cam)
 			return;
 		}
 		if (!ret)
-			ret = focus_read(cam, zoom_anchor(cam), NULL,
-					 &marginal);
+			ret = focus_read(cam, zoom_anchor(cam), NULL, &marginal,
+					 false);
 		/*
-		 * One stationary recheck for a one-code miss on the calibrated
+		 * One stationary recheck for a transient miss on the calibrated
 		 * axis, only after a healthy zoom sample. Consume the last
 		 * retry so a second failure cannot schedule another attempt.
 		 */
-		if (ret == -ERANGE && marginal && !cam->ztries &&
-		    zoom_anchor(cam) == AF_REF && !cam->hold_z) {
+		if (axis_recheck(cam, ret, marginal)) {
 			dev_dbg(&cam->client->dev,
 				"imx650: axis recheck z=%d\n", cam->goal);
-			cam->ztries = 2;
+			if (zoom_anchor(cam) == AF_REF) {
+				cam->ztries = 2;
+			} else {
+				cam->startup_axis_retry = true;
+				cam->ztries = 3;
+				if (cam->hold_z)
+					cam->hold_z = cam->frames + 3;
+			}
 			cam->lens_retries++;
 			cam->settle = jiffies + msecs_to_jiffies(50);
 			return;
@@ -1066,7 +1139,7 @@ static int lens_control(struct v4l2_ctrl *ctrl)
 			return ret;
 		if (cam->combined && cam->end_z == dest)
 			return cam->af_error;
-		zoom_select(cam);
+		zoom_select(cam, dest);
 		cam->combined = true;
 		cam->z_trace = true;
 		cam->z_started = false;
@@ -1336,6 +1409,7 @@ static int camino_start_lens(struct imx650 *cam)
 	cam->pending = false;
 	cam->retried = false;
 	cam->moves = 0;
+	cam->startup_axis_retry = false;
 	cam->af_floor = AF_LOW;
 	cam->init_tries = 0;
 	cam->end_z = 0;
