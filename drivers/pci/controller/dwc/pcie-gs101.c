@@ -931,7 +931,7 @@ static const struct gs101_pcie_soc gs101_pcie_soc = {
 };
 
 static const struct gs101_pcie_soc gs201_pcie_soc = {
-	.use_intx = true,
+	.use_intx = false,
 	.iocc = true,
 	.setup_ia = true,
 	.gs201_quirks = true,
