@@ -794,6 +794,30 @@
 			#size-cells = <2>;
 			ranges;
 
+			/* Downstream qupv3_se6_spi (wrapper 1, SE0) */
+			spi6: spi@980000 {
+				compatible = "qcom,geni-spi";
+				reg = <0 0x00980000 0 0x4000>;
+				clock-names = "se";
+				clocks = <&gcc GCC_QUPV3_WRAP1_S0_CLK>;
+				interrupts = <GIC_SPI 353 IRQ_TYPE_LEVEL_HIGH>;
+				dmas = <&gpi_dma0 0 0 QCOM_GPI_SPI>,
+				       <&gpi_dma0 1 0 QCOM_GPI_SPI>;
+				dma-names = "tx", "rx";
+				pinctrl-names = "default";
+				pinctrl-0 = <&qup_spi6_default>;
+				interconnects = <&qup_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
+						 &qup_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
+						<&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY
+						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ACTIVE_ONLY>,
+						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
+						 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>;
+				interconnect-names = "qup-core", "qup-config", "qup-memory";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
 			uart2: serial@988000 {
 				compatible = "qcom,geni-debug-uart";
 				reg = <0 0x00988000 0 0x4000>;
@@ -2048,6 +2072,14 @@
 			#interrupt-cells = <2>;
 			gpio-ranges = <&tlmm 0 0 147>;
 			wakeup-parent = <&pdc>;
+
+			qup_spi6_default: qup-spi6-default-state {
+				pins = "gpio59", "gpio60", "gpio61", "gpio62",
+				       "gpio63";
+				function = "qup10";
+				drive-strength = <6>;
+				bias-disable;
+			};
 
 			qup_uart2_default: qup-uart2-default-state {
 				pins = "gpio36", "gpio37";
