@@ -54,6 +54,17 @@
 		};
 	};
 
+	/* QTEE owns the fingerprint SPI bus. */
+	fingerprint {
+		compatible = "egistec,et603";
+		pinctrl-names = "default", "powered";
+		pinctrl-0 = <&egis_reset &egis_irq_idle>;
+		pinctrl-1 = <&egis_reset &egis_irq_active>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&egis_vcc>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 		label = "gpio-keys";
@@ -122,6 +133,17 @@
 				};
 			};
 		};
+	};
+
+	egis_vcc: regulator-fingerprint {
+		compatible = "regulator-fixed";
+		regulator-name = "egis_vcc";
+		vin-supply = <&pm8550_bob1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&egis_vcc_en>;
+		gpio = <&pm8550_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		off-on-delay-us = <50000>;
 	};
 
 	reserved-memory {
@@ -729,6 +751,14 @@
 };
 
 &pm8550_gpios {
+	egis_vcc_en: fingerprint-enable-state {
+		pins = "gpio9";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+		output-low;
+	};
+
 	vol_down_n: volume-down-n-state {
 		pins = "gpio6";
 		function = "normal";
@@ -863,6 +893,29 @@
 
 &tlmm {
 	gpio-reserved-ranges = <32 8>;
+
+	egis_reset: fingerprint-reset-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	egis_irq_idle: fingerprint-irq-idle-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	egis_irq_active: fingerprint-irq-active-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	wcn_enable: wcn-enable-state {
 		wlan-pins {
 			pins = "gpio80";
