@@ -15,6 +15,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 
 #define PM7250B_SID 2
 #define PM7250B_SID1 3
@@ -372,6 +373,30 @@
 		power-source = <0>;
 	};
 
+	amp_reset_left: amp-reset-left-state {
+		pins = "gpio11";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-disable;
+		output-high;
+	};
+
+	amp_reset_right: amp-reset-right-state {
+		pins = "gpio10";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-disable;
+		output-high;
+	};
+
+	amp_irq_left: amp-irq-left-state {
+		pins = "gpio3";
+		function = "normal";
+		bias-pull-down;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+	};
 };
 
 &pm7250b_gpios {
@@ -382,9 +407,38 @@
 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
 		bias-disable;
 	};
+
+	audio_ldo1: audio-ldo1-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		output-high;
+	};
+
+	amp_irq_right: amp-irq-right-state {
+		pins = "gpio8";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-pull-down;
+	};
+
+	amp_reset_right_en: amp-reset-right-en-state {
+		pins = "gpio11";
+		function = "normal";
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-disable;
+		output-high;
+	};
 };
 
 &pm7250b_charger {
+	status = "okay";
+};
+
+&adsp {
+	firmware-name = "qcom/sm7250/google/redfin/adsp/adsp.mdt";
 	status = "okay";
 };
 
@@ -544,6 +598,319 @@
 		output-low;
 	};
 
+	rt5514_reset: rt5514-reset-state {
+		pins = "gpio91";
+		function = "gpio";
+		drive-strength = <2>;
+		output-high;
+	};
+
+	rt5514_spi_active: rt5514-spi-active-state {
+		pins = "gpio29", "gpio30", "gpio31", "gpio32";
+		function = "qup04";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	rt5514_spi_select: rt5514-spi-select-state {
+		pins = "gpio66";
+		function = "gpio";
+		drive-strength = <2>;
+		output-high;
+	};
+
+	rt5514_irq: rt5514-irq-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	rt5514_ack: rt5514-ack-state {
+		pins = "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	pri_tdm_active: pri-tdm-active-state {
+		pins = "gpio49";
+		function = "pri_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	pri_tdm_ws_active: pri-tdm-ws-active-state {
+		pins = "gpio50";
+		function = "pri_mi2s_ws";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	pri_tdm_din_active: pri-tdm-din-active-state {
+		pins = "gpio51";
+		function = "pri_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	pri_tdm_dout_active: pri-tdm-dout-active-state {
+		pins = "gpio52";
+		function = "pri_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+/*
+ * Redfin's speaker amplifiers (CS35L41 on I2C9) and microphone DSP
+ * (RT5514P on I2C1 and SPI4) replace the generic SM7250 codec wiring.
+ */
+&qupv3_id_0 {
+	spi4: spi@890000 {
+		compatible = "qcom,geni-spi";
+		reg = <0 0x890000 0 0x4000>;
+		clock-names = "se";
+		clocks = <&gcc GCC_QUPV3_WRAP0_S4_CLK>;
+		interrupts = <GIC_SPI 605 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		dmas = <&redfin_gpi 0 4 QCOM_GPI_SPI>,
+		       <&redfin_gpi 1 4 QCOM_GPI_SPI>;
+		dma-names = "tx", "rx";
+		pinctrl-names = "default";
+		pinctrl-0 = <&rt5514_spi_active>, <&rt5514_spi_select>;
+		interconnects = <&qup_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
+				 &qup_virt SLAVE_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS>,
+			       <&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY
+				 &config_noc SLAVE_QUP_0 QCOM_ICC_TAG_ACTIVE_ONLY>,
+			       <&aggre2_noc MASTER_QUP_0 QCOM_ICC_TAG_ALWAYS
+				 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>;
+		interconnect-names = "qup-core", "qup-config", "qup-memory";
+		status = "okay";
+
+		codec@0 {
+			compatible = "realtek,rt5514";
+			reg = <0>;
+			spi-max-frequency = <10000000>;
+			spi-cpol;
+			spi-cpha;
+			interrupt-parent = <&tlmm>;
+			interrupts = <65 IRQ_TYPE_EDGE_RISING>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&rt5514_irq>, <&rt5514_ack>;
+		};
+	};
+};
+
+&i2c1 {
+	status = "okay";
+
+	rt5514: audio-codec@57 {
+		compatible = "realtek,rt5514";
+		reg = <0x57>;
+		#sound-dai-cells = <1>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		handshake-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_ldo1>, <&rt5514_reset>,
+			    <&pri_tdm_active>, <&pri_tdm_ws_active>,
+			    <&pri_tdm_din_active>, <&pri_tdm_dout_active>;
+	};
+};
+
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	cs35l41_l: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		reset-gpios = <&pm8150l_gpios 11 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&pm8150l_gpios>;
+		interrupts = <3 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_reset_left>, <&amp_irq_left>,
+			    <&lpi_i2s_sck>, <&lpi_i2s_ws>,
+			    <&lpi_i2s_sd0>, <&lpi_i2s_sd1>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,boost-peak-milliamp = <3700>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+	};
+
+	cs35l41_r: speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		reset-gpios = <&pm8150l_gpios 10 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&pm7250b_gpios>;
+		interrupts = <8 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_reset_right>, <&amp_reset_right_en>,
+			    <&amp_irq_right>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,boost-peak-milliamp = <3700>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		sound-name-prefix = "R";
+	};
+};
+
+&q6afedai {
+	dai@19 {
+		reg = <PRIMARY_TDM_TX_0>;
+		qcom,tdm-sync-mode = <1>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <2>;
+		qcom,tdm-data-align = <0>;
+	};
+
+	dai@58 {
+		reg = <QUINARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+		qcom,tdm-clk-no-invert;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+};
+
+&sound {
+	compatible = "google,redfin-sndcard";
+	model = "redfin";
+	clocks = <&q6afecc LPASS_HW_MACRO_VOTE 1>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE 1>,
+		 <&q6afecc LPASS_CLK_ID_PRI_TDM_IBIT 1>,
+		 <&q6afecc LPASS_CLK_ID_QUIN_TDM_IBIT 1>;
+	clock-names = "lpass_audio_hw_vote", "lpass_dcodec_hw_vote",
+		      "lpass_pri_tdm_ibit", "lpass_quin_tdm_ibit";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	external-playback-dai-link {
+		link-name = "External Playback";
+		cpu {
+			sound-dai = <&q6afedai QUINARY_TDM_RX_0>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
+		};
+	};
+
+	external-capture-dai-link {
+		link-name = "External Capture";
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_TDM_TX_0>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&rt5514 0>;
+		};
+	};
+};
+
+&soc {
+	redfin_gpi: dma-controller@800000 {
+		compatible = "qcom,sm6350-gpi-dma";
+		reg = <0 0x800000 0 0x60000>;
+		interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 245 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 246 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 247 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 251 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 252 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>;
+		dma-channels = <10>;
+		dma-channel-mask = <0x1f>;
+		iommus = <&apps_smmu 0x4f6 0>;
+		#dma-cells = <3>;
+	};
+
+	lpass_tlmm: pinctrl@33c0000 {
+		compatible = "qcom,sm8250-lpass-lpi-pinctrl";
+		reg = <0 0x33c0000 0 0x20000>, <0 0x3550000 0 0x10000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&lpass_tlmm 0 0 14>;
+		clocks = <&q6afecc LPASS_HW_MACRO_VOTE 1>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE 1>;
+		clock-names = "core", "audio";
+
+		lpi_i2s_sck: lpi-i2s1-sck-active-state {
+			pins = "gpio6";
+			function = "i2s1_clk";
+			drive-strength = <16>;
+			bias-disable;
+			output-high;
+		};
+
+		lpi_i2s_ws: lpi-i2s1-ws-active-state {
+			pins = "gpio7";
+			function = "i2s1_ws";
+			drive-strength = <16>;
+			bias-disable;
+			output-high;
+		};
+
+		lpi_i2s_sd0: lpi-i2s1-sd0-active-state {
+			pins = "gpio8";
+			function = "i2s1_data";
+			drive-strength = <16>;
+			bias-disable;
+			output-high;
+		};
+
+		lpi_i2s_sd1: lpi-i2s1-sd1-active-state {
+			pins = "gpio9";
+			function = "i2s1_data";
+			drive-strength = <16>;
+			bias-disable;
+			output-high;
+		};
+	};
+};
+
+&tlmm {
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
 			pins = "gpio38";
