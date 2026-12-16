@@ -2755,6 +2755,13 @@ static int dpu_encoder_virt_add_phys_encs(
 			return PTR_ERR(enc);
 		}
 
+		/* The INTF keeps fetching the scanout buffer between commits. */
+		if (disp_info->continuous_refresh && enc->has_intf_te &&
+		    enc->split_role == ENC_ROLE_SOLO) {
+			enc->autorefresh = true;
+			dpu_enc->idle_pc_supported = false;
+		}
+
 		dpu_enc->phys_encs[dpu_enc->num_phys_encs] = enc;
 		++dpu_enc->num_phys_encs;
 	} else {

@@ -76,6 +76,9 @@ struct dpu_hw_intf_cmd_mode_cfg {
  * @connect_external_te:        Read, modify, write to either set or clear listening to external TE
  *                              Returns 1 if TE was originally connected, 0 if not, or -ERROR
  * @vsync_sel:                  Select vsync signal for tear-effect configuration
+ * @setup_autorefresh:          Set the automatic frame repeat interval in TEs
+ * @get_autorefresh:            Check whether automatic refresh is armed
+ * @wait_for_refresh:           Wait for the end of a command-mode transfer
  * @disable_autorefresh:        Disable autorefresh if enabled
  * @program_intf_cmd_cfg:       Program the DPU to interface datapath for command mode
  */
@@ -114,6 +117,9 @@ struct dpu_hw_intf_ops {
 
 	void (*vsync_sel)(struct dpu_hw_intf *intf, struct dpu_vsync_source_cfg *cfg);
 
+	void (*setup_autorefresh)(struct dpu_hw_intf *intf, u32 frame_count, bool enable);
+	bool (*get_autorefresh)(struct dpu_hw_intf *intf, u32 *frame_count);
+	int (*wait_for_refresh)(struct dpu_hw_intf *intf, u16 vdisplay);
 	void (*disable_autorefresh)(struct dpu_hw_intf *intf, uint32_t encoder_id, u16 vdisplay);
 
 	void (*program_intf_cmd_cfg)(struct dpu_hw_intf *intf,
