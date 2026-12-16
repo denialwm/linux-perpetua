@@ -107,6 +107,7 @@ enum bq27xxx_reg_index {
 	BQ27XXX_REG_TEMP,	/* Temperature */
 	BQ27XXX_REG_INT_TEMP,	/* Internal Temperature */
 	BQ27XXX_REG_VOLT,	/* Voltage */
+	BQ27XXX_REG_INSTCURR,	/* Instantaneous Current */
 	BQ27XXX_REG_AI,		/* Average Current */
 	BQ27XXX_REG_FLAGS,	/* Flags */
 	BQ27XXX_REG_TTE,	/* Time-to-Empty */
@@ -510,6 +511,7 @@ static u8
 		[BQ27XXX_REG_TEMP] = 0x06,
 		[BQ27XXX_REG_INT_TEMP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_VOLT] = 0x08,
+		[BQ27XXX_REG_INSTCURR] = 0x0c,
 		[BQ27XXX_REG_AI] = 0x14,
 		[BQ27XXX_REG_FLAGS] = 0x0a,
 		[BQ27XXX_REG_TTE] = 0x16,
@@ -848,6 +850,7 @@ static enum power_supply_property bq28z610_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CURRENT_AVG,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 	POWER_SUPPLY_PROP_TEMP,
@@ -2157,6 +2160,16 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 		val->intval = di->cache.flags < 0 ? 0 : 1;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		if (di->chip == BQ28Z610) {
+			ret = bq27xxx_read(di, BQ27XXX_REG_INSTCURR, false);
+			if (ret < 0)
+				return ret;
+
+			val->intval = (s16)ret * 1000;
+			return 0;
+		}
+		fallthrough;
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
 		ret = bq27xxx_battery_current_and_status(di, val, NULL, NULL);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
