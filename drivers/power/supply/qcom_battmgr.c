@@ -35,6 +35,7 @@ enum qcom_battmgr_variant {
 	OPLUS_BATTMGR_KAANAPALI,
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
+	XIAOMI_BATTMGR_SM8350,
 };
 
 #define BATTMGR_BAT_STATUS		0x1
@@ -831,6 +832,16 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 		.value = cpu_to_le32(value),
 	};
 	int ret;
+
+	/*
+	 * Xiaomi SM8350 ADSP firmware inserts BATT_CONSTANT_CURRENT at slot 12,
+	 * shifting BATT_TEMP (12) through BATT_POWER_AVG (23) up by one.
+	 */
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8350 &&
+	    (opcode == BATTMGR_BAT_PROPERTY_GET ||
+	     opcode == BATTMGR_BAT_PROPERTY_SET) &&
+	    property >= BATT_TEMP && property <= BATT_POWER_AVG)
+		request.property = cpu_to_le32(property + 1);
 
 	if (battmgr->gauge && opcode == BATTMGR_BAT_PROPERTY_GET) {
 		ret = qcom_battmgr_gauge_property(battmgr, property);
@@ -3009,6 +3020,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 	switch (opcode) {
 	case BATTMGR_BAT_PROPERTY_GET:
 		property = le32_to_cpu(resp->intval.property);
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350 &&
+		    property > BATT_TEMP && property <= BATT_POWER_AVG + 1)
+			property -= 1;
 		if (property == BATT_MODEL_NAME) {
 			if (payload_len != sizeof(resp->strval)) {
 				dev_warn(battmgr->dev,
@@ -4513,6 +4527,7 @@ static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "qcom,sm8550-pmic-glink", .data = (void *)QCOM_BATTMGR_SM8550 },
 	{ .compatible = "qcom,x1e80100-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
 	{ .compatible = "oneplus,kaanapali-pmic-glink", .data = (void *)OPLUS_BATTMGR_KAANAPALI },
+	{ .compatible = "xiaomi,sm8350-pmic-glink", .data = (void *)XIAOMI_BATTMGR_SM8350 },
 	/* Unmatched devices falls back to QCOM_BATTMGR_SM8350 */
 	{}
 };

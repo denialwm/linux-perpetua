@@ -987,6 +987,16 @@ config VIDEO_S5K5BAF
 	  This is a V4L2 sensor driver for Samsung S5K5BAF 2M
 	  camera sensor with an embedded SoC image signal processor.
 
+config VIDEO_S5K5E9
+	tristate "Samsung S5K5E9 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5K5E9YX04 5MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k5e9.
+
 config VIDEO_S5K6A3
 	tristate "Samsung S5K6A3 sensor support"
 	help
@@ -1002,6 +1012,16 @@ config VIDEO_S5KGNJ
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgnj.
+
+config VIDEO_S5KHM2
+	tristate "Samsung S5KHM2 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5KHM2 108MP raw
+	  camera sensor on a MIPI C-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5khm2.
 
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"

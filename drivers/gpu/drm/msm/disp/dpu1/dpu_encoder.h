@@ -71,6 +71,8 @@ int dpu_encoder_get_linecount(struct drm_encoder *drm_enc);
 int dpu_encoder_get_vsync_count(struct drm_encoder *drm_enc);
 
 bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc);
+u64 dpu_encoder_get_cmd_clk_rate(const struct drm_encoder *drm_enc,
+				 const struct drm_display_mode *mode);
 
 bool dpu_encoder_is_dsc_enabled(const struct drm_encoder *drm_enc);
 

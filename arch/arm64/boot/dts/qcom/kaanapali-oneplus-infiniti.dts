@@ -6,16 +6,18 @@
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/thermal/thermal.h>
 
 /*
- * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 95 °C, at which
- * the phone has run its cores throttled under load without reaching the
- * 120 °C hot trip.
+ * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 105 °C, the
+ * stock thermal HAL trip of the cpu-* zones, which pauses cores from 112 °C.
+ * The SoC is allowed to run hot; the board decides when the phone slows
+ * down (board-thermal).
  */
-#define KAANAPALI_CPU_PASSIVE_MC 95000
+#define KAANAPALI_CPU_PASSIVE_MC 105000
 #include "kaanapali.dtsi"
 #include "pm8010-kaanapali.dtsi"
 #include "pmh0101.dtsi"
@@ -23,6 +25,7 @@
 #include "pmh0110-kaanapali.dtsi"
 #include "pmih0108-kaanapali.dtsi"
 #include "pmk8850.dtsi"
+#include "pmr735d-kaanapali.dtsi"
 
 /* The second PM8010 (SID 13, N_E1) is not fitted */
 /delete-node/ &pm8010_n_e1;
@@ -47,10 +50,47 @@
 		mode-bootloader = <0x02>;
 	};
 
+	wcd939x: audio-codec {
+		compatible = "qcom,wcd9395-codec", "qcom,wcd9390-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		qcom,micbias1-microvolt = <2700000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <2700000>;
+		qcom,micbias4-microvolt = <2700000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		reset-gpios = <&tlmm 161 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_l15b_1p8>;
+		vdd-rxtx-supply = <&vreg_l15b_1p8>;
+		vdd-io-supply = <&vreg_l15b_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob1>;
+		vdd-px-supply = <&vreg_l1g_1p2>;
+
+		#sound-dai-cells = <1>;
+	};
+
+	fingerprint {
+		compatible = "oneplus,infiniti-fingerprint";
+
+		reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+
+		vdd-supply = <&vreg_l9b_3p2>;
+
+		pinctrl-0 = <&fingerprint_default>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
-		pinctrl-0 = <&key_vol_down_default>, <&key_plus_default>;
+		pinctrl-0 = <&key_vol_down_default>, <&key_plus_default>,
+			    <&hall_sensor_default>;
 		pinctrl-names = "default";
 
 		key-plus {
@@ -58,6 +98,16 @@
 			linux,code = <KEY_PROG1>;
 			gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
 			debounce-interval = <32>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		event-hall-sensor {
+			label = "Hall Effect Sensor";
+			gpios = <&tlmm 98 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
 		};
@@ -221,6 +271,35 @@
 		charge-full-design-microamp-hours = <3650000>;
 	};
 
+	/* Thermistors on PMH0101 and PMK8850, read by the PMK8850 ADC */
+	board_temp: thermal-sensor-board {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x148>;
+		io-channel-names = "sensor-channel";
+	};
+
+	/*
+	 * The front of the case, which no thermistor touches. Stock estimates
+	 * it as shell_front; under an all-core load from 30 °C, 40% of the
+	 * board thermistor and 60% of the battery followed it within 0.8 °C.
+	 */
+	case_temp: thermal-sensor-case {
+		compatible = "weighted-thermal-sensor";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x148>;
+		io-channel-weights = <40>;
+		zone-names = "qcom-battmgr-bat";
+		weights = <60>;
+	};
+
+	skin_temp: thermal-sensor-skin {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x144>;
+		io-channel-names = "sensor-channel";
+	};
+
 	/*
 	 * Thermistors at either side of the USB-C connector, on GPIO6 and
 	 * GPIO18 of PMIH0108; a hot connector usually means a damaged cable
@@ -237,6 +316,13 @@
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;
 		io-channels = <&pmk8850_vadc 0x275e>;
+		io-channel-names = "sensor-channel";
+	};
+
+	xo_temp: thermal-sensor-xo {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x44>;
 		io-channel-names = "sensor-channel";
 	};
 
@@ -297,6 +383,11 @@
 		};
 	};
 
+	project-info {
+		compatible = "oneplus,project-info";
+		oneplus,modem-feature-map;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -307,14 +398,176 @@
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
 			no-map;
 		};
+
+		/* Dynamic loading and heap of the ADSP's audio PD */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x1 0x0>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x800000>;
+			no-map;
+		};
+	};
+
+	sound {
+		compatible = "qcom,kaanapali-sndcard", "qcom,sm8450-sndcard";
+		model = "OnePlus-15";
+
+		pinctrl-0 = <&speaker_mi2s_active>;
+		pinctrl-names = "default";
+
+		/*
+		 * Stock biases every microphone at 2.7 V and feeds AMIC3 and
+		 * AMIC4 from MIC BIAS4 and MIC BIAS3, AMIC5 from MIC BIAS1.
+		 */
+		audio-routing = "AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS4",
+				"AMIC4", "MIC BIAS3",
+				"AMIC5", "MIC BIAS1",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT1", "ADC2_OUTPUT",
+				"TX SWR_INPUT2", "ADC3_OUTPUT",
+				"TX SWR_INPUT3", "ADC4_OUTPUT";
+
+		speaker-playback-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai PRIMARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&speaker_top>, <&speaker_bottom>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&wcd939x 1>, <&swr2 0>, <&lpass_txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
 	};
 
 	/*
-	 * Above 50 C the charger input is throttled down to 500 mA, above
-	 * 60 C it is suspended, and above 70 C the phone shuts down. The
-	 * stock charger cuts at 57 C, or 69 C at a high current.
+	 * The phone throttles on how hot its case is. Stock's thermal HAL caps
+	 * the clocks in fixed gears as the case warms; under an all-core load
+	 * it settles on a gear of 1786 MHz for the little cores, 1498 MHz for
+	 * the big ones and 726 MHz for the GPU, with the front of the case at
+	 * 39 °C and the board thermistor at 44 to 46 °C. board-thermal steps
+	 * through the same kind of gears on the board thermistor, which
+	 * answers a change of load within seconds, 2 °C apart with 2 °C of
+	 * hysteresis: an integrating governor overshot on its lag and swung
+	 * the clocks between their lowest and highest. Stock's kernel limits
+	 * stay on the other thermistors: the XO thermistor beside the SoC
+	 * throttles the CPUs and the GPU fully from 78 °C and powers the phone
+	 * off at 90 °C, as does the skin thermistor. The estimate of the case
+	 * only reports.
 	 */
 	thermal-zones {
+		board-thermal {
+			polling-delay-passive = <2000>;
+			polling-delay = <2000>;
+			thermal-sensors = <&board_temp>;
+
+			trips {
+				board_gear1: board-gear1 {
+					temperature = <43000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear2: board-gear2 {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear3: board-gear3 {
+					temperature = <47000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				board_gear4: board-gear4 {
+					temperature = <49000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				/* 2227 / 2438 / 1050 MHz */
+				map0 {
+					trip = <&board_gear1>;
+					cooling-device = <&cpu0 11 11>,
+							 <&cpu6 15 15>,
+							 <&gpu 1 1>;
+				};
+
+				/* 1786 / 1498 / 726 MHz, stock's gear under this load */
+				map1 {
+					trip = <&board_gear2>;
+					cooling-device = <&cpu0 15 15>,
+							 <&cpu6 22 22>,
+							 <&gpu 5 5>;
+				};
+
+				/* 1325 / 1018 / 422 MHz */
+				map2 {
+					trip = <&board_gear3>;
+					cooling-device = <&cpu0 19 19>,
+							 <&cpu6 26 26>,
+							 <&gpu 10 10>;
+				};
+
+				/* the lowest clocks */
+				map3 {
+					trip = <&board_gear4>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		case-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&case_temp>;
+		};
+
+		skin-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&skin_temp>;
+
+			trips {
+				skin-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+
+		/*
+		 * Above 50 C the charger input is throttled down to 500 mA, above
+		 * 60 C it is suspended, and above 70 C the phone shuts down. The
+		 * stock charger cuts at 57 C, or 69 C at a high current.
+		 */
 		usb-conn-l-thermal {
 			polling-delay-passive = <1000>;
 			polling-delay = <1000>;
@@ -390,6 +643,35 @@
 				};
 			};
 		};
+
+		xo-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <5000>;
+			thermal-sensors = <&xo_temp>;
+
+			trips {
+				xo_alert: xo-alert {
+					temperature = <78000>;
+					hysteresis = <8000>;
+					type = "passive";
+				};
+
+				xo-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&xo_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
 	};
 };
 
@@ -402,6 +684,22 @@
 	regulators-0 {
 		compatible = "qcom,pmh0101-rpmh-regulators";
 		qcom,pmic-id = "B_E0";
+
+		vreg_bob1: bob1 {
+			regulator-name = "vreg_bob1";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <4000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		/* Hall sensor; gpio-keys takes no supply */
+		vreg_l1b_1p8: ldo1 {
+			regulator-name = "vreg_l1b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-always-on;
+		};
 
 		vreg_l4b_1p8: ldo4 {
 			regulator-name = "vreg_l4b_1p8";
@@ -583,6 +881,16 @@
 		compatible = "qcom,pmh0110-rpmh-regulators";
 		qcom,pmic-id = "G_E0";
 
+		vreg_l1g_1p2: ldo1 {
+			regulator-name = "vreg_l1g_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_AUTO>;
+		};
+
 		vreg_l4g_0p9: ldo4 {
 			regulator-name = "vreg_l4g_0p9";
 			regulator-min-microvolt = <912000>;
@@ -684,16 +992,12 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/*
-		 * Camera I/O. The focus motors take their I/O from it as well and
-		 * do not answer without it, which their driver does not know.
-		 */
+		/* Camera I/O, also the I/O supply of the focus motors */
 		vreg_l5m_1p8: ldo5 {
 			regulator-name = "vreg_l5m_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-			regulator-always-on;
 		};
 
 		/* Telephoto camera AVDD */
@@ -822,6 +1126,7 @@
 		compatible = "dongwoon,dw9719";
 		reg = <0x0c>;
 		vdd-supply = <&vreg_l14b_3p2>;
+		vio-supply = <&vreg_l5m_1p8>;
 	};
 
 	/* Ultrawide */
@@ -1143,6 +1448,63 @@
 	gpio-reserved-ranges = <36 8>, <74 1>, <119 2>, <144 4>;
 };
 
+&i2c0 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Top speaker, left I2S slot as on stock */
+	speaker_top: audio-codec@34 {
+		compatible = "nxp,tfa9865";
+		reg = <0x34>;
+
+		reset-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_top_reset>;
+		pinctrl-names = "default";
+
+		nxp,sense-slot = <0>;
+		sound-name-prefix = "Top";
+		#sound-dai-cells = <0>;
+	};
+
+	/* Bottom speaker, right I2S slot */
+	speaker_bottom: audio-codec@35 {
+		compatible = "nxp,tfa9865";
+		reg = <0x35>;
+
+		reset-gpios = <&tlmm 160 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_bottom_reset>;
+		pinctrl-names = "default";
+
+		nxp,sense-slot = <1>;
+		sound-name-prefix = "Bottom";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&i2c21 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 75 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 35 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &i2c3 {
 	clock-frequency = <100000>;
 
@@ -1182,6 +1544,7 @@
 		compatible = "dongwoon,dw9719";
 		reg = <0x0c>;
 		vdd-supply = <&vreg_l7m_2p8>;
+		vio-supply = <&vreg_l5m_1p8>;
 	};
 
 	camera@10 {
@@ -1216,6 +1579,12 @@
 			};
 		};
 	};
+};
+
+&ipa {
+	firmware-name = "qcom/kaanapali/oneplus/infiniti/ipa_fws.mdt";
+
+	status = "okay";
 };
 
 /* OnePlus's signed VPU 4.0 firmware for SoC revision 2, from vendor's firmware/ */
@@ -1276,11 +1645,58 @@
 	status = "okay";
 };
 
+&pmh0101_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_YELLOW>;
+		function-enumerator = <0>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <2000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		function-enumerator = <1>;
+		led-sources = <2>, <3>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <2000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &pmk8850_vadc {
 	pinctrl-0 = <&usb_temp_default>;
 	pinctrl-names = "default";
 
 	status = "okay";
+
+	/* XO thermistor on PMK8850: SPMI bus 0, SID 0 */
+	channel@44 {
+		reg = <0x44>;
+		label = "xo_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	/* Board thermistors on PMH0101: SPMI bus 0, SID 1 */
+	channel@144 {
+		reg = <0x144>;
+		label = "skin_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	channel@148 {
+		reg = <0x148>;
+		label = "board_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
 
 	/* USB-C connector thermistors on PMIH0108: SPMI bus 1, SID 7 */
 	channel@274a {
@@ -1469,6 +1885,17 @@
 	};
 };
 
+&pmk8850_rtc {
+	nvmem-cells = <&rtc_offset>;
+	nvmem-cell-names = "offset";
+};
+
+&pmk8850_sdam_2 {
+	rtc_offset: rtc-offset@7c {
+		reg = <0x7c 0x4>;
+	};
+};
+
 &pon_resin {
 	linux,code = <KEY_VOLUMEUP>;
 
@@ -1485,6 +1912,31 @@
 
 	cam_front_reset_default: cam-front-reset-default-state {
 		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fingerprint_default: fingerprint-default-state {
+		reset-pins {
+			pins = "gpio82";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+
+		interrupt-pins {
+			pins = "gpio99";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	hall_sensor_default: hall-sensor-default-state {
+		pins = "gpio98";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
@@ -1546,11 +1998,29 @@
 	};
 };
 
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	dai@10 {
+		reg = <PRIMARY_MI2S_RX>;
+		clocks = <&q6prmcc LPASS_CLK_ID_PRI_MI2S_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/kaanapali/oneplus/infiniti/adsp.mdt",
 			"qcom/kaanapali/oneplus/infiniti/adsp_dtb.mdt";
 
 	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+	};
 };
 
 &remoteproc_cdsp {
@@ -1572,6 +2042,13 @@
 		spi-max-frequency = <5000000>;
 		power-supply = <&vreg_l9b_3p2>;
 	};
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/kaanapali/oneplus/infiniti/modem.mdt",
+			"qcom/kaanapali/oneplus/infiniti/modem_dtb.mdt";
+
+	status = "okay";
 };
 
 &spmi_bus0 {
@@ -1613,7 +2090,52 @@
 	};
 };
 
+&swr1 {
+	status = "okay";
+
+	/* WCD9395 RX */
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010e00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5 9>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	/* WCD9395 TX */
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010e00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 2 3 4>;
+	};
+};
+
 &tlmm {
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio75";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		en-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		clkreq-pins {
+			pins = "gpio35";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	ts_int_default: ts-int-default-state {
 		pins = "gpio158";
 		function = "gpio";
@@ -1625,6 +2147,57 @@
 		pins = "gpio159";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	speaker_bottom_reset: speaker-bottom-reset-state {
+		pins = "gpio160";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	speaker_mi2s_active: speaker-mi2s-active-state {
+		sck-pins {
+			pins = "gpio122";
+			function = "i2s0_sck";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio123";
+			function = "i2s0_data0";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "i2s0_data1";
+			drive-strength = <4>;
+			bias-pull-down;
+		};
+
+		ws-pins {
+			pins = "gpio125";
+			function = "i2s0_ws";
+			drive-strength = <4>;
+			bias-disable;
+		};
+	};
+
+	speaker_top_reset: speaker-top-reset-state {
+		pins = "gpio2";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio161";
+		function = "gpio";
+		drive-strength = <16>;
 		bias-disable;
 	};
 };

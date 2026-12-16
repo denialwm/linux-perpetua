@@ -777,9 +777,10 @@ void dpu_crtc_complete_commit(struct drm_crtc *crtc)
 	trace_dpu_crtc_complete_commit(DRMID(crtc));
 
 	/* The frame with a refresh switch's timing is out. */
-	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed)
+	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed) {
 		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
 			dpu_encoder_refresh_done(encoder);
+	}
 
 	dpu_core_perf_crtc_update(crtc, 0);
 	_dpu_crtc_complete_flip(crtc);
@@ -1574,7 +1575,8 @@ static struct msm_display_topology dpu_crtc_get_topology(
 
 	if (topology.num_dsc) {
 		if (num_rt_intf == 1)
-			topology.num_lm = min(2, dpu_kms->catalog->dsc_count);
+			topology.num_lm = min3(2U, dpu_kms->catalog->dsc_count,
+					       topology.num_dsc);
 		topology.num_dsc = topology.num_lm;
 	}
 

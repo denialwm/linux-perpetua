@@ -5,6 +5,7 @@
 #include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -23,8 +24,22 @@
 
 struct sm8250_snd_data {
 	bool is_barbet;
+	/*
+	 * Moto G42: two AW88261 amps on the primary MI2S, which run 24-bit
+	 * samples in 32-bit slots (64fs bit clock) as on stock.
+	 */
+	bool is_hawao;
+	/* Optional primary MI2S pin states, selected per stream */
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *mi2s_active;
+	struct pinctrl_state *mi2s_sleep;
+	unsigned int pri_mi2s_users;
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	struct snd_soc_dai *tert_tdm_cpu_dai;
+	bool tert_tdm_clk_on;
+	bool tert_tdm_stream_on;
+	bool tert_tdm_dapm_on;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -59,10 +74,63 @@ static const int tdm_clk_rate = 12288000;
  * the vendor driver), not through the LPASS TDM IBIT clock id. */
 static const int tdm_pri_clk_id = LPAIF_DIG_CLK;
 
+static int sm8250_tert_tdm_set_clk(struct sm8250_snd_data *data, bool enable)
+{
+	unsigned int rate = enable ? (tdm_slots * tdm_slot_width * 48000) : 0;
+	int ret;
+
+	if (!data->tert_tdm_cpu_dai || data->tert_tdm_clk_on == enable)
+		return 0;
+
+	ret = snd_soc_dai_set_sysclk(data->tert_tdm_cpu_dai,
+				     Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT,
+				     rate, SNDRV_PCM_STREAM_PLAYBACK);
+	if (!ret)
+		data->tert_tdm_clk_on = enable;
+
+	return ret;
+}
+
+static int sm8250_tert_tdm_update_clk(struct sm8250_snd_data *data)
+{
+	return sm8250_tert_tdm_set_clk(data, data->tert_tdm_stream_on ||
+					     data->tert_tdm_dapm_on);
+}
+
+static int sm8250_tert_tdm_clk_event(struct snd_soc_dapm_widget *w,
+				     struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_card *card = snd_soc_dapm_to_card(w->dapm);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		data->tert_tdm_dapm_on = true;
+		return sm8250_tert_tdm_update_clk(data);
+	case SND_SOC_DAPM_POST_PMD:
+		data->tert_tdm_dapm_on = false;
+		return sm8250_tert_tdm_update_clk(data);
+	default:
+		return 0;
+	}
+}
+
+static const struct snd_soc_dapm_widget sm8250_tert_tdm_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("TERT_TDM_CLK", SND_SOC_NOPM, 0, 0,
+			    sm8250_tert_tdm_clk_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+};
+
+static const struct snd_soc_dapm_route sm8250_tert_tdm_routes[] = {
+	{ "Tertiary TDM0 Playback", NULL, "TERT_TDM_CLK" },
+};
+
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dapm_context *dapm;
+	int ret;
 
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX:
@@ -70,6 +138,17 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 	case USB_RX:
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
+	case TERTIARY_TDM_RX_0:
+		data->tert_tdm_cpu_dai = cpu_dai;
+		dapm = snd_soc_card_to_dapm(rtd->card);
+		ret = snd_soc_dapm_new_controls(dapm,
+						sm8250_tert_tdm_widgets,
+						ARRAY_SIZE(sm8250_tert_tdm_widgets));
+		if (ret)
+			return ret;
+		return snd_soc_dapm_add_routes(dapm,
+					       sm8250_tert_tdm_routes,
+					       ARRAY_SIZE(sm8250_tert_tdm_routes));
 	default:
 		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
 	}
@@ -105,6 +184,19 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 */
 	if (data->is_barbet && cpu_dai && cpu_dai->id == QUINARY_TDM_RX_0)
 		format = SNDRV_PCM_FORMAT_S24_LE;
+	if (data->is_hawao && cpu_dai && (cpu_dai->id == PRIMARY_MI2S_RX ||
+					  cpu_dai->id == PRIMARY_MI2S_TX))
+		format = SNDRV_PCM_FORMAT_S24_LE;
+
+	if (cpu_dai && cpu_dai->id == TERTIARY_TDM_RX_0) {
+		rate->min = 48000;
+		rate->max = 48000;
+		channels->min = 2;
+		channels->max = 2;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		return 0;
+	}
 
 	rate->min = rate->max = 48000;
 	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
@@ -116,7 +208,7 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet)
+	if (data->is_barbet || data->is_hawao)
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -133,11 +225,24 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
 	switch (cpu_dai->id) {
+	case PRIMARY_MI2S_TX:
+		/* The amps' feedback shares the RX clocks */
+		if (!data->is_hawao)
+			break;
+		fallthrough;
 	case PRIMARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		/*
+		 * The data pads are TLMM eGPIOs that are handed back to the
+		 * TLMM after boot; select the LPASS state on every stream
+		 * start, as the downstream machine driver does.
+		 */
+		if (data->mi2s_active && !data->pri_mi2s_users++)
+			pinctrl_select_state(data->pinctrl, data->mi2s_active);
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT,
-			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+			data->is_hawao ? 2 * MI2S_BCLK_RATE : MI2S_BCLK_RATE,
+			SNDRV_PCM_STREAM_PLAYBACK);
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
@@ -233,6 +338,45 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	}
 
+	case TERTIARY_TDM_RX_0: {
+		unsigned int rx_slots[] = { 0, tdm_slot_width / 8 };
+		unsigned int tdm_mask = (1U << 2) - 1;
+		int ret;
+		int i;
+
+		data->tert_tdm_stream_on = true;
+		ret = sm8250_tert_tdm_update_clk(data);
+		if (ret) {
+			data->tert_tdm_stream_on = false;
+			return ret;
+		}
+		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, tdm_mask,
+					       tdm_slots, tdm_slot_width);
+		if (ret)
+			goto err_tert_tdm;
+		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, 2, rx_slots);
+		if (ret)
+			goto err_tert_tdm;
+
+		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
+		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+			unsigned int slot = i;
+
+			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+			if (ret)
+				goto err_tert_tdm;
+			ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL,
+							  1, &slot);
+			if (ret && ret != -ENOTSUPP)
+				goto err_tert_tdm;
+		}
+		break;
+
+err_tert_tdm:
+		data->tert_tdm_stream_on = false;
+		sm8250_tert_tdm_update_clk(data);
+		return ret;
+	}
 	case QUINARY_TDM_RX_0: {
 		unsigned int rx_slots[] = { 0, tdm_slot_width / 8 };
 		unsigned int quin_slots = quin_tdm_slots;
@@ -298,6 +442,33 @@ static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_prepare(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	unsigned int bclk_rate;
+	int i, ret;
+
+	if (cpu_dai->id != TERTIARY_TDM_RX_0)
+		return 0;
+
+	bclk_rate = tdm_slots * tdm_slot_width * params_rate(params);
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		ret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk_rate,
+					     SND_SOC_CLOCK_IN);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
+		ret = snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
+						   bclk_rate, SND_SOC_CLOCK_IN);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
@@ -307,9 +478,29 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_hw_free(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+	if ((cpu_dai->id == PRIMARY_MI2S_RX ||
+	     (cpu_dai->id == PRIMARY_MI2S_TX && data->is_hawao)) &&
+	    data->mi2s_active && !--data->pri_mi2s_users)
+		pinctrl_select_state(data->pinctrl, data->mi2s_sleep);
+
+	qcom_snd_sdw_shutdown(substream);
+
+	if (cpu_dai->id == TERTIARY_TDM_RX_0) {
+		data->tert_tdm_stream_on = false;
+		sm8250_tert_tdm_update_clk(data);
+	}
+}
+
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
+	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };
@@ -355,6 +546,14 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 		} else if (data->is_barbet && !link->ops) {
 			link->ops = &sm8250_fe_ops;
 		}
+		/*
+		 * Power a hawao playback path down as soon as its front end
+		 * closes, as downstream does: the SoundWire stream stops in
+		 * hw_free, and with the default 5 s delay the WCD937x
+		 * headphone amp stays on without data and pops going off.
+		 */
+		if (data->is_hawao && link->dynamic)
+			link->ignore_pmdown_time = 1;
 	}
 }
 
@@ -438,6 +637,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 	data->is_barbet = of_device_is_compatible(dev->of_node,
 						"google,barbet-sndcard");
+	data->is_hawao = of_device_is_compatible(dev->of_node,
+					       "motorola,hawao-sndcard");
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
@@ -454,6 +655,16 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	ret = qcom_snd_parse_of(card);
 	if (ret)
 		return ret;
+
+	data->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(data->pinctrl)) {
+		data->mi2s_active = pinctrl_lookup_state(data->pinctrl,
+							 "mi2s-active");
+		data->mi2s_sleep = pinctrl_lookup_state(data->pinctrl,
+							"mi2s-sleep");
+		if (IS_ERR(data->mi2s_active) || IS_ERR(data->mi2s_sleep))
+			data->mi2s_active = data->mi2s_sleep = NULL;
+	}
 
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);

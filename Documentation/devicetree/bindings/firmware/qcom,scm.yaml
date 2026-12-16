@@ -165,9 +165,23 @@ allOf:
         - clocks
         - clock-names
     else:
-      properties:
-        clock-names: false
-        clocks: false
+      if:
+        properties:
+          compatible:
+            contains:
+              const: qcom,scm-sm8350
+      then:
+        properties:
+          clock-names:
+            items:
+              - const: core
+
+          clocks:
+            maxItems: 1
+      else:
+        properties:
+          clock-names: false
+          clocks: false
 
   - if:
       properties:

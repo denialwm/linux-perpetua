@@ -191,7 +191,9 @@ against the device as it boots without it.
    reference kernel with it; then write the kernel.
 3. Boot. Record how far it gets: the console or SSH, `uname -r`, and the
    empty `/sys/firmware/devicetree/base/chosen/linux,fdt-handoff`, which
-   shows that the built-in tree was booted.
+   shows that the built-in tree was booted. Record the Speculative Store
+   Bypass check from devices/README too: whether the device needs
+   ssbd=force-on.
 4. When it does not boot, recover as the record says. Find the cause
    offline (`devices/handoff/test`, `pstore`, `earlycon`) and correct the
    import of step 1. Do not import shared changes to get it booting.

@@ -31,6 +31,8 @@ struct msm_perfcntr_stream;
 struct msm_gpu_config {
 	const char *ioname;
 	unsigned int nr_rings;
+	/** @devfreq_polling_ms: the governor's sampling period, 0: default */
+	unsigned int devfreq_polling_ms;
 };
 
 /* So far, with hardware that I've seen to date, we can have:
@@ -178,6 +180,9 @@ struct msm_gpu_devfreq {
 	unsigned int probe_wait;
 	/** @probe_age: windows since that step down, 0 when none is pending */
 	unsigned int probe_age;
+
+	/** @polling_ms: the governor's sampling period, 0: default */
+	unsigned int polling_ms;
 };
 
 struct msm_gpu {
