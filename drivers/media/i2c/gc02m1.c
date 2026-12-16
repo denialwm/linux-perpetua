@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * GalaxyCore GC02M1 2MP macro CMOS image sensor driver.
+ * GalaxyCore GC02M1 Bayer and GC02M1B monochrome image sensors.
  */
 
 #include <linux/clk.h>
@@ -32,14 +32,12 @@
 #define GC02M1_REG_PREGAIN_LO		CCI_REG8(0xb2)
 #define GC02M1_REG_AGAIN_IDX		CCI_REG8(0xb6)
 
-#define GC02M1_XCLK_FREQ		24000000
 #define GC02M1_LINK_FREQ		336000000LL
 #define GC02M1_PIXEL_RATE		84000000ULL
 
 #define GC02M1_WIDTH			1600
 #define GC02M1_HEIGHT			1200
 #define GC02M1_HTS			2192
-#define GC02M1_VTS_DEF			1276
 #define GC02M1_VTS_MAX			0x3fff
 #define GC02M1_EXPOSURE_MIN		4
 #define GC02M1_EXPOSURE_MARGIN		16
@@ -48,9 +46,37 @@
 #define GC02M1_GAIN_MAX			16384
 #define GC02M1_GAIN_DEFAULT		1024
 
+enum gc02m1_supply {
+	GC02M1_AVDD,
+	GC02M1_DOVDD,
+};
+
 static const char * const gc02m1_supply_names[] = {
-	"avdd",
-	"dovdd",
+	[GC02M1_AVDD] = "avdd",
+	[GC02M1_DOVDD] = "dovdd",
+};
+
+struct gc02m1_variant {
+	u32 xclk_rate;
+	u32 code;
+	u16 vts;
+	u8 pll_mult;
+	bool reset_before_clk;
+};
+
+static const struct gc02m1_variant gc02m1_bayer = {
+	.xclk_rate = 24000000,
+	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
+	.vts = 1276,
+	.pll_mult = 0x38,
+};
+
+static const struct gc02m1_variant gc02m1_mono = {
+	.xclk_rate = 19200000,
+	.code = MEDIA_BUS_FMT_Y10_1X10,
+	.vts = 1268,
+	.pll_mult = 0x46,
+	.reset_before_clk = true,
 };
 
 static const s64 gc02m1_link_freqs[] = {
@@ -65,7 +91,10 @@ static const u32 gc02m1_gain_steps[] = {
 static const struct cci_reg_sequence gc02m1_init_regs[] = {
 	{ CCI_REG8(0xfc), 0x01 }, { CCI_REG8(0xf4), 0x41 },
 	{ CCI_REG8(0xf5), 0xc0 }, { CCI_REG8(0xf6), 0x44 },
-	{ CCI_REG8(0xf8), 0x38 }, { CCI_REG8(0xf9), 0x82 },
+};
+
+static const struct cci_reg_sequence gc02m1_timing_regs[] = {
+	{ CCI_REG8(0xf9), 0x82 },
 	{ CCI_REG8(0xfa), 0x00 }, { CCI_REG8(0xfd), 0x80 },
 	{ CCI_REG8(0xfc), 0x81 }, { CCI_REG8(0xfe), 0x03 },
 	{ CCI_REG8(0x01), 0x0b }, { CCI_REG8(0xf7), 0x01 },
@@ -81,6 +110,9 @@ static const struct cci_reg_sequence gc02m1_init_regs[] = {
 	{ CCI_REG8(0x08), 0x18 }, { CCI_REG8(0x9d), 0x18 },
 	{ CCI_REG8(0x09), 0x00 }, { CCI_REG8(0x0a), 0x02 },
 	{ CCI_REG8(0x0d), 0x04 }, { CCI_REG8(0x0e), 0xbc },
+};
+
+static const struct cci_reg_sequence gc02m1_analog_regs[] = {
 	{ CCI_REG8(0x19), 0x04 }, { CCI_REG8(0x24), 0x00 },
 	{ CCI_REG8(0x56), 0x20 }, { CCI_REG8(0x5b), 0x00 },
 	{ CCI_REG8(0x5e), 0x01 }, { CCI_REG8(0x21), 0x3c },
@@ -145,7 +177,10 @@ static const struct cci_reg_sequence gc02m1_init_regs[] = {
 	{ CCI_REG8(0x46), 0x7f }, { CCI_REG8(0x49), 0x0f },
 	{ CCI_REG8(0x4a), 0xf0 }, { CCI_REG8(0xfe), 0x04 },
 	{ CCI_REG8(0x14), 0x80 }, { CCI_REG8(0x15), 0x80 },
-	{ CCI_REG8(0x16), 0x80 }, { CCI_REG8(0x17), 0x82 },
+	{ CCI_REG8(0x16), 0x80 },
+};
+
+static const struct cci_reg_sequence gc02m1_output_regs[] = {
 	{ CCI_REG8(0xfe), 0x01 }, { CCI_REG8(0x41), 0x20 },
 	{ CCI_REG8(0x4c), 0x00 }, { CCI_REG8(0x4d), 0x0c },
 	{ CCI_REG8(0x44), 0x08 }, { CCI_REG8(0x48), 0x03 },
@@ -167,6 +202,7 @@ static const struct cci_reg_sequence gc02m1_init_regs[] = {
 
 struct gc02m1 {
 	struct device *dev;
+	const struct gc02m1_variant *variant;
 	struct regmap *regmap;
 	struct clk *xclk;
 	struct gpio_desc *reset_gpio;
@@ -263,7 +299,7 @@ static int gc02m1_enum_mbus_code(struct v4l2_subdev *sd,
 {
 	if (code->index > 0)
 		return -EINVAL;
-	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	code->code = to_gc02m1(sd)->variant->code;
 	return 0;
 }
 
@@ -271,7 +307,7 @@ static int gc02m1_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index > 0 || fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
+	if (fse->index > 0 || fse->code != to_gc02m1(sd)->variant->code)
 		return -EINVAL;
 	fse->min_width = GC02M1_WIDTH;
 	fse->max_width = GC02M1_WIDTH;
@@ -287,7 +323,7 @@ static int gc02m1_set_fmt(struct v4l2_subdev *sd,
 {
 	fmt->format.width = GC02M1_WIDTH;
 	fmt->format.height = GC02M1_HEIGHT;
-	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	fmt->format.code = to_gc02m1(sd)->variant->code;
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 
@@ -303,7 +339,7 @@ static int gc02m1_init_state(struct v4l2_subdev *sd,
 		.format = {
 			.width = GC02M1_WIDTH,
 			.height = GC02M1_HEIGHT,
-			.code = MEDIA_BUS_FMT_SRGGB10_1X10,
+			.code = to_gc02m1(sd)->variant->code,
 			.field = V4L2_FIELD_NONE,
 			.colorspace = V4L2_COLORSPACE_RAW,
 		},
@@ -311,6 +347,28 @@ static int gc02m1_init_state(struct v4l2_subdev *sd,
 
 	*v4l2_subdev_state_get_format(state, 0) = fmt.format;
 	return 0;
+}
+
+static int gc02m1_configure(struct gc02m1 *gc02m1)
+{
+	const struct gc02m1_variant *variant = gc02m1->variant;
+	bool mono = variant->code == MEDIA_BUS_FMT_Y10_1X10;
+	struct regmap *map = gc02m1->regmap;
+	int ret = 0;
+
+	cci_multi_reg_write(map, gc02m1_init_regs, ARRAY_SIZE(gc02m1_init_regs), &ret);
+	cci_write(map, CCI_REG8(0xf8), variant->pll_mult, &ret);
+	cci_multi_reg_write(map, gc02m1_timing_regs, ARRAY_SIZE(gc02m1_timing_regs), &ret);
+
+	/* The two writes to 0x17 belong to different register pages. */
+	if (mono)
+		cci_write(map, CCI_REG8(0x17), 0x80, &ret);
+
+	cci_multi_reg_write(map, gc02m1_analog_regs, ARRAY_SIZE(gc02m1_analog_regs), &ret);
+	cci_write(map, CCI_REG8(0x17), mono ? 0x80 : 0x82, &ret);
+	cci_multi_reg_write(map, gc02m1_output_regs, ARRAY_SIZE(gc02m1_output_regs), &ret);
+
+	return ret;
 }
 
 static int gc02m1_enable_streams(struct v4l2_subdev *sd,
@@ -324,8 +382,7 @@ static int gc02m1_enable_streams(struct v4l2_subdev *sd,
 	if (ret < 0)
 		return ret;
 
-	ret = cci_multi_reg_write(gc02m1->regmap, gc02m1_init_regs,
-				  ARRAY_SIZE(gc02m1_init_regs), NULL);
+	ret = gc02m1_configure(gc02m1);
 	if (ret)
 		goto err_pm;
 
@@ -380,6 +437,43 @@ static const struct v4l2_subdev_internal_ops gc02m1_internal_ops = {
 	.init_state = gc02m1_init_state,
 };
 
+/* GC02M1B requires I/O first and RESETB released before MCLK starts. */
+static int gc02m1b_power_on(struct gc02m1 *gc02m1)
+{
+	struct regulator *dovdd = gc02m1->supplies[GC02M1_DOVDD].consumer;
+	struct regulator *avdd = gc02m1->supplies[GC02M1_AVDD].consumer;
+	int ret;
+
+	ret = regulator_enable(dovdd);
+	if (ret)
+		return ret;
+
+	usleep_range(1000, 1500);
+	ret = regulator_enable(avdd);
+	if (ret)
+		goto disable_dovdd;
+
+	usleep_range(4000, 4500);
+	gpiod_set_value_cansleep(gc02m1->reset_gpio, 0);
+	usleep_range(1000, 1500);
+
+	ret = clk_prepare_enable(gc02m1->xclk);
+	if (ret)
+		goto assert_reset;
+
+	usleep_range(6000, 7000);
+
+	return 0;
+
+assert_reset:
+	gpiod_set_value_cansleep(gc02m1->reset_gpio, 1);
+	usleep_range(1000, 1500);
+	regulator_disable(avdd);
+disable_dovdd:
+	regulator_disable(dovdd);
+	return ret;
+}
+
 static int gc02m1_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
@@ -387,6 +481,9 @@ static int gc02m1_power_on(struct device *dev)
 	int ret;
 
 	gpiod_set_value_cansleep(gc02m1->reset_gpio, 1);
+
+	if (gc02m1->variant->reset_before_clk)
+		return gc02m1b_power_on(gc02m1);
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(gc02m1_supply_names),
 				    gc02m1->supplies);
@@ -411,6 +508,16 @@ static int gc02m1_power_off(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct gc02m1 *gc02m1 = to_gc02m1(sd);
+
+	if (gc02m1->variant->reset_before_clk) {
+		clk_disable_unprepare(gc02m1->xclk);
+		usleep_range(5000, 5500);
+		gpiod_set_value_cansleep(gc02m1->reset_gpio, 1);
+		usleep_range(1000, 1500);
+		regulator_disable(gc02m1->supplies[GC02M1_AVDD].consumer);
+		regulator_disable(gc02m1->supplies[GC02M1_DOVDD].consumer);
+		return 0;
+	}
 
 	gpiod_set_value_cansleep(gc02m1->reset_gpio, 1);
 	clk_disable_unprepare(gc02m1->xclk);
@@ -446,6 +553,7 @@ static int gc02m1_init_controls(struct gc02m1 *gc02m1)
 	struct v4l2_ctrl_handler *hdl = &gc02m1->ctrl_handler;
 	struct v4l2_ctrl *link_freq, *hblank;
 	s64 hb = GC02M1_HTS - GC02M1_WIDTH;
+	u32 vts = gc02m1->variant->vts;
 	int ret;
 
 	ret = v4l2_fwnode_device_parse(gc02m1->dev, &props);
@@ -473,14 +581,14 @@ static int gc02m1_init_controls(struct gc02m1 *gc02m1)
 
 	gc02m1->vblank = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
 					   V4L2_CID_VBLANK,
-					   GC02M1_VTS_DEF - GC02M1_HEIGHT,
+					   vts - GC02M1_HEIGHT,
 					   GC02M1_VTS_MAX - GC02M1_HEIGHT,
-					   1, GC02M1_VTS_DEF - GC02M1_HEIGHT);
+					   1, vts - GC02M1_HEIGHT);
 
 	gc02m1->exposure = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
 					     V4L2_CID_EXPOSURE,
 					     GC02M1_EXPOSURE_MIN,
-					     GC02M1_VTS_DEF - GC02M1_EXPOSURE_MARGIN,
+					     vts - GC02M1_EXPOSURE_MARGIN,
 					     1, 600);
 
 	gc02m1->gain = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
@@ -509,13 +617,16 @@ static int gc02m1_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	gc02m1->dev = &client->dev;
+	gc02m1->variant = device_get_match_data(gc02m1->dev);
+	if (!gc02m1->variant)
+		return -ENODEV;
 
 	gc02m1->xclk = devm_v4l2_sensor_clk_get(gc02m1->dev, NULL);
 	if (IS_ERR(gc02m1->xclk))
 		return dev_err_probe(gc02m1->dev, PTR_ERR(gc02m1->xclk),
 				     "failed to get xclk\n");
 
-	if (clk_get_rate(gc02m1->xclk) != GC02M1_XCLK_FREQ)
+	if (clk_get_rate(gc02m1->xclk) != gc02m1->variant->xclk_rate)
 		return dev_err_probe(gc02m1->dev, -EINVAL,
 				     "unsupported xclk rate %lu\n",
 				     clk_get_rate(gc02m1->xclk));
@@ -607,7 +718,8 @@ static void gc02m1_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id gc02m1_of_match[] = {
-	{ .compatible = "galaxycore,gc02m1" },
+	{ .compatible = "galaxycore,gc02m1", .data = &gc02m1_bayer },
+	{ .compatible = "galaxycore,gc02m1b", .data = &gc02m1_mono },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, gc02m1_of_match);
@@ -626,5 +738,5 @@ static struct i2c_driver gc02m1_i2c_driver = {
 };
 module_i2c_driver(gc02m1_i2c_driver);
 
-MODULE_DESCRIPTION("GalaxyCore GC02M1 image sensor driver");
+MODULE_DESCRIPTION("GalaxyCore GC02M1 and GC02M1B image sensor driver");
 MODULE_LICENSE("GPL");
