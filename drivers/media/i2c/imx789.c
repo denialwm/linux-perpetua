@@ -33,9 +33,9 @@
 #define IMX789_EXPOSURE_MIN		8
 #define IMX789_EXPOSURE_MARGIN		48
 
-/* Sony gain code: gain = 1024 / (1024 - code), 16x at 960 */
+/* Both binned modes use gain = 16384 / (16384 - code), up to 16x. */
 #define IMX789_REG_ANALOG_GAIN		CCI_REG16(0x0204)
-#define IMX789_ANA_GAIN_MAX		960
+#define IMX789_ANA_GAIN_MAX		15360
 
 #define IMX789_REG_DIG_GAIN_GLOBAL	CCI_REG16(0x020e)
 #define IMX789_DGTL_GAIN_MIN		0x0100
