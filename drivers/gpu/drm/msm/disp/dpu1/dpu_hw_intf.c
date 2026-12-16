@@ -602,7 +602,8 @@ static void dpu_hw_intf_disable_autorefresh(struct dpu_hw_intf *intf,
 static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 					     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg)
 {
-	u32 intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
+	/* Do not carry video timing gates such as DATA_HCTL_EN into CMD. */
+	u32 intf_cfg2 = 0;
 
 	if (cmd_mode_cfg->data_compress)
 		intf_cfg2 |= INTF_CFG2_DCE_DATA_COMPRESS;
