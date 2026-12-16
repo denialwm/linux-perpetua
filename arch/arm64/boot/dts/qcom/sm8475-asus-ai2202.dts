@@ -649,6 +649,8 @@
 
 /* WSA SoundWire: the two WSA883x speaker amps (stock wsa883x@02170221/2) */
 &swr0 {
+	/* Both amplifiers drop off the bus when it leaves clock stop mode 0. */
+	qcom,no-clock-stop;
 	status = "okay";
 
 	left_spkr: speaker@0,1 {
