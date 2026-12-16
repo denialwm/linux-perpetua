@@ -366,13 +366,9 @@ static int tee_fp_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(tee_fp_pm_ops, tee_fp_suspend, tee_fp_resume);
 
-static const struct tee_fp_data tee_fp_goodix_g3s_data = {
+static const struct tee_fp_data tee_fp_5ms_retain_data = {
 	.settle_us = 5000,
 	.retain_in_suspend = true,
-};
-
-static const struct tee_fp_data tee_fp_5ms_data = {
-	.settle_us = 5000,
 };
 
 static const struct tee_fp_data tee_fp_10ms_data = {
@@ -384,11 +380,11 @@ static const struct of_device_id tee_fp_of_match[] = {
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
-	{ .compatible = "fpc,fpc1542", .data = &tee_fp_goodix_g3s_data },
-	{ .compatible = "goodix,g3s", .data = &tee_fp_goodix_g3s_data },
-	{ .compatible = "goodix,gf3626", .data = &tee_fp_goodix_g3s_data },
+	{ .compatible = "fpc,fpc1542", .data = &tee_fp_5ms_retain_data },
+	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
+	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
-	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_data },
+	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
 	{ }
 };
