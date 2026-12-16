@@ -221,6 +221,8 @@ struct qcom_swrm_ctrl {
 	u32 slave_status;
 	u32 wr_fifo_depth;
 	bool clock_stop_not_supported;
+	/* DT qcom,no-clock-stop: reset the bus on resume instead */
+	bool no_clock_stop;
 	bool sleep_suspended;
 	bool irq_disabled;
 };
@@ -1636,6 +1638,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->bus.port_ops = &qcom_swrm_port_ops;
 	ctrl->bus.compute_params = &qcom_swrm_compute_params;
 	ctrl->bus.clk_stop_timeout = 300;
+	ctrl->no_clock_stop = of_property_read_bool(dev->of_node, "qcom,no-clock-stop");
 
 	ret = qcom_swrm_get_port_config(ctrl);
 	if (ret)
@@ -1771,7 +1774,7 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 		return ret;
 	}
 
-	if (ctrl->clock_stop_not_supported) {
+	if (ctrl->clock_stop_not_supported || ctrl->no_clock_stop) {
 		reinit_completion(&ctrl->enumeration);
 		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 		usleep_range(100, 105);
@@ -1830,7 +1833,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	int ret;
 
 	swrm_wait_for_wr_fifo_done(ctrl);
-	if (!ctrl->clock_stop_not_supported) {
+	if (!ctrl->clock_stop_not_supported && !ctrl->no_clock_stop) {
 		/* Mask bus clash interrupt */
 		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
 		if (ctrl->version < SWRM_VERSION_2_0_0)
