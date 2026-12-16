@@ -30,6 +30,7 @@
 /delete-node/ &video_mem;
 /delete-node/ &cvp_mem;
 /delete-node/ &cdsp_mem;
+/delete-node/ &i2c0;
 
 / {
 	model = "Google Pixel 5";
@@ -243,6 +244,13 @@
 			regulator-boot-on;
 			regulator-always-on;
 		};
+
+		vreg_l17a_3p3: ldo17 {
+			regulator-name = "vreg_l17a_3p3";
+			regulator-min-microvolt = <3304000>;
+			regulator-max-microvolt = <3304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 
 	regulators-1 {
@@ -445,11 +453,88 @@
 		status = "okay";
 	};
 
+	spi0: spi@880000 {
+		compatible = "qcom,geni-spi";
+		reg = <0 0x880000 0 0x4000>;
+		clock-names = "se";
+		clocks = <&gcc GCC_QUPV3_WRAP0_S0_CLK>;
+		interrupts = <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interconnects = <&qup_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
+				 &qup_virt SLAVE_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS>,
+			       <&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY
+				 &config_noc SLAVE_QUP_0 QCOM_ICC_TAG_ACTIVE_ONLY>,
+			       <&aggre2_noc MASTER_QUP_0 QCOM_ICC_TAG_ALWAYS
+				 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>;
+		interconnect-names = "qup-core", "qup-config", "qup-memory";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&touch_spi_default>;
+		pinctrl-1 = <&touch_spi_sleep>;
+		status = "okay";
+
+		touchscreen@0 {
+			compatible = "samsung,s6sy79x";
+			reg = <0>;
+			spi-max-frequency = <10000000>;
+			spi-cpol;
+			spi-cpha;
+			interrupt-parent = <&tlmm>;
+			interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
+			reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>;
+			mode-switch-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+			avdd-supply = <&vreg_l17a_3p3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&ts_reset_default>,
+				    <&ts_irq_default>,
+				    <&ts_switch_default>;
+			touchscreen-size-x = <1080>;
+			touchscreen-size-y = <2340>;
+			status = "okay";
+		};
+	};
 };
 
 &tlmm {
 	/* Secure-world peripherals: do not read their pin configuration. */
 	gpio-reserved-ranges = <0 4>;
+
+	touch_spi_default: touch-spi-default-state {
+		pins = "gpio42", "gpio43", "gpio44", "gpio45";
+		function = "qup00";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	touch_spi_sleep: touch-spi-sleep-state {
+		pins = "gpio42", "gpio43", "gpio44", "gpio45";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio8";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
+
+	ts_irq_default: ts-irq-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_switch_default: ts-switch-default-state {
+		pins = "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
 
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
