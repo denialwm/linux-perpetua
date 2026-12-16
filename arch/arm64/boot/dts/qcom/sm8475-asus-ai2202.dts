@@ -882,6 +882,13 @@
 	};
 };
 
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_gsi_mem>;
+	firmware-name = "qcom/sm8475/asus/ai2202/ipa_fws.mdt";
+	status = "okay";
+};
+
 &remoteproc_mpss {
 	firmware-name = "qcom/sm8475/asus/ai2202/modem.mdt";
 	status = "okay";
