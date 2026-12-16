@@ -221,6 +221,13 @@ static int sc8280xp_snd_init(struct snd_soc_pcm_runtime *rtd)
 	return 0;
 }
 
+static bool sc8280xp_cs35l45_pair(struct snd_soc_pcm_runtime *rtd)
+{
+	return rtd->dai_link->num_codecs == 2 &&
+	       !strcmp(snd_soc_rtd_to_codec(rtd, 0)->name, "cs35l45") &&
+	       !strcmp(snd_soc_rtd_to_codec(rtd, 1)->name, "cs35l45");
+}
+
 static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -246,11 +253,23 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->min = 1;
 		break;
 	case VA_CODEC_DMA_TX_0:
+		if (of_device_is_compatible(rtd->card->dev->of_node, "sony,pdx234-sndcard")) {
+			snd_mask_none(fmt);
+			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+			break;
+		}
+		fallthrough;
 	case VA_CODEC_DMA_TX_1:
 	case VA_CODEC_DMA_TX_2:
 		rate->min = 16000;
 		rate->max = 48000;
 		channels->min = 1;
+		break;
+	case SENARY_MI2S_RX:
+		if (sc8280xp_cs35l45_pair(rtd)) {
+			snd_mask_none(fmt);
+			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		}
 		break;
 	case PRIMARY_MI2S_RX:
 	case SECONDARY_MI2S_RX:
@@ -302,7 +321,21 @@ static int sc8280xp_snd_hw_params(struct snd_pcm_substream *substream,
 		if (ret && ret != -ENOTSUPP)
 			return ret;
 
-		if (data->priv->codec_dai_fmt) {
+		if (cpu_dai->id == SENARY_MI2S_RX && sc8280xp_cs35l45_pair(rtd)) {
+			/* Sony stereo pair shares two 32-bit slots at 48 kHz. */
+			struct snd_soc_dai *amp;
+			int i;
+
+			bclk_freq = params_rate(params) * 64;
+			for_each_rtd_codec_dais(rtd, i, amp) {
+				ret = snd_soc_dai_set_fmt(amp, data->priv->codec_dai_fmt);
+				if (ret)
+					return ret;
+				ret = snd_soc_dai_set_tdm_slot(amp, 0, 3, 2, 32);
+				if (ret)
+					return ret;
+			}
+		} else if (data->priv->codec_dai_fmt) {
 			ret = snd_soc_dai_set_fmt(codec_dai,
 						  data->priv->codec_dai_fmt);
 			if (ret && ret != -ENOTSUPP)
