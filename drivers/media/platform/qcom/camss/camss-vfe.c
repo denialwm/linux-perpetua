@@ -949,6 +949,24 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 	return false;
 }
 
+static bool vfe_has_imx650(struct vfe_device *vfe)
+{
+	struct v4l2_subdev *sensor;
+	struct media_pad *pad;
+
+	if (vfe->camss->res->version != CAMSS_8550 || vfe->id ||
+	    !vfe->camss->xperia_cphy)
+		return false;
+
+	pad = camss_find_sensor_pad(&vfe->line[VFE_LINE_RDI0].subdev.entity);
+	if (!pad)
+		return false;
+
+	sensor = media_entity_to_v4l2_subdev(pad->entity);
+	return sensor->dev && of_device_is_compatible(sensor->dev->of_node,
+						      "sony,pdx234-imx650");
+}
+
 /*
  * vfe_set_clock_rates - Calculate and set clock rates on VFE module
  * @vfe: VFE device
@@ -958,6 +976,7 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 static int vfe_set_clock_rates(struct vfe_device *vfe)
 {
 	struct device *dev = vfe->camss->dev;
+	bool telephoto = vfe_has_imx650(vfe);
 	u64 pixel_clock[VFE_LINE_NUM_MAX];
 	int i, j;
 	int ret;
@@ -1011,6 +1030,12 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 			/* set highest possible VFE clock rate */
 			if (min_rate == 0)
 				j = clock->nfreqs - 1;
+
+			/* RAW10 bursts can overflow RDI0 at the lowest rate. */
+			if (telephoto && !strcmp(clock->name, "vfe0") && !j &&
+			    clock->nfreqs > 1 && clock->freq[0] == 466000000 &&
+			    clock->freq[1] == 594000000)
+				j++;
 
 			rate = clk_round_rate(clock->clk, clock->freq[j]);
 			if (rate < 0) {
@@ -1151,6 +1176,61 @@ error_pm_domain:
 	return ret;
 }
 
+/* CAMNOC v780 RT4 IFE_RDI_SFE, relative to the arbitration window. */
+static const struct {
+	u32 offset;
+	u32 value;
+} sm8550_rdi_qos[] = {
+	{ 0x00, 0x66665433 }, /* priority low */
+	{ 0x04, 0x66666666 }, /* priority high */
+	{ 0x08, 0x00001b30 }, /* urgency */
+	{ 0x10, 0xffffff00 }, /* danger */
+	{ 0x18, 0x0000000f }, /* safe */
+};
+
+static void vfe_rdi_restore(struct vfe_device *vfe)
+{
+	unsigned int i;
+
+	if (!vfe->rdi_active)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(sm8550_rdi_qos); i++)
+		writel(vfe->rdi_saved[i], vfe->rdi_qos + sm8550_rdi_qos[i].offset);
+
+	/* Drain posted writes before VFE power-down. */
+	readl(vfe->rdi_qos);
+	vfe->rdi_active = false;
+}
+
+static void vfe_rdi_start(struct vfe_device *vfe)
+{
+	unsigned int i;
+
+	BUILD_BUG_ON(ARRAY_SIZE(sm8550_rdi_qos) != ARRAY_SIZE(vfe->rdi_saved));
+	if (!vfe->rdi_qos || vfe->rdi_active || !vfe_has_imx650(vfe))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(sm8550_rdi_qos); i++) {
+		u32 val = readl(vfe->rdi_qos + sm8550_rdi_qos[i].offset);
+
+		if (val == U32_MAX)
+			return;
+		vfe->rdi_saved[i] = val;
+	}
+
+	vfe->rdi_active = true;
+	for (i = 0; i < ARRAY_SIZE(sm8550_rdi_qos); i++) {
+		void __iomem *reg = vfe->rdi_qos + sm8550_rdi_qos[i].offset;
+
+		writel(sm8550_rdi_qos[i].value, reg);
+		if (readl(reg) != sm8550_rdi_qos[i].value) {
+			vfe_rdi_restore(vfe);
+			return;
+		}
+	}
+}
+
 /*
  * vfe_put - Power down VFE module
  * @vfe: VFE Device
@@ -1163,6 +1243,7 @@ void vfe_put(struct vfe_device *vfe)
 		dev_err(vfe->camss->dev, "vfe power off on power_count == 0\n");
 		goto exit;
 	} else if (vfe->power_count == 1) {
+		vfe_rdi_restore(vfe);
 		if (vfe->was_streaming) {
 			vfe->was_streaming = 0;
 			vfe->res->hw_ops->vfe_halt(vfe);
@@ -1260,11 +1341,15 @@ static int vfe_set_stream(struct v4l2_subdev *sd, int enable)
 	if (enable) {
 		line->output.state = VFE_OUTPUT_RESERVED;
 		ret = vfe->res->hw_ops->vfe_enable(line);
+		if (!ret && line->id == VFE_LINE_RDI0)
+			vfe_rdi_start(vfe);
 		if (ret < 0)
 			dev_err(vfe->camss->dev,
 				"Failed to enable vfe outputs\n");
 	} else {
 		ret = vfe->res->hw_ops->vfe_disable(line);
+		if (line->id == VFE_LINE_RDI0)
+			vfe_rdi_restore(vfe);
 		if (ret < 0)
 			dev_err(vfe->camss->dev,
 				"Failed to disable vfe outputs\n");
@@ -1916,6 +2001,17 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 	vfe->stream_count = 0;
 
 	spin_lock_init(&vfe->output_lock);
+
+	if (!id && camss->res->version == CAMSS_8550) {
+		struct resource *rt4;
+
+		rt4 = platform_get_resource_byname(pdev, IORESOURCE_MEM, "camnoc-rt4");
+		if (rt4 && resource_size(rt4) >= 0x1c) {
+			vfe->rdi_qos = devm_ioremap_resource(dev, rt4);
+			if (IS_ERR(vfe->rdi_qos))
+				vfe->rdi_qos = NULL;
+		}
+	}
 
 	vfe->camss = camss;
 	vfe->id = id;

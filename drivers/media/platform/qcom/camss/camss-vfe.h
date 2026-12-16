@@ -158,6 +158,9 @@ struct vfe_device {
 	u8 id;
 	void __iomem *base;
 	void __iomem *vbif_base;
+	void __iomem *rdi_qos;
+	u32 rdi_saved[5];
+	bool rdi_active;
 	u32 irq;
 	char irq_name[30];
 	struct camss_clock *clock;
