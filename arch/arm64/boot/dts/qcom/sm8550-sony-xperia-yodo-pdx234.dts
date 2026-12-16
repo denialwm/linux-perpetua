@@ -42,6 +42,29 @@
 		serial1 = &uart14;
 	};
 
+	xperia_wcd: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+		pinctrl-names = "default";
+		pinctrl-0 = <&xperia_wcd_rst>;
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&pm8550_l15>;
+		vdd-rxtx-supply = <&pm8550_l15>;
+		vdd-io-supply = <&pm8550_l15>;
+		vdd-mic-bias-supply = <&pm8550_bob1>;
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+		/* SM8550 HDK detection thresholds, not Xperia button calibration. */
+		qcom,mbhc-buttons-vthreshold-microvolt =
+			<75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&xperia_wcd_rx>;
+		qcom,tx-device = <&xperia_wcd_tx>;
+		#sound-dai-cells = <1>;
+	};
+
 	chosen {
 		stdout-path = "serial0:115200n8";
 		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig";
@@ -178,6 +201,83 @@
 		rdtag-store-region@ffdc0000 {
 			reg = <0x0 0xffdc0000 0x0 0x40000>;
 			no-map;
+		};
+	};
+
+	sound {
+		compatible = "sony,pdx234-sndcard", "qcom,sm8550-sndcard",
+			     "qcom,sm8450-sndcard";
+		model = "Xperia-PDX234";
+		pinctrl-names = "default";
+		pinctrl-0 = <&xperia_i2s2>;
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"VA DMIC1", "MIC BIAS3",
+				"VA DMIC3", "MIC BIAS1",
+				"VA DMIC5", "MIC BIAS4";
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+			};
+
+			codec {
+				sound-dai = <&xperia_wcd 0>, <&swr1 0>, <&lpass_rxmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&xperia_wcd 1>, <&swr2 0>, <&lpass_txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		speaker-playback-dai-link {
+			link-name = "Senary MI2S Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai SENARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&cs35l45_l 0>, <&cs35l45_r 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		va-capture-dai-link {
+			link-name = "VA Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+			};
+
+			codec {
+				sound-dai = <&lpass_vamacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
 		};
 	};
 
@@ -560,6 +660,24 @@
 	/* TODO: Unknown PMIC @ k, l, PM8010 @ m, n */
 };
 
+&dmic01_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+	data-pins {
+		drive-strength = <2>;
+	};
+};
+
+&dmic23_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+	data-pins {
+		drive-strength = <2>;
+	};
+};
+
 &gpi_dma1 {
 	status = "okay";
 };
@@ -663,9 +781,10 @@
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	cs35l41_l: speaker-amp@30 {
+	cs35l45_l: speaker-amp@30 {
 		compatible = "cirrus,cs35l45";
 		reg = <0x30>;
+		sound-name-prefix = "L";
 		interrupts-extended = <&tlmm 182 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 183 GPIO_ACTIVE_HIGH>;
 		cirrus,asp-sdout-hiz-ctrl = <(CS35L45_ASP_TX_HIZ_UNUSED | CS35L45_ASP_TX_HIZ_DISABLED)>;
@@ -676,9 +795,10 @@
 		};
 	};
 
-	cs35l41_r: speaker-amp@31 {
+	cs35l45_r: speaker-amp@31 {
 		compatible = "cirrus,cs35l45";
 		reg = <0x31>;
+		sound-name-prefix = "R";
 		interrupts-extended = <&tlmm 182 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 183 GPIO_ACTIVE_HIGH>;
 		cirrus,asp-sdout-hiz-ctrl = <(CS35L45_ASP_TX_HIZ_UNUSED | CS35L45_ASP_TX_HIZ_DISABLED)>;
@@ -688,6 +808,51 @@
 			gpio-ctrl = <0x2>;
 		};
 	};
+};
+
+&lpass_tlmm {
+	xperia_dmic45: dmic45-default-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <2>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <2>;
+			input-enable;
+		};
+	};
+
+	xperia_i2s2: i2s2-default-state {
+		clk-pins {
+			pins = "gpio10";
+			function = "i2s2_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		ws-pins {
+			pins = "gpio11";
+			function = "i2s2_ws";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		data-pins {
+			pins = "gpio15", "gpio16";
+			function = "i2s2_data";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&lpass_vamacro {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>, <&xperia_dmic45>;
+	qcom,dmic-sample-rate = <2400000>;
 };
 
 &pcie0 {
@@ -850,6 +1015,17 @@
 	status = "okay";
 };
 
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	dai@93 {
+		reg = <SENARY_MI2S_RX>;
+		/* Sony machine_dlkm: WSA is interface 5, PRM clock 0x10b. */
+		clocks = <&q6prmcc LPASS_CLK_ID_QUI_MI2S_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
+};
+
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -891,8 +1067,36 @@
 	clock-frequency = <32764>;
 };
 
+&swr1 {
+	status = "okay";
+
+	xperia_wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	xperia_wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 2 3 4>;
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <32 8>;
+
+	xperia_wcd_rst: wcd-reset-n-active-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
 
 	egis_reset: fingerprint-reset-state {
 		pins = "gpio42";
