@@ -660,6 +660,36 @@
 		drive-strength = <8>;
 		bias-disable;
 	};
+
+	p9382_int_default: p9382-int-default-state {
+		pins = "gpio100";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	p9382_det_int: p9382-det-int-state {
+		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	gpio_qien_default: gpio-qien-default-state {
+		pins = "gpio99";
+		function = "gpio";
+		drive-strength = <4>;
+		bias-pull-up;
+		output-low;
+	};
+
+	gpio_sw_default: gpio-sw-default-state {
+		pins = "gpio90";
+		function = "gpio";
+		drive-strength = <4>;
+		bias-pull-down;
+		output-low;
+	};
 };
 
 /*
@@ -719,9 +749,36 @@
 	};
 };
 
+&pm8150_gpios {
+	gpio_ben_default: gpio-ben-default-state {
+		pins = "gpio8";
+		function = "normal";
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-pull-down;
+		output-low;
+	};
+};
+
 &i2c9 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	p9382: charger@3b {
+		compatible = "idt,p9382";
+		reg = <0x3b>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <100 IRQ_TYPE_LEVEL_LOW>,
+			     <98 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "int", "det";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_qien_default>, <&p9382_int_default>,
+			    <&p9382_det_int>, <&gpio_ben_default>,
+			    <&gpio_sw_default>;
+		enable-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+		boot-enable-gpios = <&pm8150_gpios 8 GPIO_ACTIVE_HIGH>;
+		switch-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
+		max-vout-microvolt = <9000000>;
+	};
 
 	cs35l41_l: speaker-amp@40 {
 		compatible = "cirrus,cs35l41";
