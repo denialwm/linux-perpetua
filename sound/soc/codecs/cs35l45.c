@@ -881,6 +881,10 @@ static int cs35l45_component_probe(struct snd_soc_component *component)
 {
 	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
 
+	/* Request a separate protection profile per named speaker. */
+	if (component->name_prefix && !cs35l45->dsp.system_name)
+		cs35l45->dsp.system_name = component->card->name;
+
 	return wm_adsp2_component_probe(&cs35l45->dsp, component);
 }
 
