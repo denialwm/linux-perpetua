@@ -162,6 +162,8 @@ struct qcom_smp2p {
 	struct mbox_client mbox_client;
 	struct mbox_chan *mbox_chan;
 
+	int irq;
+
 	struct list_head inbound;
 	struct list_head outbound;
 };
@@ -447,6 +449,13 @@ static int smp2p_irq_get_irqchip_state(struct irq_data *irqd, enum irqchip_irq_s
 	return 0;
 }
 
+static int smp2p_set_wake_irq(struct irq_data *irqd, unsigned int on)
+{
+	struct smp2p_entry *entry = irq_data_get_irq_chip_data(irqd);
+
+	return irq_set_irq_wake(entry->smp2p->irq, on);
+}
+
 static struct irq_chip smp2p_irq_chip = {
 	.name           = "smp2p",
 	.irq_mask       = smp2p_mask_irq,
@@ -454,6 +463,7 @@ static struct irq_chip smp2p_irq_chip = {
 	.irq_set_type	= smp2p_set_irq_type,
 	.irq_print_chip = smp2p_irq_print_chip,
 	.irq_get_irqchip_state = smp2p_irq_get_irqchip_state,
+	.irq_set_wake	= smp2p_set_wake_irq,
 };
 
 static int smp2p_irq_map(struct irq_domain *d,
@@ -660,6 +670,7 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	smp2p->irq = irq;
 
 	smp2p->mbox_client.dev = &pdev->dev;
 	smp2p->mbox_client.knows_txdone = true;
