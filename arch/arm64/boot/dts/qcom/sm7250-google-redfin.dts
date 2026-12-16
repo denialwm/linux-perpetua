@@ -358,7 +358,71 @@
 
 };
 
+&pm7250b_gpios {
+	panel_reset_default: panel-reset-default-state {
+		pins = "gpio5";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-disable;
+	};
+};
+
 &pm7250b_charger {
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+	zap-shader {
+		firmware-name = "qcom/a620_zap.mdt";
+	};
+};
+
+&dispcc {
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_mdp {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l5a_0p88>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,s6e3hc2";
+		reg = <0>;
+		vddio-supply = <&vreg_l1c_1p8>;
+		vci-supply = <&vreg_l16a_3p0>;
+		reset-gpios = <&pm7250b_gpios 5 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_default>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
 	status = "okay";
 };
 
