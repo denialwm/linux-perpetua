@@ -604,6 +604,9 @@ static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 {
 	u32 intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
 
+	/* Command mode does not use the video data timing window. */
+	intf_cfg2 &= ~INTF_CFG2_DATA_HCTL_EN;
+
 	if (cmd_mode_cfg->data_compress)
 		intf_cfg2 |= INTF_CFG2_DCE_DATA_COMPRESS;
 
