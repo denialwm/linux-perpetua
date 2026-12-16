@@ -23,7 +23,8 @@
 #include <video/mipi_display.h>
 
 #define AMB670YF01_DEFAULT_BRIGHTNESS	1024
-#define AMB670YF01_MAX_BRIGHTNESS		4095
+/* Codes above 2047 need the separate high-brightness mode. */
+#define AMB670YF01_MAX_BRIGHTNESS		2047
 
 struct amb670yf01 {
 	struct drm_panel panel;
