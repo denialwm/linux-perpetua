@@ -1357,6 +1357,17 @@ config VIDEO_LC898129
 	  To compile this driver as a module, choose M here: the module
 	  will be called lc898129.
 
+config VIDEO_ICM20690
+	tristate "InvenSense ICM20690 OIS gyro support"
+	depends on I2C
+	help
+	  This is a driver for the InvenSense ICM20690 gyro used as the
+	  closed-loop OIS sensor on camera modules such as the Google
+	  Pixel 5's rear camera.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called icm20690.
+
 endif
 
 menu "Flash devices"
