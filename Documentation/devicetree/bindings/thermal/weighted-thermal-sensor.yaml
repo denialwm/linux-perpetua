@@ -42,7 +42,8 @@ properties:
   io-channels:
     description:
       IIO temperature channels to average with the zones. A channel is read
-      directly, while a zone is read from inside this zone's own read.
+      in each read of this zone, while the zones are read outside it and
+      lag by one poll of this zone.
     minItems: 1
     maxItems: 8
 
