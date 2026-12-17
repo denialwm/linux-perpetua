@@ -44,6 +44,26 @@
 
 		stdout-path = "serial0:115200n8";
 
+		/*
+		 * clk_ignore_unused, pd_ignore_unused: the bootloader's framebuffer
+		 * lives on its clocks and domains until the display driver takes over.
+		 */
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig";
+
+		/*
+		 * The bootloader picks a "qcom,yupik" tree from vendor_boot and
+		 * applies a dtbo overlay to it. It passes the vendor_boot ramdisk
+		 * followed by the boot one, which carries the boot userspace: this
+		 * phone launched with Android 12 and has no init_boot partition.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,yupik";
+			stock-model = "Qualcomm Technologies, Inc. Yupik QRD",
+				      "Qualcomm Technologies, Inc. Yupik SoC";
+			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
+		};
+
 		framebuffer0: framebuffer@e1000000 {
 			compatible = "simple-framebuffer";
 			reg = <0x0 0xe1000000 0x0 (1080 * 2400 * 4)>;
