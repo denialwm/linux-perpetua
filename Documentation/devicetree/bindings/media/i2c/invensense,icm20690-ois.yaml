@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/invensense,icm20690-ois.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: InvenSense ICM20690 OIS gyro controller
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+description:
+  The ICM20690 is a gyro whose auxiliary SPI bus feeds angular rate samples
+  directly to an OIS controller such as the onsemi LC898129. It is powered
+  from the camera module rails and configured by its driver while the OIS is
+  in use.
+
+properties:
+  compatible:
+    const: invensense,icm20690-ois
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        gyro@68 {
+            compatible = "invensense,icm20690-ois";
+            reg = <0x68>;
+        };
+    };
+...
