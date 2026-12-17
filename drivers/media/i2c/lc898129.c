@@ -20,6 +20,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/fwnode.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
@@ -39,7 +40,65 @@
 
 #define LC898129_FOCUS_CMD		0x00020000
 #define LC898129_FOCUS_MAX_DEFAULT	1023
-#define LC898129_OIS_MODE_STILL		3
+#define LC898129_OIS_MODE_MOVIE_REG	2
+#define LC898129_OIS_MODE_STILL_REG	3
+#define LC898129_OIS_DISABLE_REG	2
+
+/* OIS initialization sequences from the sensor module settings. */
+struct lc898129_ois_reg {
+	u16 reg;
+	u32 val;
+	u32 delay_us;
+};
+
+static const struct lc898129_ois_reg lc898129_ois_init_seq[] = {
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf01f, 0x00000000, 0 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf010, 0x00000007, 0 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0x8a14, 0x00000ce5, 0 },
+	{ 0x8a18, 0x7fffe635, 0 },
+	{ 0x8a1c, 0x00000ce5, 0 },
+	{ 0x8a20, 0x0000520d, 0 },
+	{ 0x8a24, 0x7fff5be1, 0 },
+	{ 0x8a28, 0x0000520d, 0 },
+	{ 0x0830, 0x25000000, 0 },
+	{ 0x8a54, 0x6bd00000, 0 },
+	{ 0x8a58, 0xd1200000, 0 },
+};
+
+static const struct lc898129_ois_reg lc898129_ois_enable_seq[] = {
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf012, 0x00000001, 10 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf01c, 0x00000001, 10 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf01f, 0x00000000, 0 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf010, 0x00000007, 0 },
+};
+
+static const struct lc898129_ois_reg lc898129_ois_disable_seq[] = {
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf012, 0x00000000, 10 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf01c, 0x00000000, 10 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf010, 0x00070000, 0 },
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf01f, 0x00000002, 0 },
+};
+
+static const struct lc898129_ois_reg lc898129_ois_still_seq[] = {
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf013, 0x00000003, 0 },
+};
+
+static const struct lc898129_ois_reg lc898129_ois_movie_seq[] = {
+	{ 0xf100, 0x00000000, 100000 },
+	{ 0xf013, 0x00000002, 0 },
+};
 
 #define LC898129_READY_TIMEOUT_US	200000
 
@@ -55,7 +114,9 @@ struct lc898129 {
 	struct v4l2_subdev sd;
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *focus;
+	struct v4l2_ctrl *ois_mode;
 	struct regulator *supplies[LC898129_NUM_SUPPLIES];
+	struct i2c_client *gyro;
 	u32 focus_max;
 	bool focus_reversed;
 	bool active;
@@ -84,20 +145,106 @@ static int lc898129_move(struct lc898129 *lens, u32 val)
 	return 0;
 }
 
+static int lc898129_ois_write_seq(struct lc898129 *lens,
+				  const struct lc898129_ois_reg *seq,
+				  unsigned int n)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < n; i++) {
+		ret = cci_write(lens->regmap,
+				CCI_REG32(seq[i].reg), seq[i].val, NULL);
+		if (ret) {
+			dev_err(lens->dev, "OIS write 0x%x failed: %d\n",
+				seq[i].reg, ret);
+			return ret;
+		}
+		if (seq[i].delay_us >= 1000)
+			msleep(DIV_ROUND_UP(seq[i].delay_us, 1000));
+		else if (seq[i].delay_us)
+			udelay(seq[i].delay_us);
+	}
+
+	return 0;
+}
+
+static int lc898129_ois_set_mode(struct lc898129 *lens, u32 mode)
+{
+	const struct lc898129_ois_reg *seq;
+	unsigned int n;
+	u32 check_reg;
+	u64 expect, check = 0;
+	int ret;
+
+	switch (mode) {
+	case V4L2_OIS_MODE_OFF:
+		seq = lc898129_ois_disable_seq;
+		n = ARRAY_SIZE(lc898129_ois_disable_seq);
+		check_reg = 0xf01f;
+		expect = LC898129_OIS_DISABLE_REG;
+		break;
+	case V4L2_OIS_MODE_STILL:
+		ret = lc898129_ois_write_seq(lens,
+				lc898129_ois_enable_seq,
+				ARRAY_SIZE(lc898129_ois_enable_seq));
+		if (ret)
+			return ret;
+		seq = lc898129_ois_still_seq;
+		n = ARRAY_SIZE(lc898129_ois_still_seq);
+		check_reg = 0xf013;
+		expect = LC898129_OIS_MODE_STILL_REG;
+		break;
+	case V4L2_OIS_MODE_MOVIE:
+		ret = lc898129_ois_write_seq(lens,
+				lc898129_ois_enable_seq,
+				ARRAY_SIZE(lc898129_ois_enable_seq));
+		if (ret)
+			return ret;
+		seq = lc898129_ois_movie_seq;
+		n = ARRAY_SIZE(lc898129_ois_movie_seq);
+		check_reg = 0xf013;
+		expect = LC898129_OIS_MODE_MOVIE_REG;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	ret = lc898129_ois_write_seq(lens, seq, n);
+	if (ret)
+		return ret;
+
+	ret = cci_read(lens->regmap, CCI_REG32(check_reg), &check, NULL);
+	if (ret)
+		return ret;
+	if (check != expect) {
+		dev_err(lens->dev, "OIS reg 0x%x readback 0x%llx != 0x%llx\n",
+			check_reg, check, expect);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static int lc898129_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct lc898129 *lens = container_of(ctrl->handler, struct lc898129,
 					     ctrls);
 	int ret;
 
-	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE &&
+	    ctrl->id != V4L2_CID_CAMERA_OIS_MODE)
 		return -EINVAL;
 
 	/* Only while powered; runtime resume applies the current value. */
 	if (pm_runtime_get_if_in_use(lens->dev) <= 0)
 		return 0;
 
-	ret = lc898129_move(lens, ctrl->val);
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
+		ret = lc898129_move(lens, ctrl->val);
+	else
+		ret = lc898129_ois_set_mode(lens, ctrl->val);
+
 	pm_runtime_put(lens->dev);
 
 	return ret;
@@ -171,29 +318,24 @@ static void lc898129_ois_init(struct lc898129 *lens)
 		return;
 	}
 
-	ret = cci_write(lens->regmap, LC898129_REG_OIS_CMD, 0, NULL);
+	ret = lc898129_ois_write_seq(lens, lc898129_ois_init_seq,
+				     ARRAY_SIZE(lc898129_ois_init_seq));
 	if (ret) {
-		dev_warn(lens->dev, "OIS command write failed: %d\n", ret);
+		dev_warn(lens->dev, "OIS init failed: %d\n", ret);
 		return;
 	}
-	msleep(100);
 
-	ret = cci_write(lens->regmap, LC898129_REG_OIS_MODE,
-			LC898129_OIS_MODE_STILL, NULL);
+	ret = lc898129_ois_set_mode(lens, lens->ois_mode->val);
 	if (ret) {
 		dev_warn(lens->dev, "OIS mode write failed: %d\n", ret);
 		return;
 	}
 
-	ret = cci_read(lens->regmap, LC898129_REG_OIS_MODE, &mode, NULL);
-	if (ret) {
-		dev_warn(lens->dev, "OIS mode read failed: %d\n", ret);
-		return;
-	}
+	cci_read(lens->regmap, LC898129_REG_OIS_MODE, &mode, NULL);
 
-	dev_info(lens->dev,
-		 "OIS fw 0x%08llx cal 0x%08llx mode %llu\n",
-		 fw, cal, mode);
+	dev_dbg(lens->dev,
+		"OIS fw 0x%08llx cal 0x%08llx mode %llu\n",
+		fw, cal, mode);
 }
 
 static int lc898129_power_on(struct device *dev)
@@ -213,15 +355,24 @@ static int lc898129_power_on(struct device *dev)
 	if (ret)
 		goto err_supplies;
 
+	if (lens->gyro) {
+		ret = pm_runtime_resume_and_get(&lens->gyro->dev);
+		if (ret)
+			goto err_supplies;
+	}
+
 	lc898129_ois_init(lens);
 
 	ret = lc898129_move(lens, lens->focus->val);
 	if (ret)
-		goto err_supplies;
+		goto err_gyro;
 
 	lens->active = true;
 	return 0;
 
+err_gyro:
+	if (lens->gyro)
+		pm_runtime_put(&lens->gyro->dev);
 err_supplies:
 	lc898129_supplies_off(lens);
 	return ret;
@@ -235,6 +386,9 @@ static int lc898129_power_off(struct device *dev)
 	if (!lens->active)
 		return 0;
 
+	if (lens->gyro)
+		pm_runtime_put(&lens->gyro->dev);
+
 	lc898129_supplies_off(lens);
 	lens->active = false;
 
@@ -243,14 +397,24 @@ static int lc898129_power_off(struct device *dev)
 
 static const struct v4l2_subdev_ops lc898129_ops = { };
 
+static const char * const lc898129_ois_modes[] = {
+	"Off", "Still", "Movie",
+};
+
 static int lc898129_init_controls(struct lc898129 *lens)
 {
 	struct v4l2_ctrl_handler *hdl = &lens->ctrls;
 
-	v4l2_ctrl_handler_init(hdl, 1);
+	v4l2_ctrl_handler_init(hdl, 2);
 	lens->focus = v4l2_ctrl_new_std(hdl, &lc898129_ctrl_ops,
 					V4L2_CID_FOCUS_ABSOLUTE, 0,
 					lens->focus_max, 1, 0);
+	lens->ois_mode = v4l2_ctrl_new_std_menu_items(hdl,
+					&lc898129_ctrl_ops,
+					V4L2_CID_CAMERA_OIS_MODE,
+					ARRAY_SIZE(lc898129_ois_modes) - 1,
+					0, V4L2_OIS_MODE_STILL,
+					lc898129_ois_modes);
 	if (hdl->error) {
 		int ret = hdl->error;
 
@@ -266,6 +430,7 @@ static int lc898129_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct lc898129 *lens;
+	struct fwnode_handle *endpoint;
 	unsigned int i;
 	u32 focus_max = LC898129_FOCUS_MAX_DEFAULT;
 	int ret;
@@ -314,6 +479,22 @@ static int lc898129_probe(struct i2c_client *client)
 	if (ret)
 		goto err_ctrls;
 
+	endpoint = fwnode_find_reference(dev_fwnode(dev), "ois-gyro", 0);
+	if (!IS_ERR(endpoint)) {
+		lens->gyro = i2c_find_device_by_fwnode(endpoint);
+		fwnode_handle_put(endpoint);
+		if (!lens->gyro) {
+			ret = -EPROBE_DEFER;
+			goto err_media;
+		}
+		if (!lens->gyro->dev.driver) {
+			put_device(&lens->gyro->dev);
+			lens->gyro = NULL;
+			ret = -EPROBE_DEFER;
+			goto err_media;
+		}
+	}
+
 	pm_runtime_enable(dev);
 
 	ret = v4l2_async_register_subdev(&lens->sd);
@@ -324,6 +505,11 @@ static int lc898129_probe(struct i2c_client *client)
 
 err_pm:
 	pm_runtime_disable(dev);
+err_media:
+	if (lens->gyro) {
+		put_device(&lens->gyro->dev);
+		lens->gyro = NULL;
+	}
 	media_entity_cleanup(&lens->sd.entity);
 err_ctrls:
 	v4l2_ctrl_handler_free(&lens->ctrls);
@@ -342,6 +528,10 @@ static void lc898129_remove(struct i2c_client *client)
 	if (!pm_runtime_status_suspended(&client->dev))
 		lc898129_power_off(&client->dev);
 	pm_runtime_set_suspended(&client->dev);
+	if (lens->gyro) {
+		put_device(&lens->gyro->dev);
+		lens->gyro = NULL;
+	}
 }
 
 static DEFINE_RUNTIME_DEV_PM_OPS(lc898129_pm_ops, lc898129_power_off,
