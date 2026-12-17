@@ -560,6 +560,9 @@ struct imx363 {
 
 	struct clk *clk;
 	struct regulator_bulk_data supplies[IMX363_NUM_SUPPLIES];
+
+	/* Module's lens controller, kept powered while streaming. */
+	struct i2c_client *lens;
 };
 
 static inline struct imx363 *to_imx363(struct v4l2_subdev *_sd)
@@ -1038,7 +1041,18 @@ static int imx363_set_stream(struct v4l2_subdev *sd, int enable)
 		ret = imx363_start_streaming(imx363);
 		if (ret)
 			goto err_rpm_put;
+
+		/* The shared module reset powers up the VCM/OIS controller. */
+		if (imx363->lens) {
+			ret = pm_runtime_resume_and_get(&imx363->lens->dev);
+			if (ret) {
+				imx363_stop_streaming(imx363);
+				goto err_rpm_put;
+			}
+		}
 	} else {
+		if (imx363->lens)
+			pm_runtime_put(&imx363->lens->dev);
 		imx363_stop_streaming(imx363);
 		pm_runtime_put(&client->dev);
 	}
@@ -1365,9 +1379,25 @@ static int imx363_probe(struct i2c_client *client)
 	if (ret)
 		goto error_handler_free;
 
+	endpoint = fwnode_find_reference(dev_fwnode(&client->dev),
+					 "lens-focus", 0);
+	if (!IS_ERR(endpoint)) {
+		imx363->lens = i2c_find_device_by_fwnode(endpoint);
+		fwnode_handle_put(endpoint);
+		if (!imx363->lens) {
+			ret = -EPROBE_DEFER;
+			goto error_media_entity;
+		}
+	}
+
 	ret = v4l2_async_register_subdev_sensor(&imx363->sd);
-	if (ret < 0)
+	if (ret < 0) {
+		if (imx363->lens) {
+			put_device(&imx363->lens->dev);
+			imx363->lens = NULL;
+		}
 		goto error_media_entity;
+	}
 
 	pm_runtime_set_active(&client->dev);
 	pm_runtime_enable(&client->dev);
@@ -1399,6 +1429,8 @@ static void imx363_remove(struct i2c_client *client)
 	v4l2_async_unregister_subdev(sd);
 	media_entity_cleanup(&sd->entity);
 	imx363_free_controls(imx363);
+	if (imx363->lens)
+		put_device(&imx363->lens->dev);
 
 	pm_runtime_disable(&client->dev);
 	if (!pm_runtime_status_suspended(&client->dev))
