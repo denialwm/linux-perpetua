@@ -782,6 +782,15 @@ config SND_SOC_BD28623
 config SND_SOC_BT_SCO
 	tristate "Dummy BT SCO codec driver"
 
+config SND_SOC_BTFMSLIM
+	tristate "Qualcomm BTFM SLIMbus codec"
+	depends on SLIMBUS
+	help
+	  Support for the Bluetooth/FM audio codec function on Qualcomm
+	  WCN3990 combo chips. The codec exposes SLIMbus DAIs for
+	  Bluetooth SCO audio, programs the WCN3990 slave ports, and lets
+	  the ADSP SLIMbus framer route samples through the Q6AFE ports.
+
 config SND_SOC_CHV3_CODEC
 	tristate "Google Chameleon v3 codec driver"
 	help
