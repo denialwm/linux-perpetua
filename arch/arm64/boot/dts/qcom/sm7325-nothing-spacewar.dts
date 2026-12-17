@@ -1273,22 +1273,22 @@
 };
 
 &remoteproc_adsp {
-	firmware-name = "qcom/sm7325/nothing/spacewar/adsp.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/adsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm7325/nothing/spacewar/cdsp.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/cdsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_mpss {
-	firmware-name = "qcom/sm7325/nothing/spacewar/modem.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/modem.mdt";
 	status = "okay";
 };
 
 &remoteproc_wpss {
-	firmware-name = "qcom/sm7325/nothing/spacewar/wpss.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/wpss.mdt";
 	status = "okay";
 };
 
