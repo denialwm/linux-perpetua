@@ -10236,6 +10236,7 @@ FOCALTECH FT3680 TOUCHSCREEN DRIVER
 L:	linux-input@vger.kernel.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/input/touchscreen/focaltech,ft3680.yaml
+F:	drivers/input/touchscreen/focaltech-ft3680.c
 
 FOCUSRITE CONTROL PROTOCOL/SCARLETT2 MIXER DRIVERS (Scarlett Gen 2+, Clarett, and Vocaster)
 M:	Geoffrey D. Bennett <g@b4.vu>
