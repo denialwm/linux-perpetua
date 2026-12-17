@@ -324,6 +324,7 @@ static void gs101_dsi_atomic_enable(struct drm_encoder *encoder,
 	struct gs101_dsi *dsi = container_of(encoder, struct gs101_dsi,
 					     encoder);
 	struct drm_crtc *crtc = encoder->crtc;
+	struct exynos_drm_crtc *exynos_crtc;
 	struct drm_crtc_state *crtc_state;
 	int vrefresh;
 
@@ -340,6 +341,10 @@ static void gs101_dsi_atomic_enable(struct drm_encoder *encoder,
 						  &crtc_state->adjusted_mode))
 			dsi->vrefresh = vrefresh;
 	}
+	/* The bridge has prepared the panel, so TE can now start a frame. */
+	exynos_crtc = to_exynos_crtc(crtc);
+	if (exynos_crtc->ops->set_trigger)
+		exynos_crtc->ops->set_trigger(exynos_crtc, true);
 }
 
 static void gs101_dsi_atomic_disable(struct drm_encoder *encoder,
