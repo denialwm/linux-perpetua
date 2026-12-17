@@ -47,3 +47,8 @@ Description:
                 samsung,ams643ag01: the factory fingerprint HBM command
                 set (WRCTRLD 0xe0 and DBV 0x0fff) with normal-mode and
                 backlight restoration on disable, 3000 ms.
+
+                nothing,rm692e5-spacewar: the factory fingerprint level
+                (DBV 0x0ffe) for the whole panel, as stock does: this panel
+                has no local commands, so the compositor dims around the
+                sensor. The backlight level is restored on disable, 3000 ms.
