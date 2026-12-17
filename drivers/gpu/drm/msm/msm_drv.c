@@ -310,9 +310,12 @@ static int context_init(struct drm_device *dev, struct drm_file *file)
 static int msm_open(struct drm_device *dev, struct drm_file *file)
 {
 	/* For now, load gpu on open.. to avoid the requirement of having
-	 * firmware in the initrd.
+	 * firmware in the initrd. Not for the in-kernel clients, such as
+	 * fbdev, which open from a kernel thread as the driver binds, before
+	 * the firmware's filesystem is up, and never use the GPU.
 	 */
-	load_gpu(dev);
+	if (!(current->flags & PF_KTHREAD))
+		load_gpu(dev);
 
 	return context_init(dev, file);
 }
