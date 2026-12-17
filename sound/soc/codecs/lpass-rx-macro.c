@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
+#include <linux/sort.h>
 #include <linux/clk.h>
 #include <sound/soc.h>
 #include <sound/pcm.h>
@@ -3766,6 +3767,13 @@ static const struct snd_soc_component_driver rx_macro_component_drv = {
 	.num_dapm_routes = ARRAY_SIZE(rx_audio_map),
 };
 
+static int rx_macro_reg_default_cmp(const void *a, const void *b)
+{
+	const struct reg_default *x = a, *y = b;
+
+	return (x->reg > y->reg) - (x->reg < y->reg);
+}
+
 static int rx_macro_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -3851,6 +3859,12 @@ static int rx_macro_probe(struct platform_device *pdev)
 		dev_err(dev, "Unsupported Codec version (%d)\n", rx->codec_version);
 		return -EINVAL;
 	}
+
+	/*
+	 * The common defaults and the version's interleave: regmap wants the
+	 * table sorted, and would otherwise sort a copy of its own and warn.
+	 */
+	sort(reg_defaults, def_count, sizeof(*reg_defaults), rx_macro_reg_default_cmp, NULL);
 
 	struct regmap_config *reg_config __free(kfree) = kmemdup(&rx_regmap_config,
 								 sizeof(*reg_config),
