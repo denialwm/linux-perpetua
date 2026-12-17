@@ -19465,6 +19465,13 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/nolibc/linux-nolibc.git
 F:	tools/include/nolibc/
 F:	tools/testing/selftests/nolibc/
 
+NOTHING PHONE (1) PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+F:	arch/arm64/configs/sm7325.config
+
 NOVATEK NVT-TS I2C TOUCHSCREEN DRIVER
 M:	Hans de Goede <hansg@kernel.org>
 L:	linux-input@vger.kernel.org
