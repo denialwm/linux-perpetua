@@ -143,6 +143,7 @@
 		vdd-supply = <&mt6368_vfp>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&fp_pins>;
+		wakeup-source;
 	};
 
 	sound {
