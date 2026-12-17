@@ -607,6 +607,20 @@ config CHARGER_MT5806
 	  To compile this driver as a module, choose M here: the module will
 	  be called mt5806-pen-charger.
 
+config CHARGER_NU1669
+	tristate "Nuvolta NU1669 wireless power receiver and transmitter"
+	depends on I2C
+	depends on GPIOLIB
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the Nuvolta NU1669 Qi wireless power
+	  receiver. The driver keeps the receiver enabled and reports the
+	  wireless input as a power supply. Where the board supplies the
+	  coil, it also transmits power to another device on request.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called nu1669-charger.
+
 config CHARGER_CPCAP
 	tristate "CPCAP PMIC Charger Driver"
 	depends on MFD_CPCAP && IIO

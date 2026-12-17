@@ -8445,6 +8445,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/raydium,rm67191.yaml
 F:	drivers/gpu/drm/panel/panel-raydium-rm67191.c
 
+DRM DRIVER FOR SAMSUNG AMS592YP01 PANELS
+M:	Martin Farias <dev@farias.me>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ams592yp01.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-ams592yp01.c
+
 DRM DRIVER FOR SAMSUNG DB7430 PANELS
 M:	Linus Walleij <linusw@kernel.org>
 S:	Maintained
@@ -19532,6 +19538,14 @@ F:	drivers/nubus/
 F:	include/linux/nubus.h
 F:	include/uapi/linux/nubus.h
 
+NUVOLTA NU1669 WIRELESS POWER DRIVER
+M:	taygoth <taygoth@gmail.com>
+L:	linux-pm@vger.kernel.org
+S:	Maintained
+F:	Documentation/ABI/testing/sysfs-class-power-nu1669
+F:	Documentation/devicetree/bindings/power/supply/nuvolta,nu1669.yaml
+F:	drivers/power/supply/nu1669-charger.c
+
 NUVOTON NCT6694 MFD DRIVER
 M:	Ming Yu <tmyu0@nuvoton.com>
 S:	Supported
@@ -20399,6 +20413,26 @@ L:	linux-mtd@lists.infradead.org
 S:	Maintained
 F:	drivers/mtd/nand/onenand/
 F:	include/linux/mtd/onenand*.h
+
+ONEPLUS 9 DISPLAY PANEL
+L:	dri-devel@lists.freedesktop.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
+
+ONEPLUS ALERT SLIDER DRIVER
+L:	linux-input@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/input/oneplus,alert-slider.yaml
+F:	drivers/input/misc/oneplus-alert-slider.c
+
+ONEPLUS 9 PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade.dts
+F:	arch/arm64/configs/sm8350.config
+F:	devices/lemonade/
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
@@ -22398,6 +22432,16 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	drivers/soc/qcom/oplus-sensor-devinfo.c
+F:	Documentation/devicetree/bindings/soc/qcom/oneplus,sensor-devinfo.yaml
+F:	drivers/media/i2c/imx789.c
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx471.yaml
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx789.yaml
+F:	Documentation/devicetree/bindings/media/qcom,sm8350-camss.yaml
+F:	drivers/clk/qcom/camcc-sm8350.c
+F:	Documentation/devicetree/bindings/clock/qcom,sm8350-camcc.yaml
+F:	include/dt-bindings/clock/qcom,sm8350-camcc.h
+F:	include/dt-bindings/clock/qcom,sm8350-lpassaudiocc.h
 F:	drivers/clk/qcom/
 F:	include/dt-bindings/clock/qcom,*
 

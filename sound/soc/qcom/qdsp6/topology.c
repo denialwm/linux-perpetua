@@ -1343,6 +1343,7 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 
 	list_del(&mod->node);
 	kfree(mod->data);
+	kfree(mod->kept);
 	kfree(mod);
 	/* Graph Info has N sub-graphs, sub-graph has N containers, Container has N Modules */
 	if (list_empty(&cont->modules_list)) { /* if no modules in the container then remove it */
@@ -1614,7 +1615,10 @@ static int audioreach_control_load_mix(struct snd_soc_component *scomp,
 /*
  * Module parameter control, SND_SOC_AR_TPLG_MODULE_PARAM_CTL (the TLV container
  * is described with the ID): set or query the parameters of one module
- * instance while a graph holding it is open.
+ * instance. A query needs a graph holding the module to be open. What is set
+ * is sent at once if such a graph is open, and kept for every graph that
+ * opens with the module later, after the topology's configuration; with no
+ * graph open it is only kept. A set the DSP refuses is not kept.
  */
 static int audioreach_module_param_put(struct snd_kcontrol *kcontrol,
 				       const unsigned int __user *bytes, unsigned int size)
@@ -1644,6 +1648,29 @@ static int audioreach_module_param_put(struct snd_kcontrol *kcontrol,
 	ret = audioreach_check_param_list(params, tlv.length, scontrol->module_instance_id);
 	if (ret < 0)
 		goto out;
+
+	if (tlv.numid == APM_CMD_SET_CFG) {
+		struct audioreach_kept_params *old;
+
+		mutex_lock(&scontrol->param_lock);
+		old = q6apm_module_keep_params(apm, scontrol->module_instance_id, params,
+					       tlv.length);
+		if (IS_ERR(old)) {
+			ret = PTR_ERR(old);
+		} else {
+			ret = q6apm_module_params(apm, scontrol->module_instance_id, tlv.numid,
+						  params, tlv.length, NULL, 0);
+			/* No graph holding the module is open: the next one sends it. */
+			if (ret == -ENODEV)
+				ret = 0;
+			if (ret < 0)
+				q6apm_module_restore_params(apm, scontrol->module_instance_id, old);
+			else
+				kfree(old);
+		}
+		mutex_unlock(&scontrol->param_lock);
+		goto out;
+	}
 
 	if (tlv.numid == APM_CMD_GET_CFG) {
 		rsp_cap = sizeof(u32) + tlv.length;

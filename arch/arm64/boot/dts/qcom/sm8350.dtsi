@@ -1604,6 +1604,10 @@
 			resets = <&gcc GCC_PCIE_0_BCR>;
 			reset-names = "pci";
 
+			interconnects = <&aggre2_noc MASTER_PCIE_0 0 &mc_virt SLAVE_EBI1 0>,
+					<&gem_noc MASTER_APPSS_PROC 0 &config_noc SLAVE_PCIE_0 0>;
+			interconnect-names = "pcie-mem", "cpu-pcie";
+
 			power-domains = <&gcc PCIE_0_GDSC>;
 
 			phys = <&pcie0_phy>;
@@ -1712,6 +1716,10 @@
 
 			resets = <&gcc GCC_PCIE_1_BCR>;
 			reset-names = "pci";
+
+			interconnects = <&aggre2_noc MASTER_PCIE_1 0 &mc_virt SLAVE_EBI1 0>,
+					<&gem_noc MASTER_APPSS_PROC 0 &config_noc SLAVE_PCIE_1 0>;
+			interconnect-names = "pcie-mem", "cpu-pcie";
 
 			power-domains = <&gcc PCIE_1_GDSC>;
 

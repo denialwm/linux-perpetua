@@ -169,6 +169,10 @@ bool q6apm_is_adsp_ready(void);
 int q6apm_amdb_register_modules(struct q6apm *apm, const void *payload, size_t len);
 int q6apm_module_params(struct q6apm *apm, u32 iid, u32 opcode, const void *params,
 			size_t len, void *rsp, size_t rsp_cap);
+struct audioreach_kept_params *
+q6apm_module_keep_params(struct q6apm *apm, u32 iid, const void *params, size_t len);
+void q6apm_module_restore_params(struct q6apm *apm, u32 iid,
+				 struct audioreach_kept_params *kept);
 
 int q6apm_enable_compress_module(struct device *dev, struct q6apm_graph *graph, bool en);
 int q6apm_remove_initial_silence(struct device *dev, struct q6apm_graph *graph, uint32_t samples);

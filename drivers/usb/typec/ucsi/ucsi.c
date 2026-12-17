@@ -10,6 +10,7 @@
 #include <linux/property.h>
 #include <linux/device.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/usb/typec_dp.h>
@@ -1807,6 +1808,10 @@ static struct fwnode_handle *ucsi_find_fwnode(struct ucsi_connector *con)
 	u32 port;
 
 	device_for_each_child_node(con->ucsi->dev, fwnode) {
+		/* A device tree node may have other children than its connectors */
+		if (is_of_node(fwnode) && !fwnode_name_eq(fwnode, "connector"))
+			continue;
+
 		ret = fwnode_property_read_u32(fwnode, "reg", &port);
 		if (ret < 0) {
 			if (i == con->num)

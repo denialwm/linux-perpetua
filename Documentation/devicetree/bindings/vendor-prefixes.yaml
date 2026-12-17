@@ -1245,6 +1245,8 @@ patternProperties:
     deprecated: true
   "^nutsboard,.*":
     description: NutsBoard
+  "^nuvolta,.*":
+    description: Nuvolta Technologies (Hefei) Co., Ltd.
   "^nuvoton,.*":
     description: Nuvoton Technology Corporation
   "^nvd,.*":

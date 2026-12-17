@@ -8,6 +8,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/thermal/thermal.h>
 
@@ -283,14 +284,19 @@
 	 * The front of the case, which no thermistor touches. Stock estimates
 	 * it as shell_front; under an all-core load from 30 °C, 40% of the
 	 * board thermistor and 60% of the battery followed it within 0.8 °C.
+	 * The battery is the charger firmware's thermal zone, which this
+	 * sensor cannot take as an input without a lock inversion against
+	 * cooling device registration. The wireless coil thermistor, between
+	 * the battery and the back cover, stands in for it: 45% of the board
+	 * and 55% of the coil matched that estimate under the same load with
+	 * an RMS difference of 0.7 °C, at most 1.3 °C.
 	 */
 	case_temp: thermal-sensor-case {
 		compatible = "weighted-thermal-sensor";
 		#thermal-sensor-cells = <0>;
-		io-channels = <&pmk8850_vadc 0x148>;
-		io-channel-weights = <40>;
-		zone-names = "qcom-battmgr-bat";
-		weights = <60>;
+		io-channels = <&pmk8850_vadc 0x148>,
+			      <&pmk8850_vadc 0x274d>;
+		io-channel-weights = <45 55>;
 	};
 
 	skin_temp: thermal-sensor-skin {
@@ -335,6 +341,7 @@
 
 		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
+		oneplus,wireless-receiver = <&wls_rx>;
 
 		/*
 		 * The stock charger's input budget: 2 A from a wall charger and
@@ -344,6 +351,15 @@
 		oneplus,wall-input-limit-microamp = <2000000>;
 		oneplus,pd-9v-input-limit-microamp = <2000000>;
 		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
+
+		/* 7 V and 1.5 A, as stock transmits. */
+		wls_boost: regulator-wls-boost {
+			regulator-name = "wls_boost";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <7000000>;
+			regulator-min-microamp = <500000>;
+			regulator-max-microamp = <1500000>;
+		};
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -1039,6 +1055,16 @@
 		function = "normal";
 		bias-high-impedance;
 	};
+
+	/* The wireless receiver's enable (gpio2) and force power-down (gpio8) */
+	wls_ctrl_default: wls-ctrl-default-state {
+		pins = "gpio2", "gpio8";
+		function = "normal";
+		power-source = <2>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		bias-disable;
+		output-low;
+	};
 };
 
 &pmih0108_e1_haptics {
@@ -1581,6 +1607,31 @@
 	};
 };
 
+&i2c_hub_1 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	wls_rx: wireless-charger@36 {
+		compatible = "nuvolta,nu1669";
+		reg = <0x36>;
+
+		interrupts-extended = <&tlmm 169 IRQ_TYPE_EDGE_FALLING>;
+
+		pg-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&pmih0108_e1_gpios 2 GPIO_ACTIVE_LOW>;
+		force-pd-gpios = <&pmih0108_e1_gpios 8 GPIO_ACTIVE_HIGH>;
+		tx-supply = <&wls_boost>;
+
+		pinctrl-0 = <&wls_rx_default>, <&wls_ctrl_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c_master_hub {
+	status = "okay";
+};
+
 &ipa {
 	firmware-name = "qcom/kaanapali/oneplus/infiniti/ipa_fws.mdt";
 
@@ -1694,6 +1745,14 @@
 	channel@148 {
 		reg = <0x148>;
 		label = "board_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	/* Wireless charging coil thermistor on PMIH0108: SPMI bus 1, SID 7 */
+	channel@274d {
+		reg = <0x274d>;
+		label = "wls_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
 	};
@@ -2198,6 +2257,14 @@
 		pins = "gpio161";
 		function = "gpio";
 		drive-strength = <16>;
+		bias-disable;
+	};
+
+	/* The wireless receiver's power good (gpio57) and event (gpio169) */
+	wls_rx_default: wls-rx-default-state {
+		pins = "gpio57", "gpio169";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 };
