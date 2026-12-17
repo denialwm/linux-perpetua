@@ -1427,6 +1427,14 @@
 	dai@1 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+	};
 };
 
 &sound {
@@ -1460,6 +1468,20 @@
 		};
 	};
 
+	mm3-dai-link {
+		link-name = "MultiMedia3";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		};
+	};
+
+	mm4-dai-link {
+		link-name = "MultiMedia4";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		};
+	};
+
 	external-playback-dai-link {
 		link-name = "External Playback";
 		cpu {
@@ -1485,9 +1507,80 @@
 			sound-dai = <&rt5514 0>;
 		};
 	};
+
+	sco-playback-dai-link {
+		link-name = "SLIMBUS_7_RX Playback";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_RX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&btfmslim 0>;
+		};
+	};
+
+	sco-capture-dai-link {
+		link-name = "SLIMBUS_7_TX Capture";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_TX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&btfmslim 1>;
+		};
+	};
 };
 
 &soc {
+	slimbam: dma-controller@3a84000 {
+		compatible = "qcom,bam-v1.7.0";
+		reg = <0 0x03a84000 0 0x2c000>;
+		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		qcom,controlled-remotely;
+		num-channels = <31>;
+		qcom,ee = <1>;
+		qcom,num-ees = <2>;
+		iommus = <&apps_smmu 0x1426 0x0>,
+			 <&apps_smmu 0x142f 0x0>,
+			 <&apps_smmu 0x1430 0x1>;
+	};
+
+	slim: slim-ngd@3ac0000 {
+		compatible = "qcom,slim-ngd-v1.5.0";
+		reg = <0 0x03ac0000 0 0x2c000>;
+		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+		dmas = <&slimbam 3>, <&slimbam 4>;
+		dma-names = "rx", "tx";
+		iommus = <&apps_smmu 0x1426 0x0>,
+			 <&apps_smmu 0x142f 0x0>,
+			 <&apps_smmu 0x1430 0x1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		slim@1 {
+			reg = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			btfmslim_ifd: ifd@0,0 {
+				compatible = "slim217,220";
+				reg = <0 0>;
+			};
+
+			btfmslim: codec@1,0 {
+				compatible = "slim217,220";
+				reg = <1 0>;
+				slim-ifc-dev = <&btfmslim_ifd>;
+				#sound-dai-cells = <1>;
+			};
+		};
+	};
+
 	redfin_gpi: dma-controller@800000 {
 		compatible = "qcom,sm6350-gpi-dma";
 		reg = <0 0x800000 0 0x60000>;
