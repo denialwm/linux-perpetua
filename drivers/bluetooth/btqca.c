@@ -525,7 +525,8 @@ static int qca_tlv_send_segment(struct hci_dev *hdev, int seg_size,
 	}
 
 	if (skb->len != rlen) {
-		bt_dev_err(hdev, "QCA TLV response size mismatch");
+		bt_dev_err(hdev, "QCA TLV response size mismatch: %u, not %u: %*ph",
+			   skb->len, rlen, min_t(int, skb->len, 16), skb->data);
 		err = -EILSEQ;
 		goto out;
 	}
