@@ -698,6 +698,8 @@
 
 		reset-gpios = <&tlmm 86 GPIO_ACTIVE_LOW>;
 		vcc-supply = <&pm6125_l9>;
+		/* No supply of its own on stock: I/O at the panel's 1.8 V too */
+		iovcc-supply = <&pm6125_l9>;
 
 		pinctrl-0 = <&ts_int_active &ts_reset_active>;
 		pinctrl-names = "default";
