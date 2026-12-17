@@ -40,6 +40,7 @@ properties:
           - fairphone,fp4-sndcard
           - fairphone,fp5-sndcard
           - google,barbet-sndcard
+          - nothing,spacewar-sndcard
           - qcom,apq8096-sndcard
           - qcom,glymur-sndcard
           - qcom,qcm6490-idp-sndcard
