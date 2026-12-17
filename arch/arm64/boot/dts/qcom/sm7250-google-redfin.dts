@@ -1090,6 +1090,7 @@
 		reg = <0x3b>;
 		vdd-supply = <&camera_ldo>;
 		onnn,focus-max = <1023>;
+		ois-gyro = <&cam_gyro>;
 	};
 
 	camera@10 {
@@ -1123,6 +1124,11 @@
 };
 
 &cci0_i2c1 {
+	cam_gyro: gyro@68 {
+		compatible = "invensense,icm20690-ois";
+		reg = <0x68>;
+	};
+
 	camera@1a {
 		compatible = "sony,imx481";
 		reg = <0x1a>;
