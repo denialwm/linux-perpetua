@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/focaltech,ft3680.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech FT3680 touchscreen controller on SPI
+
+maintainers:
+  - Arun Khanchandani <arunk140@gmail.com>
+
+description:
+  The FT3680 is a flashless touchscreen controller. After every reset its
+  boot ROM waits for the host to load the application firmware into RAM.
+  It can follow a panel, so that it is held in reset while the panel is
+  off.
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: focaltech,ft3680
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  vdd-supply:
+    description: Analog power supply
+
+  iovdd-supply:
+    description: I/O power supply
+
+  firmware-name:
+    maxItems: 1
+    description: Application firmware loaded into the controller's RAM
+
+  panel: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - vdd-supply
+  - iovdd-supply
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@0 {
+            compatible = "focaltech,ft3680";
+            reg = <0>;
+            spi-max-frequency = <6000000>;
+            interrupt-parent = <&tlmm>;
+            interrupts = <81 IRQ_TYPE_EDGE_FALLING>;
+            reset-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+            vdd-supply = <&vreg_l3c>;
+            iovdd-supply = <&vreg_l8c>;
+            firmware-name = "qcom/sm7325/nothing/spacewar/ft3680.bin";
+            touchscreen-size-x = <1080>;
+            touchscreen-size-y = <2400>;
+            panel = <&panel>;
+        };
+    };
+...
