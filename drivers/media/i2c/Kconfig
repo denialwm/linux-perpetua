@@ -1346,15 +1346,16 @@ config VIDEO_DW9807_VCM
 	  voice coil motors, controlled via I2C serial interface.
 
 config VIDEO_LC898129
-	tristate "LC898129 lens focus support"
+	tristate "onsemi LC898129 autofocus and OIS support"
+	depends on I2C
 	select V4L2_CCI_I2C
 	help
-	  This is a driver for the focus voice coil of camera modules
-	  built around the onsemi LC898129 lens controller, such as the
-	  Google Pixel 5a's main camera.
+	  This is a driver for the onsemi LC898129 combined autofocus and
+	  optical image stabilisation controller, as found in the camera
+	  modules of phones such as the Google Pixel 5 and Pixel 9a.
 
-	  To compile this driver as a module, choose M here: the
-	  module will be called lc898129.
+	  To compile this driver as a module, choose M here: the module
+	  will be called lc898129.
 
 endif
 
