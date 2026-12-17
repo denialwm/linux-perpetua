@@ -297,6 +297,8 @@ static int gs101_pcie_link_on(struct gs101_pcie *pcie, bool soft_reset,
 			      unsigned int perst_us);
 static void gs101_pcie_link_off(struct gs101_pcie *pcie);
 
+static void gs101_pcie_no_rp_bars(struct dw_pcie *pci);
+
 static int gs101_pcie_start_link(struct dw_pcie *pci)
 {
 	struct gs101_pcie *pcie = to_gs101_pcie(pci);
@@ -332,6 +334,11 @@ static int gs101_pcie_start_link(struct dw_pcie *pci)
 		ret = dw_pcie_setup_rc(&pci->pp);
 		if (ret)
 			return ret;
+		/* A retry resets DBI2. Keep the modem's fixed BAR window
+		 * free even when its endpoint is still powered down.
+		 */
+		if (device_property_present(pci->dev, "memory-region"))
+			gs101_pcie_no_rp_bars(pci);
 	}
 
 	return 0;
