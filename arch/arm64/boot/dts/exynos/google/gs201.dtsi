@@ -11,6 +11,27 @@
 #include <dt-bindings/soc/samsung,exynos-usi.h>
 #include <dt-bindings/thermal/thermal.h>
 
+/*
+ * CMU_HSI1 is registered by clk-gs101.c, so its clocks are numbered by
+ * google,gs101.h, and google,gs201.h numbers the same CMU differently - the
+ * two headers cannot be included in one tree. These are the HSI1 clocks this
+ * file names, with gs101.h's names beside them.
+ */
+#define HSI1_PCIE_0_DBI_ACLK		13 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCIE_003_DBI_ACLK_UG */
+#define HSI1_PCIE_0_MSTR_ACLK		14 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCIE_003_MSTR_ACLK_UG */
+#define HSI1_PCIE_0_SLV_ACLK		15 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCIE_003_SLV_ACLK_UG */
+#define HSI1_PCIE_0_DRIVER_APB		16 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCIE_003_I_DRIVER_APB_CLK */
+#define HSI1_PCIE_0_PHY_REFCLK		17 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCIE_003_PHY_REFCLK_IN */
+#define HSI1_PCIE_0_UDBG_PCLK		23 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCS_PMA_PHY_UDBG_I_APB_PCLK */
+#define HSI1_PCIE_0_PIPE_PAL		24 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCS_PMA_PIPE_PAL_PCIE_I_APB_PCLK */
+#define HSI1_PCIE_0_QCH_PCLK		25 /* CLK_GOUT_HSI1_PCIE_GEN4_0_PCS_PMA_PCIEPHY210X2_QCH_I_APB_PCLK */
+#define HSI1_PCIE_0_IA_CLK		26 /* CLK_GOUT_HSI1_PCIE_IA_GEN4A_0_I_CLK */
+#define HSI1_SYSREG_PCLK		39 /* CLK_GOUT_HSI1_SYSREG_HSI1_PCLK */
+#define HSI1_PCIE_0_UASC_DBI_ACLK	40 /* CLK_GOUT_HSI1_UASC_PCIE_GEN4A_DBI_0_ACLK */
+#define HSI1_PCIE_0_UASC_DBI_PCLK	41 /* CLK_GOUT_HSI1_UASC_PCIE_GEN4A_DBI_0_PCLK */
+#define HSI1_PCIE_0_UASC_SLV_ACLK	42 /* CLK_GOUT_HSI1_UASC_PCIE_GEN4A_SLV_0_ACLK */
+#define HSI1_PCIE_0_UASC_SLV_PCLK	43 /* CLK_GOUT_HSI1_UASC_PCIE_GEN4A_SLV_0_PCLK */
+
 / {
 	compatible = "google,gs201";
 	#address-cells = <2>;
@@ -1147,12 +1168,111 @@
 			clocks = <&cmu_hsi2 CLK_GOUT_HSI2_SYSREG_HSI2_PCLK>;
 		};
 
+		cmu_hsi1: clock-controller@11800000 {
+			compatible = "google,gs101-cmu-hsi1";
+			reg = <0x11800000 0x10000>;
+			#clock-cells = <1>;
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_DOUT_CMU_HSI1_NOC>,
+				 <&cmu_top CLK_DOUT_CMU_HSI1_PCIE>;
+			clock-names = "oscclk", "bus", "pcie";
+			samsung,sysreg = <&sysreg_hsi1>;
+		};
+
+		sysreg_hsi1: syscon@11820000 {
+			compatible = "google,gs201-hsi1-sysreg", "syscon";
+			reg = <0x11820000 0x10000>;
+			clocks = <&cmu_hsi1 HSI1_SYSREG_PCLK>;
+		};
+
+		pinctrl_hsi1: pinctrl@11840000 {
+			compatible = "google,gs201-pinctrl";
+			reg = <0x11840000 0x1000>;
+			clocks = <0>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 387 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
 		pinctrl_hsi2: pinctrl@14440000 {
 			compatible = "google,gs201-pinctrl";
 			reg = <0x14440000 0x1000>;
 			clocks = <&cmu_hsi2 CLK_GOUT_HSI2_GPIO_HSI2_PCLK>;
 			clock-names = "pclk";
 			interrupts = <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>;
+			status = "disabled";
+		};
+
+		pcie_0: pcie@11920000 {
+			compatible = "google,gs201-pcie";
+			reg = <0x11920000 0x1400>,
+			      <0x11c00000 0x301000>,
+			      <0x40ffe000 0x2000>,
+			      <0x11900000 0x1000>;
+			reg-names = "elbi", "dbi", "config", "ia";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			device_type = "pci";
+			linux,pci-domain = <1>;
+			ranges = <0x82000000 0x0 0x14e00000 0x40000000 0x0 0xff0000>;
+			bus-range = <0x00 0xff>;
+			interrupts = <GIC_SPI 388 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 390 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 391 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "ctrl", "msi0", "msi1", "msi2", "msi3", "msi4";
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_0_intc 1>,
+					<0 0 0 2 &pcie_0_intc 2>,
+					<0 0 0 3 &pcie_0_intc 3>,
+					<0 0 0 4 &pcie_0_intc 4>;
+			clocks = <&cmu_hsi1 HSI1_PCIE_0_DBI_ACLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_MSTR_ACLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_SLV_ACLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_DRIVER_APB>,
+				 <&cmu_hsi1 HSI1_PCIE_0_IA_CLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_UASC_DBI_ACLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_UASC_DBI_PCLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_UASC_SLV_ACLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_UASC_SLV_PCLK>;
+			clock-names = "dbi", "mstr", "slv", "apb", "ia",
+				      "uasc-dbi-aclk", "uasc-dbi-pclk",
+				      "uasc-slv-aclk", "uasc-slv-pclk";
+			phys = <&pcie_0_phy>;
+			phy-names = "pcie";
+			pinctrl-0 = <&pcie0_clkreq>, <&pcie0_perst>;
+			pinctrl-names = "default";
+			reset-gpios = <&gph0 0 GPIO_ACTIVE_LOW>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x3ec0>;
+			samsung,sysreg = <&sysreg_hsi1 0x704>;
+			dma-coherent;
+			num-lanes = <2>;
+			max-link-speed = <3>;
+			status = "disabled";
+
+			pcie_0_intc: legacy-interrupt-controller {
+				#address-cells = <0>;
+				interrupt-controller;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		pcie_0_phy: phy@11950000 {
+			compatible = "google,gs201-pcie-phy";
+			reg = <0x11950000 0x2000>,
+			      <0x11940000 0x1000>,
+			      <0x11921400 0x10>,
+			      <0x11960000 0xd000>;
+			reg-names = "pma", "pcs", "rst", "udbg";
+			clocks = <&cmu_hsi1 HSI1_PCIE_0_PIPE_PAL>,
+				 <&cmu_hsi1 HSI1_PCIE_0_QCH_PCLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_UDBG_PCLK>,
+				 <&cmu_hsi1 HSI1_PCIE_0_PHY_REFCLK>;
+			clock-names = "pipe-pal", "qch", "udbg", "ref";
+			#phy-cells = <0>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x3ec0>;
 			status = "disabled";
 		};
 
@@ -1166,6 +1286,7 @@
 			#address-cells = <3>;
 			#size-cells = <2>;
 			device_type = "pci";
+			linux,pci-domain = <0>;	/* the Wi-Fi link */
 			ranges = <0x82000000 0x0 0x60000000 0x60000000 0x0 0xff0000>;
 			bus-range = <0x00 0xff>;
 			interrupts = <GIC_SPI 428 IRQ_TYPE_LEVEL_HIGH>;
