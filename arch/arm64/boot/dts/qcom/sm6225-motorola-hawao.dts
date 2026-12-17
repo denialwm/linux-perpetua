@@ -86,6 +86,8 @@
 		vdd-buck-supply = <&pm6125_l14>;
 		vdd-rxtx-supply = <&pm6125_l9>;
 		vdd-px-supply = <&pm6125_l9>;
+		/* PM6125 has no BoB: the mic bias charge pump runs off the battery */
+		vdd-mic-bias-supply = <&vph_pwr>;
 		qcom,micbias1-microvolt = <1800000>;
 		qcom,micbias2-microvolt = <2600000>; /* stock */
 		qcom,micbias3-microvolt = <1800000>;
@@ -271,9 +273,11 @@
 		};
 	};
 
+	/* Stock ext-vibrator-ldo: gpio25 enables the motor's LDO, fed by vph */
 	vibrator {
 		compatible = "gpio-vibrator";
 		enable-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		vcc-supply = <&vph_pwr>;
 		pinctrl-0 = <&vib_en_default>;
 		pinctrl-names = "default";
 	};
@@ -303,6 +307,16 @@
 		motorola,carrier = "reteu";
 		motorola,radio = "EUAPEM";
 		motorola,hwrev = <0xc000>;
+	};
+
+	/* The battery rail, which feeds what has no regulator of its own */
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+		regulator-boot-on;
 	};
 };
 
