@@ -130,10 +130,21 @@ static int mtk_spmi_pmic_irq_set_wake(struct irq_data *d, unsigned int on)
 	return irq_set_irq_wake(pmic->irq, on);
 }
 
+/*
+ * The PMIC latches each interrupt in its status registers and the flow
+ * handler is the level one, whatever the specifier says: there is nothing
+ * to program. Record the type so that it shows as the device tree gives it.
+ */
+static int mtk_spmi_pmic_irq_set_type(struct irq_data *d, unsigned int type)
+{
+	return IRQ_SET_MASK_OK;
+}
+
 static struct irq_chip mtk_spmi_pmic_irq_chip = {
 	.name = "mtk-spmi-pmic",
 	.irq_mask = mtk_spmi_pmic_irq_mask,
 	.irq_unmask = mtk_spmi_pmic_irq_unmask,
+	.irq_set_type = mtk_spmi_pmic_irq_set_type,
 	.irq_set_wake = mtk_spmi_pmic_irq_set_wake,
 };
 
