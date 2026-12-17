@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/goodix,g3s.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Goodix G3S optical fingerprint platform control
+
+maintainers:
+  - Arun Khanchandani <arunk140@gmail.com>
+
+description: |
+  Power, reset and interrupt wiring for a Goodix G3S under-display
+  optical fingerprint sensor. The secure world owns the SPI bus;
+  biometric commands go to the signed trusted application through the
+  TEE subsystem.
+
+properties:
+  compatible:
+    const: goodix,g3s
+
+  reset-gpios:
+    maxItems: 1
+    description: Active-low sensor reset.
+
+  interrupt-gpios:
+    maxItems: 1
+    description: Active-high sensor interrupt, sampled on the rising edge.
+
+  vdd-supply:
+    description: Sensor analog supply.
+
+  clocks:
+    maxItems: 1
+    description: Clock of the SPI controller the secure world drives the
+      sensor through, kept on while the sensor is in use.
+
+  pinctrl-0: true
+  pinctrl-names:
+    const: default
+
+required:
+  - compatible
+  - reset-gpios
+  - interrupt-gpios
+  - vdd-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    fingerprint {
+        compatible = "goodix,g3s";
+        reset-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
+        interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+        vdd-supply = <&vreg_fp_3p3>;
+    };
+...
