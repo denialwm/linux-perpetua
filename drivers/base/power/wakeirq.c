@@ -162,9 +162,14 @@ static irqreturn_t handle_threaded_wake_irq(int irq, void *_wirq)
 		return IRQ_HANDLED;
 	}
 
-	/* We don't want RPM_ASYNC or RPM_NOWAIT here */
+	/*
+	 * We don't want RPM_ASYNC or RPM_NOWAIT here. Runtime PM can still be
+	 * disabled when a second wake IRQ fires during system resume, before
+	 * the device's resume callback re-enables it; system resume will
+	 * bring the device back, so -EACCES is not an error here.
+	 */
 	res = pm_runtime_resume(wirq->dev);
-	if (res < 0)
+	if (res < 0 && res != -EACCES)
 		dev_warn(wirq->dev,
 			 "wake IRQ with no resume: %i\n", res);
 
