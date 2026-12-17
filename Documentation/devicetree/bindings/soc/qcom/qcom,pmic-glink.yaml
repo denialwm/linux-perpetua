@@ -53,6 +53,13 @@ properties:
           - const: qcom,sm8550-pmic-glink
           - const: qcom,pmic-glink
       - items:
+          - const: asus,ai2202-pmic-glink
+          - const: qcom,sm8450-pmic-glink
+          - const: qcom,pmic-glink
+        description:
+          The ASUS AI2202 charger firmware provides an OEM service for
+          suspending the USB input.
+      - items:
           - enum:
               - oneplus,sm8350-pmic-glink
               - xiaomi,sm8350-pmic-glink
