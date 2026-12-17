@@ -166,6 +166,25 @@ allOf:
           contains:
             enum:
               - google,gs201-mfc
+    then:
+      properties:
+        clocks:
+          minItems: 1
+          maxItems: 2
+        clock-names:
+          minItems: 1
+          items:
+            - const: mfc
+            - const: mfc_gate
+        iommus:
+          maxItems: 2
+        iommus-names: false
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
               - tesla,fsd-mfc
     then:
       properties:
