@@ -1458,8 +1458,13 @@
 			"AMIC5", "MIC BIAS4",
 			"TX SWR_ADC0", "ADC1_OUTPUT",
 			"TX SWR_ADC1", "ADC2_OUTPUT",
-			"TX SWR_ADC2", "ADC3_OUTPUT",
-			"TX SWR_ADC3", "ADC4_OUTPUT";
+			/*
+			 * This TX macro is LPASS v9.4 but driven as v9: the
+			 * WCD's second TX port (ADC3/ADC4) arrives on what the
+			 * v9 mux calls SWR_DMIC0/1 (stock: SWR_MIC4/5).
+			 */
+			"TX SWR_DMIC0", "ADC3_OUTPUT",
+			"TX SWR_DMIC1", "ADC4_OUTPUT";
 
 	pinctrl-0 = <&mi2s0_sclk>, <&mi2s0_ws>, <&mi2s0_data0>, <&mi2s0_data1>;
 	pinctrl-names = "default";
