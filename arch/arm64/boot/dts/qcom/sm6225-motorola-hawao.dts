@@ -919,9 +919,14 @@
 			regulator-max-microvolt = <3544000>;
 		};
 
+		/*
+		 * The SD card's supply, at stock's 2.96 V (qcom,vdd-voltage-level):
+		 * with up to 3.3 V the card takes the 3.2-3.3 V window, and the
+		 * I/O supply (l5, at most 3.05 V) is asked for 3.2 V.
+		 */
 		pm6125_l22: l22 {
-			regulator-min-microvolt = <2950000>;
-			regulator-max-microvolt = <3300000>;
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
 			regulator-allow-set-load;
 			regulator-always-on;
 		};
