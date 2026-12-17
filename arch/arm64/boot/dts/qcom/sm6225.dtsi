@@ -1049,6 +1049,13 @@
 			#power-domain-cells = <1>;
 		};
 
+		/* The DSI PHYs' reference, as stock (refgen-kona-regulator) */
+		refgen: regulator@1600000 {
+			compatible = "qcom,sm6225-refgen-regulator",
+				     "qcom,sm8250-refgen-regulator";
+			reg = <0x0 0x01600000 0x0 0x84>;
+		};
+
 		usb_hsphy: phy@1613000 {
 			compatible = "qcom,sm6375-usb-hs-phy", "qcom,usb-snps-hs-7nm-phy";
 			reg = <0x0 0x01613000 0x0 0x180>;
@@ -2393,6 +2400,7 @@
 				operating-points-v2 = <&dsi_opp_table>;
 				power-domains = <&rpmpd SM6115_VDDCX>;
 				phys = <&mdss_dsi0_phy>;
+				refgen-supply = <&refgen>;
 
 				#address-cells = <1>;
 				#size-cells = <0>;
