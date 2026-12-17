@@ -167,6 +167,24 @@ properties:
       - lrclk
       - mclk
 
+  cirrus,fwname-use-revid:
+    type: boolean
+    description:
+      Select the speaker protection firmware by the chip revision
+      (cs35l41-reva, cs35l41-revb0, cs35l41-revb2).
+
+  cirrus,tuning-has-prefix:
+    type: boolean
+    description:
+      Prefix the speaker protection tuning .bin file with the codec's
+      sound-name-prefix.
+
+  cirrus,hw-noise-gate-select:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 63
+    description:
+      Initial HW_NG_CFG noise gate enable mask.
+
 required:
   - compatible
   - reg
