@@ -18,6 +18,7 @@
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
 #include <dt-bindings/usb/pd.h>
 
 #define PM7250B_SID 2
@@ -365,8 +366,14 @@
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm7250b_hs_in>;
 };
 
 &pm7250b_typec {
@@ -376,16 +383,32 @@
 	connector {
 		compatible = "usb-c-connector";
 		label = "USB-C";
-		power-role = "sink";
-		data-role = "device";
+		power-role = "dual";
+		data-role = "dual";
 		try-power-role = "sink";
 		self-powered;
+		source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM
+						   | PDO_FIXED_DATA_SWAP
+						   | PDO_FIXED_DUAL_ROLE)>;
 		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM
 						   | PDO_FIXED_DATA_SWAP
 						   | PDO_FIXED_DUAL_ROLE)
 			     PDO_FIXED(9000, 2200, 0)>;
 		op-sink-microwatt = <18000000>;
 		vbus-supply = <&pm7250b_vbus>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm7250b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+		};
 	};
 };
 
@@ -1345,6 +1368,8 @@
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,gpio2-src-select = <5>;
 		cirrus,gpio2-output-enable;
+		cirrus,fwname-use-revid;
+		cirrus,hw-noise-gate-select = <63>;
 	};
 
 	cs35l41_r: speaker-amp@41 {
@@ -1363,6 +1388,9 @@
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,gpio2-src-select = <5>;
 		cirrus,gpio2-output-enable;
+		cirrus,fwname-use-revid;
+		cirrus,tuning-has-prefix;
+		cirrus,hw-noise-gate-select = <63>;
 		sound-name-prefix = "R";
 	};
 };
@@ -1421,6 +1449,13 @@
 		link-name = "MultiMedia2";
 		cpu {
 			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	voice-dai-link {
+		link-name = "VoiceMMode1";
+		cpu {
+			sound-dai = <&q6voicedai VOICEMMODE1>;
 		};
 	};
 
