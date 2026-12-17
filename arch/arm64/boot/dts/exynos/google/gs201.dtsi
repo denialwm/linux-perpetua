@@ -1564,6 +1564,24 @@
 			clock-names = "oscclk";
 		};
 
+		/*
+		 * Samsung MFC v15.6 video codec: H.264/HEVC/VP8/VP9 decode
+		 * and H.264/HEVC/VP8 encode. The two System MMUs are left in
+		 * bypass, so buffers come from the board's memory-region below
+		 * 4 GiB. "mfc" is the ACPM firmware's MFC DVFS domain (rate and
+		 * voltage); "mfc_gate" is CMU_TOP's gate feeding the block,
+		 * which must be enabled before any register access.
+		 */
+		mfc: video-codec@1c8d0000 {
+			compatible = "google,gs201-mfc";
+			reg = <0x1c8d0000 0x10000>;
+			interrupts = <GIC_SPI 504 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_MFC>,
+				 <&cmu_top CLK_GOUT_CMU_MFC_MFC>;
+			clock-names = "mfc", "mfc_gate";
+			status = "disabled";
+		};
+
 		gpu: gpu@28000000 {
 			compatible = "google,gs201-mali", "arm,mali-valhall-csf";
 			reg = <0x28000000 0x480000>;
