@@ -9,6 +9,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
@@ -22,6 +23,13 @@
 
 #define VTDR6110_MAX_BRIGHTNESS	0x7ff
 #define VTDR6110_DEF_BRIGHTNESS	0x3ff
+/*
+ * How long the 5 V boost stays off before the panel is powered again. With
+ * less, the analog rails the bootloader left up have not discharged and the
+ * panel ignores exit_sleep (power mode 0x0c: display on, sleep-out and
+ * booster off) until it is power cycled.
+ */
+#define VTDR6110_OFF_MS		100
 
 struct visionox_vtdr6110 {
 	struct drm_panel panel;
@@ -29,6 +37,7 @@ struct visionox_vtdr6110 {
 	struct regulator *vddio;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *enable_gpio;	/* 5 V boost for the panel's analog rails */
+	ktime_t off_since;		/* when the boost was last switched off */
 };
 
 static inline struct visionox_vtdr6110 *to_vtdr6110(struct drm_panel *panel)
@@ -104,12 +113,17 @@ static void vtdr6110_power_off(struct visionox_vtdr6110 *ctx)
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(3000, 4000);
 	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+	ctx->off_since = ktime_get();
 	regulator_disable(ctx->vddio);
 }
 
 static int vtdr6110_power_on(struct visionox_vtdr6110 *ctx)
 {
+	s64 off_ms = ktime_ms_delta(ktime_get(), ctx->off_since);
 	int ret;
+
+	if (off_ms < VTDR6110_OFF_MS)
+		msleep(VTDR6110_OFF_MS - off_ms);
 
 	ret = regulator_enable(ctx->vddio);
 	if (ret)
@@ -145,10 +159,8 @@ static int vtdr6110_prepare(struct drm_panel *panel)
 		}
 
 		/*
-		 * The first power-up after the bootloader handed over sometimes
-		 * leaves the panel ignoring exit_sleep (power mode 0x0c: display
-		 * on, but sleep-out and booster off), so nothing is shown. A
-		 * full power cycle recovers it.
+		 * A panel still ignoring exit_sleep (power mode 0x0c) after the
+		 * boost's full off time is power cycled once more.
 		 */
 		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
 		if (ret || (mode & MIPI_DSI_DCS_POWER_MODE_SLEEP))
@@ -158,7 +170,6 @@ static int vtdr6110_prepare(struct drm_panel *panel)
 			 "panel stayed in sleep (power mode 0x%02x), power cycling\n",
 			 mode);
 		vtdr6110_power_off(ctx);
-		msleep(100);
 	} while (--tries);
 
 	return vtdr6110_power_on(ctx);
@@ -247,10 +258,12 @@ static int vtdr6110_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "failed to get reset gpio\n");
 
+	/* This switches off the boost the bootloader may have left on. */
 	ctx->enable_gpio = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio),
 				     "failed to get enable gpio\n");
+	ctx->off_since = ktime_get();
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
