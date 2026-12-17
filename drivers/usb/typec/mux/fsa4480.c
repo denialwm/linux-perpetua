@@ -250,7 +250,7 @@ static int fsa4480_probe(struct i2c_client *client)
 	struct typec_mux_desc mux_desc = { };
 	struct fsa4480 *fsa;
 	int val = 0;
-	int ret;
+	int ret, i;
 
 	fsa = devm_kzalloc(dev, sizeof(*fsa), GFP_KERNEL);
 	if (!fsa)
@@ -271,7 +271,16 @@ static int fsa4480_probe(struct i2c_client *client)
 	if (ret && ret != -ENODEV)
 		return dev_err_probe(dev, ret, "Failed to get regulator\n");
 
-	ret = regmap_read(fsa->regmap, FSA4480_DEVICE_ID, &val);
+	/*
+	 * The switch can miss its first transfers just after its supply comes
+	 * up (Nothing Phone (1): one failed read at boot, then it answers).
+	 */
+	for (i = 0; i < 5; i++) {
+		ret = regmap_read(fsa->regmap, FSA4480_DEVICE_ID, &val);
+		if (!ret)
+			break;
+		usleep_range(10000, 11000);
+	}
 	if (ret)
 		return dev_err_probe(dev, -ENODEV, "FSA4480 not found\n");
 
