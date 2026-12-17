@@ -2,6 +2,7 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -147,6 +148,16 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 	case USB_RX:
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
+	case SLIMBUS_7_RX:
+	case SLIMBUS_7_TX: {
+		unsigned int rx_ch[] = { 157, 158 };
+		unsigned int tx_ch[] = { 159, 160, 161 };
+		struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+
+		return snd_soc_dai_set_channel_map(codec_dai,
+						   ARRAY_SIZE(tx_ch), tx_ch,
+						   ARRAY_SIZE(rx_ch), rx_ch);
+	}
 	case TERTIARY_TDM_RX_0:
 		data->tert_tdm_cpu_dai = cpu_dai;
 		dapm = snd_soc_card_to_dapm(rtd->card);
@@ -215,6 +226,15 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->max = 2;
 		snd_mask_none(fmt);
 		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		return 0;
+	}
+
+	if (data->is_redfin && cpu_dai &&
+	    (cpu_dai->id == SLIMBUS_7_RX || cpu_dai->id == SLIMBUS_7_TX)) {
+		rate->min = rate->max = 8000;
+		channels->min = channels->max = 1;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 		return 0;
 	}
 
@@ -586,6 +606,21 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	unsigned int bclk_rate;
 	int i, ret;
 
+	if (cpu_dai->id == SLIMBUS_7_RX || cpu_dai->id == SLIMBUS_7_TX) {
+		unsigned int rx_ch[4], tx_ch[4];
+		unsigned int rx_ch_cnt = 0, tx_ch_cnt = 0;
+
+		codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+		ret = snd_soc_dai_get_channel_map(codec_dai,
+						  &tx_ch_cnt, tx_ch,
+						  &rx_ch_cnt, rx_ch);
+		if (ret)
+			return ret;
+
+		return snd_soc_dai_set_channel_map(cpu_dai, tx_ch_cnt, tx_ch,
+						   rx_ch_cnt, rx_ch);
+	}
+
 	if (cpu_dai->id != TERTIARY_TDM_RX_0 &&
 	    !(data->is_redfin && cpu_dai->id == QUINARY_TDM_RX_0))
 		return 0;
@@ -711,6 +746,8 @@ static int sm8250_fe_startup(struct snd_pcm_substream *substream)
 	 */
 	if ((data->is_barbet || data->is_redfin) &&
 	    substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
+	    cpu_dai->id == MSM_FRONTEND_DAI_MULTIMEDIA1 &&
+	    !strcmp(cpu_dai->component->driver->name, "q6asm-fe-dai") &&
 	    cpu_stream->rate_max >= 32000) {
 		runtime->hw.rates = SNDRV_PCM_RATE_32000;
 		runtime->hw.rate_min = 32000;
