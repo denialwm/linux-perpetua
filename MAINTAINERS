@@ -19471,6 +19471,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Odd Fixes
 F:	arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
 F:	arch/arm64/configs/sm7325.config
+F:	devices/spacewar/
 
 NOVATEK NVT-TS I2C TOUCHSCREEN DRIVER
 M:	Hans de Goede <hansg@kernel.org>
