@@ -1231,6 +1231,24 @@
 	};
 };
 
+/*
+ * The front ends' only directions: no route ever connects the other one,
+ * which fails to open (PipeWire's pro-audio probe tries every PCM both ways).
+ */
+&q6asmdai {
+	dai@0 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia1: speakers */
+	};
+
+	dai@1 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia2: headphones */
+	};
+
+	dai@2 {
+		direction = <Q6ASM_DAI_TX>;	/* MultiMedia3: mics */
+	};
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/sm6225/motorola/hawao/adsp.mdt";
 	status = "okay";
