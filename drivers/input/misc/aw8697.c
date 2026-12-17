@@ -666,12 +666,26 @@ static int aw8697_probe(struct i2c_client *client)
 static int aw8697_suspend(struct device *dev)
 {
 	struct aw8697_data *haptics = dev_get_drvdata(dev);
+	int err;
 
-	cancel_work_sync(&haptics->play_work);
-	return aw8697_stop(haptics);
+	/* The force-feedback timer may still fire while I2C is suspended. */
+	disable_work_sync(&haptics->play_work);
+	err = aw8697_stop(haptics);
+	if (err)
+		enable_work(&haptics->play_work);
+
+	return err;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(aw8697_pm_ops, aw8697_suspend, NULL);
+static int aw8697_resume(struct device *dev)
+{
+	struct aw8697_data *haptics = dev_get_drvdata(dev);
+
+	enable_work(&haptics->play_work);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(aw8697_pm_ops, aw8697_suspend, aw8697_resume);
 
 static const struct i2c_device_id aw8697_id[] = {
 	{ "aw8695" },
