@@ -58,12 +58,15 @@
 		/*
 		 * Xiaomi reused the Odin root model string in vili's Android 13
 		 * DTBO (xiaomi,board-id = <8 0>), so discriminate by the
-		 * bootloader's hardware SKU argument. The phone has no
+		 * bootloader's hardware SKU argument. The model still tells
+		 * vili apart from other Lahaina MTP phones, such as the
+		 * OnePlus 9. The phone has no
 		 * init_boot partition: the boot ramdisk rides in boot.img
 		 * behind the kernel and follows vendor_boot's ramdisk.
 		 */
 		fdt-handoff {
 			stock-compatible = "qcom,lahaina-mtp", "qcom,lahaina";
+			stock-model = "Odin based on Qualcomm Technologies, Inc SM8350";
 			stock-bootargs = "androidboot.product.hardware.sku=viligl",
 					 "androidboot.product.hardware.sku=viliin",
 					 "androidboot.product.hardware.sku=vilijp",
