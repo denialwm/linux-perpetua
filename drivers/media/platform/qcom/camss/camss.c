@@ -5948,7 +5948,10 @@ static int camss_link_entities(struct camss *camss)
 				}
 	} else {
 		for (i = 0; i < camss->res->csid_num; i++)
-			for (k = 0; k < camss->res->vfe_num; k++)
+			for (k = 0; k < camss->res->vfe_num; k++) {
+				if (camss->res->csid_vfe_paired && k != i)
+					continue;
+
 				for (j = 0; j < camss->vfe[k].res->line_num; j++) {
 					struct v4l2_subdev *csid = &camss->csid[i].subdev;
 					struct v4l2_subdev *vfe = &camss->vfe[k].line[j].subdev;
@@ -5960,11 +5963,11 @@ static int camss_link_entities(struct camss *camss)
 								    0);
 					if (ret < 0) {
 						camss_link_err(camss, csid->entity.name,
-							       vfe->entity.name,
-							       ret);
+							       vfe->entity.name, ret);
 						return ret;
 					}
 				}
+			}
 	}
 
 	return 0;
@@ -6981,6 +6984,7 @@ static const struct camss_resources sm7250_resources = {
 	.csiphy_num = ARRAY_SIZE(csiphy_res_sm7250),
 	.csid_num = ARRAY_SIZE(csid_res_sm7250),
 	.vfe_num = ARRAY_SIZE(vfe_res_sm7250),
+	.csid_vfe_paired = true,
 };
 
 static const struct camss_resources sm8250_resources = {

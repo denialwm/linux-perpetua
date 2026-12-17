@@ -131,6 +131,8 @@ struct camss_resources {
 	const unsigned int vfe_num;
 	/* The widest frame the pipeline takes, if more than 8191 */
 	const unsigned int max_width;
+	/* CSID i can only feed VFE i (no crossbar between the blocks) */
+	bool csid_vfe_paired;
 };
 
 struct camss_cdm;
