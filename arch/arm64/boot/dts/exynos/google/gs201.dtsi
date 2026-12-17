@@ -43,6 +43,7 @@
 		pinctrl1 = &pinctrl_far_alive;
 		pinctrl4 = &pinctrl_peric0;
 		pinctrl5 = &pinctrl_peric1;
+		pinctrl6 = &pinctrl_hsi1;
 		pinctrl7 = &pinctrl_hsi2;
 	};
 
