@@ -731,7 +731,11 @@
 		vdd_ts:
 		vreg_l3c_3p0: ldo3 {
 			regulator-name = "vreg_l3c_3p0";
-			/* The touchscreen's vdd, fixed as in the stock DT. */
+			/*
+			 * The touchscreen's vdd. Fixed at 3.008 V, which works;
+			 * a boot with it at 3.3 V (the vendor driver's value)
+			 * froze, but that was not shown to be the cause.
+			 */
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -964,8 +968,27 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* nxp,tfa9873 (EAR speaker codec) @ 34 */
-	/* nxp,tfa9873 (Main speaker codec) @ 35 */
+	/* Earpiece, also the top speaker */
+	tfa_ear: audio-codec@34 {
+		compatible = "nxp,tfa9873";
+		reg = <0x34>;
+		/*
+		 * Both amplifiers share this reset line (stock gives it only to
+		 * 0x34); it is pulsed when 0x34 probes, which is before 0x35.
+		 */
+		reset-gpios = <&tlmm 101 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Earpiece";
+		#sound-dai-cells = <0>;
+	};
+
+	/* Bottom speaker */
+	tfa_main: audio-codec@35 {
+		compatible = "nxp,tfa9873";
+		reg = <0x35>;
+		nxp,tdm-slot = <1>;
+		sound-name-prefix = "Speaker";
+		#sound-dai-cells = <0>;
+	};
 };
 
 &i2c9 {
@@ -1251,6 +1274,26 @@
 	};
 };
 
+&mi2s0_data0 {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_data1 {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_sclk {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_ws {
+	drive-strength = <8>;
+	bias-disable;
+};
+
 &qfprom {
 	vcc-supply = <&vdd_qfprom>;
 };
@@ -1291,6 +1334,38 @@
 &remoteproc_wpss {
 	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/wpss.mdt";
 	status = "okay";
+};
+
+&sound {
+	compatible = "nothing,spacewar-sndcard";
+	model = "Nothing Phone (1)";
+
+	pinctrl-0 = <&mi2s0_sclk>, <&mi2s0_ws>, <&mi2s0_data0>, <&mi2s0_data1>;
+	pinctrl-names = "default";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mi2s-playback-dai-link {
+		link-name = "Primary MI2S Playback";
+
+		codec {
+			sound-dai = <&tfa_ear>, <&tfa_main>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
 };
 
 &spi13 {
