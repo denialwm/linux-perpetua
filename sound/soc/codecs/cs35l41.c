@@ -326,6 +326,53 @@ static SOC_VALUE_ENUM_SINGLE_DECL(cs35l41_dsprx2_enum,
 static const struct snd_kcontrol_new dsp_rx2_mux =
 	SOC_DAPM_ENUM("DSPRX2 SRC", cs35l41_dsprx2_enum);
 
+static const char * const cs35l41_vpbr_rel_rate_text[] = {
+	"5ms", "10ms", "25ms", "50ms", "100ms", "250ms", "500ms", "1000ms"
+};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_rel_rate, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_REL_RATE_SHIFT,
+			    cs35l41_vpbr_rel_rate_text);
+
+static const char * const cs35l41_vpbr_wait_text[] = {
+	"10ms", "100ms", "250ms", "500ms"
+};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_wait, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_WAIT_SHIFT, cs35l41_vpbr_wait_text);
+
+static const char * const cs35l41_vpbr_atk_rate_text[] = {
+	"2.5us", "5us", "10us", "25us", "50us", "100us", "250us", "500us"
+};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_atk_rate, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_ATK_RATE_SHIFT,
+			    cs35l41_vpbr_atk_rate_text);
+
+static const char * const cs35l41_vpbr_atk_vol_text[] = {
+	"0.0625dB", "0.125dB", "0.25dB", "0.5dB",
+	"0.75dB", "1dB", "1.25dB", "1.5dB"
+};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_atk_vol, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_ATK_VOL_SHIFT,
+			    cs35l41_vpbr_atk_vol_text);
+
+static const char * const cs35l41_vpbr_thld1_text[] = {
+	"2.402", "2.449", "2.497", "2.544", "2.592", "2.639", "2.687", "2.734",
+	"2.782", "2.829", "2.877", "2.924", "2.972", "3.019", "3.067", "3.114",
+	"3.162", "3.209", "3.257", "3.304", "3.352", "3.399", "3.447", "3.494",
+	"3.542", "3.589", "3.637", "3.684", "3.732", "3.779", "3.827", "3.874"
+};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_thld1, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_THLD_SHIFT, cs35l41_vpbr_thld1_text);
+
+static const char * const cs35l41_vpbr_en_text[] = {"Disabled", "Enabled"};
+
+static SOC_ENUM_SINGLE_DECL(cs35l41_vpbr_enable, CS35L41_PWR_CTRL3, 12,
+			    cs35l41_vpbr_en_text);
+
 static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 	SOC_SINGLE("ASPTX1 Diagnostic Switch", CS35L41_SP_ENABLES,
 		   CS35L41_ASP_TX1_EN_SHIFT, 1, 0),
@@ -338,6 +385,14 @@ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 8,
 			 0, 7, 0),
 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
+	SOC_ENUM("VPBR Release Rate", cs35l41_vpbr_rel_rate),
+	SOC_ENUM("VPBR Wait", cs35l41_vpbr_wait),
+	SOC_ENUM("VPBR Attack Rate", cs35l41_vpbr_atk_rate),
+	SOC_ENUM("VPBR Attack Volume", cs35l41_vpbr_atk_vol),
+	SOC_SINGLE_RANGE("VPBR Max Attenuation", CS35L41_VPBR_CFG,
+			 CS35L41_VPBR_MAX_ATT_SHIFT, 0, 15, 0),
+	SOC_ENUM("VPBR Threshold 1", cs35l41_vpbr_thld1),
+	SOC_ENUM("VPBR Enable", cs35l41_vpbr_enable),
 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
 	SOC_SINGLE("HW Noise Gate Threshold", CS35L41_NG_CFG, 0, 7, 0),
@@ -468,6 +523,13 @@ static irqreturn_t cs35l41_irq(int irq, void *data)
 		cs35l41_boost_enable(cs35l41, 0);
 		cs35l41_error_release(cs35l41, CS35L41_BST_SHORT_ERR, CS35L41_BST_SHORT_ERR_RLS);
 		cs35l41_boost_enable(cs35l41, 1);
+		ret = IRQ_HANDLED;
+	}
+
+	if (status[0] & CS35L41_VPBR_FLAG) {
+		dev_crit_ratelimited(cs35l41->dev, "VPBR Flag!\n");
+		regmap_write(cs35l41->regmap, CS35L41_IRQ1_STATUS1,
+			     CS35L41_VPBR_FLAG);
 		ret = IRQ_HANDLED;
 	}
 
@@ -924,6 +986,7 @@ static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
 static int cs35l41_set_pdata(struct cs35l41_private *cs35l41)
 {
 	struct cs35l41_hw_cfg *hw_cfg = &cs35l41->hw_cfg;
+	u32 val;
 	int ret;
 
 	if (!hw_cfg->valid)
@@ -941,6 +1004,12 @@ static int cs35l41_set_pdata(struct cs35l41_private *cs35l41)
 	if (hw_cfg->dout_hiz <= CS35L41_ASP_DOUT_HIZ_MASK && hw_cfg->dout_hiz >= 0)
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_HIZ_CTRL, CS35L41_ASP_DOUT_HIZ_MASK,
 				   hw_cfg->dout_hiz);
+
+	if (!device_property_read_u32(cs35l41->dev, "cirrus,hw-noise-gate-select",
+				      &val))
+		regmap_update_bits(cs35l41->regmap, CS35L41_NG_CFG,
+				   CS35L41_HW_NG_SEL_MASK,
+				   val << CS35L41_HW_NG_SEL_SHIFT);
 
 	return 0;
 }
@@ -1147,6 +1216,21 @@ static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 
 	dsp = &cs35l41->dsp;
 	dsp->part = "cs35l41";
+	if (device_property_read_bool(cs35l41->dev, "cirrus,fwname-use-revid")) {
+		switch (cs35l41->revid) {
+		case CS35L41_REVID_A0:
+			dsp->part = "cs35l41-revA";
+			break;
+		case CS35L41_REVID_B0:
+			dsp->part = "cs35l41-revB0";
+			break;
+		case CS35L41_REVID_B2:
+			dsp->part = "cs35l41-revB2";
+			break;
+		}
+	}
+	dsp->tuning_has_prefix = device_property_read_bool(cs35l41->dev,
+							   "cirrus,tuning-has-prefix");
 	dsp->fw = 9; /* 9 is WM_ADSP_FW_SPK_PROT in wm_adsp.c */
 	dsp->toggle_preload = true;
 
@@ -1351,6 +1435,7 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 		goto err;
 	}
 
+	cs35l41->revid = reg_revid;
 	mtl_revid = reg_revid & CS35L41_MTLREVID_MASK;
 
 	/* CS35L41 will have even MTLREVID
