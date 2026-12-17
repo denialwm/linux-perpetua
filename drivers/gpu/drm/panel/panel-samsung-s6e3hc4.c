@@ -57,10 +57,10 @@
 
 /*
  * The panel's own always-on mode. While this is set, turning the output off
- * puts the panel in it instead of sleeping: the display driver IC keeps the
+ * puts the panel in it instead of blanking: the display driver IC keeps the
  * last frame and refreshes it at 10 Hz and 10 nits, so the display controller
  * can stop and the SoC sleep. Clearing it returns the panel to the normal
- * sleep path on the next blank.
+ * display-off path on the next blank.
  */
 static bool ambient;
 module_param(ambient, bool, 0644);
@@ -401,7 +401,7 @@ static int s6e3hc4_prepare(struct drm_panel *panel)
 	int ret;
 
 	guard(mutex)(&ctx->lock);
-	if (ctx->boot_on)
+	if (ctx->prepared && !ctx->in_aod)
 		return 0;
 	if (ctx->in_aod) {
 		/*
@@ -507,32 +507,29 @@ static int s6e3hc4_disable(struct drm_panel *panel)
 	return dsi_ctx.accum_err;
 }
 
-static int s6e3hc4_unprepare(struct drm_panel *panel)
+/*
+ * Keep the panel in DCS display-off between commits. Resetting it here
+ * stops frame-done interrupts on the next enable, even when the three
+ * supplies are sequenced again. The host masks the frame trigger before
+ * disable, so retaining the panel does not require continuous scanout.
+ * Release the rails when detaching the driver.
+ */
+static void s6e3hc4_power_off(struct s6e3hc4 *ctx)
 {
-	struct s6e3hc4 *ctx = to_s6e3hc4(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
 	guard(mutex)(&ctx->lock);
-	ctx->boot_on = false;
-	if (ctx->in_aod) {
-		/*
-		 * A held picture is the whole point: the driver IC keeps it and the
-		 * supplies stay up. prepare() leaves the mode and re-initialises.
-		 */
-		return 0;
-	}
+	if (!ctx->prepared)
+		return;
+
 	s6e3hc4_lhbm_stop(ctx);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 10);
 	mipi_dsi_dcs_nop_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
-
-	/* the panel loses its registers: only prepare() brings it back */
 	ctx->prepared = false;
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(s6e3hc4_supplies), ctx->supplies);
-
-	return 0;
 }
 
 /*
@@ -615,7 +612,6 @@ static const struct drm_panel_funcs s6e3hc4_panel_funcs = {
 	.prepare = s6e3hc4_prepare,
 	.enable = s6e3hc4_enable,
 	.disable = s6e3hc4_disable,
-	.unprepare = s6e3hc4_unprepare,
 	.get_modes = s6e3hc4_get_modes,
 	.set_refresh = s6e3hc4_set_refresh,
 	.can_set_refresh = s6e3hc4_can_set_refresh,
@@ -972,6 +968,7 @@ static void s6e3hc4_remove(struct mipi_dsi_device *dsi)
 	struct s6e3hc4 *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
 
+	s6e3hc4_power_off(ctx);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);
