@@ -1783,8 +1783,8 @@ static const struct s5p_mfc_variant mfc_drvdata_v15 = {
 	.port_num       = MFC_NUM_PORTS_V15,
 	.buf_size       = &buf_size_v15,
 	.fw_name[0]     = "s5p-mfc-v15.fw",
-	.clk_names	= {"mfc"},
-	.num_clocks	= 1,
+	.clk_names	= {"mfc", "mfc_gate"},
+	.num_clocks	= 2,
 	.clocks_optional = true,
 	/* The top MFC rate of Google's gs201 tables (mfc_freqs) */
 	.active_clk_rate = 666000000,
