@@ -380,6 +380,34 @@ static int vidioc_enum_framesizes(struct file *file, void *priv,
 	return 0;
 }
 
+/* The CAPTURE format the decoder will produce, from the context. */
+static void s5p_mfc_dec_fill_capture(struct s5p_mfc_ctx *ctx,
+				    struct v4l2_pix_format_mplane *pix_mp)
+{
+	/*
+	 * Width and height are the dimensions of the movie, the buffer is
+	 * bigger and further processing stages crop to this rectangle.
+	 */
+	pix_mp->width = ctx->buf_width;
+	pix_mp->height = ctx->buf_height;
+	pix_mp->field = V4L2_FIELD_NONE;
+	pix_mp->num_planes = ctx->dst_fmt->num_planes;
+	/* The format in which MFC outputs the decoded frame */
+	pix_mp->pixelformat = ctx->dst_fmt->fourcc;
+	pix_mp->plane_fmt[0].bytesperline = ctx->stride[0];
+	pix_mp->plane_fmt[0].sizeimage = ctx->luma_size;
+	pix_mp->plane_fmt[1].bytesperline = ctx->stride[1];
+	pix_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
+	/* NV12 in one buffer: the chroma follows the luma */
+	if (ctx->dst_fmt->num_planes == 1)
+		pix_mp->plane_fmt[0].sizeimage = s5p_mfc_dec_nv12_size(ctx);
+	if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+	    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YVU420M) {
+		pix_mp->plane_fmt[2].bytesperline = ctx->stride[2];
+		pix_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
+	}
+}
+
 /* Get format */
 static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
@@ -400,29 +428,7 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	    ctx->state >= MFCINST_HEAD_PARSED &&
 	    ctx->state < MFCINST_ABORT) {
 		/* This is run on CAPTURE (decode output) */
-		/* Width and height are set to the dimensions
-		   of the movie, the buffer is bigger and
-		   further processing stages should crop to this
-		   rectangle. */
-		pix_mp->width = ctx->buf_width;
-		pix_mp->height = ctx->buf_height;
-		pix_mp->field = V4L2_FIELD_NONE;
-		pix_mp->num_planes = ctx->dst_fmt->num_planes;
-		/* Set pixelformat to the format in which MFC
-		   outputs the decoded frame */
-		pix_mp->pixelformat = ctx->dst_fmt->fourcc;
-		pix_mp->plane_fmt[0].bytesperline = ctx->stride[0];
-		pix_mp->plane_fmt[0].sizeimage = ctx->luma_size;
-		pix_mp->plane_fmt[1].bytesperline = ctx->stride[1];
-		pix_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
-		/* NV12 in one buffer: the chroma follows the luma */
-		if (ctx->dst_fmt->num_planes == 1)
-			pix_mp->plane_fmt[0].sizeimage = s5p_mfc_dec_nv12_size(ctx);
-		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
-				V4L2_PIX_FMT_YVU420M) {
-			pix_mp->plane_fmt[2].bytesperline = ctx->stride[2];
-			pix_mp->plane_fmt[2].sizeimage = ctx->chroma_size_1;
-		}
+		s5p_mfc_dec_fill_capture(ctx, pix_mp);
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		/* This is run on OUTPUT
 		   The buffer contains compressed image
@@ -514,6 +520,18 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		 */
 		if (ctx->state == MFCINST_HEAD_PARSED)
 			s5p_mfc_hw_call(dev->mfc_ops, dec_calc_dpb_size, ctx);
+		/*
+		 * Return the format the decoder will produce, as G_FMT
+		 * would: a client switching to NV12 in one buffer cannot
+		 * know what it got from the unchanged request.
+		 */
+		if (ctx->state >= MFCINST_HEAD_PARSED &&
+		    ctx->state < MFCINST_ABORT)
+			s5p_mfc_dec_fill_capture(ctx, pix_mp);
+		else {
+			pix_mp->pixelformat = ctx->dst_fmt->fourcc;
+			pix_mp->num_planes = ctx->dst_fmt->num_planes;
+		}
 		ret = 0;
 		goto out;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
