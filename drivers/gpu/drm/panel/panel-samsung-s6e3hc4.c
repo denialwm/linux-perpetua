@@ -500,6 +500,10 @@ static int s6e3hc4_disable(struct drm_panel *panel)
 			 dsi_ctx.accum_err ? "commands failed" : "held by the panel");
 		return dsi_ctx.accum_err;
 	}
+	/* The DRM backlight callback normally blanked the panel first. */
+	if (ctx->display_off)
+		return 0;
+
 	s6e3hc4_display_off(&dsi_ctx);
 	if (!dsi_ctx.accum_err)
 		ctx->display_off = true;
@@ -800,6 +804,18 @@ static int s6e3hc4_bl_update_locked(struct backlight_device *bl)
 
 	if (backlight_is_blank(bl)) {
 		if (!ctx->display_off) {
+			/*
+			 * Ordinary blank has no AOD frame to preserve. Force
+			 * black for one 60 Hz frame before changing the panel
+			 * voltages. The next nonzero brightness exits pixel off.
+			 */
+			if (!READ_ONCE(ambient) && !ctx->pixel_off) {
+				mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x22);
+				if (dsi_ctx.accum_err)
+					return dsi_ctx.accum_err;
+				ctx->pixel_off = true;
+				mipi_dsi_msleep(&dsi_ctx, 20);
+			}
 			s6e3hc4_display_off(&dsi_ctx);
 			if (!dsi_ctx.accum_err)
 				ctx->display_off = true;
