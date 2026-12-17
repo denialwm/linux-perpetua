@@ -142,6 +142,7 @@ const struct iris_platform_data sm8450_data = {
 	.tz_cp_config_data = tz_cp_config_vpu2,
 	.tz_cp_config_data_size = ARRAY_SIZE(tz_cp_config_vpu2),
 	.num_vpp_pipe = 4,
+	.isolated_arp = true,
 	.max_session_count = 16,
 	.max_core_mbpf = 276480,
 	.max_core_mbps = 7833600,
