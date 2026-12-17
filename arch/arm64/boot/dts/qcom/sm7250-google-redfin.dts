@@ -17,6 +17,7 @@
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/usb/pd.h>
 
 #define PM7250B_SID 2
 #define PM7250B_SID1 3
@@ -26,6 +27,7 @@
 #include "pm8150l.dtsi"
 #include "pm7250b.dtsi"
 #include "sm7250-google-redfin-battery.dtsi"
+#include "sm7250-google-redfin-battery-cos.dtsi"
 
 /* Replace the family defaults with Google's carveout addresses. */
 /delete-node/ &camera_mem;
@@ -95,9 +97,17 @@
 		io-channel-names = "vbat", "batt-therm";
 		qcom,charger = <&pm7250b_charger>;
 		monitored-battery = <&battery_info>;
+		qcom,cos-battery = <&battery_info_cos>;
+		nvmem-cells = <&battery_gpn>, <&battery_cell>,
+			      <&battery_minf>, <&battery_cntb>;
+		nvmem-cell-names = "gpn", "cell", "minf", "cntb";
 		qcom,qg-base = <0x4800>;
 		voltage-min-microvolt = <3200000>;
 		voltage-max-microvolt = <4350000>;
+	};
+
+	wlc_charger: wlc-charger {
+		#cooling-cells = <2>;
 	};
 
 	gpio-keys {
@@ -347,6 +357,32 @@
 	maximum-speed = "high-speed";
 };
 
+&pm7250b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+		power-role = "sink";
+		data-role = "device";
+		try-power-role = "sink";
+		self-powered;
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM
+						   | PDO_FIXED_DATA_SWAP
+						   | PDO_FIXED_DUAL_ROLE)
+			     PDO_FIXED(9000, 2200, 0)>;
+		op-sink-microwatt = <18000000>;
+		vbus-supply = <&pm7250b_vbus>;
+	};
+};
+
+&pm7250b_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <1500000>;
+	status = "okay";
+};
+
 &usb_1_hsphy {
 	vdda-pll-supply = <&vreg_l5a_0p88>;
 	vdda18-supply = <&vreg_l12a_1p8>;
@@ -520,6 +556,20 @@
 	#cooling-cells = <2>;
 	power-supplies = <&battery>;
 	monitored-battery = <&battery_info>;
+	qcom,qg-base = <0x4800>;
+	google,fv-uv-resolution = <10000>;
+	google,fv-uv-margin-dpct = <1020>;
+	google,cv-range-accuracy = <100000>;
+	google,cv-otv-margin = <110000>;
+	google,cv-debounce-cnt = <3>;
+	google,cv-tier-ov-cnt = <1>;
+	google,cv-tier-switch-cnt = <3>;
+	google,cv-update-interval = <2000>;
+	google,zero-ibat-offset = <(-30500)>;
+	google,wlc-psy-name = "wireless";
+	google,wlc-charger = <&wlc_charger>;
+	google,wlc-thermal-mitigation = <1100000 500000 360000 110000>;
+	google,therm-wlc-overrides-fcc;
 
 	google,chg-temp-limits = <0 100 200 420 460 480 550>;
 	google,chg-cv-limits = <4200000 4300000 4390000 4410000 4430000
@@ -1102,6 +1152,35 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
+	battery_eeprom: eeprom@50 {
+		compatible = "atmel,24c08";
+		reg = <0x50>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			battery_gpn: battery-gpn@3 {
+				reg = <0x3 0xa>;
+			};
+
+			battery_cell: battery-cell@17 {
+				reg = <0x17 0x1>;
+			};
+
+			battery_minf: battery-minf@0 {
+				reg = <0x0 0x20>;
+			};
+
+			battery_cntb: battery-cntb@40 {
+				reg = <0x40 0x10>;
+			};
+		};
+	};
+
 	drv2624@5a {
 		compatible = "ti,drv2624";
 		reg = <0x5a>;
@@ -1570,6 +1649,26 @@
 			map5 {
 				trip = <&skin_critical>;
 				cooling-device = <&pm7250b_charger 8 8>;
+			};
+
+			map6 {
+				trip = <&skin_light_pre_lv1>;
+				cooling-device = <&wlc_charger 1 1>;
+			};
+
+			map7 {
+				trip = <&skin_moderate_pre_lv1>;
+				cooling-device = <&wlc_charger 2 2>;
+			};
+
+			map8 {
+				trip = <&skin_moderate_pre_lv3>;
+				cooling-device = <&wlc_charger 3 3>;
+			};
+
+			map9 {
+				trip = <&skin_critical>;
+				cooling-device = <&wlc_charger 4 4>;
 			};
 		};
 	};
