@@ -444,6 +444,11 @@
 	};
 };
 
+&iris {
+	firmware-name = "qcom/sm8475/asus/ai2202/vpu20_4v.mbn";
+	status = "okay";
+};
+
 &pcie0 {
 	max-link-speed = <2>;
 	status = "okay";
