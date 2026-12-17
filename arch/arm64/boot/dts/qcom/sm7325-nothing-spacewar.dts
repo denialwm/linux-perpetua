@@ -1450,6 +1450,8 @@
 	qcom,select-utmi-as-pipe-clk;
 	dr_mode = "otg";
 	usb-role-switch;
+	/* A device port until the connector's partner says otherwise */
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	/* Remove USB3 phy */
 	phys = <&usb_1_hsphy>;
