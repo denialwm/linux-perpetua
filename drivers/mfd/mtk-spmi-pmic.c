@@ -430,6 +430,10 @@ static const struct mtk_spmi_pmic_irq_grp mt6373_irq_groups[] = {
 	MTK_SPMI_PMIC_IRQ_GROUP(MT6373, MISC,	3, 56, 71),
 };
 
+static const struct mtk_spmi_pmic_irq_grp mt6685_irq_groups[] = {
+	MTK_SPMI_PMIC_IRQ_GROUP(MT6685, SCK,	0,  0,  0),
+};
+
 static const struct mtk_spmi_pmic_variant mt6363_variant = {
 	.pmic_irq = mt6363_irq_groups,
 	.num_groups = ARRAY_SIZE(mt6363_irq_groups),
@@ -452,6 +456,9 @@ static const struct mtk_spmi_pmic_variant mt6368_variant = {
 };
 
 static const struct mtk_spmi_pmic_variant mt6685_variant = {
+	.pmic_irq = mt6685_irq_groups,
+	.num_groups = ARRAY_SIZE(mt6685_irq_groups),
+	.con_reg_len = 6,
 	.chip_id_reg = MTK_SPMI_PMIC_REG_CHIP_ID,
 };
 
