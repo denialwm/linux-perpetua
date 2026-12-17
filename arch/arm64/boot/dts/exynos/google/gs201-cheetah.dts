@@ -53,6 +53,7 @@
 			stock-compatible = "google,GS201 Cheetah";
 			stock-model = "Cheetah";
 			keep-initrd;
+			keep-chosen = "plat", "config/imei1", "config/imei2";
 
 			wifi-address {
 				stock-path = "/chosen/config";
@@ -242,10 +243,57 @@
 		};
 	};
 
+	modem {
+		compatible = "samsung,s5300";
+		enable-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gph1 3 GPIO_ACTIVE_LOW>;
+		warm-reset-gpios = <&gph1 6 GPIO_ACTIVE_LOW>;
+		pmic-reset-gpios = <&gpa0 3 GPIO_ACTIVE_LOW>;
+		pda-active-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		ap2cp-wakeup-gpios = <&gph0 2 GPIO_ACTIVE_HIGH>;
+		dump-noti-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+		ps-hold-gpios = <&gpa8 2 GPIO_ACTIVE_HIGH>;
+		cp2ap-wakeup-gpios = <&gpa8 3 GPIO_ACTIVE_HIGH>;
+		phone-active-gpios = <&gpa8 4 GPIO_ACTIVE_HIGH>;
+		memory-region = <&cp_msi_mem>;
+		firmware-name = "google/gs201-modem/modem.bin";
+		samsung,pcie-device = <&modem_pci>;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <1>;
 		ranges;
+
+		/*
+		 * Modem shared memory, stock's layout: 8 MiB of IPC, and 32 MiB
+		 * for the packet buffers split as 28 MiB down + 4 MiB up, plus
+		 * the page its MSIs land on.
+		 */
+		cp_ipc: cp-ipc@ea400000 {
+			reg = <0x0 0xea400000 0x800000>;
+			no-map;
+		};
+
+		cp_pktproc_dl: cp-pktproc-dl@e8000000 {
+			reg = <0x0 0xe8000000 0x1c00000>;
+			no-map;
+		};
+
+		/*
+		 * Right after the downlink buffers: stock reserves one
+		 * contiguous 32 MiB PKTPROC region and the CP firmware
+		 * expects the uplink half at 0x1c00000 from its start.
+		 */
+		cp_pktproc_ul: cp-pktproc-ul@e9c00000 {
+			reg = <0x0 0xe9c00000 0x400000>;
+			no-map;
+		};
+
+		cp_msi_mem: cp-msi@f6200000 {
+			reg = <0x0 0xf6200000 0x1000>;
+			no-map;
+		};
 
 		wifi_dma_pool: wifi-dma-pool {
 			compatible = "restricted-dma-pool";
@@ -903,4 +951,32 @@
 			led-max-microamp = <50000>;
 		};
 	};
+};
+
+/* The S5300 starts on PCIe, including the first ROM transfer. */
+&pcie_0 {
+	status = "okay";
+	memory-region = <&cp_msi_mem>;
+
+	pcie@0,0 {
+		compatible = "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		modem_pci: modem@0,0 {
+			compatible = "pci144d,a5a5";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			memory-region = <&cp_ipc>, <&cp_pktproc_dl>,
+					<&cp_pktproc_ul>;
+			memory-region-names = "ipc", "pktproc-dl", "pktproc-ul";
+		};
+	};
+};
+
+&pcie_0_phy {
+	status = "okay";
 };
