@@ -302,6 +302,32 @@
 		vin-supply = <&vreg_bob>;
 	};
 
+	/* Stock goodix_fp: fp-gpio-power, a load switch on GPIO 2 */
+	vreg_fp_3p3: regulator-fp {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp_3p3";
+
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+
+		gpio = <&tlmm 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		vin-supply = <&vreg_bob>;
+	};
+
+	/*
+	 * Goodix under-display optical sensor (G3S family, goodixfp64 in QTEE).
+	 * Its SPI bus (QUP SE14) belongs to the secure world; Linux only powers,
+	 * resets and watches the interrupt (stock fp-gpio-reset 61, fp-gpio-irq 34).
+	 */
+	fingerprint {
+		compatible = "goodix,g3s";
+		reset-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp_3p3>;
+	};
+
 	vreg_camf_vdig_1p1: regulator-camf-vdig {
 		compatible = "regulator-fixed";
 		regulator-name = "vreg_camf_vdig_1p1";
