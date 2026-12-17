@@ -497,14 +497,19 @@ static int s6e3hc4_prepare(struct drm_panel *panel)
 		return aod_ctx.accum_err;
 	}
 
-	{
-		ret = regulator_bulk_enable(ARRAY_SIZE(s6e3hc4_supplies),
-					    ctx->supplies);
-		if (ret < 0)
-			return ret;
-		/* the vendor driver waits 5 ms between VDDI and VDDD/VCI */
-		usleep_range(5000, 6000);
+	/* VDDI must settle before VDDD and VCI are turned on. */
+	ret = regulator_enable(ctx->supplies[0].consumer);
+	if (ret)
+		return ret;
+	usleep_range(5000, 6000);
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(s6e3hc4_supplies) - 1,
+				    &ctx->supplies[1]);
+	if (ret) {
+		regulator_disable(ctx->supplies[0].consumer);
+		return ret;
 	}
+	usleep_range(5000, 6000);
 
 	s6e3hc4_reset(ctx);
 
