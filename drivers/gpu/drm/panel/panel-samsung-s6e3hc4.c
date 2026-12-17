@@ -63,19 +63,7 @@
  * sleep path on the next blank.
  */
 static bool ambient;
-static bool live_ambient;
-module_param(live_ambient, bool, 0444);
-MODULE_PARM_DESC(live_ambient,
-		 "Switch immediately for compositors that keep scanning in AOD");
-
-static struct s6e3hc4 *s6e3hc4_active;
-static int s6e3hc4_ambient_set(const char *val,
-			       const struct kernel_param *kp);
-static const struct kernel_param_ops s6e3hc4_ambient_ops = {
-	.set = s6e3hc4_ambient_set,
-	.get = param_get_bool,
-};
-module_param_cb(ambient, &s6e3hc4_ambient_ops, &ambient, 0644);
+module_param(ambient, bool, 0644);
 MODULE_PARM_DESC(ambient,
 		 "Hold the last picture in low-power mode on output disable");
 
@@ -318,27 +306,6 @@ static void s6e3hc4_display_off(struct mipi_dsi_multi_context *ctx)
 	s6e3hc4_lock_lvl2(ctx);
 }
 
-/*
- * The always-on picture over a running desktop: the panel's low-power refresh
- * and 10 nit brightness without switching the display off, for a compositor
- * that keeps scanning. The same registers as the parked mode, minus the
- * display off/on sync around them.
- */
-static void s6e3hc4_aod_live_enter(struct mipi_dsi_multi_context *ctx)
-{
-	s6e3hc4_unlock_lvl2(ctx);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x24);	/* AOD on */
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x52, 0x94);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0x94, 0x01, 0x07, 0x98, 0x02);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xb9, 0x51);	/* fixed TE */
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x18, 0xbd);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xbd, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xbd, 0x25);	/* 10 Hz idle */
-	s6e3hc4_freq_update(ctx);
-	s6e3hc4_lock_lvl2(ctx);
-	mipi_dsi_dcs_write_seq_multi(ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x00, 0x04);
-}
-
 static void s6e3hc4_aod_live_exit(struct s6e3hc4 *panel,
 				  struct mipi_dsi_multi_context *ctx)
 {
@@ -425,44 +392,6 @@ static void s6e3hc4_aod_exit(struct mipi_dsi_multi_context *ctx)
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x20);	/* AOD off */
 	s6e3hc4_lock_lvl2(ctx);
 	mipi_dsi_msleep(ctx, 20);
-}
-
-static int s6e3hc4_ambient_set(const char *val, const struct kernel_param *kp)
-{
-	struct s6e3hc4 *ctx = s6e3hc4_active;
-	bool on;
-	int ret = kstrtobool(val, &on);
-
-	if (ret)
-		return ret;
-	WRITE_ONCE(ambient, on);
-	/*
-	 * Denial writes the switch just before DPMS off. Let disable()
-	 * stop frame transfers before programming AOD, and let prepare()
-	 * restore the panel on wake. Entering here as well reprograms
-	 * the panel mid-scan and then enters AOD a second time.
-	 */
-	if (!live_ambient || !ctx)
-		return 0;
-
-	guard(mutex)(&ctx->lock);
-	if (!ctx->prepared)
-		return 0;
-	if (on && !ctx->in_aod) {
-		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-
-		s6e3hc4_aod_live_enter(&dsi_ctx);
-		ctx->in_aod = true;
-		dev_info(&ctx->dsi->dev, "always-on picture: on\n");
-	} else if (!on && ctx->in_aod) {
-		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-
-		s6e3hc4_aod_live_exit(ctx, &dsi_ctx);
-		ctx->in_aod = false;
-		s6e3hc4_bl_update_locked(ctx->bl);
-		dev_info(&ctx->dsi->dev, "always-on picture: off\n");
-	}
-	return 0;
 }
 
 static int s6e3hc4_prepare(struct drm_panel *panel)
@@ -985,8 +914,6 @@ static int s6e3hc4_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
-	/* the always-on switch's callback needs the panel */
-	s6e3hc4_active = ctx;
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
