@@ -93,6 +93,9 @@
 		qcom,micbias3-microvolt = <1800000>;
 		/* The WCD9370 has three; the binding asks for four */
 		qcom,micbias4-microvolt = <1800000>;
+		/* Stock's headset button thresholds (bengal.c def_wcd_mbhc_cal) */
+		qcom,mbhc-buttons-vthreshold-microvolt = <88000 138000 237000 500000
+							  500000 500000 500000 500000>;
 		qcom,rx-device = <&wcd937x_rx>;
 		qcom,tx-device = <&wcd937x_tx>;
 		#sound-dai-cells = <1>;
