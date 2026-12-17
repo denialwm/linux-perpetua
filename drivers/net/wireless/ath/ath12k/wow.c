@@ -1027,12 +1027,12 @@ int ath12k_wow_init(struct ath12k *ar)
 		return 0;
 
 	/*
-	 * On PCIe hosts that do not hold the link through suspend (no PCIe DRV),
-	 * WCN7850/WCN7860 cannot wake from D3hot and link teardown while in M3
-	 * WoW resets the SoC. Do not advertise WoWLAN there so the radio powers
-	 * down cleanly into D3cold instead.
+	 * On a host that powers the link off in suspend (a device tree host
+	 * without PCIe DRV), link teardown while WCN7850/WCN7860 sits in M3 WoW
+	 * resets the SoC. Do not advertise WoWLAN there so the radio powers
+	 * down cleanly into D3cold instead. ACPI hosts keep it.
 	 */
-	if (ar->ab->hif.bus == ATH12K_BUS_PCI && !ar->ab->suspend_keeps_link)
+	if (ar->ab->hif.bus == ATH12K_BUS_PCI && ar->ab->suspend_drops_link)
 		return 0;
 
 	ar->wow.wowlan_support = ath12k_wowlan_support;
