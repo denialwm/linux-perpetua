@@ -8,7 +8,6 @@
  */
 #include <linux/cpuidle.h>
 #include <linux/suspend.h>
-#include <linux/tick.h>
 #include <linux/livepatch.h>
 #include "sched.h"
 #include "smp.h"
@@ -131,33 +130,6 @@ void __cpuidle default_idle_call(void)
 	instrumentation_end();
 }
 
-#ifdef CONFIG_SUSPEND
-static void __cpuidle default_s2idle_call(void)
-{
-	bool irqs_were_enabled = false;
-
-	instrumentation_begin();
-	if (!current_clr_polling_and_test()) {
-		tick_freeze();
-		stop_critical_timings();
-
-		ct_cpuidle_enter();
-		arch_cpu_idle();
-		if (!irqs_disabled()) {
-			raw_local_irq_disable();
-			irqs_were_enabled = true;
-		}
-		ct_cpuidle_exit();
-
-		WARN_ON_ONCE(irqs_were_enabled);
-		tick_unfreeze();
-		start_critical_timings();
-	}
-	local_irq_enable();
-	instrumentation_end();
-}
-#endif
-
 static int call_cpuidle_s2idle(struct cpuidle_driver *drv,
 			       struct cpuidle_device *dev,
 			       u64 max_latency_ns)
@@ -222,12 +194,6 @@ static void cpuidle_idle_call(bool stop_tick)
 	}
 
 	if (cpuidle_not_available(drv, dev)) {
-#ifdef CONFIG_SUSPEND
-		if (IS_ENABLED(CONFIG_ARM64) && idle_should_enter_s2idle()) {
-			default_s2idle_call();
-			goto exit_idle;
-		}
-#endif
 		idle_call_stop_or_retain_tick(stop_tick);
 
 		default_idle_call();
