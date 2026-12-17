@@ -1,0 +1,5 @@
+# Nothing Phone (1)
+name='Nothing Phone (1)'
+vendor=qcom
+soc=sm7325
+boot=android-gki
