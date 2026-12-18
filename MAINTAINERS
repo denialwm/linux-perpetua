@@ -4424,6 +4424,7 @@ AWINIC AW21018 LED DRIVER
 L:	linux-leds@vger.kernel.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/leds/awinic,aw21018.yaml
+F:	drivers/leds/leds-aw21018.c
 
 AWINIC AW99706 WLED BACKLIGHT DRIVER
 M:	Junjie Cao <junjie.cao@linux.dev>

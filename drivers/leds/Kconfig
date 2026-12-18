@@ -137,6 +137,19 @@ config LEDS_AW200XX
 	  To compile this driver as a module, choose M here: the module
 	  will be called leds-aw200xx.
 
+config LEDS_AW21018
+	tristate "LED support for Awinic AW21018"
+	depends on LEDS_CLASS
+	depends on I2C
+	depends on GPIOLIB || COMPILE_TEST
+	help
+	  This option enables support for the Awinic AW21018, an 18-channel
+	  constant-current LED driver with 12-bit PWM, programmed over I2C.
+	  The Nothing Phone (1) drives its Glyph lights with it.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-aw21018.
+
 config LEDS_AW2013
 	tristate "LED support for Awinic AW2013"
 	depends on LEDS_CLASS && I2C && OF
