@@ -29,6 +29,14 @@ properties:
 
   monitored-battery: true
 
+  google,qgauge:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: The PMIC holding the QGauge
+          - description: The QGauge's base address in that PMIC
+    description: The QGauge whose ADC gives the battery current.
+
   voltage-min-microvolt:
     default: 3200000
     deprecated: true
@@ -53,5 +61,6 @@ examples:
         compatible = "google,barbet-battery";
         io-channels = <&pm7250b_adc 0x84>;
         monitored-battery = <&battery>;
+        google,qgauge = <&pm7250b 0x4800>;
     };
 ...
