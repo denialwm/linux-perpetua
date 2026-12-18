@@ -4420,6 +4420,11 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/pci/hws/
 
+AWINIC AW21018 LED DRIVER
+L:	linux-leds@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/leds/awinic,aw21018.yaml
+
 AWINIC AW99706 WLED BACKLIGHT DRIVER
 M:	Junjie Cao <junjie.cao@linux.dev>
 S:	Maintained
