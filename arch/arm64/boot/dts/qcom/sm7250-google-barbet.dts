@@ -854,15 +854,52 @@
 		};
 	};
 
+	/*
+	 * The back of the phone. Stock Android throttled from 41 C here
+	 * through its thermal HAL and shut down at 59 C; the kernel keeps
+	 * the device from getting too hot to hold without one: the big
+	 * cores and the GPU from 45 C, every core from 49 C.
+	 */
 	skin-thermal {
-		polling-delay-passive = <0>;
+		polling-delay-passive = <2000>;
 		thermal-sensors = <&pm8150_adc_tm 1>;
 
 		trips {
-			active-config0 {
-				temperature = <125000>;
-				hysteresis = <1000>;
+			skin_hot: skin-hot {
+				temperature = <45000>;
+				hysteresis = <2000>;
 				type = "passive";
+			};
+
+			skin_hotter: skin-hotter {
+				temperature = <49000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin-critical {
+				temperature = <59000>;
+				hysteresis = <1000>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&skin_hot>;
+				cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+
+			map1 {
+				trip = <&skin_hotter>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			};
 		};
 	};
