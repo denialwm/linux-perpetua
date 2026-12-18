@@ -1095,7 +1095,118 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* awinic,aw21018 (Glyph LED) @ 20 */
+	/*
+	 * Glyph lights. Stock: aw210xx_led@20 in the yupik-qrd overlay. Channel
+	 * names and per-channel scaling from notrealOS; bar-1..8 run top to
+	 * bottom (channels 7, 14, 13, 9, 11, 8, 10, 12). Channels 5 and 17
+	 * are not used.
+	 */
+	led-controller@20 {
+		compatible = "awinic,aw21018";
+		reg = <0x20>;
+		enable-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&glyph_en_default>;
+		pinctrl-names = "default";
+		awinic,global-current = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			label = "glyph:diagonal";
+			awinic,scaling = <0x44>;
+		};
+
+		led@1 {
+			reg = <1>;
+			label = "glyph:ring-1";
+			awinic,scaling = <0x90>;
+		};
+
+		led@2 {
+			reg = <2>;
+			label = "glyph:ring-2";
+			awinic,scaling = <0x90>;
+		};
+
+		led@3 {
+			reg = <3>;
+			label = "glyph:ring-3";
+			awinic,scaling = <0xd6>;
+		};
+
+		led@4 {
+			reg = <4>;
+			label = "glyph:ring-4";
+			awinic,scaling = <0x3e>;
+		};
+
+		led@6 {
+			reg = <6>;
+			label = "glyph:camera";
+			awinic,scaling = <0xb2>;
+		};
+
+		led@7 {
+			reg = <7>;
+			label = "glyph:bar-1";
+			awinic,scaling = <0x06>;
+		};
+
+		led@8 {
+			reg = <8>;
+			label = "glyph:bar-6";
+			awinic,scaling = <0x06>;
+		};
+
+		led@9 {
+			reg = <9>;
+			label = "glyph:bar-4";
+			awinic,scaling = <0x06>;
+		};
+
+		led@10 {
+			reg = <10>;
+			label = "glyph:bar-7";
+			awinic,scaling = <0x06>;
+		};
+
+		led@11 {
+			reg = <11>;
+			label = "glyph:bar-5";
+			awinic,scaling = <0x06>;
+		};
+
+		led@12 {
+			reg = <12>;
+			label = "glyph:bar-8";
+			awinic,scaling = <0x06>;
+		};
+
+		led@13 {
+			reg = <13>;
+			label = "glyph:bar-3";
+			awinic,scaling = <0x06>;
+		};
+
+		led@14 {
+			reg = <14>;
+			label = "glyph:bar-2";
+			awinic,scaling = <0x06>;
+		};
+
+		led@15 {
+			reg = <15>;
+			label = "glyph:dot";
+			awinic,scaling = <0x06>;
+		};
+
+		led@16 {
+			reg = <16>;
+			label = "glyph:red";
+			awinic,scaling = <0x46>;
+		};
+	};
 
 	typec-mux@42 {
 		compatible = "fcs,fsa4480";
@@ -1307,6 +1418,14 @@
 		input-enable;
 		power-source = <1>;
 	};
+};
+
+&pm8350b_haptics {
+	/* Stock: 1.27 V RMS LRA, so a peak of sqrt(2) x 1.27 V; 170 Hz */
+	qcom,vmax-microvolt = <1800000>;
+	qcom,lra-period-us = <5880>;
+
+	status = "okay";
 };
 
 &pm8350c_flash {
@@ -1679,6 +1798,13 @@
 &tlmm {
 	/* 56-59: Fingerprint reader (SPI) */
 	gpio-reserved-ranges = <56 4>;
+
+	glyph_en_default: glyph-en-default-state {
+		pins = "gpio18";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
 		pins = "gpio28";
