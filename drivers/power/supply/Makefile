@@ -76,6 +76,7 @@ obj-$(CONFIG_AB8500_BM)		+= ab8500_bmdata.o ab8500_charger.o ab8500_fg.o ab8500_
 obj-$(CONFIG_CHARGER_CPCAP)	+= cpcap-charger.o
 obj-$(CONFIG_CHARGER_CPS8601)	+= cps8601-pen-charger.o
 obj-$(CONFIG_CHARGER_MT5806)	+= mt5806-pen-charger.o
+obj-$(CONFIG_CHARGER_NU1669)	+= nu1669-charger.o
 obj-$(CONFIG_CHARGER_ISP1704)	+= isp1704_charger.o
 obj-$(CONFIG_CHARGER_MAX8903)	+= max8903_charger.o
 obj-$(CONFIG_CHARGER_TWL4030)	+= twl4030_charger.o

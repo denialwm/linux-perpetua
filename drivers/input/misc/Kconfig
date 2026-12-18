@@ -126,6 +126,16 @@ config INPUT_ATMEL_CAPTOUCH
 	  To compile this driver as a module, choose M here: the
 	  module will be called atmel_captouch.
 
+config INPUT_ONEPLUS_ALERT_SLIDER
+	tristate "OnePlus alert slider (dual IST8801 Hall sensors)"
+	depends on I2C
+	help
+	  Say Y here to enable support for the three-position alert slider
+	  found on OnePlus phones, sensed by a pair of IST8801 Hall sensors.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called oneplus-alert-slider.
+
 config INPUT_AW86927
 	tristate "Awinic AW86927 Haptic Driver Support"
 	depends on I2C && INPUT

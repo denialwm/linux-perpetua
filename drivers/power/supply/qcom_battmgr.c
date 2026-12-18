@@ -16,6 +16,9 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/reboot.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/machine.h>
+#include <linux/regulator/of_regulator.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
 #include <linux/spinlock.h>
@@ -33,6 +36,7 @@ enum qcom_battmgr_variant {
 	QCOM_BATTMGR_SM8550,
 	QCOM_BATTMGR_X1E80100,
 	OPLUS_BATTMGR_KAANAPALI,
+	OPLUS_BATTMGR_SM8350,
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
 	XIAOMI_BATTMGR_SM8350,
@@ -171,6 +175,28 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define OPLUS_USB_OTG_BOOST_CURRENT			59
 #define OPLUS_CHG_EN					70
 #define OPLUS_SET_PDO					71
+
+/*
+ * Kaanapali: the boost converter for the wireless charging coil. The
+ * firmware has no interlock and no timeout for it: it boosts until the host
+ * stops it. The current limit is the one USB OTG sets.
+ */
+#define OPLUS_DC_BOOST_EN				114
+#define OPLUS_DC_BOOST_VOLTAGE				117
+#define OPLUS_DC_BOOST_CURRENT				120
+
+/*
+ * The battery the wireless boost may draw on: no cell below 3.5 V, as the
+ * stock charger stops OTG near it, and no warmer than 45 degC, the upper
+ * end of the battery's discharge-time charge range. Our choice; stock
+ * transmits regardless of either.
+ */
+#define WLS_BOOST_MIN_CELL_MV			3500
+#define WLS_BOOST_MAX_DECIDEGC			450
+
+#define WLS_BOOST_MIN_UV				5000000
+#define WLS_BOOST_STEP_UV				50000
+#define WLS_BOOST_N_VOLTAGES				101
 
 /* Kaanapali: the source capabilities of the PD contract, in a fixed buffer. */
 #define BATTMGR_OPLUS_READ_BUFFER			0x10004
@@ -484,6 +510,12 @@ struct qcom_battmgr_charge_limit {
 struct qcom_battmgr {
 	struct device *dev;
 	struct pmic_glink_client *client;
+	/*
+	 * Held across a request; @detached is set before the client is
+	 * released, while the power supplies may still be read.
+	 */
+	struct mutex send_lock;
+	bool detached;
 
 	enum qcom_battmgr_variant variant;
 
@@ -491,6 +523,23 @@ struct qcom_battmgr {
 	struct power_supply *bat_psy;
 	struct power_supply *usb_psy;
 	struct power_supply *wls_psy;
+	/*
+	 * The wireless receiver a Kaanapali board names, whose input its
+	 * firmware does not report, and the notifier that follows it.
+	 */
+	struct fwnode_handle *wls_rx;
+	struct notifier_block wls_nb;
+	/*
+	 * Kaanapali: the wireless charging boost, where the board describes
+	 * it: the voltage selector and current limit the consumer set, an
+	 * event for it, and whether the host left the boost on.
+	 */
+	struct regulator_dev *wls_boost;
+	struct work_struct wls_boost_work;
+	unsigned long wls_boost_event;
+	int wls_boost_sel;
+	u32 wls_boost_ma;
+	bool wls_boost_on;
 	/*
 	 * The pack fuel gauge measuring the battery, if the board has one:
 	 * then it is the battery, @bat_psy, and the firmware's is not shown.
@@ -564,6 +613,7 @@ struct qcom_battmgr {
 	int poll_status;
 	int poll_percent;
 	bool poll_online;
+	bool poll_wls;
 	unsigned int poll_usb_type;
 	/* Polls in a row that found the battery below its voltage floor. */
 	unsigned int vbat_low;
@@ -630,6 +680,10 @@ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t
 	unsigned long left;
 	u32 opcode = le32_to_cpu(request->hdr.opcode);
 	int ret;
+
+	guard(mutex)(&battmgr->send_lock);
+	if (battmgr->detached)
+		return -ENODEV;
 
 	spin_lock_irqsave(&battmgr->rx_lock, flags);
 	reinit_completion(&battmgr->ack);
@@ -1072,13 +1126,35 @@ static bool qcom_battmgr_oplus_charge_held(struct qcom_battmgr *battmgr)
 	}
 }
 
+/* Whether the wireless receiver the board names feeds the charger now. */
+static bool qcom_battmgr_oplus_wls_online(struct qcom_battmgr *battmgr)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	bool online = false;
+
+	if (!battmgr->wls_rx)
+		return false;
+
+	psy = power_supply_get_by_reference(dev_fwnode(battmgr->dev),
+					    "oneplus,wireless-receiver");
+	if (IS_ERR_OR_NULL(psy))
+		return false;
+
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val))
+		online = val.intval;
+	power_supply_put(psy);
+
+	return online;
+}
+
 /* Called with @battmgr->lock held. Whether a source is attached now. */
 static bool qcom_battmgr_oplus_source_online(struct qcom_battmgr *battmgr)
 {
 	/* A failed read keeps the state read before. */
 	qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ONLINE, 0);
 
-	return battmgr->usb.online;
+	return battmgr->usb.online || qcom_battmgr_oplus_wls_online(battmgr);
 }
 
 /*
@@ -2725,6 +2801,10 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	notification = le32_to_cpu(msg->notification);
 	notification &= 0xff;
 
+	/* Any event may be a source or OTG the boost must give way to. */
+	if (READ_ONCE(battmgr->wls_boost_on))
+		schedule_work(&battmgr->wls_boost_work);
+
 	/* The Oplus events describe the USB input; supplies of it reread it. */
 	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 	    battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -2798,7 +2878,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
-		power_supply_changed(battmgr->wls_psy);
+		if (battmgr->wls_psy)
+			power_supply_changed(battmgr->wls_psy);
 		break;
 	default:
 		dev_err(battmgr->dev, "unknown notification: %#x\n", notification);
@@ -3553,6 +3634,219 @@ static void qcom_battmgr_kaanapali_check_limit(struct qcom_battmgr *battmgr)
 			 "the firmware keeps a charge limit in SDAM, which stops charging in any OS until cleared\n");
 }
 
+/*
+ * Called with @battmgr->lock held. Whether the wireless boost may run now;
+ * a read that fails counts as a no.
+ */
+static int qcom_battmgr_wls_boost_allowed(struct qcom_battmgr *battmgr)
+{
+	u32 in_status;
+
+	if (!battmgr->service_up)
+		return -ENODEV;
+	/* OTG takes the same converter's current limit. */
+	if (battmgr->oplus.otg_state || battmgr->oplus.otg_on)
+		return -EBUSY;
+	if (qcom_battmgr_oplus_get(battmgr, OPLUS_USB_IN_STATUS, &in_status))
+		return -EIO;
+	if (in_status)
+		return -EBUSY;
+
+	if (qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_TEMP, 0))
+		return -EIO;
+	if (battmgr->status.temperature >= WLS_BOOST_MAX_DECIDEGC) {
+		dev_warn(battmgr->dev, "no wireless boost: battery at %d.%d degC\n",
+			 battmgr->status.temperature / 10, battmgr->status.temperature % 10);
+		return -ERANGE;
+	}
+	/* The gauge buffer read for the temperature has the cells too. */
+	if (battmgr->oplus.series_cells &&
+	    battmgr->oplus.gauge[OPLUS_GAUGE_CELL_MIN_MV] < WLS_BOOST_MIN_CELL_MV) {
+		dev_warn(battmgr->dev, "no wireless boost: a cell at %u mV\n",
+			 battmgr->oplus.gauge[OPLUS_GAUGE_CELL_MIN_MV]);
+		return -ERANGE;
+	}
+
+	return 0;
+}
+
+/* Called with @battmgr->lock held. */
+static int qcom_battmgr_wls_boost_off(struct qcom_battmgr *battmgr)
+{
+	battmgr->wls_boost_on = false;
+
+	return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+					     OPLUS_DC_BOOST_EN, 0);
+}
+
+/* Called with @battmgr->lock held. */
+static int qcom_battmgr_wls_boost_set_voltage(struct qcom_battmgr *battmgr)
+{
+	u32 mv = (WLS_BOOST_MIN_UV + battmgr->wls_boost_sel * WLS_BOOST_STEP_UV) / 1000;
+
+	return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+					     OPLUS_DC_BOOST_VOLTAGE, mv);
+}
+
+static int qcom_battmgr_wls_boost_enable(struct regulator_dev *rdev)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	if (battmgr->wls_boost_sel < 0) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	ret = qcom_battmgr_wls_boost_allowed(battmgr);
+	if (ret)
+		goto out;
+
+	ret = qcom_battmgr_wls_boost_set_voltage(battmgr);
+	if (!ret && battmgr->wls_boost_ma)
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+						    OPLUS_DC_BOOST_CURRENT,
+						    battmgr->wls_boost_ma);
+	if (!ret) {
+		/* On before the request: one that times out may have landed. */
+		battmgr->wls_boost_on = true;
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+						    OPLUS_DC_BOOST_EN, 1);
+	}
+	if (ret)
+		qcom_battmgr_wls_boost_off(battmgr);
+out:
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+static int qcom_battmgr_wls_boost_disable(struct regulator_dev *rdev)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_wls_boost_off(battmgr);
+	/* A stopped firmware is turned off again when it is back. */
+	if (!battmgr->service_up)
+		ret = 0;
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+static int qcom_battmgr_wls_boost_is_enabled(struct regulator_dev *rdev)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+
+	return READ_ONCE(battmgr->wls_boost_on);
+}
+
+static int qcom_battmgr_wls_boost_set_voltage_sel(struct regulator_dev *rdev,
+						  unsigned int sel)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+	int ret = 0;
+
+	mutex_lock(&battmgr->lock);
+	battmgr->wls_boost_sel = sel;
+	if (battmgr->wls_boost_on)
+		ret = qcom_battmgr_wls_boost_set_voltage(battmgr);
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+/* The firmware does not report the voltage: this is what the host set. */
+static int qcom_battmgr_wls_boost_get_voltage_sel(struct regulator_dev *rdev)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+
+	return READ_ONCE(battmgr->wls_boost_sel);
+}
+
+static int qcom_battmgr_wls_boost_set_current_limit(struct regulator_dev *rdev,
+						    int min_ua, int max_ua)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+	int ret = 0;
+
+	mutex_lock(&battmgr->lock);
+	battmgr->wls_boost_ma = max_ua / 1000;
+	if (battmgr->wls_boost_on)
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+						    OPLUS_DC_BOOST_CURRENT,
+						    battmgr->wls_boost_ma);
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+static int qcom_battmgr_wls_boost_get_current_limit(struct regulator_dev *rdev)
+{
+	struct qcom_battmgr *battmgr = rdev_get_drvdata(rdev);
+	u32 ma = READ_ONCE(battmgr->wls_boost_ma);
+
+	return ma ? ma * 1000 : -ENODATA;
+}
+
+static const struct regulator_ops qcom_battmgr_wls_boost_ops = {
+	.enable = qcom_battmgr_wls_boost_enable,
+	.disable = qcom_battmgr_wls_boost_disable,
+	.is_enabled = qcom_battmgr_wls_boost_is_enabled,
+	.list_voltage = regulator_list_voltage_linear,
+	.map_voltage = regulator_map_voltage_linear,
+	.set_voltage_sel = qcom_battmgr_wls_boost_set_voltage_sel,
+	.get_voltage_sel = qcom_battmgr_wls_boost_get_voltage_sel,
+	.set_current_limit = qcom_battmgr_wls_boost_set_current_limit,
+	.get_current_limit = qcom_battmgr_wls_boost_get_current_limit,
+};
+
+static const struct regulator_desc qcom_battmgr_wls_boost_desc = {
+	.name = "wls-boost",
+	.ops = &qcom_battmgr_wls_boost_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.min_uV = WLS_BOOST_MIN_UV,
+	.uV_step = WLS_BOOST_STEP_UV,
+	.n_voltages = WLS_BOOST_N_VOLTAGES,
+};
+
+/*
+ * Stop the boost for a source or OTG, or take it as off once the firmware
+ * stopped, and tell its consumer.
+ */
+static void qcom_battmgr_wls_boost_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr,
+						    wls_boost_work);
+	unsigned long event;
+
+	mutex_lock(&battmgr->lock);
+	event = battmgr->wls_boost_event;
+	battmgr->wls_boost_event = 0;
+	if (battmgr->wls_boost_on) {
+		if (!battmgr->service_up) {
+			battmgr->wls_boost_on = false;
+			event = REGULATOR_EVENT_FAIL;
+		} else if (qcom_battmgr_wls_boost_allowed(battmgr)) {
+			qcom_battmgr_wls_boost_off(battmgr);
+			event = REGULATOR_EVENT_FORCE_DISABLE;
+		}
+	}
+	mutex_unlock(&battmgr->lock);
+
+	if (!event)
+		return;
+
+	dev_warn(battmgr->dev, "wireless boost %s\n",
+		 event == REGULATOR_EVENT_FAIL ?
+		 "on as the charger firmware stopped" : "stopped");
+	regulator_notifier_call_chain(battmgr->wls_boost, event, NULL);
+}
+
 static void qcom_battmgr_enable_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
@@ -3588,6 +3882,19 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 			!in_status;
 		battmgr->oplus.otg_on = battmgr->oplus.otg_state;
 		schedule_work(&battmgr->oplus_otg_work);
+
+		/*
+		 * A boost left by an earlier kernel, or on over a firmware
+		 * restart, which its consumer is told about.
+		 */
+		if (battmgr->wls_boost) {
+			if (battmgr->wls_boost_on) {
+				battmgr->wls_boost_event = REGULATOR_EVENT_FAIL;
+				schedule_work(&battmgr->wls_boost_work);
+			}
+			if (qcom_battmgr_wls_boost_off(battmgr))
+				dev_err(battmgr->dev, "failed to turn the wireless boost off\n");
+		}
 
 		qcom_battmgr_kaanapali_check_limit(battmgr);
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -3908,6 +4215,13 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 		want = oplus->otg_state;
 	else
 		want = qcom_battmgr_oplus_otg_wanted(battmgr);
+	/* OTG takes the converter from the wireless coil. */
+	if (want && battmgr->wls_boost_on) {
+		qcom_battmgr_wls_boost_off(battmgr);
+		battmgr->wls_boost_event = REGULATOR_EVENT_FORCE_DISABLE;
+		schedule_work(&battmgr->wls_boost_work);
+	}
+
 	if (want && !oplus->otg_on) {
 		ret = qcom_battmgr_request_property(battmgr, set_op, boost_prop, 2000);
 		if (ret)
@@ -4479,11 +4793,17 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	bool bat_changed, usb_changed, policy_changed;
 	unsigned int usb_type;
 	int status, percent;
-	bool online;
+	bool online, wls;
 
 	/* The enable worker starts polling again when the service is back. */
 	if (!battmgr->service_up)
 		return;
+
+	wls = qcom_battmgr_oplus_wls_online(battmgr);
+
+	/* The battery under a running wireless boost, checked as it polls. */
+	if (READ_ONCE(battmgr->wls_boost_on))
+		schedule_work(&battmgr->wls_boost_work);
 
 	if (qcom_battmgr_bat_oplus_update(battmgr, POWER_SUPPLY_PROP_STATUS) ||
 	    qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CAPACITY) ||
@@ -4511,10 +4831,11 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	usb_changed = online != battmgr->poll_online ||
 		      usb_type != battmgr->poll_usb_type;
 	bat_changed = usb_changed || policy_changed || status != battmgr->poll_status ||
-		      percent != battmgr->poll_percent;
+		      percent != battmgr->poll_percent || wls != battmgr->poll_wls;
 	battmgr->poll_status = status;
 	battmgr->poll_percent = percent;
 	battmgr->poll_online = online;
+	battmgr->poll_wls = wls;
 	battmgr->poll_usb_type = usb_type;
 
 	if (usb_changed)
@@ -4534,7 +4855,8 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 out:
 	schedule_delayed_work(&battmgr->oplus_poll_work,
 			      battmgr->vbat_low ? OPLUS_SM8750_POLL_LOW :
-			      battmgr->poll_online ||
+			      battmgr->poll_online || battmgr->poll_wls ||
+			      READ_ONCE(battmgr->wls_boost_on) ||
 			      (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
 			       READ_ONCE(battmgr->oplus.otg_on)) ?
 			      OPLUS_SM8750_POLL_ONLINE :
@@ -4554,6 +4876,8 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	}
 
 	battmgr->service_up = false;
+	if (READ_ONCE(battmgr->wls_boost_on))
+		schedule_work(&battmgr->wls_boost_work);
 
 	/* A stopped firmware never answers: fail the waiter now. */
 	spin_lock_irqsave(&battmgr->rx_lock, flags);
@@ -4566,6 +4890,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 }
 
 static const struct of_device_id qcom_battmgr_of_variants[] = {
+	{ .compatible = "oneplus,sm8350-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8350 },
 	{ .compatible = "oneplus,sm8550-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8550 },
 	{ .compatible = "oneplus,sm8750-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8750 },
 	{ .compatible = "qcom,glymur-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
@@ -4582,9 +4907,93 @@ static const struct of_device_id qcom_battmgr_of_variants[] = {
 
 static char *qcom_battmgr_battery[] = { "battery" };
 
+static void qcom_battmgr_cancel_work(void *data)
+{
+	cancel_work_sync(data);
+}
+
+static int qcom_battmgr_wls_boost_init(struct qcom_battmgr *battmgr)
+{
+	struct regulator_config config = {};
+	struct regulator_init_data *init_data;
+	struct device *dev = battmgr->dev;
+	struct regulator_dev *rdev;
+	struct device_node *np;
+	int ret = 0;
+
+	np = of_get_child_by_name(dev->of_node, "regulator-wls-boost");
+	if (!np)
+		return 0;
+
+	battmgr->wls_boost_sel = -ENOTRECOVERABLE;
+
+	init_data = of_get_regulator_init_data(dev, np, &qcom_battmgr_wls_boost_desc);
+	if (!init_data) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	/* Nothing goes to the firmware before the consumer asks. */
+	init_data->constraints.apply_uV = false;
+
+	config.dev = dev;
+	config.driver_data = battmgr;
+	config.init_data = init_data;
+	config.of_node = np;
+
+	INIT_WORK(&battmgr->wls_boost_work, qcom_battmgr_wls_boost_worker);
+
+	rdev = devm_regulator_register(dev, &qcom_battmgr_wls_boost_desc, &config);
+	if (IS_ERR(rdev)) {
+		ret = dev_err_probe(dev, PTR_ERR(rdev),
+				    "failed to register the wireless boost\n");
+		goto out;
+	}
+	battmgr->wls_boost = rdev;
+
+	/* After the regulator, so the work is gone before it. */
+	ret = devm_add_action_or_reset(dev, qcom_battmgr_cancel_work,
+				       &battmgr->wls_boost_work);
+out:
+	of_node_put(np);
+
+	return ret;
+}
+
+/* Fail the requests to come: the client goes away right after this. */
+static void qcom_battmgr_detach(void *data)
+{
+	struct qcom_battmgr *battmgr = data;
+
+	guard(mutex)(&battmgr->send_lock);
+	battmgr->detached = true;
+}
+
 static void qcom_battmgr_put_gauge(void *data)
 {
 	power_supply_put(data);
+}
+
+static void qcom_battmgr_put_fwnode(void *data)
+{
+	fwnode_handle_put(data);
+}
+
+static void qcom_battmgr_unreg_notifier(void *data)
+{
+	power_supply_unreg_notifier(data);
+}
+
+/* Poll at once when the wireless receiver comes or goes. */
+static int qcom_battmgr_wls_notifier(struct notifier_block *nb,
+				     unsigned long event, void *data)
+{
+	struct qcom_battmgr *battmgr = container_of(nb, struct qcom_battmgr, wls_nb);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED && dev_fwnode(&psy->dev) == battmgr->wls_rx)
+		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
+
+	return NOTIFY_OK;
 }
 
 #if IS_ENABLED(CONFIG_I2C) && IS_ENABLED(CONFIG_OF_DYNAMIC)
@@ -4702,6 +5111,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	battmgr->dev = dev;
+	auxiliary_set_drvdata(adev, battmgr);
 
 	psy_cfg.drv_data = battmgr;
 	psy_cfg.fwnode = dev_fwnode(&adev->dev);
@@ -4712,6 +5122,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	psy_cfg_supply.num_supplicants = 1;
 
 	mutex_init(&battmgr->lock);
+	ret = devm_mutex_init(dev, &battmgr->send_lock);
+	if (ret)
+		return ret;
 	spin_lock_init(&battmgr->rx_lock);
 	init_completion(&battmgr->ack);
 	init_completion(&battmgr->service_ready);
@@ -4730,7 +5143,20 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	    !battmgr->oplus.series_cells)
 		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
+		struct fwnode_handle *rx;
+
+		rx = fwnode_find_reference(dev_fwnode(dev), "oneplus,wireless-receiver", 0);
+		if (!IS_ERR(rx)) {
+			battmgr->wls_rx = rx;
+			ret = devm_add_action_or_reset(dev, qcom_battmgr_put_fwnode, rx);
+			if (ret)
+				return ret;
+		}
+	}
+
+	if (battmgr->variant == OPLUS_BATTMGR_SM8350 ||
+	    battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_get_gauge(battmgr);
 		if (ret)
 			return ret;
@@ -4797,11 +5223,16 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					battmgr->design_uah = info->charge_full_design_uah;
 			}
 			psy_desc = &sm8350_usb_psy_desc;
-		} else {
+		} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 			ret = qcom_battmgr_gauge_battery(battmgr, &psy_cfg_supply);
 			if (ret)
 				return ret;
 			psy_desc = &oplus_sm8750_gauge_usb_psy_desc;
+		} else {
+			battmgr->bat_psy = battmgr->gauge;
+			battmgr->gauge_supplicant[0] = (char *)battmgr->gauge->desc->name;
+			psy_cfg_supply.supplied_to = battmgr->gauge_supplicant;
+			psy_desc = &sm8350_usb_psy_desc;
 		}
 
 		battmgr->usb_psy = devm_power_supply_register(dev, psy_desc, &psy_cfg_supply);
@@ -4809,10 +5240,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			return dev_err_probe(dev, PTR_ERR(battmgr->usb_psy),
 					     "failed to register USB power supply\n");
 
-		battmgr->wls_psy = devm_power_supply_register(dev, &sm8350_wls_psy_desc, &psy_cfg_supply);
-		if (IS_ERR(battmgr->wls_psy))
-			return dev_err_probe(dev, PTR_ERR(battmgr->wls_psy),
-					     "failed to register wireless charing power supply\n");
+		/* A named receiver reports the wireless input, not the firmware. */
+		if (!battmgr->wls_rx) {
+			battmgr->wls_psy = devm_power_supply_register(dev, &sm8350_wls_psy_desc,
+								      &psy_cfg_supply);
+			if (IS_ERR(battmgr->wls_psy))
+				return dev_err_probe(dev, PTR_ERR(battmgr->wls_psy),
+						     "failed to register wireless charing power supply\n");
+		}
 	}
 
 	ret = devm_work_autocancel(dev, &battmgr->enable_work,
@@ -4839,6 +5274,18 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	if (ret)
 		return ret;
 
+	/* After the poll work, so the notifier goes away before it. */
+	if (battmgr->wls_rx) {
+		battmgr->wls_nb.notifier_call = qcom_battmgr_wls_notifier;
+		ret = power_supply_reg_notifier(&battmgr->wls_nb);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(dev, qcom_battmgr_unreg_notifier,
+					       &battmgr->wls_nb);
+		if (ret)
+			return ret;
+	}
+
 	ret = devm_work_autocancel(dev, &battmgr->oplus_cid_work,
 				   qcom_battmgr_oplus_cid_worker);
 	if (ret)
@@ -4855,6 +5302,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 						       battmgr);
 	if (IS_ERR(battmgr->client))
 		return PTR_ERR(battmgr->client);
+
+	/*
+	 * The power supplies are registered before the client and go away
+	 * after it: a read in between must not reach the released client.
+	 */
+	ret = devm_add_action_or_reset(dev, qcom_battmgr_detach, battmgr);
+	if (ret)
+		return ret;
 
 	/* After the client, so the cooling device goes away before it. */
 	ret = qcom_battmgr_charge_limit_init(battmgr);
@@ -4880,6 +5335,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	if (ret)
 		return ret;
 
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI && IS_ENABLED(CONFIG_REGULATOR)) {
+		ret = qcom_battmgr_wls_boost_init(battmgr);
+		if (ret)
+			return ret;
+	}
+
 	pmic_glink_client_register(battmgr->client);
 
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
@@ -4894,9 +5355,24 @@ static const struct auxiliary_device_id qcom_battmgr_id_table[] = {
 };
 MODULE_DEVICE_TABLE(auxiliary, qcom_battmgr_id_table);
 
+/* Nothing in the firmware stops the wireless boost: stop it before power-off. */
+static void qcom_battmgr_shutdown(struct auxiliary_device *adev)
+{
+	struct qcom_battmgr *battmgr = auxiliary_get_drvdata(adev);
+
+	if (!battmgr || !battmgr->wls_boost)
+		return;
+
+	mutex_lock(&battmgr->lock);
+	if (battmgr->service_up)
+		qcom_battmgr_wls_boost_off(battmgr);
+	mutex_unlock(&battmgr->lock);
+}
+
 static struct auxiliary_driver qcom_battmgr_driver = {
 	.name = "pmic_glink_power_supply",
 	.probe = qcom_battmgr_probe,
+	.shutdown = qcom_battmgr_shutdown,
 	.id_table = qcom_battmgr_id_table,
 };
 

@@ -383,7 +383,6 @@ static int s5k5e9_set_pad_format(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *state,
 				 struct v4l2_subdev_format *fmt)
 {
-	struct s5k5e9 *s5k5e9 = to_s5k5e9(sd);
 	const struct s5k5e9_mode *mode;
 
 	mode = v4l2_find_nearest_size(s5k5e9_supported_modes,

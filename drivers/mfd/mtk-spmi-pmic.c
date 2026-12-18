@@ -13,6 +13,7 @@
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/gfp.h>
+#include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
@@ -122,11 +123,29 @@ static void mtk_spmi_pmic_irq_unmask(struct irq_data *d)
 	mtk_spmi_pmic_irq_set_unmasking(d, true);
 }
 
+static int mtk_spmi_pmic_irq_set_wake(struct irq_data *d, unsigned int on)
+{
+	struct mtk_spmi_pmic *pmic = irq_data_get_irq_chip_data(d);
+
+	return irq_set_irq_wake(pmic->irq, on);
+}
+
+/*
+ * The PMIC latches each interrupt in its status registers and the flow
+ * handler is the level one, whatever the specifier says: there is nothing
+ * to program. Record the type so that it shows as the device tree gives it.
+ */
+static int mtk_spmi_pmic_irq_set_type(struct irq_data *d, unsigned int type)
+{
+	return IRQ_SET_MASK_OK;
+}
+
 static struct irq_chip mtk_spmi_pmic_irq_chip = {
 	.name = "mtk-spmi-pmic",
 	.irq_mask = mtk_spmi_pmic_irq_mask,
 	.irq_unmask = mtk_spmi_pmic_irq_unmask,
-	.flags = IRQCHIP_SKIP_SET_WAKE,
+	.irq_set_type = mtk_spmi_pmic_irq_set_type,
+	.irq_set_wake = mtk_spmi_pmic_irq_set_wake,
 };
 
 static struct lock_class_key mtk_spmi_pmic_irq_lock_class, mtk_spmi_pmic_irq_request_class;
@@ -411,6 +430,10 @@ static const struct mtk_spmi_pmic_irq_grp mt6373_irq_groups[] = {
 	MTK_SPMI_PMIC_IRQ_GROUP(MT6373, MISC,	3, 56, 71),
 };
 
+static const struct mtk_spmi_pmic_irq_grp mt6685_irq_groups[] = {
+	MTK_SPMI_PMIC_IRQ_GROUP(MT6685, SCK,	0,  0,  0),
+};
+
 static const struct mtk_spmi_pmic_variant mt6363_variant = {
 	.pmic_irq = mt6363_irq_groups,
 	.num_groups = ARRAY_SIZE(mt6363_irq_groups),
@@ -433,6 +456,9 @@ static const struct mtk_spmi_pmic_variant mt6368_variant = {
 };
 
 static const struct mtk_spmi_pmic_variant mt6685_variant = {
+	.pmic_irq = mt6685_irq_groups,
+	.num_groups = ARRAY_SIZE(mt6685_irq_groups),
+	.con_reg_len = 6,
 	.chip_id_reg = MTK_SPMI_PMIC_REG_CHIP_ID,
 };
 

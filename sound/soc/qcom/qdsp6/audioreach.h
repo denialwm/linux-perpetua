@@ -2,6 +2,7 @@
 
 #ifndef __AUDIOREACH_H__
 #define __AUDIOREACH_H__
+#include <linux/sizes.h>
 #include <linux/types.h>
 #include <linux/soc/qcom/apr.h>
 #include <uapi/sound/snd_ar_tokens.h>
@@ -1126,7 +1127,22 @@ struct audioreach_module {
 	struct audioreach_module_priv_data *data;
 	/* Non-zero when the topology data of the module was rejected: no graph holding it opens */
 	int tplg_error;
+	/*
+	 * Parameters a module parameter control set, sent after the topology's
+	 * configuration whenever a graph holding the module opens. Under the
+	 * APM's lock.
+	 */
+	struct audioreach_kept_params *kept;
 };
+
+/* A parameter list of one module instance, each parameter padded to 8 bytes */
+struct audioreach_kept_params {
+	size_t len;
+	u8 data[] __aligned(8);
+};
+
+/* The most parameter bytes kept for one module */
+#define AR_KEPT_PARAMS_MAX	SZ_64K
 
 struct audioreach_module_config {
 	int	direction;
@@ -1186,6 +1202,8 @@ int audioreach_shared_memory_send_eos(struct q6apm_graph *graph);
 int audioreach_gain_set_vol_ctrl(struct q6apm *apm,
 				 const struct audioreach_module *module, int vol);
 int audioreach_check_param_list(const void *buf, size_t len, u32 iid);
+struct audioreach_kept_params *audioreach_merge_params(const struct audioreach_kept_params *kept,
+						       const void *params, size_t len);
 int audioreach_send_u32_param(struct q6apm_graph *graph,
 			      const struct audioreach_module *module,
 			      uint32_t param_id, uint32_t param_val);

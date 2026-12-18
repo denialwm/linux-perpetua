@@ -1564,7 +1564,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	/* If the device follows a DRM panel, configure panel follower */
 	if (drm_is_panel_follower(&client->dev)) {
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		devm_drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		drm_panel_add_follower(&client->dev, &ts->panel_follower);
 	}
 #endif
 
@@ -1819,6 +1819,12 @@ err_input_register_device_failed:
 err_input_dev_alloc_failed:
 err_panelwait_failed:
 err_chipvertrim_failed:
+#if defined(CONFIG_DRM_PANEL)
+	if (ts->panel_follower.panel) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.panel = NULL;
+	}
+#endif
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 err_spi_setup:
@@ -1850,6 +1856,13 @@ return:
 static void nvt_ts_remove(struct spi_device *client)
 {
 	NVT_LOG("Removing driver...\n");
+
+#if defined(CONFIG_DRM_PANEL)
+	if (ts->panel_follower.panel) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.panel = NULL;
+	}
+#endif
 
 	bTouchIsAwake = 0;
 
@@ -1952,12 +1965,17 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	bTouchIsAwake = 0;
 
 	/*
-	 * The panel stays powered while blanked, and the controller in it with
-	 * it: it waits for a double tap, not for the stylus.
+	 * Enter gesture mode and keep the IRQ enabled only when wake-on-touch
+	 * is enabled (the panel stays powered while blanked). Otherwise the
+	 * panel rails are about to turn off and the IRQ must stay disabled.
 	 */
 	nvt_set_pen_type(false);
-	ts->gesture = !nvt_cmd_store(NVT_CMD_GESTURE);
-	NVT_LOG("gesture mode %s\n", ts->gesture ? "on" : "failed");
+	if (device_may_wakeup(dev)) {
+		ts->gesture = !nvt_cmd_store(NVT_CMD_GESTURE);
+		NVT_LOG("gesture mode %s\n", ts->gesture ? "on" : "failed");
+	} else {
+		ts->gesture = false;
+	}
 	mutex_unlock(&ts->lock);
 
 	/* release all touches */
@@ -2321,6 +2339,8 @@ MODULE_DEVICE_TABLE(of, nvt_match_table);
 static int nvt_pm_suspend(struct device *dev)
 {
 	NVT_LOG("system enters into pm_suspend");
+	if (ts->event_wq)
+		flush_workqueue(ts->event_wq);
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
 	ts->irq_wake = ts->gesture && device_may_wakeup(dev) &&

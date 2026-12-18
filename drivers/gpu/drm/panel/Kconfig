@@ -994,6 +994,18 @@ config DRM_PANEL_RONBO_RB070D30
 	  Say Y here if you want to enable support for Ronbo Electronics
 	  RB070D30 1024x600 DSI panel.
 
+config DRM_PANEL_SAMSUNG_AMB655X
+	tristate "Samsung AMB655X DSI command mode panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here to enable support for the Samsung AMB655X
+	  6.55-inch 1080x2400 command mode AMOLED panel found in the
+	  OnePlus 9. It uses Display Stream Compression over MIPI DSI.
+	  The panel supports 120 Hz with a four-lane DSI link.
+	  The module is called panel-samsung-amb655x.
+
 config DRM_PANEL_SAMSUNG_AMS581VF01
 	tristate "Samsung AMS581VF01 panel"
 	depends on OF
@@ -1002,6 +1014,19 @@ config DRM_PANEL_SAMSUNG_AMS581VF01
 	help
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMS581VF01 FHD Plus (2340x1080@60Hz) CMD mode panel.
+
+config DRM_PANEL_SAMSUNG_AMS592YP01
+	tristate "Samsung AMS592YP01 panel"
+	depends on OF && GPIOLIB
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y or M here to enable the Samsung AMS592YP01 1080x2400
+	  120 Hz command mode OLED panel found in the ASUS Zenfone 9.
+	  This panel uses four MIPI DSI data lanes and VESA DSC 1.1
+	  compression, with brightness controlled through DCS.
 
 config DRM_PANEL_SAMSUNG_AMS639RQ08
 	tristate "Samsung AMS639RQ08 panel"

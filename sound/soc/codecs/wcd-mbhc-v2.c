@@ -1457,8 +1457,24 @@ EXPORT_SYMBOL(wcd_mbhc_start);
 
 void wcd_mbhc_stop(struct wcd_mbhc *mbhc)
 {
+	/*
+	 * The card frees the jack once this returns, while the detection
+	 * interrupts stay requested until wcd_mbhc_deinit(). Report to no jack
+	 * from now on and wait for the work that may still hold the old one.
+	 */
+	mutex_lock(&mbhc->lock);
+	mbhc->jack = NULL;
+	mutex_unlock(&mbhc->lock);
+
+	cancel_work_sync(&mbhc->mbhc_plug_detect_work);
+	cancel_delayed_work_sync(&mbhc->mbhc_btn_dwork);
+
+	mutex_lock(&mbhc->lock);
+	wcd_cancel_hs_detect_plug(mbhc, &mbhc->correct_plug_swch);
 	mbhc->current_plug = MBHC_PLUG_TYPE_NONE;
 	mbhc->hph_status = 0;
+	mutex_unlock(&mbhc->lock);
+
 	disable_irq_nosync(mbhc->intr_ids->hph_left_ocp);
 	disable_irq_nosync(mbhc->intr_ids->hph_right_ocp);
 }

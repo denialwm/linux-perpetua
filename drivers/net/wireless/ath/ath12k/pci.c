@@ -1674,6 +1674,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *pci_dev)
 {
 	enum ath12k_device_family device_id;
+	struct pci_host_bridge *host;
 	struct ath12k_pci *ab_pci;
 	struct ath12k_base *ab;
 	int ret;
@@ -1685,7 +1686,10 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	}
 
 	ab->dev = &pdev->dev;
-	ab->suspend_keeps_link = pci_find_host_bridge(pdev->bus)->suspend_keeps_link;
+	host = pci_find_host_bridge(pdev->bus);
+	ab->suspend_keeps_link = host->suspend_keeps_link;
+	ab->suspend_drops_link = !host->suspend_keeps_link &&
+				 dev_of_node(host->dev.parent);
 	ab_pci = ath12k_pci_priv(ab);
 	ab_pci->dev_id = pci_dev->device;
 	ab_pci->ab = ab;

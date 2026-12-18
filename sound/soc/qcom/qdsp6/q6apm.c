@@ -146,6 +146,51 @@ int q6apm_module_params(struct q6apm *apm, u32 iid, u32 opcode, const void *para
 	return ret;
 }
 
+/*
+ * Keep @params, a parameter list of module instance @iid checked by the
+ * caller, for every graph that opens with the module from now on:
+ * audioreach_set_media_format() sends it after the topology's configuration.
+ * A parameter replaces those of its ID kept before. Returns what was kept
+ * until now (NULL for nothing), which the caller frees or hands back to
+ * q6apm_module_restore_params(), or an ERR_PTR.
+ */
+struct audioreach_kept_params *
+q6apm_module_keep_params(struct q6apm *apm, u32 iid, const void *params, size_t len)
+{
+	struct audioreach_kept_params *old, *kept;
+	struct audioreach_module *mod;
+
+	guard(mutex)(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (!mod)
+		return ERR_PTR(-ENODEV);
+
+	old = mod->kept;
+	kept = audioreach_merge_params(old, params, len);
+	if (IS_ERR(kept))
+		return kept;
+
+	WRITE_ONCE(mod->kept, kept);
+	return old;
+}
+
+/* Put back what module instance @iid kept before q6apm_module_keep_params(). */
+void q6apm_module_restore_params(struct q6apm *apm, u32 iid,
+				 struct audioreach_kept_params *kept)
+{
+	struct audioreach_module *mod;
+
+	guard(mutex)(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (!mod) {
+		kfree(kept);
+		return;
+	}
+
+	kfree(mod->kept);
+	WRITE_ONCE(mod->kept, kept);
+}
+
 static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, uint32_t graph_id)
 {
 	struct audioreach_graph_info *info;

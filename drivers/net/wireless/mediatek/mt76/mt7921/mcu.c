@@ -3,6 +3,7 @@
 
 #include <linux/fs.h>
 #include <linux/firmware.h>
+#include <linux/in6.h>
 #include <linux/unaligned.h>
 #include <linux/of.h>
 #include "mt7921.h"
@@ -103,7 +104,230 @@ static int mt7921_mcu_read_eeprom(struct mt792x_dev *dev, u32 offset, u8 *val)
 	return 0;
 }
 
+static int
+mt7921_mcu_legacy_set_ps_profile(struct mt792x_dev *dev,
+				 struct ieee80211_vif *vif, u8 ps_profile)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 ps_profile; /* 0: CAM, 1: Max_PSP, 2: Fast_PSP */
+		u8 rsv[2];
+	} __packed req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.ps_profile = ps_profile,
+	};
+
+	if (vif->type != NL80211_IFTYPE_STATION)
+		return 0;
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_PS_PROFILE),
+				 &req, sizeof(req), false);
+}
+
 #ifdef CONFIG_PM
+
+struct mt7921_legacy_ipv4_addr {
+	__be32 ip;
+	__be32 mask;
+} __packed;
+
+struct mt7921_legacy_ipv4_list {
+	u8 bss_idx;
+	u8 addr_count;
+	u8 version;
+	u8 rsv;
+	struct mt7921_legacy_ipv4_addr addrs[IEEE80211_BSS_ARP_ADDR_LIST_LEN];
+} __packed;
+
+struct mt7921_legacy_ipv6_list {
+	u8 bss_idx;
+	u8 addr_count;
+	u8 rsv[2];
+	struct in6_addr addrs[IEEE80211_BSS_ARP_ADDR_LIST_LEN];
+} __packed;
+
+struct mt7921_legacy_gtk_rekey {
+	u8 kek[NL80211_KEK_LEN];
+	u8 kck[NL80211_KCK_LEN];
+	u8 replay_ctr[NL80211_REPLAY_CTR_LEN];
+	u8 bss_idx;
+	u8 rekey_mode; /* 0: offload on, 1: offload off */
+	u8 cur_key_id;
+	u8 rsv;
+	__le32 proto;
+	__le32 pairwise_cipher;
+	__le32 group_cipher;
+	__le32 key_mgmt;
+	__le32 mgmt_group_cipher;
+} __packed;
+
+struct mt7921_legacy_suspend_mode {
+	u8 bss_idx;
+	u8 enable;
+	u8 mdtim;
+	u8 wow_suspend;
+	u8 rsv[64];
+} __packed;
+
+static_assert(sizeof(struct mt7921_legacy_gtk_rekey) == 64);
+static_assert(sizeof(struct mt7921_legacy_suspend_mode) == 68);
+
+static void
+mt7921_mcu_legacy_rekey_key_iter(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 struct ieee80211_key_conf *key,
+				 void *data)
+{
+	struct mt7921_legacy_gtk_rekey *req = data;
+	u32 cipher;
+
+	if (key->cipher == WLAN_CIPHER_SUITE_TKIP)
+		cipher = BIT(3);
+	else if (key->cipher == WLAN_CIPHER_SUITE_CCMP)
+		cipher = BIT(4);
+	else
+		return;
+
+	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
+		req->proto = cpu_to_le32(key->cipher == WLAN_CIPHER_SUITE_TKIP ?
+					 NL80211_WPA_VERSION_1 :
+					 NL80211_WPA_VERSION_2);
+		req->pairwise_cipher = cpu_to_le32(cipher);
+		req->cur_key_id = key->keyidx;
+	} else {
+		req->group_cipher = cpu_to_le32(cipher);
+	}
+}
+
+static int
+mt7921_mcu_legacy_set_gtk_rekey(struct mt792x_dev *dev,
+				struct ieee80211_vif *vif, bool suspend)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt7921_legacy_gtk_rekey req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.rekey_mode = suspend ? 0 : 1,
+	};
+
+	if (!mvif->rekey_valid)
+		return 0;
+
+	if (suspend) {
+		rcu_read_lock();
+		ieee80211_iter_keys_rcu(mt76_hw(dev), vif,
+					mt7921_mcu_legacy_rekey_key_iter,
+					&req);
+		rcu_read_unlock();
+
+		if (!req.pairwise_cipher || !req.group_cipher)
+			return 0;
+
+		memcpy(req.kek, mvif->rekey_kek, NL80211_KEK_LEN);
+		memcpy(req.kck, mvif->rekey_kck, NL80211_KCK_LEN);
+		memcpy(req.replay_ctr, mvif->rekey_replay_ctr,
+		       NL80211_REPLAY_CTR_LEN);
+	}
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_GTK_REKEY_DATA),
+				 &req, sizeof(req), false);
+}
+
+static int
+mt7921_mcu_legacy_set_ip_addrs(struct mt792x_dev *dev,
+			       struct ieee80211_vif *vif, bool suspend)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt7921_legacy_ipv4_list req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.version = 1,
+	};
+	size_t len = offsetof(struct mt7921_legacy_ipv4_list, addrs);
+	u8 i, cnt = 0;
+
+	if (suspend) {
+		cnt = min_t(u8, vif->cfg.arp_addr_cnt,
+			    IEEE80211_BSS_ARP_ADDR_LIST_LEN);
+		req.addr_count = cnt;
+		for (i = 0; i < cnt; i++)
+			req.addrs[i].ip = vif->cfg.arp_addr_list[i];
+		len += cnt * sizeof(req.addrs[0]);
+	}
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_IP_ADDRESS),
+				 &req, len, false);
+}
+
+#if IS_ENABLED(CONFIG_IPV6)
+static int
+mt7921_mcu_legacy_set_ipv6_addrs(struct mt792x_dev *dev,
+				 struct ieee80211_vif *vif, bool suspend)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt7921_legacy_ipv6_list req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+	};
+	size_t len = offsetof(struct mt7921_legacy_ipv6_list, addrs);
+
+	if (suspend) {
+		spin_lock_bh(&dev->mt76.lock);
+		req.addr_count = min_t(u8, mvif->ipv6_addr_cnt,
+				       IEEE80211_BSS_ARP_ADDR_LIST_LEN);
+		if (req.addr_count)
+			memcpy(req.addrs, mvif->ipv6_addrs,
+			       req.addr_count * sizeof(req.addrs[0]));
+		spin_unlock_bh(&dev->mt76.lock);
+		len += req.addr_count * sizeof(req.addrs[0]);
+	}
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_IPV6_ADDRESS),
+				 &req, len, false);
+}
+#endif
+
+static int
+mt7921_mcu_legacy_set_suspend_mode(struct mt792x_dev *dev,
+				   struct ieee80211_vif *vif, bool suspend)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt7921_legacy_suspend_mode req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.enable = suspend ? 1 : 0,
+		.mdtim = 1,
+		.wow_suspend = suspend ? 1 : 0,
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_SUSPEND_MODE),
+				 &req, sizeof(req), false);
+}
+
+static void
+mt7921_mcu_legacy_set_suspend(struct mt792x_dev *dev,
+			      struct ieee80211_vif *vif, bool suspend)
+{
+	if (vif->type != NL80211_IFTYPE_STATION || !vif->cfg.assoc)
+		return;
+
+	if (suspend) {
+		mt7921_mcu_legacy_set_gtk_rekey(dev, vif, true);
+		mt7921_mcu_legacy_set_ip_addrs(dev, vif, true);
+#if IS_ENABLED(CONFIG_IPV6)
+		mt7921_mcu_legacy_set_ipv6_addrs(dev, vif, true);
+#endif
+		mt7921_mcu_legacy_set_ps_profile(dev, vif, 2);
+		mt7921_mcu_legacy_set_suspend_mode(dev, vif, true);
+	} else {
+		mt7921_mcu_legacy_set_suspend_mode(dev, vif, false);
+		mt7921_mcu_legacy_set_ip_addrs(dev, vif, false);
+#if IS_ENABLED(CONFIG_IPV6)
+		mt7921_mcu_legacy_set_ipv6_addrs(dev, vif, false);
+#endif
+		mt7921_mcu_legacy_set_gtk_rekey(dev, vif, false);
+		mt7921_mcu_legacy_set_ps_profile(dev, vif,
+						 vif->cfg.ps ? 2 : 0);
+	}
+}
 
 static int
 mt7921_mcu_set_ipv6_ns_filter(struct mt76_dev *dev,
@@ -133,13 +357,18 @@ mt7921_mcu_set_ipv6_ns_filter(struct mt76_dev *dev,
 
 void mt7921_mcu_set_suspend_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
-	if (IS_ENABLED(CONFIG_IPV6)) {
-		struct mt76_phy *phy = priv;
+	struct mt76_phy *phy = priv;
+	struct mt792x_dev *dev = container_of(phy->dev, struct mt792x_dev,
+					      mt76);
+	bool suspend = !test_bit(MT76_STATE_RUNNING, &phy->state);
 
-		mt7921_mcu_set_ipv6_ns_filter(phy->dev, vif,
-					      !test_bit(MT76_STATE_RUNNING,
-					      &phy->state));
+	if (dev->fw_legacy_cmd) {
+		mt7921_mcu_legacy_set_suspend(dev, vif, suspend);
+		return;
 	}
+
+	if (IS_ENABLED(CONFIG_IPV6))
+		mt7921_mcu_set_ipv6_ns_filter(phy->dev, vif, suspend);
 
 	mt76_connac_mcu_set_suspend_iter(priv, mac, vif);
 }
@@ -727,7 +956,7 @@ int mt7921_run_firmware(struct mt792x_dev *dev)
 		return err;
 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
 
-	return mt7921_mcu_fw_log_2_host(dev, 1);
+	return mt7921_mcu_fw_log_2_host(dev, dev->fw_legacy_cmd ? 0 : 1);
 }
 EXPORT_SYMBOL_GPL(mt7921_run_firmware);
 
@@ -1085,6 +1314,10 @@ int mt7921_mcu_uni_bss_ps(struct mt792x_dev *dev, struct ieee80211_vif *vif)
 
 	if (vif->type != NL80211_IFTYPE_STATION)
 		return -EOPNOTSUPP;
+
+	if (dev->fw_legacy_cmd)
+		return mt7921_mcu_legacy_set_ps_profile(dev, vif,
+							vif->cfg.ps ? 2 : 0);
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(BSS_INFO_UPDATE),
 				 &ps_req, sizeof(ps_req), true);

@@ -1137,6 +1137,7 @@ properties:
       - items:
           - enum:
               - microsoft,surface-duo2
+              - oneplus,lemonade
               - qcom,sm8350-hdk
               - qcom,sm8350-mtp
               - sony,pdx214-generic
@@ -1155,6 +1156,7 @@ properties:
 
       - items:
           - enum:
+              - asus,ai2202
               - nothing,pong
           - const: qcom,sm8475
 

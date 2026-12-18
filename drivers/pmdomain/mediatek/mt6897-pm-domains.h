@@ -65,7 +65,7 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6897[] = {
 					MT6897_TOP_AXI_PROT_EN_CONNSYS_CLR,
 					MT6897_TOP_AXI_PROT_EN_CONNSYS_STA),
 		},
-		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_ACTIVE_WAKEUP,
 	},
 	[MT6897_POWER_DOMAIN_AUDIO] = {
 		.name = "audio",

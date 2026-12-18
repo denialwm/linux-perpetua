@@ -143,6 +143,7 @@
 		vdd-supply = <&mt6368_vfp>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&fp_pins>;
+		wakeup-source;
 	};
 
 	sound {
@@ -696,6 +697,17 @@
 	mt6685: pmic@9 {
 		compatible = "mediatek,mt6685";
 		reg = <0x9 SPMI_USID>;
+		interrupts = <9 0 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		mt6685_rtc: rtc@580 {
+			compatible = "mediatek,mt6685-rtc";
+			reg = <0x580>;
+			interrupts = <9 0 IRQ_TYPE_LEVEL_HIGH>;
+		};
 	};
 };
 
