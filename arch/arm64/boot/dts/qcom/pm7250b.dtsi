@@ -38,7 +38,7 @@
 };
 
 &spmi_bus {
-	pmic@PM7250B_SID {
+	pm7250b: pmic@PM7250B_SID {
 		compatible = "qcom,pm7250b", "qcom,spmi-pmic";
 		reg = <PM7250B_SID SPMI_USID>;
 		#address-cells = <1>;
