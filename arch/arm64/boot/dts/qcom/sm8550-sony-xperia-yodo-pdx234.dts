@@ -155,6 +155,13 @@
 						remote-endpoint = <&usb_dp_qmpphy_out>;
 					};
 				};
+
+				port@2 {
+					reg = <2>;
+					pdx234_sbu_in: endpoint {
+						remote-endpoint = <&pdx234_sbu_out>;
+					};
+				};
 			};
 		};
 	};
@@ -290,6 +297,22 @@
 
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	usbdp-sbu-mux {
+		compatible = "sony,pdx234-sbu-mux", "gpio-sbu-mux";
+		enable-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		select-gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_sbu_default>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			pdx234_sbu_out: endpoint {
+				remote-endpoint = <&pdx234_sbu_in>;
+			};
+		};
 	};
 
 	wcn7850-pmu {
@@ -1091,6 +1114,14 @@
 &tlmm {
 	gpio-reserved-ranges = <32 8>;
 
+	pdx234_sbu_default: dp-sbu-default-state {
+		pins = "gpio50", "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
 	xperia_wcd_rst: wcd-reset-n-active-state {
 		pins = "gpio108";
 		function = "gpio";
@@ -1213,6 +1244,10 @@
 
 // PDX234 has two 4-lane D-PHY links. Only PHY0 is the PLL source.
 &mdss {
+	status = "okay";
+};
+
+&mdss_dp0 {
 	status = "okay";
 };
 
