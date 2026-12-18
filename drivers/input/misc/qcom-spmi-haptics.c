@@ -1042,7 +1042,13 @@ static int haptics_upload_effect(struct input_dev *dev,
 		}
 
 		priv->play_rate = (u8)buf[CUSTOM_DATA_RATE_IDX];
-		priv->vmax_mv   = (u32)clamp_val(buf[CUSTOM_DATA_VMAX_IDX], 0, VMAX_MV_MAX);
+		/*
+		 * Short FIFO waveforms may overdrive the actuator for a crisp
+		 * start (stock effects use twice the rated peak), but never more:
+		 * any client that can open the device chooses this value.
+		 */
+		priv->vmax_mv   = (u32)clamp_val(buf[CUSTOM_DATA_VMAX_IDX], 0,
+						 min(2 * h->vmax_mv, VMAX_MV_MAX));
 		length_us = haptics_fifo_length_us(h, priv->play_rate, data_len);
 		priv->length_ms = DIV_ROUND_UP_ULL(length_us, USEC_PER_MSEC);
 		if (effect->replay.length)
