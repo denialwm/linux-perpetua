@@ -1136,6 +1136,8 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 	if (!inst_hfi_gen2->packet)
 		return -EINVAL;
 
+	/* Stop may drop inst->lock while waiting for a firmware reply. */
+	inst_hfi_gen2->vp9_start_closed = true;
 	reinit_completion(&inst->completion);
 
 	iris_hfi_gen2_packet_session_command(inst,

@@ -3,6 +3,7 @@
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/of.h>
 #include <media/v4l2-mem2mem.h>
 
 #include "iris_hfi_gen2.h"
@@ -351,6 +352,7 @@ static int iris_hfi_gen2_handle_input_buffer(struct iris_inst *inst,
 static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 					      struct iris_hfi_buffer *hfi_buffer)
 {
+	struct iris_inst_hfi_gen2 *gen2 = to_iris_inst_hfi_gen2(inst);
 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
 	struct v4l2_m2m_buffer *m2m_buffer, *n;
 	struct iris_buffer *buf;
@@ -392,6 +394,30 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 	buf->attr |= BUF_ATTR_DEQUEUED;
 
 	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
+
+	/*
+	 * The Xperia 1 V firmware returns one unused VP9 capture buffer
+	 * before picture 0. It carries neither a picture type nor an error.
+	 * Reuse this buffer once, leaving it with the driver. Preserve every
+	 * real error and every drain, configuration change and stop response.
+	 */
+	if (inst->domain == DECODER && inst->codec == V4L2_PIX_FMT_VP9 &&
+	    !gen2->vp9_start_closed) {
+		gen2->vp9_start_closed = true;
+		if (inst->state == IRIS_INST_STREAMING && !inst->sequence_cap &&
+		    !(inst->sub_state & ~IRIS_INST_SUB_LOAD_RESOURCES) &&
+		    !hfi_buffer->flags && !gen2->hfi_frame_info.picture_type &&
+		    !buf->flags && !buf->data_size && !buf->data_offset &&
+		    buf->attr == BUF_ATTR_DEQUEUED &&
+		    of_property_match_string(inst->core->dev->of_node, "firmware-name",
+					 "qcom/sm8550/Sony/pdx234/vpu30_4v.mbn") == 0) {
+			buf->attr &= ~BUF_ATTR_DEQUEUED;
+			buf->timestamp = 0;
+			if (!iris_queue_buffer(inst, buf))
+				return 0;
+			buf->attr |= BUF_ATTR_DEQUEUED;
+		}
+	}
 
 	if (!buf->data_size && inst->state == IRIS_INST_STREAMING &&
 	    !(hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST)) {
