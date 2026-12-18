@@ -115,6 +115,7 @@ allOf:
               - qcom,apq8064-imem
               - qcom,msm8226-imem
               - qcom,msm8974-imem
+              - qcom,sm7250-imem
     then:
       properties:
         reboot-mode:
