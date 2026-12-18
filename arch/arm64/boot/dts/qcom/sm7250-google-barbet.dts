@@ -103,7 +103,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&key_vol_up_default>;
 
-		vol-up {
+		key-vol-up {
 			label = "Volume Up";
 			gpios = <&pm8150l_gpios 5 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_VOLUMEUP>;
@@ -167,7 +167,7 @@
 	};
 
 	smp2p-adsp {
-		sleepstate {
+		sleepstate-ap-to-adsp {
 			qcom,entry-name = "sleepstate";
 			#qcom,smem-state-cells = <1>;
 		};
@@ -455,7 +455,7 @@
 };
 
 &pm8150l_gpios {
-	key_vol_up_default: key-vol-up-default {
+	key_vol_up_default: key-vol-up-default-state {
 		pins = "gpio5";
 		function = "normal";
 		input-enable;
@@ -463,7 +463,7 @@
 		power-source = <0>;
 	};
 
-	amp_reset_left: amp-reset-left {
+	amp_reset_left: amp-reset-left-state {
 		pins = "gpio11";
 		function = "normal";
 		power-source = <1>;
@@ -472,7 +472,7 @@
 		output-high;
 	};
 
-	amp_reset_right: amp-reset-right {
+	amp_reset_right: amp-reset-right-state {
 		pins = "gpio10";
 		function = "normal";
 		power-source = <1>;
@@ -485,15 +485,17 @@
 &pm7250b_gpios {
 	pm7250b_adc_therm_default: adc-therm-default-state {
 		pins = "gpio8", "gpio12";
+		function = "normal";
 		bias-high-impedance;
 	};
 
-	drv2624_rst: drv2624-rst {
+	drv2624_rst: drv2624-rst-state {
 		pins = "gpio1";
+		function = "normal";
 		output-low;
 	};
 
-	audio_ldo1: audio-ldo1 {
+	audio_ldo1: audio-ldo1-state {
 		pins = "gpio6";
 		function = "normal";
 		power-source = <1>;
@@ -573,11 +575,7 @@
 			spi-cpol;
 			spi-cpha;
 			interrupt-parent = <&tlmm>;
-			interrupts = <65 IRQ_TYPE_NONE>, <11 IRQ_TYPE_NONE>;
-			interrupt-names = "irq", "handshake-ack";
-			irq-gpio = <&tlmm 65 GPIO_ACTIVE_HIGH>;
-			handshake-gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
-			handshake-ack-gpio = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+			interrupts = <65 IRQ_TYPE_NONE>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&rt5514_irq>, <&rt5514_ack>;
 		};
@@ -637,8 +635,8 @@
 		compatible = "realtek,rt5514";
 		reg = <0x57>;
 		#sound-dai-cells = <1>;
-		reset-gpio = <&tlmm 91 GPIO_ACTIVE_HIGH>;
-		handshake-gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		handshake-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&audio_ldo1>, <&rt5514_reset>,
 			    <&pri_tdm_active>, <&pri_tdm_ws_active>,
@@ -1020,28 +1018,28 @@
 		};
 	};
 
-	touch_spi_default: qupv3-se0-spi-default {
+	touch_spi_default: qupv3-se0-spi-default-state {
 		pins = "gpio42", "gpio43", "gpio44", "gpio45";
 		function = "qup00";
 		drive-strength = <6>;
 		bias-disable;
 	};
 
-	touch_spi_sleep: qupv3-se0-spi-sleep {
+	touch_spi_sleep: qupv3-se0-spi-sleep-state {
 		pins = "gpio42", "gpio43", "gpio44", "gpio45";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
 	};
 
-	ts_irq_default: ts-irq-default {
+	ts_irq_default: ts-irq-default-state {
 		pins = "gpio9";
 		function = "gpio";
 		bias-pull-up;
-		input-enable;
+		output-disable;
 	};
 
-	ts_reset_default: ts-reset-default {
+	ts_reset_default: ts-reset-default-state {
 		pins = "gpio8";
 		function = "gpio";
 		drive-strength = <2>;
@@ -1049,65 +1047,65 @@
 		output-low;
 	};
 
-	rt5514_reset: rt5514-reset {
+	rt5514_reset: rt5514-reset-state {
 		pins = "gpio91";
 		function = "gpio";
 		drive-strength = <2>;
 		output-high;
 	};
 
-	rt5514_spi_active: rt5514-spi-active {
+	rt5514_spi_active: rt5514-spi-active-state {
 		pins = "gpio29", "gpio30", "gpio31", "gpio32";
 		function = "qup04";
 		drive-strength = <6>;
 		bias-disable;
 	};
 
-	rt5514_spi_select: rt5514-spi-select {
+	rt5514_spi_select: rt5514-spi-select-state {
 		pins = "gpio66";
 		function = "gpio";
 		drive-strength = <2>;
 		output-high;
 	};
 
-	rt5514_irq: rt5514-irq {
+	rt5514_irq: rt5514-irq-state {
 		pins = "gpio65";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-		input-enable;
+		output-disable;
 	};
 
-	rt5514_ack: rt5514-ack {
+	rt5514_ack: rt5514-ack-state {
 		pins = "gpio11";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-		input-enable;
+		output-disable;
 	};
 
-	pri_tdm_active: pri-tdm-active {
+	pri_tdm_active: pri-tdm-active-state {
 		pins = "gpio49";
 		function = "pri_mi2s";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_ws_active: pri-tdm-ws-active {
+	pri_tdm_ws_active: pri-tdm-ws-active-state {
 		pins = "gpio50";
 		function = "pri_mi2s_ws";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_din_active: pri-tdm-din-active {
+	pri_tdm_din_active: pri-tdm-din-active-state {
 		pins = "gpio51";
 		function = "pri_mi2s";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_dout_active: pri-tdm-dout-active {
+	pri_tdm_dout_active: pri-tdm-dout-active-state {
 		pins = "gpio52";
 		function = "pri_mi2s";
 		drive-strength = <8>;
@@ -1271,28 +1269,28 @@
 			 <&q6afecc LPASS_HW_DCODEC_VOTE 1>;
 		clock-names = "core", "audio";
 
-		lpi_i2s_sck: lpi-i2s2-sck-active {
+		lpi_i2s_sck: lpi-i2s1-sck-active-state {
 			pins = "gpio6";
 			function = "i2s1_clk";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_ws: lpi-i2s1-ws-active {
+		lpi_i2s_ws: lpi-i2s1-ws-active-state {
 			pins = "gpio7";
 			function = "i2s1_ws";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_sd0: lpi-i2s1-sd0-active {
+		lpi_i2s_sd0: lpi-i2s1-sd0-active-state {
 			pins = "gpio8";
 			function = "i2s1_data";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_sd1: lpi-i2s1-sd1-active {
+		lpi_i2s_sd1: lpi-i2s1-sd1-active-state {
 			pins = "gpio9";
 			function = "i2s1_data";
 			drive-strength = <8>;
