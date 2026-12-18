@@ -943,6 +943,36 @@
 		};
 	};
 
+	/*
+	 * While the UART is off its RX pin wakes the host. Muxed as a GPIO,
+	 * which also clears the edges the PDC latched while the port ran, so
+	 * a suspend is not ended at once by a byte received long before.
+	 * The pulls follow the WCN3990's own: RTS low tells it the host can
+	 * be woken by RX at any time.
+	 */
+	bt_uart_sleep: bt-uart-sleep-state {
+		cts-pins {
+			pins = "gpio38";
+			function = "gpio";
+			bias-pull-down;
+		};
+		rts-pins {
+			pins = "gpio39";
+			function = "gpio";
+			bias-pull-down;
+		};
+		tx-pins {
+			pins = "gpio40";
+			function = "gpio";
+			bias-pull-up;
+		};
+		rx-pins {
+			pins = "gpio41";
+			function = "gpio";
+			bias-pull-up;
+		};
+	};
+
 	touch_spi_default: qupv3-se0-spi-default {
 		pins = "gpio42", "gpio43", "gpio44", "gpio45";
 		function = "qup00";
@@ -1046,7 +1076,7 @@
 &uart5 {
 	status = "okay";
 	pinctrl-0 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
-	pinctrl-1 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
+	pinctrl-1 = <&bt_uart_sleep>;
 
 	bluetooth: bluetooth {
 		/*
