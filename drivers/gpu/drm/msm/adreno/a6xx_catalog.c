@@ -973,7 +973,11 @@ static const struct adreno_info a6xx_gpus[] = {
 			.protect = &a650_protect,
 			.gbif_cx = a640_gbif,
 			.gmu_cgc_mode = 0x00020200,
-			.prim_fifo_threshold = 0x00010000,
+			/*
+			 * The vccCacheSkipDis bit (0x200) disables the TSE skip
+			 * logic, which can hang the A620.
+			 */
+			.prim_fifo_threshold = 0x00010200,
 		},
 		.speedbins = ADRENO_SPEEDBINS(
 			{ 0,   0 },
