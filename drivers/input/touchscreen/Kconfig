@@ -1350,6 +1350,19 @@ config TOUCHSCREEN_SYNAPTICS_TCM_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called synaptics_tcm_spi.
 
+config TOUCHSCREEN_SYNAPTICS_TCM_S3908
+	tristate "Synaptics TouchComm S3908 SPI touchscreen (Pixel 7 Pro)"
+	depends on SPI
+	depends on GPIOLIB || COMPILE_TEST
+	select CRC_ITU_T
+	help
+	  Say Y here if you have a Synaptics touchscreen controller that
+	  speaks TouchComm v1 over SPI, such as the S3908 in the Google
+	  Pixel 7 Pro.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synaptics_tcm.
+
 config TOUCHSCREEN_TPS6507X
 	tristate "TPS6507x based touchscreens"
 	depends on I2C
