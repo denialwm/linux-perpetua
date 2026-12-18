@@ -1343,6 +1343,7 @@ endif # POWER_SUPPLY
 config BATTERY_BARBET
 	tristate "Google Pixel 5a battery gauge"
 	depends on IIO
+	depends on SPMI
 	help
 	  Say Y to report the Pixel 5a battery voltage and a voltage-derived
 	  state of charge from the PM7250B VADC.
