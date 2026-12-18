@@ -7,6 +7,7 @@
 
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/soc/samsung,exynos-usi.h>
 #include <dt-bindings/sound/google,gs101-aoc.h>
 #include <dt-bindings/usb/pd.h>
@@ -255,6 +256,21 @@
 			alloc-ranges = <0x0 0x80000000 0x80000000>;
 		};
 
+		/*
+		 * Camera capture buffers: the CSIS WDMA takes 32-bit addresses
+		 * and its SysMMU is left in bypass, so frames go to contiguous
+		 * memory below 4 GiB. Four 12.5 MP RAW10 frames are about
+		 * 63 MiB; reusable, so the pages serve movable allocations while
+		 * no camera streams.
+		 */
+		camera_pool: camera-pool {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x8000000>;
+			/* read with the root's #address-cells (2), not #size-cells */
+			alignment = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
 		ramoops@fd3ff000 {
 			compatible = "ramoops";
 			reg = <0x0 0xfd3ff000 0x400000>;
@@ -350,6 +366,17 @@
 	pmic-2 {
 		compatible = "samsung,s2mpg13-pmic";
 
+		/*
+		 * GPIO0 wakes the camera PMIC (SLG51002 chip select), GPIO1
+		 * enables PP3200_BB_CAM and GPIO3 PP1300_CAM; the others are
+		 * unused on cheetah.
+		 */
+		pmic_2_gpio: gpio {
+			compatible = "samsung,s2mpg13-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
 		regulators {
 			ldo5s: ldo5s {
 				regulator-name = "vdd_prox_3v3";
@@ -361,6 +388,35 @@
 				regulator-name = "vdd_sensors_1v8";
 				regulator-min-microvolt = <1600000>;
 				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo9s: ldo9s {
+				regulator-name = "vdd_gnss_core";
+				regulator-min-microvolt = <725000>;
+				regulator-max-microvolt = <1300000>;
+			};
+
+			ldo10s: ldo10s {
+				regulator-name = "vdd_gnss_rf";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo11s: ldo11s {
+				regulator-name = "vdd_gnss_aux";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			/*
+			 * L12S_CAMIO: the 1.8 V I/O supply of every camera
+			 * sensor, EEPROM, actuator and the laser AF. Stock
+			 * voltage.
+			 */
+			ldo12s: ldo12s {
+				regulator-name = "vddio_cam";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
 			};
 
 			ldo15s: ldo15s {
@@ -713,6 +769,90 @@
 		cirrus,lra-f0-hz = <145>;
 		cirrus,lra-redc-micro-ohms = <13000000>;
 	};
+
+	/*
+	 * Camera PMIC (SLG51002) on the same bus as the NFC chip: two fixed
+	 * supplies switched by S2MPG13 GPIOs feed it, and it plus LDO12S
+	 * powers the camera modules. Voltages are stock's.
+	 */
+	cam_pmic: pmic@75 {
+		compatible = "dlg,slg51002";
+		reg = <0x75>;
+		dlg,cs-gpios = <&pmic_2_gpio 0 GPIO_ACTIVE_HIGH>;
+		vin1-2-supply = <&pp3200_bb_cam>;
+		vin3-supply = <&pp3200_bb_cam>;
+		vin4-supply = <&pp3200_bb_cam>;
+		vin5-supply = <&pp3200_bb_cam>;
+		vin6-supply = <&pp1300_cam>;
+		vin7-supply = <&pp1300_cam>;
+		vin8-supply = <&pp1300_cam>;
+
+		regulators {
+			cam_ldo1: ldo1 {
+				regulator-name = "vdda_main";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo2: ldo2 {
+				regulator-name = "vdda_uw";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo3: ldo3 {
+				regulator-name = "vdda_tele";
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <2250000>;
+			};
+
+			cam_ldo4: ldo4 {
+				regulator-name = "vdd_main_af";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			cam_ldo5: ldo5 {
+				regulator-name = "vdd_tele_module";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo6: ldo6 {
+				regulator-name = "vddd_uw";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			cam_ldo7: ldo7 {
+				regulator-name = "vddd_tele";
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1000000>;
+			};
+
+			cam_ldo8: ldo8 {
+				regulator-name = "vddd_main_front";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			cam_sw1: sw1 {
+				regulator-name = "cam_sw1";
+			};
+
+			cam_sw2: sw2 {
+				regulator-name = "cam_sw2";
+			};
+
+			cam_sw3: sw3 {
+				regulator-name = "cam_sw3";
+			};
+
+			cam_sw4: sw4 {
+				regulator-name = "cam_sw4";
+			};
+		};
+	};
 };
 
 &pinctrl_far_alive {
@@ -902,5 +1042,321 @@
 			led-sources = <1 2>;
 			led-max-microamp = <50000>;
 		};
+	};
+};
+/*
+ * Cameras: four MIPI CSI-2 receivers through CSIS links 0, 1, 2 and 4 and
+ * the CSIS WDMA, each sensor loaded from a data file in the tail
+ * (firmware/omamobile/camera/). Power comes from the SLG51002 on hsi2c_8,
+ * the sub-PMIC's LDO12S and the module rails it is fed from, as stock.
+ */
+/ {
+	pp3200_bb_cam: regulator-pp3200-bb-cam {
+		compatible = "regulator-fixed";
+		regulator-name = "PP3200_BB_CAM";
+		regulator-min-microvolt = <3200000>;
+		regulator-max-microvolt = <3200000>;
+		regulator-enable-ramp-delay = <2000>;
+		gpio = <&pmic_2_gpio 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	pp1300_cam: regulator-pp1300-cam {
+		compatible = "regulator-fixed";
+		regulator-name = "PP1300_CAM";
+		regulator-min-microvolt = <1300000>;
+		regulator-max-microvolt = <1300000>;
+		regulator-enable-ramp-delay = <2000>;
+		gpio = <&pmic_2_gpio 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+/*
+ * Ultrawide: Sony IMX386 on four D-PHY lanes at 1548 Mbps per lane,
+ * through CSIS link 2 (DC-PHY slaves 2 and 3 as one four-lane receiver).
+ * Stock power-up: PP3200_BB, PP1300, LDO12S, LDO6, LDO2, 1 ms, MCLK on
+ * (CIS_CLK0 on gpp3-0), 1 ms, reset released, 10 ms. The MCLK runs from
+ * the 24.576 MHz oscillator, as the stock sensor settings expect.
+ */
+&usi3 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_3 {
+	clock-frequency = <950000>;
+	status = "okay";
+
+	camera-sensor@1a {
+		compatible = "sony,imx386";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK0>;
+		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK0>;
+		assigned-clock-rates = <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_uw_mclk_on>;
+		reset-gpios = <&gpp6 3 GPIO_ACTIVE_LOW>;
+		/* stock's order: PP3200_BB, PP1300, LDO12S, LDO6, LDO2 */
+		vbb-supply = <&pp3200_bb_cam>;
+		vbuck-supply = <&pp1300_cam>;
+		vif-supply = <&ldo12s>;
+		vdig-supply = <&cam_ldo6>;
+		vana-supply = <&cam_ldo2>;
+		firmware-name = "omamobile/camera/imx386-uw.bin";
+		/* 360 still let an odd frame of the 4032x3016 mode drop lines */
+		sony,max-line-throughput = <330>;
+		orientation = <1>;	/* back */
+		rotation = <270>;	/* mounted the other way from the main camera */
+
+		port {
+			uw_out: endpoint {
+				remote-endpoint = <&csis2_in>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <774144000>;
+			};
+		};
+	};
+
+	/* Ultrawide focus: AKM AK7375-type VCM on LDO4 (2.9 V) and LDO12S */
+	uw_vcm: lens@f {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0f>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&ldo12s>;
+	};
+};
+
+&csis2 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis2_in {
+	remote-endpoint = <&uw_out>;
+	data-lanes = <1 2 3 4>;
+};
+
+&csis_dcphy {
+	/* receive settings, generated from the phone's own camera software */
+	firmware-name = "omamobile/camera/gs201-dcphy.bin";
+	status = "okay";
+};
+
+/*
+ * Main: Samsung S5KGN1 at 0x3d on hsi2c_1 (1 MHz as stock), three C-PHY
+ * trios to CSIS link 1, then CSIS WDMA context 0 as the ultrawide. Its AF
+ * VCM driver is an AK7375-type at 0x0c. Stock power-up: PP3200_BB, PP1300,
+ * LDO12S, LDO4, 1 ms, SLG switch 3, LDO8, LDO1, 2 ms, reset released,
+ * 1 ms, MCLK on (CIS_CLK3 on gpp9-0), 9 ms.
+ */
+&usi1 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_1 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	main_vcm: lens@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&ldo12s>;
+	};
+
+	camera-sensor@3d {
+		compatible = "samsung,s5kgn1";
+		reg = <0x3d>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK3>;
+		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK3>;
+		assigned-clock-rates = <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_main_mclk_on>;
+		reset-gpios = <&gpp2 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&pp3200_bb_cam>;
+		vbuck-supply = <&pp1300_cam>;
+		vio-supply = <&ldo12s>;
+		vaux-supply = <&cam_ldo4>;
+		vsw-supply = <&cam_sw3>;
+		vdig-supply = <&cam_ldo8>;
+		vana-supply = <&cam_ldo1>;
+		firmware-name = "omamobile/camera/s5kgn1-main.bin";
+		/* the CSIS WDMA drops lines arriving above ~400 MB/s */
+		samsung,max-line-throughput = <360>;
+		orientation = <1>;	/* back */
+		rotation = <90>;	/* upright with the phone in portrait */
+		lens-focus = <&main_vcm>;
+
+		port {
+			main_out: endpoint {
+				remote-endpoint = <&csis1_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				/* half the trio symbol rate */
+				link-frequencies = /bits/ 64 <931229968>;
+			};
+		};
+	};
+};
+
+&pinctrl_peric0 {
+	cam_uw_mclk_on: cam-uw-mclk-on-pins {
+		samsung,pins = "gpp3-0";
+		samsung,pin-function = <GS101_PIN_FUNC_2>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	cam_main_mclk_on: cam-main-mclk-on-pins {
+		samsung,pins = "gpp9-0";
+		samsung,pin-function = <GS101_PIN_FUNC_2>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&csis1 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis1_in {
+	remote-endpoint = <&main_out>;
+	bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+	data-lanes = <1 2 3>;
+};
+
+/*
+ * Front: Samsung S5K3J1 at 0x10 on hsi2c_2 (950 kHz as stock), four D-PHY
+ * lanes to CSIS link 0, then CSIS WDMA context 0 as the others. Fixed
+ * focus. Stock power-up: PP3200_BB, PP1300, LDO12S, LDO8, SLG switch 4,
+ * 1 ms, MCLK on (CIS_CLK1 on gpp5-0), 1 ms, reset released (gpp4-2), 8 ms.
+ */
+&usi2 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_2 {
+	clock-frequency = <950000>;
+	status = "okay";
+
+	camera-sensor@10 {
+		compatible = "samsung,s5k3j1";
+		reg = <0x10>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
+		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
+		assigned-clock-rates = <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_mclk_on>;
+		reset-gpios = <&gpp4 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&pp3200_bb_cam>;
+		vbuck-supply = <&pp1300_cam>;
+		vio-supply = <&ldo12s>;
+		vdig-supply = <&cam_ldo8>;
+		vsw-supply = <&cam_sw4>;
+		firmware-name = "omamobile/camera/s5k3j1-front.bin";
+		samsung,max-line-throughput = <360>;
+		orientation = <0>;	/* front */
+		rotation = <90>;
+
+		port {
+			front_out: endpoint {
+				remote-endpoint = <&csis0_in>;
+				data-lanes = <1 2 3 4>;
+				/* 1665 Mbps per lane */
+				link-frequencies = /bits/ 64 <832512000>;
+			};
+		};
+	};
+};
+
+&csis0 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis0_in {
+	remote-endpoint = <&front_out>;
+	data-lanes = <1 2 3 4>;
+};
+
+/*
+ * Telephoto: Samsung S5KGM5 at 0x2d on hsi2c_4 (950 kHz, as 1 MHz is
+ * high-speed mode without samsung,hs-mode and the lens hung the bus), two
+ * C-PHY trios to CSIS link 4 / DC-PHY slave 4, which also needs to expect
+ * its LRTE packet delimiters. The folded optics mirror the image, which the
+ * sensor undoes with a vertical readout flip. Stock power-up: PP3200_BB,
+ * PP1300, LDO12S, 0.3 ms, LDO7, LDO3, MCLK on (CIS_CLK2 on gpp7-0), 1 ms,
+ * reset released (gpp6-2), 10 ms.
+ */
+&usi4 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_4 {
+	clock-frequency = <950000>;
+	status = "okay";
+
+	camera-sensor@2d {
+		compatible = "samsung,s5kgm5";
+		reg = <0x2d>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK2>;
+		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK2>;
+		assigned-clock-rates = <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_tele_mclk_on>;
+		reset-gpios = <&gpp6 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&pp3200_bb_cam>;
+		vbuck-supply = <&pp1300_cam>;
+		vio-supply = <&ldo12s>;
+		vdig-supply = <&cam_ldo7>;
+		vana-supply = <&cam_ldo3>;
+		firmware-name = "omamobile/camera/s5kgm5-tele.bin";
+		samsung,max-line-throughput = <360>;
+		samsung,vertical-flip;
+		orientation = <1>;	/* back */
+		rotation = <270>;
+
+		port {
+			tele_out: endpoint {
+				remote-endpoint = <&csis4_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2>;
+				/* half the trio symbol rate per mode */
+				link-frequencies = /bits/ 64 <901120000 1019904000>;
+			};
+		};
+	};
+};
+
+&csis4 {
+	memory-region = <&camera_pool>;
+	google,lrte-packet-delimiters;
+	status = "okay";
+};
+
+&csis4_in {
+	remote-endpoint = <&tele_out>;
+	bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+	data-lanes = <1 2>;
+};
+
+&pinctrl_peric0 {
+	cam_front_mclk_on: cam-front-mclk-on-pins {
+		samsung,pins = "gpp5-0";
+		samsung,pin-function = <GS101_PIN_FUNC_2>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	cam_tele_mclk_on: cam-tele-mclk-on-pins {
+		samsung,pins = "gpp7-0";
+		samsung,pin-function = <GS101_PIN_FUNC_2>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 	};
 };
