@@ -21,10 +21,12 @@
 #include <linux/of.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_edid.h>
 #include <drm/drm_fb_dma_helper.h>
@@ -37,6 +39,7 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_property.h>
 #include <drm/drm_vblank.h>
 
 #include "dpu.h"
@@ -89,6 +92,9 @@ static void dpu_apply(struct dpu *dpu)
 
 	for (pipe = 0; pipe < dpu->soc->num_pipes; pipe++)
 		dpu_ovl_scanout(dpu, &dpu->pending, pipe);
+	if (dpu->soc->ccorr &&
+	    memcmp(&dpu->pending.ccorr, &dpu->ccorr_hw, sizeof(dpu->ccorr_hw)))
+		dpu_pq_ccorr_apply(dpu, &dpu->pending.ccorr);
 
 	dpu->has_pending = false;
 	dpu->armed = true;
@@ -550,6 +556,11 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct drm_pending_vblank_event *event = crtc->state->event;
 
 	crtc->state->event = NULL;
+
+	if (crtc->state->color_mgmt_changed)
+		dpu_pq_ccorr_from_ctm(crtc->state->ctm ?
+				      crtc->state->ctm->data : NULL,
+				      &dpu->next.ccorr);
 
 	if (!crtc->state->active || drm_crtc_vblank_get(crtc)) {
 		if (event) {
@@ -1163,6 +1174,8 @@ static int dpu_kms_init(struct dpu *dpu)
 	if (ret)
 		return ret;
 	drm_crtc_helper_add(&dpu->crtc, &dpu_crtc_helper_funcs);
+	if (dpu->soc->ccorr)
+		drm_crtc_enable_color_mgmt(&dpu->crtc, 0, true, 0);
 
 	if (dpu->soc->ovl_l1_con) {
 		ret = drm_universal_plane_init(drm, &dpu->overlay,
@@ -1515,6 +1528,7 @@ static const struct dpu_soc mt6897_dpu = {
 	.dsc_offset = 0xc000,
 	.dsi_offset = 0xd000,
 	.cmdq_offset = 0xd00,
+	.ccorr = true,
 	.mmsys_mhz = 208,
 	.dsi_buf_size = 2426,
 	.dsi_sram_unit = 18,

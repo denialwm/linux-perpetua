@@ -21,6 +21,7 @@
 struct clk;
 struct device_node;
 struct dpu_dp;
+struct drm_color_ctm;
 struct drm_dsc_config;
 struct drm_edid;
 struct phy;
@@ -59,6 +60,8 @@ struct dpu_soc {
 	u32 ovl_l1_con;
 	bool afbc;
 	bool unified_dispsys;
+	/* The stream runs through the picture quality engines' matrix. */
+	bool ccorr;
 
 	/* The display clock and the link buffers, for their thresholds. */
 	unsigned int mmsys_mhz;
@@ -85,9 +88,16 @@ struct dpu_layer {
 	u32 y;
 };
 
-/* What the OVLs scan out, as one update for all pipes. */
+/* The color correction matrix, as its registers take it. */
+struct dpu_ccorr {
+	bool enabled;
+	u32 coef[5];
+};
+
+/* What the OVLs scan out, and the matrix, as one update for all pipes. */
 struct dpu_scanout {
 	struct dpu_layer layers[DPU_MAX_LAYERS];
+	struct dpu_ccorr ccorr;
 };
 
 struct dpu {
@@ -156,6 +166,8 @@ struct dpu {
 	 */
 	struct dpu_scanout next;
 	struct dpu_scanout pending;
+	/* The matrix on screen, loaded again whenever the route is set up. */
+	struct dpu_ccorr ccorr_hw;
 	bool has_pending;
 	struct drm_pending_vblank_event *pending_event;
 	bool armed;
@@ -193,6 +205,12 @@ void dpu_cmd_kick(struct dpu *dpu);
 
 void dpu_dsc_enable(struct dpu *dpu, const struct drm_dsc_config *cfg);
 void dpu_dsc_disable(struct dpu *dpu);
+
+void dpu_pq_config(struct dpu *dpu, unsigned int pipe, unsigned int width,
+		   unsigned int height);
+void dpu_pq_ccorr_apply(struct dpu *dpu, const struct dpu_ccorr *m);
+void dpu_pq_ccorr_from_ctm(const struct drm_color_ctm *ctm,
+			   struct dpu_ccorr *m);
 
 void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode);
 void dpu_route_disable(struct dpu *dpu);

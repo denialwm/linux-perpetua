@@ -4,11 +4,12 @@
  *
  * Each pipe runs through two subsystems. In the OVL subsystem, OVL0 blends
  * the stripe and hands it over an asynchronous bridge to the display
- * subsystem, where it skips the picture quality engines on its way to the
- * DSC encoder and the DSI link. Crossbars in each subsystem's config block
- * make these connections, and a mutex in each subsystem starts its engines
- * together on every frame of the link. The config blocks also gate the
- * clock of each engine.
+ * subsystem, where it runs through the picture quality engines on its way
+ * to the DSC encoder and the DSI link. The engines pass the stream through
+ * untouched, except the color correction matrix, which carries the CRTC's
+ * CTM. Crossbars in each subsystem's config block make these connections,
+ * and a mutex in each subsystem starts its engines together on every frame
+ * of the link. The config blocks also gate the clock of each engine.
  */
 
 #include <linux/array_size.h>
@@ -78,7 +79,13 @@
 #define OVL_BLEND_CROSSBAR2_MOUT_EN	0xf40
 #define  OVL2_TO_DLO_RELAY5		BIT(2)
 
-/* Display subsystem: incoming bridges to DSC0/DSI0 and DP_INTF0. */
+/*
+ * Display subsystem: incoming bridges through the picture quality engines
+ * to DSC0/DSI0, and past them to DP_INTF0. The engines are chained in
+ * hardware; the path select picks their order.
+ */
+#define PQ_PATH_SEL			0x034
+#define  PQ_PATH_ORDER1			1
 #define DISP_BYPASS_MUX_SHADOW		0xc30
 #define  DISP_BYPASS_MUX_SHADOW_ALL	0x00ff0001
 #define COMP_OUT_CROSSBAR1_MOUT_EN	0xea4
@@ -114,12 +121,12 @@
 #define DSC0_SEL_IN			0xf60
 #define  DSC0_FROM_PANEL_COMP_OUT_CROSSBAR1 1
 #define PQ_IN_CROSSBAR0_MOUT_EN		0xf74
-#define  DLI_RELAY0_TO_PQ_OUT_CROSSBAR3	BIT(2)
+#define  DLI_RELAY0_TO_RSZ0		BIT(0)
 #define PQ_IN_CROSSBAR2_MOUT_EN		0xf7c
 #define  DLI_RELAY2_TO_PQ_OUT_CROSSBAR4	BIT(3)
 #define PQ_OUT_CROSSBAR0_MOUT_EN	0xf98
+#define  DITHER0_TO_PANEL_COMP_OUT_CROSSBAR1 BIT(1)
 #define PQ_OUT_CROSSBAR3_MOUT_EN	0xfa4
-#define  PQ_IN_CROSSBAR2_TO_PANEL_COMP_OUT_CROSSBAR1 BIT(1)
 #define PQ_OUT_CROSSBAR4_MOUT_EN	0xfa8
 #define  PQ_IN_CROSSBAR3_TO_PANEL_COMP_OUT_CROSSBAR2 BIT(2)
 
@@ -136,6 +143,12 @@
 #define  OVLSYS_MOD_OVL2		BIT(2)
 #define  OVLSYS_MOD_DLO_ASYNC3		BIT(15)
 #define  OVLSYS_MOD_DLO_ASYNC5		BIT(17)
+#define  DISP_MOD_AAL0			BIT(0)
+#define  DISP_MOD_C3D0			BIT(1)
+#define  DISP_MOD_CCORR0		BIT(2)
+#define  DISP_MOD_CCORR1		BIT(3)
+#define  DISP_MOD_COLOR0		BIT(6)
+#define  DISP_MOD_DITHER0		BIT(7)
 #define  DISP_MOD_DLI_ASYNC0		BIT(9)
 #define  DISP_MOD_DLI_ASYNC2		BIT(11)
 #define  DISP_MOD_DLI_ASYNC5		BIT(14)
@@ -143,7 +156,18 @@
 #define  DISP_MOD_DP_INTF0		BIT(17)
 #define  DISP_MOD_DSC0			BIT(18)
 #define  DISP_MOD_DSI0			BIT(20)
+#define  DISP_MOD_GAMMA0		BIT(21)
+#define  DISP_MOD_MDP_AAL0		BIT(22)
 #define  DISP_MOD_MERGE0		BIT(24)
+#define  DISP_MOD_POSTMASK0		BIT(28)
+#define  DISP_MOD_RSZ0			BIT(31)
+#define  DISP_MOD1_TDSHP0		BIT(1)
+
+/* The picture quality engines, in their order on the stream. */
+#define DISP_MOD_PQ	(DISP_MOD_RSZ0 | DISP_MOD_COLOR0 | DISP_MOD_CCORR0 | \
+			 DISP_MOD_CCORR1 | DISP_MOD_C3D0 | DISP_MOD_MDP_AAL0 | \
+			 DISP_MOD_AAL0 | DISP_MOD_GAMMA0 | DISP_MOD_POSTMASK0 | \
+			 DISP_MOD_DITHER0)
 
 /*
  * Clock gates, in banks of three registers: the status, then one where a
@@ -162,6 +186,12 @@
 #define  OVLSYS_CG_SMI			BIT(24)
 #define DISP_CG0			0x100
 #define  DISP_CG0_MUTEX0		BIT(1)
+#define  DISP_CG0_AAL0			BIT(2)
+#define  DISP_CG0_C3D0			BIT(3)
+#define  DISP_CG0_CCORR0		BIT(4)
+#define  DISP_CG0_CCORR1		BIT(5)
+#define  DISP_CG0_COLOR0		BIT(8)
+#define  DISP_CG0_DITHER0		BIT(9)
 #define  DISP_CG0_DLI_ASYNC0		BIT(11)
 #define  DISP_CG0_DLI_ASYNC2		BIT(13)
 #define  DISP_CG0_DLI_ASYNC5		BIT(16)
@@ -169,8 +199,17 @@
 #define  DISP_CG0_DP_INTF0		BIT(19)
 #define  DISP_CG0_DSC0			BIT(20)
 #define  DISP_CG0_DSI0			BIT(21)
+#define  DISP_CG0_GAMMA0		BIT(22)
+#define  DISP_CG0_MDP_AAL0		BIT(23)
 #define  DISP_CG0_MERGE0		BIT(25)
+#define  DISP_CG0_POSTMASK0		BIT(29)
+#define  DISP_CG0_RSZ0			BIT(31)
+#define  DISP_CG0_PQ	(DISP_CG0_AAL0 | DISP_CG0_C3D0 | DISP_CG0_CCORR0 | \
+			 DISP_CG0_CCORR1 | DISP_CG0_COLOR0 | DISP_CG0_DITHER0 | \
+			 DISP_CG0_GAMMA0 | DISP_CG0_MDP_AAL0 | \
+			 DISP_CG0_POSTMASK0 | DISP_CG0_RSZ0)
 #define DISP_CG1			0x110
+#define  DISP_CG1_TDSHP0		BIT(1)
 #define  DISP_CG1_SMI			BIT(6)
 #define DISP_CG2			0x1a0
 #define  DISP_CG2_DSI_DIGITAL		BIT(0)
@@ -193,9 +232,9 @@ static const struct dpu_gates dpu_ovlsys_gates[] = {
 };
 
 static const struct dpu_gates dpu_dispsys_gates[] = {
-	{ DISP_CG0, DISP_CG0_MUTEX0 | DISP_CG0_DLI_ASYNC0 | DISP_CG0_DSC0 |
-		    DISP_CG0_DSI0, CG_CONFIG },
-	{ DISP_CG1, DISP_CG1_SMI },
+	{ DISP_CG0, DISP_CG0_MUTEX0 | DISP_CG0_DLI_ASYNC0 | DISP_CG0_PQ |
+		    DISP_CG0_DSC0 | DISP_CG0_DSI0, CG_CONFIG },
+	{ DISP_CG1, DISP_CG1_TDSHP0 | DISP_CG1_SMI },
 	{ DISP_CG2, DISP_CG2_DSI_DIGITAL | DISP_CG2_26M },
 };
 
@@ -235,12 +274,14 @@ void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode)
 		writel(0, ovlsys + OVL_BG_CROSSBAR1_MOUT_EN);
 		writel(OVL0_TO_DLO_RELAY3, ovlsys + OVL_BLEND_CROSSBAR0_MOUT_EN);
 
+		dpu_pq_config(dpu, pipe, width, mode->vdisplay);
+
 		writel(DISP_BYPASS_MUX_SHADOW_ALL, disp + DISP_BYPASS_MUX_SHADOW);
-		writel(DLI_RELAY0_TO_PQ_OUT_CROSSBAR3,
-		       disp + PQ_IN_CROSSBAR0_MOUT_EN);
-		writel(0, disp + PQ_OUT_CROSSBAR0_MOUT_EN);
-		writel(PQ_IN_CROSSBAR2_TO_PANEL_COMP_OUT_CROSSBAR1,
-		       disp + PQ_OUT_CROSSBAR3_MOUT_EN);
+		writel(DLI_RELAY0_TO_RSZ0, disp + PQ_IN_CROSSBAR0_MOUT_EN);
+		writel(PQ_PATH_ORDER1, disp + PQ_PATH_SEL);
+		writel(DITHER0_TO_PANEL_COMP_OUT_CROSSBAR1,
+		       disp + PQ_OUT_CROSSBAR0_MOUT_EN);
+		writel(0, disp + PQ_OUT_CROSSBAR3_MOUT_EN);
 		writel(0, disp + PANEL_COMP_OUT_CROSSBAR0_MOUT_EN);
 		writel(PQ_OUT_CROSSBAR1_TO_DSC0,
 		       disp + PANEL_COMP_OUT_CROSSBAR1_MOUT_EN);
@@ -256,9 +297,9 @@ void dpu_route_enable(struct dpu *dpu, const struct drm_display_mode *mode)
 		writel(dpu_ovlsys_sof[pipe], ovlsys + MUTEX_SOF);
 		writel(1, ovlsys + MUTEX_EN);
 
-		writel(DISP_MOD_DLI_ASYNC0 | DISP_MOD_DSC0 | DISP_MOD_DSI0,
-		       disp + MUTEX_MOD0);
-		writel(0, disp + MUTEX_MOD1);
+		writel(DISP_MOD_DLI_ASYNC0 | DISP_MOD_PQ | DISP_MOD_DSC0 |
+		       DISP_MOD_DSI0, disp + MUTEX_MOD0);
+		writel(DISP_MOD1_TDSHP0, disp + MUTEX_MOD1);
 		writel(MUTEX_SOF_LINK(1), disp + MUTEX_SOF);
 		writel(1, disp + MUTEX_EN);
 	}
@@ -463,9 +504,11 @@ void dpu_route_clocks_off(struct dpu *dpu)
 			/* Keep shared MUTEX0, SMI, and 26M running for DP. */
 			writel(OVLSYS_CG_OVL0 | OVLSYS_CG_DLO_ASYNC3,
 			       dpu->ovlsys[pipe] + OVLSYS_CG + CG_SET);
-			writel(DISP_CG0_DLI_ASYNC0 | DISP_CG0_DSC0 |
-			       DISP_CG0_DSI0,
+			writel(DISP_CG0_DLI_ASYNC0 | DISP_CG0_PQ |
+			       DISP_CG0_DSC0 | DISP_CG0_DSI0,
 			       dpu->dispsys[pipe] + DISP_CG0 + CG_SET);
+			writel(DISP_CG1_TDSHP0,
+			       dpu->dispsys[pipe] + DISP_CG1 + CG_SET);
 			writel(DISP_CG2_DSI_DIGITAL,
 			       dpu->dispsys[pipe] + DISP_CG2 + CG_SET);
 			continue;
