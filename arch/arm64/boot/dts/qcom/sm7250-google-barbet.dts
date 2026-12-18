@@ -130,6 +130,7 @@
 		compatible = "google,barbet-battery";
 		io-channels = <&pm7250b_adc 0x84>;
 		monitored-battery = <&battery>;
+		google,qgauge = <&pm7250b 0x4800>;
 	};
 
 	gpio-keys {
