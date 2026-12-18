@@ -2416,6 +2416,11 @@
 			#clock-cells = <0>;
 		};
 
+		sram@c3f0000 {
+			compatible = "qcom,rpmh-stats";
+			reg = <0x0 0x0c3f0000 0x0 0x400>;
+		};
+
 		adsp: remoteproc@3000000 {
 			compatible = "qcom,sm7250-adsp-pas";
 			reg = <0x0 0x03000000 0x0 0x10000>;
