@@ -980,6 +980,21 @@ static int haptics_upload_effect(struct input_dev *dev,
 		priv->vmax_mv = h->vmax_mv;
 		return 0;
 
+	case FF_RUMBLE:
+		/*
+		 * Most Linux clients (feedbackd, hapticd, SDL) ask for a rumble.
+		 * An LRA has one motor, so play the stronger of the two
+		 * magnitudes as a DIRECT_PLAY sine, like FF_CONSTANT.
+		 */
+		haptics_clear_effect(h, priv);
+		level = max(effect->u.rumble.strong_magnitude,
+			    effect->u.rumble.weak_magnitude);
+		priv->amplitude = (u8)mult_frac(level, 255, 0xFFFF);
+		priv->length_ms = effect->replay.length;
+		priv->mode = HAPTICS_DIRECT_PLAY;
+		priv->vmax_mv = h->vmax_mv;
+		return 0;
+
 	case FF_PERIODIC: {
 		/*
 		 * FF_RUMBLE effect is converted to FF_PERIODIC/FF_SINE and play
@@ -1042,7 +1057,13 @@ static int haptics_upload_effect(struct input_dev *dev,
 		}
 
 		priv->play_rate = (u8)buf[CUSTOM_DATA_RATE_IDX];
-		priv->vmax_mv   = (u32)clamp_val(buf[CUSTOM_DATA_VMAX_IDX], 0, VMAX_MV_MAX);
+		/*
+		 * Short FIFO waveforms may overdrive the actuator for a crisp
+		 * start (stock effects use twice the rated peak), but never more:
+		 * any client that can open the device chooses this value.
+		 */
+		priv->vmax_mv   = (u32)clamp_val(buf[CUSTOM_DATA_VMAX_IDX], 0,
+						 min(2 * h->vmax_mv, VMAX_MV_MAX));
 		length_us = haptics_fifo_length_us(h, priv->play_rate, data_len);
 		priv->length_ms = DIV_ROUND_UP_ULL(length_us, USEC_PER_MSEC);
 		if (effect->replay.length)
@@ -1280,6 +1301,7 @@ static int qcom_haptics_probe(struct platform_device *pdev)
 	h->input = input;
 
 	input_set_capability(input, EV_FF, FF_CONSTANT);
+	input_set_capability(input, EV_FF, FF_RUMBLE);
 	input_set_capability(input, EV_FF, FF_PERIODIC);
 	input_set_capability(input, EV_FF, FF_CUSTOM);
 	input_set_capability(input, EV_FF, FF_GAIN);
