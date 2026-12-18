@@ -60,6 +60,7 @@
 			stock-compatible = "google,redfin-sm7250";
 			stock-bootargs = "androidboot.hardware=redfin";
 			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
 
 			/*
 			 * The bootloader passes the phone's own addresses as
