@@ -65,6 +65,10 @@ static const struct ak73xx_chipdef ak7375_cdef = {
 	.power_delay_us	= 10000,
 };
 
+/* about 250 ms in all: a camera PMIC's first enable after probe is slow */
+#define AK7375_RESUME_TRIES	12
+#define AK7375_RESUME_RETRY_US	20000
+
 static const struct ak73xx_chipdef ak7377_cdef = {
 	.reg_position	= 0x0,
 	.reg_cont	= 0x2,
@@ -94,6 +98,7 @@ struct ak7375_device {
 
 	/* active or standby mode */
 	bool active;
+	bool ready;	/* the VCM answered and is in active mode */
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -132,6 +137,16 @@ static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+	int ret;
+
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && dev_vcm->active &&
+	    !dev_vcm->ready) {
+		ret = ak7375_i2c_write(dev_vcm, cdef->reg_cont,
+				       cdef->mode_active, 1);
+		if (ret)
+			return ret;
+		dev_vcm->ready = true;
+	}
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
 		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
@@ -268,6 +283,9 @@ static int __maybe_unused ak7375_vcm_suspend(struct device *dev)
 	if (!ak7375_dev->active)
 		return 0;
 
+	if (!ak7375_dev->ready)
+		goto power_off;
+
 	for (val = ak7375_dev->focus->val & ~(cdef->ctrl_steps - 1);
 	     val >= 0; val -= cdef->ctrl_steps) {
 		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_position,
@@ -285,12 +303,14 @@ static int __maybe_unused ak7375_vcm_suspend(struct device *dev)
 			dev_err(dev, "%s I2C failure: %d\n", __func__, ret);
 	}
 
+power_off:
 	ret = regulator_bulk_disable(ARRAY_SIZE(ak7375_supply_names),
 				     ak7375_dev->supplies);
 	if (ret)
 		return ret;
 
 	ak7375_dev->active = false;
+	ak7375_dev->ready = false;
 
 	return 0;
 }
@@ -306,6 +326,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ak7375_device *ak7375_dev = sd_to_ak7375_vcm(sd);
 	const struct ak73xx_chipdef *cdef = ak7375_dev->cdef;
+	unsigned int tries;
 	int ret, val;
 
 	if (ak7375_dev->active)
@@ -316,28 +337,42 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	/* Wait for vcm to become ready */
-	usleep_range(cdef->power_delay_us, cdef->power_delay_us + 500);
-
-	ret = ak7375_i2c_write(ak7375_dev, cdef->reg_cont,
-			       cdef->mode_active, 1);
-	if (ret) {
-		dev_err(dev, "%s I2C failure: %d\n", __func__, ret);
-		regulator_bulk_disable(ARRAY_SIZE(ak7375_supply_names),
-				       ak7375_dev->supplies);
-		return ret;
+	/*
+	 * Wait for vcm to become ready. A VCM whose supply comes from a
+	 * camera PMIC can take much longer than the nominal delay to answer
+	 * (on the Pixel 7 Pro, seconds after the camera drivers load): retry
+	 * for a while, and if it still doesn't answer, keep it powered and
+	 * set it up at the first move instead of failing the open, which
+	 * makes applications drop the lens altogether.
+	 */
+	for (tries = 0; tries < AK7375_RESUME_TRIES; tries++) {
+		if (tries)
+			usleep_range(AK7375_RESUME_RETRY_US, AK7375_RESUME_RETRY_US + 500);
+		else
+			usleep_range(cdef->power_delay_us, cdef->power_delay_us + 500);
+		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_cont,
+				       cdef->mode_active, 1);
+		if (!ret)
+			break;
 	}
+	ak7375_dev->active = true;
+	ak7375_dev->ready = !ret;
+	if (ret) {
+		dev_warn(dev, "VCM not answering yet (%d): set up at the first move\n", ret);
+		return 0;
+	}
+	if (tries)
+		dev_info(dev, "answered after %u retries\n", tries);
 
-	/* The AK7377 refuses a position written right after the mode */
 	for (val = ak7375_dev->focus->val % cdef->ctrl_steps;
 	     val <= ak7375_dev->focus->val;
 	     val += cdef->ctrl_steps) {
-		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
 		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_position,
 				       val << cdef->shift_pos, 2);
 		if (ret)
 			dev_err_ratelimited(dev, "%s I2C failure: %d\n",
 						__func__, ret);
+		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
 	}
 
 	ak7375_dev->active = true;
@@ -354,7 +389,7 @@ static const struct of_device_id ak7375_of_table[] = {
 MODULE_DEVICE_TABLE(of, ak7375_of_table);
 
 static const struct dev_pm_ops ak7375_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(ak7375_vcm_suspend, ak7375_vcm_resume)
 	SET_RUNTIME_PM_OPS(ak7375_vcm_suspend, ak7375_vcm_resume, NULL)
 };
 

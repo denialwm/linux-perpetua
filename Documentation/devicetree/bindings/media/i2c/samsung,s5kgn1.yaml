@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/samsung,s5kgn1.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S5KGN1 family image sensors
+
+description: |
+  Samsung ISOCELL image sensors that share one driver and a CCS-style
+  register map: the S5KGN1 (50 MP, Pixel 7 Pro main), the S5K3J1 (front),
+  the S5KGM5 (telephoto) and the S5KGN8 (Pixel 9a main). They output RAW10
+  over a MIPI C-PHY or D-PHY interface and load their mode settings from a
+  firmware file.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    enum:
+      - samsung,s5k3j1
+      - samsung,s5kgm5
+      - samsung,s5kgn1
+      - samsung,s5kgn8
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    description: MCLK supply clock.
+    maxItems: 1
+
+  reset-gpios:
+    description: Active low GPIO connected to the RESET pad of the sensor.
+    maxItems: 1
+
+  firmware-name:
+    description: |
+      The settings file with the sensor's register sequences, relative to the
+      firmware search path.
+
+  vbb-supply:
+    description: Board boost supply, when the module has one.
+
+  vbuck-supply:
+    description: Board buck supply, when the module has one.
+
+  vio-supply:
+    description: I/O supply, 1.8 volts.
+
+  vaux-supply:
+    description: Analogue supply.
+
+  vaux2-supply:
+    description: Second analogue supply (S5KGN8).
+
+  vsw-supply:
+    description: Switched module supply, if the board gates it separately.
+
+  vdig-supply:
+    description: Digital core supply.
+
+  vana-supply:
+    description: Analogue supply on the parts that name it so.
+
+  samsung,power-delays-us:
+    description: |
+      Four delays in microseconds: after the supply before the clock, after
+      the supplies, after reset is released and after the clock is on (the
+      last two swap when the reset comes first).
+        minItems: 4
+    maxItems: 4
+
+  samsung,max-line-throughput:
+    description: The highest line rate the link may run at, in Mbps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  samsung,vertical-flip:
+    type: boolean
+    description: The module is mounted with the sensor's readout upside down.
+
+  lens-focus:
+    description: The focus actuator that stays powered while the sensor streams.
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            enum:
+              - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
+              - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
+
+          data-lanes:
+            minItems: 1
+            maxItems: 4
+
+        required:
+          - bus-type
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - reset-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-sensor@3d {
+            compatible = "samsung,s5kgn1";
+            reg = <0x3d>;
+            clocks = <&cmu_top 7>;
+            reset-gpios = <&gpp2 2 GPIO_ACTIVE_LOW>;
+            vbb-supply = <&pp3200_bb_cam>;
+            vio-supply = <&ldo12s>;
+            vaux-supply = <&cam_ldo4>;
+            vdig-supply = <&cam_ldo8>;
+            vana-supply = <&cam_ldo1>;
+            lens-focus = <&main_vcm>;
+            firmware-name = "omamobile/camera/s5kgn1-main.bin";
+
+            port {
+                camera_out: endpoint {
+                    remote-endpoint = <&csis1_in>;
+                    bus-type = <1>;
+                    data-lanes = <1 2 3>;
+                    link-frequencies = /bits/ 64 <931229968>;
+                };
+            };
+        };
+    };
+...

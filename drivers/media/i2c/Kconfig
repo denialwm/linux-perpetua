@@ -290,6 +290,17 @@ config VIDEO_IMX355
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx355.
 
+config VIDEO_IMX386
+	tristate "Sony IMX386 sensor support"
+	depends on OF
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX386 camera.
+	  Its initialisation and modes are loaded from a data file.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx386.
+
 config VIDEO_IMX481
 	tristate "Sony IMX481 sensor support"
 	depends on I2C && VIDEO_DEV
@@ -979,6 +990,18 @@ config VIDEO_S5KGNJ
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgnj.
+
+config VIDEO_S5KGN1
+	tristate "Samsung S5KGN1, S5K3J1 and S5KGM5 sensor support"
+	depends on OF
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Samsung S5KGN1
+	  (ISOCELL GN1), S5K3J1 and S5KGM5 (ISOCELL GM5) cameras. Their
+	  initialisation and modes are loaded from a data file.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5kgn1.
 
 config VIDEO_S5KHM2
 	tristate "Samsung S5KHM2 sensor support"
