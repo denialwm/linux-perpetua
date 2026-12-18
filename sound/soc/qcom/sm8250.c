@@ -514,6 +514,17 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 		clk_id = Q6AFE_LPASS_CLK_ID_INT3_MI2S_IBIT;
 		dir = SNDRV_PCM_STREAM_CAPTURE;
 		break;
+	/* Barbet's TDM clocks, set in startup: a held clock keeps the ADSP up */
+	case PRIMARY_TDM_TX_0:
+		if (data->is_barbet) {
+			clk_id = tdm_pri_clk_id;
+			dir = SNDRV_PCM_STREAM_CAPTURE;
+		}
+		break;
+	case QUINARY_TDM_RX_0:
+		if (data->is_barbet)
+			clk_id = quin_clk_id;
+		break;
 	default:
 		break;
 	}
