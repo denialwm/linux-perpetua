@@ -130,6 +130,7 @@ struct pmic_glink_altmode {
 	struct device *dev;
 
 	unsigned int owner_id;
+	bool extended_notify;
 
 	/* To synchronize WRITE_REQ acks */
 	struct mutex lock;
@@ -482,7 +483,13 @@ static void pmic_glink_altmode_sc8280xp_notify(struct pmic_glink_altmode *altmod
 	u8 orientation;
 	u8 port;
 
-	if (len != sizeof(*notify)) {
+	/*
+	 * Sony SM8550 firmware sends a 36-byte indication with the
+	 * same port, orientation and DP fields as the 32-byte form.
+	 * Ignore the extra word and keep the standard form valid.
+	 */
+	if (len != sizeof(*notify) &&
+	    !(altmode->extended_notify && len == sizeof(*notify) + sizeof(__le32))) {
 		dev_warn(altmode->dev, "invalid length USBC_NOTIFY_IND: %zd\n",
 			 len);
 		return;
@@ -606,6 +613,8 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	altmode->dev = dev;
+	altmode->extended_notify = of_device_is_compatible(dev->parent->of_node,
+							  "sony,sm8550-pmic-glink");
 
 	match = of_match_device(pmic_glink_altmode_of_quirks, dev->parent);
 	if (match)
