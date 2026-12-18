@@ -127,6 +127,12 @@ enum qcom_scm_qseecom_tz_cmd_listener {
 	QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE	= 6,
 };
 
+/* App-manager commands, a different service from the calls above. */
+enum qcom_scm_qseecom_tz_cmd_app_mgr {
+	QSEECOM_TZ_CMD_APP_START		= 1,
+	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
+};
+
 enum qcom_scm_qseecom_tz_cmd_info {
 	QSEECOM_TZ_CMD_INFO_VERSION		= 3,
 };
@@ -2275,6 +2281,50 @@ int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_get_id);
 
+/*
+ * Make a QSEECOM call that the secure world may suspend to ask a listener for
+ * something: while it answers INCOMPLETE with a listener ID, @cb serves the
+ * request in that listener's buffer and the call resumes with the
+ * listener-response command. Without @cb every such request is answered with
+ * a failure. Called with qcom_scm_qseecom_send_lock held.
+ */
+static int qcom_scm_qseecom_call_listeners(const struct qcom_scm_desc *desc,
+					   struct qcom_scm_qseecom_resp *res,
+					   qcom_scm_qseecom_listener_cb cb, void *ctx)
+{
+	unsigned int rounds = 0;
+	int status;
+
+	lockdep_assert_held(&qcom_scm_qseecom_send_lock);
+
+	status = qcom_scm_qseecom_call_raw(desc, res);
+
+	while (!status && res->result == QSEECOM_RESULT_INCOMPLETE &&
+	       res->resp_type == QSEECOM_SCM_RES_QSEOS_LISTENER_ID) {
+		struct qcom_scm_desc rdesc = {};
+		u32 listener_id = (u32)res->data;
+		u32 listener_status = QSEECOM_RESULT_FAILURE;
+
+		if (cb && rounds < QSEECOM_MAX_LISTENER_ROUNDS) {
+			if (!cb(listener_id, ctx))
+				listener_status = QSEECOM_RESULT_SUCCESS;
+		}
+		rounds++;
+
+		rdesc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+		rdesc.svc = QSEECOM_TZ_SVC_LISTENER;
+		rdesc.cmd = QSEECOM_TZ_CMD_LISTENER_RESP;
+		rdesc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_VAL, QCOM_SCM_VAL);
+		rdesc.args[0] = listener_id;
+		rdesc.args[1] = listener_status;
+
+		memset(res, 0, sizeof(*res));
+		status = qcom_scm_qseecom_call_raw(&rdesc, res);
+	}
+
+	return status;
+}
+
 /**
  * qcom_scm_qseecom_listener_register() - Register a QSEECOM listener buffer.
  * @listener_id: QSEE listener service identifier (e.g. RPMB or GPFS).
@@ -2375,7 +2425,6 @@ int qcom_scm_qseecom_app_send_cb(u32 app_id, void *req, size_t req_size,
 	struct qcom_scm_desc desc = {};
 	phys_addr_t req_phys;
 	phys_addr_t rsp_phys;
-	unsigned int rounds = 0;
 	int status;
 
 	req_phys = qcom_tzmem_to_phys(req);
@@ -2404,30 +2453,7 @@ int qcom_scm_qseecom_app_send_cb(u32 app_id, void *req, size_t req_size,
 	}
 
 	mutex_lock(&qcom_scm_qseecom_send_lock);
-	status = qcom_scm_qseecom_call_raw(&desc, &res);
-
-	while (!status && res.result == QSEECOM_RESULT_INCOMPLETE &&
-	       res.resp_type == QSEECOM_SCM_RES_QSEOS_LISTENER_ID) {
-		struct qcom_scm_desc rdesc = {};
-		u32 listener_id = (u32)res.data;
-		u32 listener_status = QSEECOM_RESULT_FAILURE;
-
-		if (cb && rounds < QSEECOM_MAX_LISTENER_ROUNDS) {
-			if (!cb(listener_id, ctx))
-				listener_status = QSEECOM_RESULT_SUCCESS;
-		}
-		rounds++;
-
-		rdesc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
-		rdesc.svc = QSEECOM_TZ_SVC_LISTENER;
-		rdesc.cmd = QSEECOM_TZ_CMD_LISTENER_RESP;
-		rdesc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_VAL, QCOM_SCM_VAL);
-		rdesc.args[0] = listener_id;
-		rdesc.args[1] = listener_status;
-
-		memset(&res, 0, sizeof(res));
-		status = qcom_scm_qseecom_call_raw(&rdesc, &res);
-	}
+	status = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
 	mutex_unlock(&qcom_scm_qseecom_send_lock);
 
 	qcom_scm_bw_disable();
@@ -2471,6 +2497,118 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 					    rsp, rsp_size, NULL, NULL);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
+
+/*
+ * Load a QSEE image that the boot chain did not load: TZ reads the split ELF
+ * from the buffer - the .mdt (ELF and program headers, @mdt_len bytes)
+ * followed by the segment files .b00 ... .bNN - authenticates it and copies it
+ * into its own region, so the buffer is freed again afterwards.
+ *
+ * QSEE only accepts an image in its own heap, which the board describes as a
+ * memory-region and hands to the SCM, and only at a 4 MiB aligned address.
+ * The tzmem pool is that memory; the alignment is checked rather than assumed
+ * so a pool layout change fails the load loudly instead of in the TZ.
+ */
+
+/**
+ * qcom_scm_qseecom_app_start() - Load and start a QSEE trusted application.
+ * @img:     the .mdt followed by the .bNN segment files
+ * @mdt_len: size of the .mdt part
+ * @img_len: total size
+ * @app_id:  the started application's ID (for qcom_scm_qseecom_app_send())
+ * @cb:      serves the listener requests the application makes while it
+ *           starts (may be NULL), as for qcom_scm_qseecom_app_send_cb()
+ * @ctx:     passed to @cb
+ *
+ * Return: zero on success, -EIO if the secure world refused it.
+ */
+int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	phys_addr_t phys;
+	void *buf;
+	int ret;
+
+	if (!img_len || mdt_len > img_len)
+		return -EINVAL;
+
+	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	memcpy(buf, img, img_len);
+	phys = qcom_tzmem_to_phys(buf);
+	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M)) {
+		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
+		qcom_tzmem_free(buf);
+		return -ENOMEM;
+	}
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_START;
+	desc.arginfo = QCOM_SCM_ARGS(3);
+	desc.args[0] = mdt_len;
+	desc.args[1] = img_len;
+	desc.args[2] = phys;
+
+	ret = qcom_scm_clk_enable();
+	if (ret)
+		goto out_free;
+	ret = qcom_scm_bw_enable();
+	if (ret) {
+		qcom_scm_clk_disable();
+		goto out_free;
+	}
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+	ret = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+
+	qcom_scm_bw_disable();
+	qcom_scm_clk_disable();
+out_free:
+	qcom_tzmem_free(buf);
+	if (ret)
+		return ret;
+	if (res.result != QSEECOM_RESULT_SUCCESS) {
+		dev_err(__scm->dev, "qseecom: app refused (result %#llx type %#llx data %#llx)\n",
+			res.result, res.resp_type, res.data);
+		return -EIO;
+	}
+	*app_id = res.data;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
+
+/**
+ * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started
+ * with qcom_scm_qseecom_app_start().
+ * @app_id: its ID
+ *
+ * Return: zero on success.
+ */
+int qcom_scm_qseecom_app_shutdown(u32 app_id)
+{
+	struct qcom_scm_desc desc = {};
+	struct qcom_scm_qseecom_resp res = {};
+	int ret;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_SHUTDOWN;
+	desc.arginfo = QCOM_SCM_ARGS(1);
+	desc.args[0] = app_id;
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+	ret = qcom_scm_qseecom_call(&desc, &res);
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+	if (ret)
+		return ret;
+	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
 
 /*
  * We do not yet support re-entrant calls via the qseecom interface. To prevent
@@ -3080,7 +3218,16 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	memset(&pool_config, 0, sizeof(pool_config));
 	pool_config.initial_size = 0;
 	pool_config.policy = QCOM_TZMEM_POLICY_ON_DEMAND;
-	pool_config.max_size = SZ_256K;
+	/*
+	 * Only a node that hands the SCM a region named "qseecom" (its heap
+	 * for trusted-application images) loads images; other devices keep
+	 * the small pool.
+	 */
+	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
+				     "qseecom") >= 0)
+		pool_config.max_size = SZ_8M;
+	else
+		pool_config.max_size = SZ_256K;
 
 	scm->mempool = devm_qcom_tzmem_pool_new(scm->dev, &pool_config);
 	if (IS_ERR(scm->mempool)) {
