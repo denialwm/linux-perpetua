@@ -99,11 +99,37 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * The 4620 mAh cell (Google B9, LWN). Its open-circuit voltage curve
+	 * at 25 C is the stock QG profile's pc-temp-v1 table
+	 * (batterydata-qcom-b9-LWN-4620).
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <4620000>;
+		voltage-max-design-microvolt = <4450000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4420000 100 4400600 98 4380400 96 4360100 94
+					4338800 92 4315800 90 4291900 88 4267900 86
+					4243400 84 4219100 82 4195200 80 4171500 78
+					4148400 76 4125600 74 4103500 72 4082200 70
+					4061700 68 4042400 66 4023700 64 4005600 62
+					3988400 60 3968800 58 3941800 56 3915400 54
+					3899600 52 3888400 50 3877500 48 3866600 46
+					3856300 44 3847000 42 3838400 40 3830900 38
+					3824200 36 3818200 34 3813200 32 3808600 30
+					3803800 28 3799000 26 3792900 24 3784000 22
+					3773100 20 3761500 18 3748400 16 3732400 14
+					3717400 12 3708100 10 3705400 9 3703800 8
+					3702100 7 3698300 6 3676900 5 3634500 4
+					3577900 3 3500800 2 3382700 1 3000000 0>;
+	};
+
 	barbet_battery {
 		compatible = "google,barbet-battery";
 		io-channels = <&pm7250b_adc 0x84>;
-		voltage-min-microvolt = <3200000>;
-		voltage-max-microvolt = <4350000>;
+		monitored-battery = <&battery>;
 	};
 
 	gpio-keys {
