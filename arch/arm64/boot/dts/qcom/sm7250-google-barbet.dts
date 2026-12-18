@@ -1402,6 +1402,9 @@
 		compatible = "sony,imx363";
 		reg = <0x10>;
 
+		orientation = <1>;	/* back */
+		rotation = <90>;
+
 		/* CAM_RESET0 on TLMM 23, active high. */
 		reset-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
 
@@ -1430,6 +1433,9 @@
 	camera@1a {
 		compatible = "sony,imx481";
 		reg = <0x1a>;
+
+		orientation = <1>;	/* back */
+		rotation = <90>;
 
 		/* CAM_RESET1 on TLMM 25, active low. */
 		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
@@ -1465,6 +1471,9 @@
 	camera@1a {
 		compatible = "sony,imx355";
 		reg = <0x1a>;
+
+		orientation = <0>;	/* front */
+		rotation = <270>;
 
 		/* CAM_RESET2 on TLMM 21, active low. */
 		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
