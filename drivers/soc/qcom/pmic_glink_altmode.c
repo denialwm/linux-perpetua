@@ -130,6 +130,7 @@ struct pmic_glink_altmode {
 	struct device *dev;
 
 	unsigned int owner_id;
+	bool extended_notify;
 
 	/* To synchronize WRITE_REQ acks */
 	struct mutex lock;
@@ -482,7 +483,13 @@ static void pmic_glink_altmode_sc8280xp_notify(struct pmic_glink_altmode *altmod
 	u8 orientation;
 	u8 port;
 
-	if (len != sizeof(*notify)) {
+	/*
+	 * Sony SM8550 firmware sends a 36-byte indication with the
+	 * same port, orientation and DP fields as the 32-byte form.
+	 * Ignore the extra word and keep the standard form valid.
+	 */
+	if (len != sizeof(*notify) &&
+	    !(altmode->extended_notify && len == sizeof(*notify) + sizeof(__le32))) {
 		dev_warn(altmode->dev, "invalid length USBC_NOTIFY_IND: %zd\n",
 			 len);
 		return;
@@ -585,8 +592,23 @@ static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 		schedule_work(&altmode->enable_work);
 }
 
+struct pmic_glink_altmode_data {
+	unsigned int owner_id;
+	bool extended_notify;
+};
+
+static const struct pmic_glink_altmode_data sc8180x_altmode = {
+	.owner_id = PMIC_GLINK_OWNER_USBC,
+};
+
+static const struct pmic_glink_altmode_data sony_sm8550_altmode = {
+	.owner_id = PMIC_GLINK_OWNER_USBC_PAN,
+	.extended_notify = true,
+};
+
 static const struct of_device_id pmic_glink_altmode_of_quirks[] = {
-	{ .compatible = "qcom,sc8180x-pmic-glink", .data = (void *)PMIC_GLINK_OWNER_USBC },
+	{ .compatible = "qcom,sc8180x-pmic-glink", .data = &sc8180x_altmode },
+	{ .compatible = "sony,sm8550-pmic-glink", .data = &sony_sm8550_altmode },
 	{}
 };
 
@@ -606,12 +628,15 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	altmode->dev = dev;
+	altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
 
 	match = of_match_device(pmic_glink_altmode_of_quirks, dev->parent);
-	if (match)
-		altmode->owner_id = (unsigned long)match->data;
-	else
-		altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
+	if (match) {
+		const struct pmic_glink_altmode_data *data = match->data;
+
+		altmode->owner_id = data->owner_id;
+		altmode->extended_notify = data->extended_notify;
+	}
 
 	INIT_WORK(&altmode->enable_work, pmic_glink_altmode_enable_worker);
 	init_completion(&altmode->pan_ack);
