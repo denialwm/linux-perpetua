@@ -773,7 +773,7 @@
 				/* Downstream sleep state is the same as default */
 				pinctrl-1 = <&qup_uart5_default>;
 				interrupts-extended = <&intc GIC_SPI 606 IRQ_TYPE_LEVEL_HIGH>,
-						      <&tlmm 41 IRQ_TYPE_LEVEL_HIGH>;
+						      <&tlmm 41 IRQ_TYPE_EDGE_FALLING>;
 				interconnects = <&qup_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
 						 &qup_virt SLAVE_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS>,
 						<&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY
