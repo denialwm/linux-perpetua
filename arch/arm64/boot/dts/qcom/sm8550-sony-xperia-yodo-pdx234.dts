@@ -784,7 +784,18 @@
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	/* NXP NFC @ 28 */
+	nfc@28 {
+		compatible = "sony,pdx234-sn-nci";
+		reg = <0x28>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <55 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_nfc_pins>;
+		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		clock-request-gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8550_l15>;
+	};
 };
 
 &i2c4 {
@@ -798,7 +809,21 @@
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	/* Cirrus Logic CS40L25A boosted haptics driver @ 40 */
+	haptic-driver@40 {
+		compatible = "cirrus,cs40l25a";
+		reg = <0x40>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * Sony cs40l2x drives the physical line low then high.
+		 * cs40l25 uses the logical values assert then deassert.
+		 */
+		reset-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
+		firmware-name = "cs40l25a_a2h.wmfw";
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,boost-peak-milliamp = <3500>;
+	};
 };
 
 &i2c11 {
@@ -832,6 +857,16 @@
 			gpio-ctrl = <0x2>;
 		};
 	};
+};
+
+&ipa {
+	firmware-name = "qcom/sm8550/Sony/yodo/ipa_fws.mdt";
+	status = "okay";
+};
+
+&iris {
+	firmware-name = "qcom/sm8550/Sony/pdx234/vpu30_4v.mbn";
+	status = "okay";
 };
 
 &lpass_tlmm {
@@ -918,6 +953,7 @@
 &pm8550_flash {
 	status = "okay";
 
+	/* The Xperia flash module uses only sources 1 and 4 together. */
 	led-0 {
 		function = LED_FUNCTION_FLASH;
 		color = <LED_COLOR_ID_WHITE>;
@@ -926,16 +962,6 @@
 		flash-max-microamp = <1000000>;
 		flash-max-timeout-us = <1280000>;
 		function-enumerator = <0>;
-	};
-
-	led-1 {
-		function = LED_FUNCTION_FLASH;
-		color = <LED_COLOR_ID_YELLOW>;
-		led-sources = <2>, <3>;
-		led-max-microamp = <500000>;
-		flash-max-microamp = <1000000>;
-		flash-max-timeout-us = <1280000>;
-		function-enumerator = <1>;
 	};
 };
 
@@ -1075,6 +1101,19 @@
 	status = "okay";
 };
 
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8550/Sony/yodo/modem.mdt",
+			"qcom/sm8550/Sony/yodo/modem_dtb.mdt";
+	status = "okay";
+
+	glink-edge {
+		ipc-router {
+			qcom,glink-channels = "IPCRTR";
+			qcom,intents = <2048 5>, <8192 3>, <17408 2>;
+		};
+	};
+};
+
 &sdhc_2 {
 	cd-gpios = <&pm8550_gpios 12 GPIO_ACTIVE_HIGH>;
 	pinctrl-0 = <&sdc2_default &sdc2_card_det_n>;
@@ -1114,6 +1153,23 @@
 &tlmm {
 	gpio-reserved-ranges = <32 8>;
 
+	pdx234_nfc_pins: nfc-state {
+		irq-pins {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+			output-disable;
+		};
+
+		control-pins {
+			pins = "gpio30", "gpio31";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	pdx234_sbu_default: dp-sbu-default-state {
 		pins = "gpio50", "gpio51";
 		function = "gpio";
@@ -1143,6 +1199,7 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+		output-disable;
 	};
 
 	egis_irq_active: fingerprint-irq-active-state {
@@ -1150,6 +1207,7 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+		output-disable;
 	};
 
 	wcn_enable: wcn-enable-state {
