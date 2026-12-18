@@ -13,6 +13,21 @@
 	compatible = "oneplus,enchilada", "qcom,sdm845";
 	qcom,board-id = <8 0 17819 22>;
 
+	chosen {
+		/* The first boot has no USB or serial: messages go to the screen. */
+		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			/*
+			 * The bootloader passes its own MTP based tree whatever the
+			 * board. Its command line names the board, so match on that.
+			 */
+			stock-compatible = "qcom,sdm845-mtp", "qcom,sdm845";
+			stock-bootargs = "androidboot.project_codename=enchilada";
+			keep-initrd;
+		};
+	};
+
 	battery: battery {
 		compatible = "simple-battery";
 
