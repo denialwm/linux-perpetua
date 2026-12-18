@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/awinic,aw21018.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Awinic AW21018 18-channel LED driver
+
+maintainers:
+  - Arun Khanchandani <arunk140@gmail.com>
+
+description:
+  An I2C LED driver with 18 constant-current channels, each with 12-bit
+  PWM brightness and an 8-bit scaling factor.
+
+properties:
+  compatible:
+    const: awinic,aw21018
+
+  reg:
+    maxItems: 1
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+  enable-gpios:
+    maxItems: 1
+    description: Powers the chip when high
+
+  awinic,global-current:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 255
+    default: 32
+    description: Global current control, a fraction of the maximum current
+      out of 255, for all channels
+
+patternProperties:
+  "^led@[0-9a-f]+$":
+    type: object
+    $ref: common.yaml#
+    unevaluatedProperties: false
+
+    properties:
+      reg:
+        description: Channel number
+        maximum: 17
+
+      awinic,scaling:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 255
+        default: 255
+        description: Per-channel current scaling, out of 255
+
+    required:
+      - reg
+
+required:
+  - compatible
+  - reg
+  - "#address-cells"
+  - "#size-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        led-controller@20 {
+            compatible = "awinic,aw21018";
+            reg = <0x20>;
+            enable-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+            awinic,global-current = <0x20>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            led@0 {
+                reg = <0>;
+                label = "glyph:diagonal";
+                awinic,scaling = <0x44>;
+            };
+        };
+    };
+...
