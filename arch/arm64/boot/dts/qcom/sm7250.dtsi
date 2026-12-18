@@ -2228,7 +2228,7 @@
 			#thermal-sensor-cells = <1>;
 		};
 
-		sram@14680000 {
+		imem: sram@14680000 {
 			compatible = "qcom,sm7250-imem", "syscon", "simple-mfd";
 			reg = <0x0 0x14680000 0x0 0x2e000>;
 
