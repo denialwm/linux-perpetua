@@ -184,9 +184,17 @@ int q6cvp_set_channel_info(struct q6voice_session *cvp, const struct q6voice_por
 	if (ret)
 		return ret;
 
-	ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO, tx);
-	if (ret)
-		return ret;
+	/*
+	 * The info maps only the first channel, which describes a mono mic
+	 * port, as downstream's. Given for a port of more channels, the uplink
+	 * stays silent (WCD937x codec DMA on SM6225, CVD 2.4); left out, the
+	 * call has its uplink.
+	 */
+	if (tx->channels == 1) {
+		ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO, tx);
+		if (ret)
+			return ret;
+	}
 
 	return q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO, rx);
 }
