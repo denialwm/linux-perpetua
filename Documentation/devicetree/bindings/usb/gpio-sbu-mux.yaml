@@ -23,6 +23,7 @@ properties:
           - onnn,fsusb42
           - onnn,fsusb43l10x
           - pericom,pi3usb102
+          - sony,pdx234-sbu-mux
           - ti,tmuxhs4212
       - const: gpio-sbu-mux
 
