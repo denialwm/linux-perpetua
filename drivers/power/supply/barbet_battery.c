@@ -4,7 +4,8 @@
  *
  * Reads the PM7250B VADC vbat_sns channel and reports a voltage-derived
  * state of charge. This is not a coulomb-counting gauge: the mainline tree
- * has no Qualcomm QG driver, so the capacity follows a linear OCV window.
+ * has no Qualcomm QG driver, so the capacity follows the cell's open-circuit
+ * voltage curve from its monitored-battery, or without one a linear window.
  * Status is inherited from the PM7250B charger when it is present.
  */
 
@@ -16,9 +17,27 @@
 
 struct barbet_battery {
 	struct iio_channel *vbat;
+	struct power_supply_battery_info *info;
 	u32 min_uv;
 	u32 max_uv;
 };
+
+static int barbet_battery_capacity(struct barbet_battery *b, int uv)
+{
+	struct power_supply_battery_info *info = READ_ONCE(b->info);
+	int cap;
+
+	if (info && info->ocv_table_size[0] > 0) {
+		cap = power_supply_batinfo_ocv2cap(info, uv, 25);
+		if (cap >= 0)
+			return cap;
+	}
+	if (uv <= (int)b->min_uv)
+		return 0;
+	if (uv >= (int)b->max_uv)
+		return 100;
+	return (uv - b->min_uv) * 100 / (b->max_uv - b->min_uv);
+}
 
 static int barbet_battery_voltage(struct barbet_battery *b, int *uv)
 {
@@ -50,13 +69,7 @@ static int barbet_battery_get_property(struct power_supply *psy,
 		ret = barbet_battery_voltage(b, &uv);
 		if (ret)
 			return ret;
-		if (uv <= (int)b->min_uv)
-			val->intval = 0;
-		else if (uv >= (int)b->max_uv)
-			val->intval = 100;
-		else
-			val->intval = (uv - b->min_uv) * 100 /
-				      (b->max_uv - b->min_uv);
+		val->intval = barbet_battery_capacity(b, uv);
 		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
 		chg = power_supply_get_by_name("pm7250b-usb");
@@ -91,6 +104,7 @@ static const struct power_supply_desc barbet_battery_desc = {
 static int barbet_battery_probe(struct platform_device *pdev)
 {
 	struct power_supply_config cfg = {};
+	struct power_supply_battery_info *info;
 	struct barbet_battery *b;
 	struct power_supply *psy;
 
@@ -117,6 +131,13 @@ static int barbet_battery_probe(struct platform_device *pdev)
 	if (IS_ERR(psy))
 		return dev_err_probe(&pdev->dev, PTR_ERR(psy),
 				     "cannot register battery supply\n");
+
+	/* Without a monitored-battery the linear window stands in. */
+	if (!power_supply_get_battery_info(psy, &info))
+		WRITE_ONCE(b->info, info);
+	else
+		dev_info(&pdev->dev, "no battery curve, using a linear window\n");
+
 	return 0;
 }
 
