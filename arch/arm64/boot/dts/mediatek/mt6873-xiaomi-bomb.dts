@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Xiaomi Redmi 10X Pro 5G (bomb)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include "mt6873.dtsi"
+
+/ {
+	model = "Xiaomi Redmi 10X Pro 5G";
+	compatible = "xiaomi,bomb", "mediatek,mt6873";
+	chassis-type = "handset";
+
+	chosen {
+		bootargs = "rdinit=/init console=tty0 panic=10";
+
+		fdt-handoff {
+			stock-compatible = "mediatek,MT6873";
+			stock-model = "MT6875";
+			/* LK omits the SKU. Only the Pro enables this peripheral. */
+			stock-device-compatible = "maxim,ds28e16";
+			keep-initrd;
+		};
+	};
+
+	/* The handoff replaces this range with LK's usable RAM banks. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0x2 0>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+	};
+};
+
+&keypad {
+	keypad,num-rows = <8>;
+	keypad,num-columns = <9>;
+	debounce-delay-ms = <32>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)>,
+		       <MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)>;
+	status = "okay";
+};
