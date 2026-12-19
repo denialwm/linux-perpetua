@@ -29,6 +29,7 @@
 #define  OVL_SRC_CON_LAYER_EN(n)	BIT(n)
 #define OVL_L_CON(n)			(0x030 + 0x20 * (n))
 #define  OVL_CON_BYTE_SWAP		BIT(24)
+#define  OVL_CON_RGB_SWAP		BIT(25)
 #define OVL_L_SRC_SIZE(n)		(0x038 + 0x20 * (n))
 #define OVL_L_OFFSET(n)			(0x03c + 0x20 * (n))
 #define OVL_L_PITCH_MSB(n)		(0x040 + 0x20 * (n))
@@ -150,7 +151,7 @@ void dpu_ovl_scanout(struct dpu *dpu, const struct dpu_scanout *scanout,
 				con |= OVL_CON_BYTE_SWAP;
 			else if (idx > 0 &&
 				 layer->format == DRM_FORMAT_ABGR8888)
-				con ^= OVL_CON_BYTE_SWAP;
+				con |= OVL_CON_RGB_SWAP;
 
 			writel(con, ovl + OVL_L_CON(idx));
 			if (idx > 0) {

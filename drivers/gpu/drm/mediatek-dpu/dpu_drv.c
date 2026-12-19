@@ -1513,7 +1513,7 @@ static const struct dpu_soc mt6877_dpu = {
 	.cmdq_offset = 0x200,
 	.vm_cmd_offset = 0x130,
 	.ovl_l0_con = 0x000021ff,
-	.ovl_l1_con = 0x038031ff,
+	.ovl_l1_con = 0x008031ff,
 	.afbc = true,
 	.unified_dispsys = true,
 };
