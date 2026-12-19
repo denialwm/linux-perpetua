@@ -18772,6 +18772,7 @@ NANOSIC WN8030 KEYBOARD BRIDGE DRIVER
 M:	Erwin <yzddmr7@gmail.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/input/nanosic,wn8030.yaml
+F:	drivers/hid/hid-nanosic.c
 
 NATIONAL INSTRUMENTS SERIAL DRIVER
 M:	Chaitanya Vadrevu <chaitanya.vadrevu@emerson.com>
