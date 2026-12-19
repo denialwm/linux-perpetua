@@ -13,6 +13,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/overflow.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/reboot.h>
@@ -1369,6 +1370,9 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = battmgr->status.current_now;
+		/* Xiaomi charger firmware uses positive current for discharge. */
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350)
+			val->intval = -val->intval;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
 		val->intval = battmgr->status.power_now;
@@ -1398,7 +1402,16 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->status.capacity;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		val->intval = battmgr->info.charge_count;
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350) {
+			/* Xiaomi reports the counter in mAh. */
+			unsigned int counter = battmgr->info.charge_count;
+
+			if (check_mul_overflow(counter, MILLI, &counter))
+				return -ERANGE;
+			val->intval = counter;
+		} else {
+			val->intval = battmgr->info.charge_count;
+		}
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
