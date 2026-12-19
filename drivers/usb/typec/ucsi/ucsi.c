@@ -1622,6 +1622,22 @@ static int ucsi_reset_ppm(struct ucsi *ucsi)
 		goto out;
 
 	/*
+	 * A command whose acknowledgement was never consumed leaves the PPM
+	 * holding CCI (ACK_COMPLETE latched), and it then ignores PPM_RESET.
+	 * Acknowledge stale command indications first; best effort, like the
+	 * prelude below. Bypasses ucsi_send_command() which takes ppm_lock.
+	 */
+	if (cci & (UCSI_CCI_ACK_COMPLETE | UCSI_CCI_COMMAND_COMPLETE)) {
+		command = UCSI_ACK_CC_CI | UCSI_ACK_COMMAND_COMPLETE;
+		ret = ucsi->ops->sync_control(ucsi, command, NULL, NULL, 0, NULL, 0);
+		if (ret < 0)
+			goto out;
+		ret = ucsi->ops->poll_cci(ucsi, &cci);
+		if (ret < 0)
+			goto out;
+	}
+
+	/*
 	 * If UCSI_CCI_RESET_COMPLETE is already set we must clear
 	 * the flag before we start another reset. Send a
 	 * UCSI_SET_NOTIFICATION_ENABLE command to achieve this.
@@ -1668,12 +1684,12 @@ static int ucsi_reset_ppm(struct ucsi *ucsi)
 		if (ret)
 			goto out;
 
-		/* If the PPM is still doing something else, reset it again. */
-		if (cci & ~UCSI_CCI_RESET_COMPLETE) {
-			ret = ucsi->ops->async_control(ucsi, command);
-			if (ret < 0)
-				goto out;
-		}
+		/*
+		 * Do not resend PPM_RESET while waiting: this PPM stalls when the
+		 * reset is hammered before it finishes the previous command, and
+		 * repeated resends wedge its UCSI server for the rest of the boot.
+		 * Wait for RESET_COMPLETE and ignore any other CCI bits meanwhile.
+		 */
 
 	} while (!(cci & UCSI_CCI_RESET_COMPLETE));
 
@@ -2237,7 +2253,7 @@ static void ucsi_init_work(struct work_struct *work)
 	if (ret)
 		dev_err_probe(ucsi->dev, ret, "PPM init failed\n");
 
-	if (ret == -EPROBE_DEFER) {
+	if (ret == -EPROBE_DEFER || ret == -ETIMEDOUT) {
 		if (ucsi->work_count++ > UCSI_ROLE_SWITCH_WAIT_COUNT) {
 			dev_err(ucsi->dev, "PPM init failed, stop trying\n");
 			return;
