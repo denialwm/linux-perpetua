@@ -500,6 +500,13 @@
 		reset-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
 		pinctrl-0 = <&nfc_int_default>, <&nfc_enable_default>;
 		pinctrl-names = "default";
+
+		/*
+		 * Off until Denial has NFC userspace: st-nci's link state
+		 * machine writes over I2C while the bus is suspended (WARN in
+		 * __i2c_transfer, then NCI timeouts after resume).
+		 */
+		status = "disabled";
 	};
 };
 
