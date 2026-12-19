@@ -1420,3 +1420,148 @@
 		bias-disable;
 	};
 };
+/*
+ * Main camera: the 108 MP Samsung S5KHM2 of the stock "Berlna" dtbo
+ * (fragment@85 qcom,cam-sensor@0; vendor module mot_berlna_s5khm2_qtech),
+ * on CCI0's second master at 0xac (8-bit), over three C-PHY trios into
+ * CSIPHY2 (laneAssign 0x210), clocked by MCLK2 (GPIO 66) and reset through
+ * GPIO 21. Stock clocks it at 24 MHz with its own settings; it runs here at
+ * 19.2 MHz, with the register settings of the Xiaomi 11T Pro's S5KHM2,
+ * which reach the same 1.6 GHz pixel rate and 899.2 Msps per trio.
+ *
+ * Its rails, as stock gives them: vio 1.8 V from the WL2864C camera PMIC's
+ * LDO7 (every sensor's), vana 2.8 V from its LDO3, and vdig 1.05 V from a
+ * switch on GPIO 63 (stock cam_dvdd_main). The PMIC's other LDOs feed the
+ * other cameras (LDO1 front vdig 1.1 V, LDO2 wide vdig 1.2 V, LDO4 wide and
+ * depth vana 2.8 V, LDO5 the focus motors 2.8 V) and are left off here.
+ * The PMIC is on QUP SE1 at 0x29; stock drives its "cs" pin, GPIO 62, low
+ * while in use. VIN2 is BOB. VIN1 (LDO1 and LDO2) and the 1.05 V switch run
+ * from S8B, which is not described: it stays as the bootloader set it.
+ *
+ * The focus motor (DW9800, stock actuator@0) and the EEPROM come later.
+ */
+
+#include <dt-bindings/media/video-interfaces.h>
+
+/ {
+	cam_dvdd_main: regulator-cam-dvdd-main {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_dvdd_main";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 63 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&cam_dvdd_main_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c1 {
+	cam_pmic: pmic@29 {
+		compatible = "willsemi,wl2864c";
+		reg = <0x29>;
+		enable-gpios = <&tlmm 62 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_pmic_en>;
+		pinctrl-names = "default";
+		vin2-supply = <&vreg_bob>;
+
+		regulators {
+			vreg_cam_ldo3: ldo3 {
+				regulator-name = "cam_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo7: ldo7 {
+				regulator-name = "cam_ldo7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-enable-ramp-delay = <1000>;
+			};
+		};
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l10c_0p88>;
+	vdda-pll-supply = <&vreg_l6b_1p2>;
+
+	status = "okay";
+
+	ports {
+		port@2 {
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1 2>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				remote-endpoint = <&cam_main_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	camera@56 {
+		compatible = "samsung,s5khm2";
+		reg = <0x56>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk2_default>, <&cam_main_reset>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_cam_ldo3>;
+		dvdd-supply = <&cam_dvdd_main>;
+		dovdd-supply = <&vreg_cam_ldo7>;
+
+		/* Stock sensor-position: roll 90, yaw 180 */
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_main_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <449600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	cam_mclk2_default: cam-mclk2-default-state {
+		pins = "gpio66";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_main_reset: cam-main-reset-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_pmic_en: cam-pmic-en-state {
+		pins = "gpio62";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_dvdd_main_en: cam-dvdd-main-en-state {
+		pins = "gpio63";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
