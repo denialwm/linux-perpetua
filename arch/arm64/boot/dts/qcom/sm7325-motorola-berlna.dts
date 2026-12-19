@@ -899,11 +899,12 @@
 
 /*
  * Stock bins (KGSL gpu-pwrlevel-bins) top out at 450, 550, 608, 700 or
- * 812 MHz; the lowest is 450 MHz (speed bin 0x60). Keep 315 and 450 MHz at
- * the stock RPMh levels (LOW_SVS, SVS), the same levels Perpetua uses.
+ * 812 MHz; the lowest is 450 MHz (speed bin 0x60). Stock Android on this
+ * phone reported 550 MHz as its Adreno 642L's highest frequency,
+ * Qualcomm's rating for the SM7325's GPU. Keep 315, 450 and 550 MHz at the
+ * stock RPMh levels (LOW_SVS, SVS, SVS_L1), the same levels Perpetua uses.
  */
 &gpu_opp_table {
-	/delete-node/ opp-550000000-0;
 	/delete-node/ opp-550000000-1;
 	/delete-node/ opp-608000000;
 	/delete-node/ opp-700000000;
@@ -916,6 +917,10 @@
 	};
 
 	opp-450000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-550000000-0 {
 		/delete-property/ opp-supported-hw;
 	};
 };
