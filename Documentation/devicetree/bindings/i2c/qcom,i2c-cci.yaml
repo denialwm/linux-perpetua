@@ -73,6 +73,13 @@ properties:
   reg:
     maxItems: 1
 
+  qcom,serialize-masters:
+    type: boolean
+    description:
+      Both CCI masters share one physical bus and must not access it at the
+      same time. Serialize transfers and recover only the failed master,
+      leaving the peer's queues intact.
+
 patternProperties:
   "^i2c-bus@[01]$":
     $ref: /schemas/i2c/i2c-controller.yaml#
