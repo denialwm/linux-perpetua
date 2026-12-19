@@ -444,6 +444,7 @@
 	panel: panel@0 {
 		compatible = "motorola,berlna-tianma-nt36672e";
 		reg = <0>;
+		backlight = <&backlight>;
 
 		/* Stock raw levels high/low/high: low resets the panel. */
 		reset-gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
