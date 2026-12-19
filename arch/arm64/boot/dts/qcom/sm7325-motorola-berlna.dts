@@ -1470,8 +1470,20 @@
 		vin2-supply = <&vreg_bob>;
 
 		regulators {
+			vreg_cam_ldo2: ldo2 {
+				regulator-name = "cam_ldo2";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
 			vreg_cam_ldo3: ldo3 {
 				regulator-name = "cam_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo4: ldo4 {
+				regulator-name = "cam_ldo4";
 				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
 			};
@@ -1499,6 +1511,15 @@
 	status = "okay";
 
 	ports {
+		port@1 {
+			csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_wide_ep>;
+			};
+		};
+
 		port@2 {
 			csiphy2_ep: endpoint {
 				data-lanes = <0 1 2>;
@@ -1556,9 +1577,24 @@
 			};
 		};
 	};
+
 };
 
 &tlmm {
+	cam_mclk1_default: cam-mclk1-default-state {
+		pins = "gpio65";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_wide_reset: cam-wide-reset-state {
+		pins = "gpio78";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	cam_mclk2_default: cam-mclk2-default-state {
 		pins = "gpio66";
 		function = "cam_mclk";
@@ -1585,5 +1621,47 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	/*
+	 * Ultrawide: the 8 MP Samsung S5K4H7 of the stock qcom,cam-sensor@3
+	 * (vendor module mot_berlna_s5k4h7_qtech) on CCI1's second master at
+	 * 0x5a (8-bit; stock fragment@86 targets cam_cci1), over four D-PHY
+	 * lanes into CSIPHY1, on MCLK1 (GPIO 65) at the 24 MHz its stock
+	 * settings need, reset through GPIO 78; vana LDO4, vdig LDO2 (1.2 V),
+	 * vio LDO7. Its DW9714 focus motor (stock actuator@1) comes later.
+	 */
+	camera@2d {
+		compatible = "samsung,s5k4h7";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk1_default>, <&cam_wide_reset>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_cam_ldo4>;
+		dvdd-supply = <&vreg_cam_ldo2>;
+		dovdd-supply = <&vreg_cam_ldo7>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_wide_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
 	};
 };
