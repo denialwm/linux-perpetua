@@ -157,6 +157,21 @@ properties:
       Subsystem ID. If this property is present, it sets the system name,
       used to identify the firmware and tuning to load.
 
+  cirrus,pll-source:
+    description:
+      Optional PLL reference input selected by the machine driver.
+    $ref: /schemas/types.yaml#/definitions/string
+    enum:
+      - sclk
+      - lrclk
+      - mclk
+
+  cirrus,calibration-firmware:
+    description:
+      Per-device speaker calibration firmware file. When present, the driver
+      verifies the calibration coefficients before enabling the amplifier.
+    $ref: /schemas/types.yaml#/definitions/string
+
 required:
   - compatible
   - reg
