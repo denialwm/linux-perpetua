@@ -1296,7 +1296,13 @@
 		/* The driver configures this active-high line for rising edges. */
 		irq-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
 
+		/* 148x237 mm active area of the 1800x2880 panel. */
+		touchscreen-x-mm = <148>;
+		touchscreen-y-mm = <237>;
+
 		novatek,pen-support;
+		novatek,pen-enable-cmd = /bits/ 8 <0x7b 0x01>;
+		novatek,pen-max-pressure = <4095>;
 
 		firmware-name = "novatek/liuqin/novatek_nt36532_m81_fw_csot.bin";
 
