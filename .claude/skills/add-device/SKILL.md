@@ -146,7 +146,10 @@ Then:
 4. **Registration.** Add `devices/<codename>/device` and
    `devices/<codename>/kernel.config` (devices/README). The fragment sets
    `CONFIG_BUILTIN_DTB_NAME`, enables the device's own drivers, and builds in
-   what its boot userspace needs before the root filesystem. Do not copy the
+   what its boot userspace needs before the root filesystem. To see the boot
+   log on the screen while the device does not boot yet, it sets
+   `CONFIG_FRAMEBUFFER_CONSOLE=y`, which `mobile.config` turns off; take the
+   line out once the device boots (devices/README, "Configuration"). Do not copy the
    reference `.config`. A new SoC adds `arch/arm64/configs/<soc>.config`,
    named after the SoC's dtsi. A new SoC vendor adds
    `arch/arm64/configs/<vendor>.config`, which turns its platform back on

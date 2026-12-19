@@ -47,6 +47,17 @@ components and what its boot userspace needs before the root filesystem.
 devices/config fails when Kconfig drops a value that a fragment asks for,
 so a fragment cannot silently stop working after a rebase.
 
+mobile.config builds no framebuffer console, so no phone shows its boot log
+on the screen; the log still goes to the log buffer, pstore and the
+journal. A device in bring-up that needs the log on its screen sets
+CONFIG_FRAMEBUFFER_CONSOLE=y in its own fragment. The log then shows on the
+bootloader's framebuffer and the display driver's until /init, where the
+boot animation of Phonewave's shared init_boot takes the screen. From there
+it is read over USB (SSH at 10.77.71.2, the serial shell on ttyGS0), from
+pstore after a crash, or through earlycon where the board has a UART. Once
+the device boots, the line goes, and the device boots without text like
+the others.
+
   ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
   make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
 
