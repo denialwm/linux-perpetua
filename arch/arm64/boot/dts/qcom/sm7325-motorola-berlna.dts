@@ -1556,6 +1556,15 @@
 				remote-endpoint = <&cam_main_ep>;
 			};
 		};
+
+		port@3 {
+			csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_depth_ep>;
+			};
+		};
 	};
 };
 
@@ -1661,6 +1670,20 @@
 		bias-pull-down;
 	};
 
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio64";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_depth_reset: cam-depth-reset-state {
+		pins = "gpio77";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	cam_mclk1_default: cam-mclk1-default-state {
 		pins = "gpio65";
 		function = "cam_mclk";
@@ -1706,6 +1729,42 @@
 
 &cci1 {
 	status = "okay";
+};
+
+&cci1_i2c0 {
+	/*
+	 * Depth: the 2 MP OmniVision OV02B1B of the stock qcom,cam-sensor@2
+	 * (vendor module mot_berlna_ov02b1b) on CCI1's first master at 0x7a
+	 * (8-bit), one D-PHY lane into CSIPHY3, on MCLK0 (GPIO 64) at 24 MHz,
+	 * reset through GPIO 77; vana LDO4, vio LDO7, no external vdig.
+	 */
+	camera@3d {
+		compatible = "ovti,ov02b1b";
+		reg = <0x3d>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-names = "eclk";
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk0_default>, <&cam_depth_reset>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_cam_ldo4>;
+		dovdd-supply = <&vreg_cam_ldo7>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_depth_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
 };
 
 &cci1_i2c1 {
