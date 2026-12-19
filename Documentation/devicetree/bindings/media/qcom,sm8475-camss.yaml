@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/qcom,sm8475-camss.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SM8475 Camera Subsystem (CAMSS)
+
+maintainers:
+  - reisa <reisa8366@gmail.com>
+
+description:
+  The SM8475 CAMSS receives CSI data through its CSIPHY and CSID blocks and
+  writes image buffers through the VFE write masters.
+
+properties:
+  compatible:
+    const: qcom,sm8475-camss
+
+  reg:
+    maxItems: 17
+
+  reg-names:
+    items:
+      - const: csid0
+      - const: csid1
+      - const: csid2
+      - const: csid_lite0
+      - const: csid_lite1
+      - const: csid_wrapper
+      - const: csiphy0
+      - const: csiphy1
+      - const: csiphy2
+      - const: csiphy3
+      - const: csiphy4
+      - const: csiphy5
+      - const: vfe0
+      - const: vfe1
+      - const: vfe2
+      - const: vfe_lite0
+      - const: vfe_lite1
+
+  clocks:
+    maxItems: 32
+
+  clock-names:
+    items:
+      - const: camnoc_rt_axi
+      - const: gcc_axi_hf
+      - const: cpas_ahb
+      - const: cpas_fast_ahb
+      - const: cpas_vfe0
+      - const: cpas_vfe1
+      - const: cpas_vfe2
+      - const: cpas_ife_lite
+      - const: csid
+      - const: csiphy_rx
+      - const: csiphy0
+      - const: csiphy0_timer
+      - const: csiphy1
+      - const: csiphy1_timer
+      - const: csiphy2
+      - const: csiphy2_timer
+      - const: csiphy3
+      - const: csiphy3_timer
+      - const: csiphy4
+      - const: csiphy4_timer
+      - const: csiphy5
+      - const: csiphy5_timer
+      - const: vfe0_fast_ahb
+      - const: vfe0
+      - const: vfe1_fast_ahb
+      - const: vfe1
+      - const: vfe2_fast_ahb
+      - const: vfe2
+      - const: vfe_lite_ahb
+      - const: vfe_lite
+      - const: vfe_lite_csid
+      - const: vfe_lite_cphy_rx
+
+  interrupts:
+    maxItems: 16
+    items:
+      - description: CSID0 interrupt
+      - description: CSID1 interrupt
+      - description: CSID2 interrupt
+      - description: CSID lite0 interrupt
+      - description: CSID lite1 interrupt
+      - description: CSIPHY0 interrupt
+      - description: CSIPHY1 interrupt
+      - description: CSIPHY2 interrupt
+      - description: CSIPHY3 interrupt
+      - description: CSIPHY4 interrupt
+      - description: CSIPHY5 interrupt
+      - description: VFE0 interrupt
+      - description: VFE1 interrupt
+      - description: VFE2 interrupt
+      - description: VFE lite0 interrupt
+      - description: VFE lite1 interrupt
+
+  interrupt-names:
+    items:
+      - const: csid0
+      - const: csid1
+      - const: csid2
+      - const: csid_lite0
+      - const: csid_lite1
+      - const: csiphy0
+      - const: csiphy1
+      - const: csiphy2
+      - const: csiphy3
+      - const: csiphy4
+      - const: csiphy5
+      - const: vfe0
+      - const: vfe1
+      - const: vfe2
+      - const: vfe_lite0
+      - const: vfe_lite1
+
+  interconnects:
+    maxItems: 2
+
+  interconnect-names:
+    items:
+      - const: cam_ahb
+      - const: cam_hf_mnoc
+
+  iommus:
+    minItems: 2
+    maxItems: 2
+
+  power-domains:
+    items:
+      - description: IFE0 power domain
+      - description: IFE1 power domain
+      - description: IFE2 power domain
+      - description: Titan top-level camera power domain
+
+  power-domain-names:
+    items:
+      - const: ife0
+      - const: ife1
+      - const: ife2
+      - const: top
+
+  vdda-phy-supply:
+    description: CSI PHY core supply.
+
+  vdda-pll-supply:
+    description: CSI PHY PLL supply.
+
+  qcom,ife680-pix:
+    type: boolean
+    description:
+      Enable the IFE680 PIX RAW-to-NV12 capture path on supported VFE instances.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    unevaluatedProperties: false
+
+    patternProperties:
+      '^port@[0-5]$':
+        $ref: /schemas/graph.yaml#/$defs/port-base
+        unevaluatedProperties: false
+        description: CSI input port, numbered by CSIPHY index.
+
+        properties:
+          endpoint:
+            $ref: video-interfaces.yaml#
+            unevaluatedProperties: false
+
+            properties:
+              link-frequencies:
+                $ref: /schemas/types.yaml#/definitions/uint64-array
+              clock-lanes:
+                maxItems: 1
+              data-lanes:
+                minItems: 1
+                maxItems: 4
+
+            required:
+              - data-lanes
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - interrupts
+  - interrupt-names
+  - interconnects
+  - interconnect-names
+  - iommus
+  - power-domains
+  - power-domain-names
+  - vdda-phy-supply
+  - vdda-pll-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/clock/qcom,sm8450-camcc.h>
+    #include <dt-bindings/clock/qcom,gcc-sm8450.h>
+    #include <dt-bindings/interconnect/qcom,icc.h>
+    #include <dt-bindings/interconnect/qcom,sm8450.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        isp@acb7000 {
+            compatible = "qcom,sm8475-camss";
+            reg = <0x0 0x0acb7000 0x0 0x0d00>,
+                  <0x0 0x0acb9000 0x0 0x0d00>,
+                  <0x0 0x0acbb000 0x0 0x0d00>,
+                  <0x0 0x0acc6000 0x0 0x0a00>,
+                  <0x0 0x0acca000 0x0 0x0a00>,
+                  <0x0 0x0acb6000 0x0 0x1000>,
+                  <0x0 0x0ace4000 0x0 0x2000>,
+                  <0x0 0x0ace6000 0x0 0x2000>,
+                  <0x0 0x0ace8000 0x0 0x2000>,
+                  <0x0 0x0acea000 0x0 0x2000>,
+                  <0x0 0x0acec000 0x0 0x2000>,
+                  <0x0 0x0acee000 0x0 0x2000>,
+                  <0x0 0x0ac62000 0x0 0xf000>,
+                  <0x0 0x0ac71000 0x0 0xf000>,
+                  <0x0 0x0ac80000 0x0 0xf000>,
+                  <0x0 0x0acc6000 0x0 0x2800>,
+                  <0x0 0x0acca000 0x0 0x2800>;
+            reg-names = "csid0", "csid1", "csid2", "csid_lite0", "csid_lite1",
+                        "csid_wrapper", "csiphy0", "csiphy1", "csiphy2", "csiphy3",
+                        "csiphy4", "csiphy5", "vfe0", "vfe1", "vfe2",
+                        "vfe_lite0", "vfe_lite1";
+
+            clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+                     <&gcc GCC_CAMERA_HF_AXI_CLK>,
+                     <&camcc CAM_CC_CPAS_AHB_CLK>,
+                     <&camcc CAM_CC_CPAS_FAST_AHB_CLK>,
+                     <&camcc CAM_CC_CPAS_IFE_0_CLK>,
+                     <&camcc CAM_CC_CPAS_IFE_1_CLK>,
+                     <&camcc CAM_CC_CPAS_IFE_2_CLK>,
+                     <&camcc CAM_CC_CPAS_IFE_LITE_CLK>,
+                     <&camcc CAM_CC_CSID_CLK>,
+                     <&camcc CAM_CC_CSID_CSIPHY_RX_CLK>,
+                     <&camcc CAM_CC_CSIPHY0_CLK>,
+                     <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
+                     <&camcc CAM_CC_CSIPHY1_CLK>,
+                     <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
+                     <&camcc CAM_CC_CSIPHY2_CLK>,
+                     <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
+                     <&camcc CAM_CC_CSIPHY3_CLK>,
+                     <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
+                     <&camcc CAM_CC_CSIPHY4_CLK>,
+                     <&camcc CAM_CC_CSI4PHYTIMER_CLK>,
+                     <&camcc CAM_CC_CSIPHY5_CLK>,
+                     <&camcc CAM_CC_CSI5PHYTIMER_CLK>,
+                     <&camcc CAM_CC_IFE_0_FAST_AHB_CLK>,
+                     <&camcc CAM_CC_IFE_0_CLK>,
+                     <&camcc CAM_CC_IFE_1_FAST_AHB_CLK>,
+                     <&camcc CAM_CC_IFE_1_CLK>,
+                     <&camcc CAM_CC_IFE_2_FAST_AHB_CLK>,
+                     <&camcc CAM_CC_IFE_2_CLK>,
+                     <&camcc CAM_CC_IFE_LITE_AHB_CLK>,
+                     <&camcc CAM_CC_IFE_LITE_CLK>,
+                     <&camcc CAM_CC_IFE_LITE_CSID_CLK>,
+                     <&camcc CAM_CC_IFE_LITE_CPHY_RX_CLK>;
+            clock-names = "camnoc_rt_axi", "gcc_axi_hf", "cpas_ahb",
+                          "cpas_fast_ahb", "cpas_vfe0", "cpas_vfe1",
+                          "cpas_vfe2", "cpas_ife_lite", "csid",
+                          "csiphy_rx", "csiphy0", "csiphy0_timer",
+                          "csiphy1", "csiphy1_timer", "csiphy2",
+                          "csiphy2_timer", "csiphy3", "csiphy3_timer",
+                          "csiphy4", "csiphy4_timer", "csiphy5",
+                          "csiphy5_timer", "vfe0_fast_ahb", "vfe0",
+                          "vfe1_fast_ahb", "vfe1", "vfe2_fast_ahb",
+                          "vfe2", "vfe_lite_ahb", "vfe_lite",
+                          "vfe_lite_csid", "vfe_lite_cphy_rx";
+
+            interrupts = <GIC_SPI 464 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 466 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 640 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 468 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 122 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 89 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 465 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 467 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 641 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 469 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 360 IRQ_TYPE_EDGE_RISING>;
+            interrupt-names = "csid0", "csid1", "csid2", "csid_lite0",
+                              "csid_lite1", "csiphy0", "csiphy1",
+                              "csiphy2", "csiphy3", "csiphy4", "csiphy5",
+                              "vfe0", "vfe1", "vfe2", "vfe_lite0",
+                              "vfe_lite1";
+
+            interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+                             &config_noc SLAVE_CAMERA_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
+                            <&mmss_noc MASTER_CAMNOC_HF QCOM_ICC_TAG_ALWAYS
+                             &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+            interconnect-names = "cam_ahb", "cam_hf_mnoc";
+
+            iommus = <&apps_smmu 0x800 0x60>, <&apps_smmu 0xc00 0x60>;
+
+            power-domains = <&camcc IFE_0_GDSC>,
+                            <&camcc IFE_1_GDSC>,
+                            <&camcc IFE_2_GDSC>,
+                            <&camcc TITAN_TOP_GDSC>;
+            power-domain-names = "ife0", "ife1", "ife2", "top";
+
+            vdda-phy-supply = <&pm8350_l5>;
+            vdda-pll-supply = <&pm8350c_l10>;
+
+            ports {
+                #address-cells = <1>;
+                #size-cells = <0>;
+                port@2 {
+                    reg = <2>;
+                    endpoint {
+                        clock-lanes = <7>;
+                        data-lanes = <0 1 2 3>;
+                        remote-endpoint = <&imx596_ep>;
+                    };
+                };
+                port@3 {
+                    reg = <3>;
+                    endpoint {
+                        clock-lanes = <7>;
+                        data-lanes = <0 1 2 3>;
+                        remote-endpoint = <&s5kjn1_ep>;
+                    };
+                };
+            };
+        };
+    };
