@@ -41,14 +41,30 @@
 
 		stdout-path = "serial0:115200n8";
 		/*
-		 * The retail unit has no exposed serial console. The simplefb
-		 * earlycon draws into the bootloader framebuffer; the DRM log
-		 * client takes over after MSM DRM cold-initializes the panel
-		 * (the ABL hands the display off once the reserved-memory is
-		 * named linux_splash). No kernel built-in cmdline: ABL appends
-		 * its own androidboot arguments to this string.
+		 * The retail unit has no exposed serial console. The bootloader
+		 * splash framebuffer is driven by simplefb until MSM DRM
+		 * cold-initializes the panel (the ABL hands the display off once
+		 * the reserved-memory is named linux_splash). Keep the same
+		 * arguments as the other SM8475 devices; the panel orientation
+		 * stays in the command line because liuqin has no equivalent
+		 * device tree property.
 		 */
-		bootargs = "earlycon=simplefb keep_bootcon console=drm_log console=tty0 rdinit=/init panic=0 clk_ignore_unused pd_ignore_unused initcall_blacklist=simplefb_driver_init bootconfig";
+		bootargs = "rdinit=/init console=tty0 panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle video=DSI-1:1800x2880@120,panel_orientation=right_side_up";
+
+		/*
+		 * The stock bootloader hands over the cape-mtp tree, naming the
+		 * board in the model on a normal boot and the SoC on some
+		 * bootloader paths. Accept both. Keep its ramdisk (the Denial
+		 * early userspace in boot) and its A/B slot suffix.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,cape-mtp", "qcom,capep-mtp",
+					    "qcom,cape", "qcom,capep", "qcom,mtp";
+			stock-model = "Liuqin based on Qualcomm Technologies, Inc SM8475",
+				      "Qualcomm Technologies, Inc. SM8475";
+			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
+		};
 
 		framebuffer: framebuffer@b8000000 {
 			compatible = "simple-framebuffer";
@@ -303,7 +319,7 @@
 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
 		};
 
-		splash_region@b8000000 {
+		linux_splash@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
 			no-map;
 		};
@@ -1031,7 +1047,6 @@
  * of 1 007 032 320 Hz bit for bit.
  *
  * The simple-framebuffer remains available until the DRM driver initializes.
- * The DRM log client is a later console, not an early console.
  */
 &mdss {
 	status = "okay";
