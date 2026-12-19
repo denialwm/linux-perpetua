@@ -5298,6 +5298,18 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
 	smp_store_release(&battmgr->service_waitable, true);
 
+	/*
+	 * liuqin's ADSP charger firmware never announces the "tms/servreg"
+	 * PDR service, but pmic_glink marks PMIC_RTR_ADSP_APPS as
+	 * pdr_available, so pdr_state stays DOWN and clients are never told
+	 * the service is up.  The glink link itself is alive (notifications
+	 * arrive and property requests are answered), so declare the service
+	 * up here.  Without this, every power_supply property read returns
+	 * -EAGAIN forever even though the firmware has valid data.
+	 */
+	battmgr->service_up = true;
+	complete_all(&battmgr->service_ready);
+
 	return 0;
 }
 
