@@ -407,9 +407,14 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	 * starts msm. The reset waits for msm to take the display over.
 	 * SM8750's reset here stopped the bootloader's video stream and its
 	 * PLLs before the DSI hosts could take it over.
+	 * SC7280 boards describing a boot display (only the Motorola Edge 2021
+	 * so far) reset here under the boot framebuffer that still owns the
+	 * scanout, so their reset also waits for msm.
 	 */
 	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
-			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss");
+			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") ||
+			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
+			   of_property_present(pdev->dev.of_node, "memory-region"));
 	int ret;
 	int irq;
 
