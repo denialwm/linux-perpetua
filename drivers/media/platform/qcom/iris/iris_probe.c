@@ -5,7 +5,9 @@
 
 #include <linux/clk.h>
 #include <linux/interconnect.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
+#include <linux/of_platform.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
@@ -267,6 +269,11 @@ static int iris_register_video_device(struct iris_core *core, enum domain_type t
 	struct video_device *vdev;
 	int ret;
 
+	if (type == ENCODER && core->iris_platform_data->isolated_arp && !core->arp_dev) {
+		dev_warn(core->dev, "no isolated ARP context, exposing decoder only\n");
+		return 0;
+	}
+
 	vdev = video_device_alloc();
 	if (!vdev)
 		return -ENOMEM;
@@ -312,9 +319,11 @@ static void iris_remove(struct platform_device *pdev)
 	if (!core)
 		return;
 
-	cancel_delayed_work_sync(&core->sys_error_handler);
+	disable_delayed_work_sync(&core->sys_error_handler);
 
 	iris_core_deinit(core);
+	synchronize_irq(core->irq);
+	devm_free_irq(core->dev, core->irq, core);
 
 	video_unregister_device(core->vdev_dec);
 	video_unregister_device(core->vdev_enc);
@@ -335,6 +344,69 @@ static void iris_sys_error_handler(struct work_struct *work)
 
 	iris_core_deinit(core);
 	iris_core_init(core);
+}
+
+/* This child gets its own DMA domain through the normal platform bus. */
+static int iris_arp_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	const struct iris_platform_data *pdata = of_device_get_match_data(dev->parent);
+	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+	const struct tz_cp_config *cp;
+	u64 end;
+
+	if (!pdata || !pdata->tz_cp_config_data)
+		return -EINVAL;
+
+	cp = pdata->tz_cp_config_data;
+	end = (u64)cp->cp_nonpixel_start + cp->cp_nonpixel_size;
+
+	if (!domain || !iommu_is_dma_domain(domain) ||
+	    domain == iommu_get_domain_for_dev(dev->parent))
+		return dev_err_probe(dev, -EINVAL, "missing isolated ARP DMA domain\n");
+
+	return dma_set_mask_and_coherent(dev, end - 1);
+}
+
+static const struct of_device_id iris_arp_match[] = {
+	{ .compatible = "qcom,sm8450-iris-cp-nonpixel" },
+	{ }
+};
+
+static struct platform_driver iris_arp_driver = {
+	.probe = iris_arp_probe,
+	.driver = {
+		.name = "qcom-iris-arp",
+		.of_match_table = iris_arp_match,
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+		.suppress_bind_attrs = true,
+	},
+};
+
+static void iris_arp_remove(void *data)
+{
+	of_platform_device_destroy(data, NULL);
+}
+
+static struct device *iris_arp_init(struct device *parent)
+{
+	struct device_node *np __free(device_node) =
+		of_get_compatible_child(parent->of_node, iris_arp_match[0].compatible);
+	struct platform_device *pdev;
+
+	if (!np || !of_device_is_available(np))
+		return NULL;
+
+	pdev = of_platform_device_create(np, NULL, parent);
+	if (!pdev || devm_add_action_or_reset(parent, iris_arp_remove, &pdev->dev))
+		return NULL;
+
+	/* A failed child probe must not disable the working decoder. */
+	guard(device)(&pdev->dev);
+	if (!device_is_bound(&pdev->dev) || pdev->dev.driver != &iris_arp_driver.driver)
+		return NULL;
+
+	return &pdev->dev;
 }
 
 static int iris_probe(struct platform_device *pdev)
@@ -392,6 +464,9 @@ static int iris_probe(struct platform_device *pdev)
 	ret = iris_init_cb_devs(core);
 	if (ret)
 		return ret;
+
+	if (core->iris_platform_data->isolated_arp)
+		core->arp_dev = iris_arp_init(dev);
 
 	/*
 	 * Streams without context bank devices share the core device's IOVA
@@ -527,6 +602,10 @@ static const struct of_device_id iris_dt_match[] = {
 		.data = &sm8250_data,
 	},
 	{
+		.compatible = "qcom,sm8450-iris",
+		.data = &sm8450_data,
+	},
+	{
 		.compatible = "qcom,sm8550-iris",
 		.data = &sm8550_data,
 	},
@@ -556,6 +635,22 @@ static struct platform_driver qcom_iris_driver = {
 	},
 };
 
-module_platform_driver(qcom_iris_driver);
+static struct platform_driver * const iris_drivers[] = {
+	&iris_arp_driver,
+	&qcom_iris_driver,
+};
+
+static int __init iris_init(void)
+{
+	return platform_register_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
+}
+module_init(iris_init);
+
+static void __exit iris_exit(void)
+{
+	platform_unregister_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
+}
+module_exit(iris_exit);
+
 MODULE_DESCRIPTION("Qualcomm iris video driver");
 MODULE_LICENSE("GPL");

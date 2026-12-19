@@ -23,6 +23,12 @@ static const struct iris_firmware_desc iris_milos_desc = {
 	.fwname = "qcom/vpu/vpu20_p2_gen2_s7.mbn",
 };
 
+static const struct iris_firmware_desc iris_sm8450_desc = {
+	.firmware_data = &iris_hfi_sm8450_data,
+	.get_vpu_buffer_size = iris_vpu2_sm8450_buf_size,
+	.fwname = "qcom/vpu/vpu20_4v.mbn",
+};
+
 static const struct iris_firmware_desc iris_vpu20_p1_gen1_desc = {
 	.firmware_data = &iris_hfi_gen1_data,
 	.get_vpu_buffer_size = iris_vpu_buf_size,
@@ -52,6 +58,20 @@ static struct platform_inst_caps platform_inst_cap_vpu2 = {
 	.max_frame_rate = MAXIMUM_FPS,
 	.max_operating_rate = MAXIMUM_FPS,
 };
+
+static struct platform_inst_caps platform_inst_cap_sm8450 = {
+	.min_frame_width = 96,
+	.max_frame_width = 8192,
+	.min_frame_height = 96,
+	.max_frame_height = 8192,
+	.max_mbpf = 138240,
+	.mb_cycles_vsp = 25,
+	.mb_cycles_vpp = 200,
+	.max_frame_rate = 960,
+	.max_operating_rate = 960,
+};
+
+static const char * const sm8450_opp_pd_table[] = { "mxc", "mmcx" };
 
 static const struct icc_info iris_icc_info_vpu2[] = {
 	{ "cpu-cfg",    1000, 1000     },
@@ -97,6 +117,35 @@ const struct iris_platform_data milos_data = {
 	.max_session_count = 16,
 	.max_core_mbpf = ((4096 * 2176) / 256) * 2,
 	.max_core_mbps = ((3840 * 2176) / 256) * 30 + ((1920 * 1088) / 256) * 30,
+};
+
+const struct iris_platform_data sm8450_data = {
+	.firmware_desc = &iris_sm8450_desc,
+	.vpu_ops = &iris_vpu2_ops,
+	.icc_tbl = iris_icc_info_vpu2,
+	.icc_tbl_size = ARRAY_SIZE(iris_icc_info_vpu2),
+	.bw_tbl_dec = sm8250_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sm8250_bw_table_dec),
+	.pmdomain_tbl = iris_pmdomain_table_vpu2,
+	.pmdomain_tbl_size = ARRAY_SIZE(iris_pmdomain_table_vpu2),
+	.opp_pd_tbl = sm8450_opp_pd_table,
+	.opp_pd_tbl_size = ARRAY_SIZE(sm8450_opp_pd_table),
+	.clk_tbl = sm8250_clk_table,
+	.clk_tbl_size = ARRAY_SIZE(sm8250_clk_table),
+	.opp_clk_tbl = sm8250_opp_clk_table,
+	.clk_rst_tbl = iris_clk_reset_table_vpu2,
+	.clk_rst_tbl_size = ARRAY_SIZE(iris_clk_reset_table_vpu2),
+	.dma_mask = 0xe0000000 - 1,
+	.inst_iris_fmts = iris_fmts_vpu2_dec,
+	.inst_iris_fmts_size = ARRAY_SIZE(iris_fmts_vpu2_dec),
+	.inst_caps = &platform_inst_cap_sm8450,
+	.tz_cp_config_data = tz_cp_config_vpu2,
+	.tz_cp_config_data_size = ARRAY_SIZE(tz_cp_config_vpu2),
+	.num_vpp_pipe = 4,
+	.isolated_arp = true,
+	.max_session_count = 16,
+	.max_core_mbpf = 276480,
+	.max_core_mbps = 7833600,
 };
 
 const struct iris_platform_data sc7280_data = {
