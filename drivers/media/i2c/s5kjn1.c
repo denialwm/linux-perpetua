@@ -6,6 +6,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/nvmem-provider.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -93,6 +94,9 @@ static const char * const s5kjn1_test_pattern_menu[] = {
 };
 
 struct s5kjn1 {
+	struct i2c_client *eeprom;
+	struct nvmem_device *nvmem;
+	size_t eeprom_size;
 	struct device *dev;
 	struct regmap *regmap;
 	struct clk *mclk;
@@ -1899,24 +1903,12 @@ static const struct s5kjn1_mode s5kjn1_modes_24mhz[] = {
  */
 static const struct s5kjn1_mode s5kjn1_modes_19_2mhz[] = {
 	{
-		.width = 8160,
-		.height = 6120,
-		.hts = 8688,
-		.vts = 6400,
-		.exposure = 6120,
-		.exposure_margin = 8,
-		.reg_list = {
-			.regs = s5kjn1_8160x6120_10fps_mode,
-			.num_regs = ARRAY_SIZE(s5kjn1_8160x6120_10fps_mode),
-		},
-	},
-	{
 		.width = 4080,
 		.height = 3060,
 		.hts = 5888,
 		.vts = 3164,
 		.exposure = 3060,
-		.exposure_margin = 8,
+		.exposure_margin = 22,
 		.reg_list = {
 			.regs = s5kjn1_4080x3060_30fps_mode,
 			.num_regs = ARRAY_SIZE(s5kjn1_4080x3060_30fps_mode),
@@ -1928,7 +1920,7 @@ static const struct s5kjn1_mode s5kjn1_modes_19_2mhz[] = {
 		.hts = 5888,
 		.vts = 3164,
 		.exposure = 2296,
-		.exposure_margin = 8,
+		.exposure_margin = 22,
 		.reg_list = {
 			.regs = s5kjn1_4080x2296_30fps_mode,
 			.num_regs = ARRAY_SIZE(s5kjn1_4080x2296_30fps_mode),
@@ -1940,10 +1932,22 @@ static const struct s5kjn1_mode s5kjn1_modes_19_2mhz[] = {
 		.hts = 4096,
 		.vts = 2274,
 		.exposure = 2160,
-		.exposure_margin = 8,
+		.exposure_margin = 22,
 		.reg_list = {
 			.regs = s5kjn1_3840x2160_60fps_mode,
 			.num_regs = ARRAY_SIZE(s5kjn1_3840x2160_60fps_mode),
+		},
+	},
+	{
+		.width = 8160,
+		.height = 6120,
+		.hts = 8688,
+		.vts = 6400,
+		.exposure = 6120,
+		.exposure_margin = 44,
+		.reg_list = {
+			.regs = s5kjn1_8160x6120_10fps_mode,
+			.num_regs = ARRAY_SIZE(s5kjn1_8160x6120_10fps_mode),
 		},
 	},
 };
@@ -2063,7 +2067,8 @@ static int s5kjn1_init_controls(struct s5kjn1 *s5kjn1)
 					       0, pixel_rate, 1, pixel_rate);
 
 	hblank = mode->hts - mode->width;
-	s5kjn1->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5kjn1_ctrl_ops,
+	/* Mode tables program HTS; changing its read-only control range has no I2C side effect. */
+	s5kjn1->hblank = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
 					   V4L2_CID_HBLANK, hblank,
 					   hblank, 1, hblank);
 	if (s5kjn1->hblank)
@@ -2287,11 +2292,17 @@ static int s5kjn1_set_pad_format(struct v4l2_subdev *sd,
 				      width, height,
 				      fmt->format.width, fmt->format.height);
 
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && s5kjn1->mode != mode &&
+	    v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
 	s5kjn1_update_pad_format(s5kjn1, mode, &fmt->format);
 
 	/* Format code could be updated with respect to flip controls */
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5kjn1->mode == mode)
 		goto set_format;
+
+	s5kjn1->mode = mode;
 
 	/* Update limits and set FPS and exposure to default values */
 	hblank = mode->hts - mode->width;
@@ -2310,8 +2321,6 @@ static int s5kjn1_set_pad_format(struct v4l2_subdev *sd,
 
 	if (s5kjn1->sd.ctrl_handler->error)
 		return s5kjn1->sd.ctrl_handler->error;
-
-	s5kjn1->mode = mode;
 
 set_format:
 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
@@ -2359,6 +2368,29 @@ static int s5kjn1_get_selection(struct v4l2_subdev *sd,
 				struct v4l2_subdev_selection *sel)
 {
 	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
+
+	if (s5kjn1->modes == s5kjn1_modes_19_2mhz) {
+		const struct v4l2_mbus_framefmt *fmt;
+		u32 scale;
+
+		switch (sel->target) {
+		case V4L2_SEL_TGT_NATIVE_SIZE:
+		case V4L2_SEL_TGT_CROP_BOUNDS:
+		case V4L2_SEL_TGT_CROP_DEFAULT:
+			sel->r = (struct v4l2_rect){ 0, 0, 8160, 6120 };
+			return 0;
+		case V4L2_SEL_TGT_CROP:
+			fmt = v4l2_subdev_state_get_format(sd_state, 0);
+			scale = fmt->width == 8160 ? 1 : 2;
+			sel->r.width = fmt->width * scale;
+			sel->r.height = fmt->height * scale;
+			sel->r.left = (8160 - sel->r.width) / 2;
+			sel->r.top = (6120 - sel->r.height) / 2;
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
 
 	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
 		return -EINVAL;
@@ -2615,6 +2647,95 @@ static void s5kjn1_link_lens(struct s5kjn1 *s5kjn1)
 	put_device(&lens->dev);
 }
 
+/*
+ * Stock Qtech map reads 0x0000..0x47ff at 7-bit address 0x51.
+ * Hold sensor power and its state lock; never access during capture.
+ */
+static int s5kjn1_eeprom_read(void *priv, unsigned int offset, void *val,
+			      size_t bytes)
+{
+	struct s5kjn1 *sensor = priv;
+	u8 address[2];
+	u8 *data = val;
+	struct i2c_msg msgs[2] = {
+		{ .len = 2, .buf = address },
+		{ .flags = I2C_M_RD },
+	};
+	int ret;
+
+	if (offset > sensor->eeprom_size || bytes > sensor->eeprom_size - offset)
+		return -EINVAL;
+	msgs[0].addr = sensor->eeprom->addr;
+	msgs[1].addr = sensor->eeprom->addr;
+	mutex_lock(sensor->ctrl_handler.lock);
+	if (v4l2_subdev_is_streaming(&sensor->sd)) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	ret = pm_runtime_resume_and_get(sensor->dev);
+	if (ret < 0)
+		goto unlock;
+	while (bytes) {
+		unsigned int count = min_t(size_t, bytes, 12);
+
+		address[0] = offset >> 8;
+		address[1] = offset;
+		msgs[1].len = count;
+		msgs[1].buf = data;
+		ret = i2c_transfer(sensor->eeprom->adapter, msgs, 2);
+		if (ret != 2) {
+			ret = ret < 0 ? ret : -EIO;
+			goto put_pm;
+		}
+		offset += count;
+		data += count;
+		bytes -= count;
+	}
+	ret = 0;
+put_pm:
+	pm_runtime_mark_last_busy(sensor->dev);
+	pm_runtime_put_autosuspend(sensor->dev);
+unlock:
+	mutex_unlock(sensor->ctrl_handler.lock);
+	return ret;
+}
+
+static int s5kjn1_register_eeprom(struct s5kjn1 *sensor, struct i2c_client *client)
+{
+	struct nvmem_config config = {
+		.dev = sensor->dev,
+		.name = "s5kjn1-qtech-eeprom",
+		.id = NVMEM_DEVID_AUTO,
+		.type = NVMEM_TYPE_EEPROM,
+		.owner = THIS_MODULE,
+		.read_only = true,
+		.root_only = true,
+		.word_size = 1,
+		.stride = 1,
+		.reg_read = s5kjn1_eeprom_read,
+		.priv = sensor,
+	};
+	u32 size, addr;
+	int ret;
+
+	ret = device_property_read_u32(sensor->dev, "eeprom-size", &size);
+	if (ret)
+		return 0;
+	ret = device_property_read_u32(sensor->dev, "eeprom-address", &addr);
+	if (ret)
+		return ret;
+	if (!size || !addr || addr > 0x7f)
+		return -EINVAL;
+
+	sensor->eeprom_size = size;
+	config.size = size;
+	sensor->eeprom = devm_i2c_new_dummy_device(sensor->dev, client->adapter, addr);
+	if (IS_ERR(sensor->eeprom))
+		return PTR_ERR(sensor->eeprom);
+	sensor->nvmem = nvmem_register(&config);
+	return PTR_ERR_OR_ZERO(sensor->nvmem);
+}
+
 static int s5kjn1_probe(struct i2c_client *client)
 {
 	struct s5kjn1 *s5kjn1;
@@ -2753,10 +2874,16 @@ static int s5kjn1_probe(struct i2c_client *client)
 
 	s5kjn1_link_lens(s5kjn1);
 
+	ret = s5kjn1_register_eeprom(s5kjn1, client);
+	if (ret)
+		goto subdev_cleanup;
+
 	ret = v4l2_async_register_subdev_sensor(&s5kjn1->sd);
 	if (ret < 0) {
 		dev_err_probe(s5kjn1->dev, ret,
 			      "failed to register V4L2 subdev\n");
+		if (s5kjn1->nvmem)
+			nvmem_unregister(s5kjn1->nvmem);
 		goto subdev_cleanup;
 	}
 
@@ -2790,6 +2917,8 @@ static void s5kjn1_remove(struct i2c_client *client)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
 
+	if (s5kjn1->nvmem)
+		nvmem_unregister(s5kjn1->nvmem);
 	v4l2_async_unregister_subdev(sd);
 	if (s5kjn1->lens_link)
 		device_link_del(s5kjn1->lens_link);
