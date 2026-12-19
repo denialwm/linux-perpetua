@@ -1158,6 +1158,7 @@ properties:
           - enum:
               - asus,ai2202
               - nothing,pong
+              - xiaomi,liuqin
           - const: qcom,sm8475
 
       - items:
