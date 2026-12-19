@@ -331,15 +331,14 @@
 };
 
 /*
- * The stock berlna DT (firmware T1RMS33.1-110-17-8) has no
- * APPS-side LPASS clock controller; LPASS clocks belong to the ADSP firmware.
- * kodiak enables the APPS-controlled sc7280 variant. Its only consumers here
- * (soundwire, audio codec) are disabled, so disable it. A later audio stage
- * should follow spacewar/taoyao/FP5: compatible "qcom,qcm6490-lpassaudiocc"
- * (resets only) without power-domains.
+ * The stock berlna DT has no APPS-side LPASS clock controller; LPASS clocks
+ * belong to the ADSP firmware. As on the FP5 and the QCM6490 IDP, only the
+ * resets of the audio clock controller are used (the SoundWire CGCRs):
+ * "qcom,qcm6490-lpassaudiocc" without power-domains.
  */
 &lpass_audiocc {
-	status = "disabled";
+	compatible = "qcom,qcm6490-lpassaudiocc";
+	/delete-property/ power-domains;
 };
 
 /*
@@ -1145,5 +1144,213 @@
 		drive-strength = <2>;
 		bias-disable;
 		output-high;
+	};
+};
+/*
+ * Earpiece and microphones: the WCD9370 behind the LPASS RX and TX macros
+ * (stock dtbo "Berlna" fragment@13: wcd937x_codec with the rx/tx slaves on
+ * the rx and tx SoundWire masters, the WCD938x and WSA disabled). As on
+ * the QCM6490 IDP (same codec and reset pad), but clocked through the
+ * ADSP's Elite AFE like the SM8250 macros, since this ADSP runs Elite
+ * (APR), not AudioReach.
+ *
+ * Stock mixer paths (vendor etc/audio/sku_yupik/mixer_paths.xml): the
+ * earpiece is the codec's EAR output ("handset"), the main microphone
+ * AMIC1 ("speaker-mic"), the second one AMIC3 ("handset-mic"). AMIC2 is
+ * the headset microphone, which on berlna only comes through USB-C
+ * (fragment@52: usbc audio, an FSA4480 at i2c1 0x42) and is not wired up
+ * here. Supplies and mic biases as in the stock wcd937x_codec: rxtx and px
+ * on L18B, buck on L17B, mic bias on BOB; bias 1 and 3 at 1.8 V, bias 2 at
+ * 2.8 V.
+ */
+
+&apps_rsc {
+	regulators-0 {
+		/* yupik pm7325_l17: 1.704-1.904 V */
+		vreg_l17b: ldo17 {
+			regulator-name = "vreg_l17b";
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <1904000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		/* yupik pm8350c_bob: 3.008-3.960 V */
+		vreg_bob: bob {
+			regulator-name = "vreg_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+	};
+};
+
+/ {
+	wcd9370: audio-codec-0 {
+		compatible = "qcom,wcd9370-codec";
+
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 83 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_l17b>;
+		vdd-rxtx-supply = <&vreg_l18b>;
+		vdd-px-supply = <&vreg_l18b>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		/* The WCD9370 has three; the binding asks for four */
+		qcom,micbias4-microvolt = <1800000>;
+
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+};
+
+&lpass_rx_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&lpass_va_macro>;
+	clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+	status = "okay";
+};
+
+&lpass_tx_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&lpass_va_macro>;
+	clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+	status = "okay";
+};
+
+&lpass_va_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_VA_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+	clock-names = "mclk", "macro", "dcodec";
+	status = "okay";
+};
+
+&q6asmdai {
+	dai@0 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia1: loudspeaker */
+	};
+
+	dai@1 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia2: earpiece */
+	};
+
+	dai@2 {
+		direction = <Q6ASM_DAI_TX>;	/* MultiMedia3: microphones */
+	};
+};
+
+&sound {
+	audio-routing =
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS3",
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"IN3_AUX", "AUX_OUT",
+		"TX SWR_INPUT0", "ADC1_OUTPUT",
+		"TX SWR_INPUT1", "ADC2_OUTPUT";
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	mm3-dai-link {
+		link-name = "MultiMedia3";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		};
+	};
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+
+		cpu {
+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcd9370 0>, <&swr0 0>, <&lpass_rx_macro 0>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcd9370 1>, <&swr1 0>, <&lpass_tx_macro 0>;
+		};
+	};
+};
+
+&swr0 {
+	status = "okay";
+
+	/* stock wcd937x_rx_slave */
+	wcd937x_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+		qcom,rx-channel-mapping = /bits/ 8 <1 2 1 1 2 1 1 2>;
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	/* stock wcd937x_tx_slave */
+	wcd937x_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+		qcom,tx-channel-mapping = /bits/ 8 <1 2 1 1 2 3 3 4 1 2 3 4>;
+	};
+};
+
+&tlmm {
+	/* stock wcd93xx_reset_active */
+	wcd_reset_n: wcd-reset-n-active-state {
+		pins = "gpio83";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
 	};
 };
