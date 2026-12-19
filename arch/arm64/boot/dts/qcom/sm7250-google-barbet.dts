@@ -129,6 +129,19 @@
 		regulator-always-on;
 	};
 
+	/* The TPS boost that feeds VBUS as a USB host, as on stock */
+	otg_vbus: regulator-otg-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "otg_vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pm8150_gpios 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vph_pwr>;
+		pinctrl-0 = <&otg_vbus_en>;
+		pinctrl-names = "default";
+	};
+
 	reserved-memory {
 		camera_mem: camera@86000000 {
 			reg = <0 0x86000000 0 0x500000>;
@@ -431,7 +444,7 @@
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
 };
 
@@ -440,6 +453,10 @@
 	vdda18-supply = <&vreg_l12a_1p8>;
 	vdda33-supply = <&vreg_l2a_3p1>;
 	status = "okay";
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm7250b_hs_in>;
 };
 
 /* The bootloader reads the reboot reason from IMEM. */
@@ -477,6 +494,14 @@
 		led-max-microamp = <500000>;
 		flash-max-microamp = <1500000>;
 		flash-max-timeout-us = <1280000>;
+	};
+};
+
+&pm8150_gpios {
+	otg_vbus_en: otg-vbus-en-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-disable;
 	};
 };
 
@@ -532,6 +557,39 @@
 
 &pm7250b_charger {
 	status = "okay";
+};
+
+&pm7250b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		/* As on the Fairphone 4: no Power Delivery without a charger driver for it */
+		typec-power-opmode = "default";
+		pd-disable;
+
+		vbus-supply = <&otg_vbus>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm7250b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+		};
+	};
 };
 
 &adsp {
