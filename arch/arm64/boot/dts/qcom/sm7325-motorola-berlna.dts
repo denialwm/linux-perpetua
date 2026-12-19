@@ -1,0 +1,1048 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * Motorola edge 2021 (XT2141, berlna), Qualcomm SM7325.
+ *
+ * The bootloader boots a version 3 boot image and passes the device tree
+ * from vendor_boot; the kernel boots this one instead (fdt-handoff).
+ *
+ * Board values come from Motorola's downstream tree. Paths are relative to
+ * arch/arm64/boot/dts/vendor/qcom/ in LineageOS
+ * android_kernel_motorola_sm7325 @ 78ec2cb07da62f0828ee33b28d98ed8a7d40d43c;
+ * "stock" is the phone's own device tree and dtbo. The structure follows
+ * sm7325-motorola-dubai-common.dtsi, but no dubai value was taken without
+ * confirming it in berlna's tree.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include "sm7325.dtsi"
+#include "pm7325.dtsi"
+#include "pmk8350.dtsi" /* PMK7325 */
+
+/ {
+	model = "Motorola Edge (2021)";
+	compatible = "motorola,berlna", "qcom,sm7325";
+	chassis-type = "handset";
+
+	/*
+	 * No qcom,msm-id / qcom,board-id: upstream bindings forbid them on
+	 * SM7325, and the bootloader picks its own tree from vendor_boot
+	 * (msm-id <475 0x10000>, yupik.dtsi:31; board-id <0 0>,
+	 * yupik-moto-base.dts:18), so this one needs neither.
+	 */
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused console=tty0 msm.separate_gpu_kms=1";
+
+		fdt-handoff {
+			stock-compatible = "qcom,yupik";
+			stock-bootargs = "androidboot.hab.product=berlna";
+			keep-initrd;
+			/* The slot it booted, for whatever updates boot images */
+			keep-bootargs = "androidboot.slot_suffix=";
+
+			bluetooth-address {
+				stock-path = "/chosen";
+				stock-property = "bootargs";
+				stock-key = "androidboot.btmacaddr=";
+				target = <&bluetooth>;
+				target-property = "local-bd-address";
+				reverse-bytes;
+			};
+
+			wifi-address {
+				stock-path = "/chosen";
+				stock-property = "bootargs";
+				stock-key = "wifimacaddr=";
+				target = <&wifi>;
+				target-property = "local-mac-address";
+			};
+		};
+
+		/*
+		 * Continuous-splash buffer left by ABL: cont_splash_region @
+		 * 0xe1000000 (yupik.dtsi:510-513), 1080x2460. The display part
+		 * below enables it as the boot framebuffer until msm takes over;
+		 * the memory stays reserved (splash@e1000000 below).
+		 */
+		framebuffer0: framebuffer@e1000000 {
+			status = "disabled";
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xe1000000 0x0 (1080 * 2460 * 4)>;
+			width = <1080>;
+			height = <2460>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>;
+			power-domains = <&dispcc DISP_CC_MDSS_CORE_GDSC>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_vol_up_default>;
+		pinctrl-names = "default";
+
+		/* yupik-moto-common-overlay-base.dtsi:29-37 */
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&pm7325_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+	};
+
+	reserved-memory {
+		/*
+		 * Regions that are no-map in downstream yupik.dtsi but absent from
+		 * mainline kodiak.dtsi. Reserving them prevents Linux from
+		 * allocating memory that firmware (TZ/hyp/DSPs) may still own.
+		 */
+		cdsp_secure_heap_mem: cdsp-secure-heap@81800000 {
+			reg = <0x0 0x81800000 0x0 0x1e00000>;
+			no-map;
+		};
+
+		pil_cvp_mem: cvp@86200000 {
+			reg = <0x0 0x86200000 0x0 0x500000>;
+			no-map;
+		};
+
+		pil_camera_mem: camera@8ad00000 {
+			reg = <0x0 0x8ad00000 0x0 0x500000>;
+			no-map;
+		};
+
+		/*
+		 * pil_ipa_gsi_mem. kodiak.dtsi already reserves the neighbouring
+		 * ipa-fw@8b700000 (0x10000) and zap@8b71a000 (0x2000), matching
+		 * downstream pil_ipa_fw_mem / pil_gpu_micro_code_mem.
+		 */
+		pil_ipa_gsi_mem: ipa-gsi@8b710000 {
+			reg = <0x0 0x8b710000 0x0 0xa000>;
+			no-map;
+		};
+
+		/* Motorola debug regions, yupik-moto-extra-overlay.dtsi:37-50 */
+		mmi_debug_mem: mmi-debug@adf90000 {
+			reg = <0x0 0xadf90000 0x0 0x70000>;
+			no-map;
+		};
+
+		/* yupik-moto-extra-overlay.dtsi:28-35 */
+		ramoops@ae000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xae000000 0x0 0xc0000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x40000>;
+			record-size = <0x3f800>;
+			no-map;
+		};
+
+		/* removed_mem, yupik.dtsi */
+		removed_mem: removed@c0000000 {
+			reg = <0x0 0xc0000000 0x0 0x5100000>;
+			no-map;
+		};
+
+		/*
+		 * cont_splash_region (0x2300000) + dfps_data_memory (0x100000);
+		 * also matches chan1_shbuf (0xe1000000, 0x2400000) in yupik.dtsi.
+		 */
+		splash_mem: splash@e1000000 {
+			reg = <0x0 0xe1000000 0x0 0x2400000>;
+			no-map;
+		};
+	};
+};
+
+/*
+ * Downstream reserved_xbl_uefi @ 0x80880000, size 0x14000 (yupik.dtsi);
+ * kodiak.dtsi only reserves 0x80884000 + 0x10000. Use the berlna firmware's
+ * (larger) window.
+ */
+&reserved_xbl_uefi_log {
+	reg = <0x0 0x80880000 0x0 0x14000>;
+};
+
+&apps_rsc {
+	/*
+	 * Only the three rails the USB 2.0 HS PHY needs are described. Voltages
+	 * are pinned to the downstream boot values (qcom,init-voltage in
+	 * yupik-regulators.dtsi), which also match the HS PHY's
+	 * qcom,vdd-voltage-level in yupik-usb.dtsi:89-99. All other rails are
+	 * left untouched (owned by the bootloader's RPMh votes).
+	 */
+	regulators-0 {
+		compatible = "qcom,pm7325-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		/* L2B: yupik-regulators.dtsi:92-98, range 2.700-3.544 V, init 3.072 V */
+		vreg_l2b_3p07: ldo2 {
+			regulator-name = "vreg_l2b_3p07";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8350c-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		/* L1C: yupik-regulators.dtsi:552-558, range 1.800-1.980 V, init 1.800 V */
+		vreg_l1c_1p8: ldo1 {
+			regulator-name = "vreg_l1c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* L10C: yupik-regulators.dtsi:747-749, range 0.720-1.050 V, init 0.880 V */
+		vreg_l10c_0p88: ldo10 {
+			regulator-name = "vreg_l10c_0p88";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+/*
+ * Clocks the secure world owns. Motorola's downstream GCC driver
+ * (moto kernel-msm MMI-T1RM33.1-110-17-8-2, drivers/clk/qcom/gcc-yupik.c)
+ * does not register any of these, so the stock HLOS never touches their
+ * registers. Mainline gcc-sc7280 registers them unless they are listed here,
+ * and registration reads their RCG/branch registers. Same list as every
+ * mainline SM7325 phone with Android firmware (sm7325-motorola-dubai-common,
+ * sm7325-nothing-spacewar, sm7325-xiaomi-taoyao).
+ */
+&gcc {
+	protected-clocks = <GCC_CFG_NOC_LPASS_CLK>,
+			   <GCC_MSS_CFG_AHB_CLK>,
+			   <GCC_MSS_OFFLINE_AXI_CLK>,
+			   <GCC_MSS_Q6SS_BOOT_CLK_SRC>,
+			   <GCC_MSS_Q6_MEMNOC_AXI_CLK>,
+			   <GCC_MSS_SNOC_AXI_CLK>,
+			   <GCC_QSPI_CNOC_PERIPH_AHB_CLK>,
+			   <GCC_QSPI_CORE_CLK>,
+			   <GCC_QSPI_CORE_CLK_SRC>,
+			   <GCC_SEC_CTRL_CLK_SRC>,
+			   <GCC_WPSS_AHB_BDG_MST_CLK>,
+			   <GCC_WPSS_AHB_CLK>,
+			   <GCC_WPSS_RSCP_CLK>;
+};
+
+&pm7325_gpios {
+	/* yupik-pmic-overlay.dtsi:11-14 (+ bias/power-source as on dubai) */
+	key_vol_up_default: key-vol-up-default-state {
+		pins = "gpio6";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		bias-pull-up;
+		input-enable;
+		power-source = <1>;
+	};
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+/* Downstream pmk8350.dtsi pon_hlos@1300: KPDPWR = KEY_POWER, RESIN = KEY_VOLUMEDOWN */
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+/*
+ * Mainline reserves a fixed rmtfs carve-out at 0x9c900000 and hands it to the
+ * modem via SCM. Downstream berlna allocates rmtfs dynamically, and the modem is
+ * not started in stage 1, so keep the driver (and its SCM assign) out.
+ */
+&rmtfs_mem {
+	status = "disabled";
+};
+
+/*
+ * Downstream berlna disables the USB3/DP QMP PHY and runs DWC3 high-speed
+ * only (yupik-berlin-common-overlay.dtsi:30-47). Type-C stays under the
+ * ADSP and no connector is described, so the controller is peripheral only.
+ */
+&usb_1 {
+	qcom,select-utmi-as-pipe-clk;
+	maximum-speed = "high-speed";
+	dr_mode = "peripheral";
+
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+
+	status = "okay";
+};
+
+&usb_1_hsphy {
+	/* yupik-usb.dtsi:96-98: vdd=L10C, vdda18=L1C, vdda33=L2B */
+	vdda-pll-supply = <&vreg_l10c_0p88>;
+	vdda18-supply = <&vreg_l1c_1p8>;
+	vdda33-supply = <&vreg_l2b_3p07>;
+
+	status = "okay";
+};
+
+&usb_1_qmpphy {
+	status = "disabled";
+};
+
+/*
+ * Inherited nodes with a path to persistent hardware state.
+ */
+
+/*
+ * QFPROM eFuses (kodiak.dtsi). The nvmem driver exposes a fuse-blowing write
+ * path; its only consumer here would be the GPU speed bin, which is not read.
+ */
+&qfprom {
+	status = "disabled";
+};
+
+/*
+ * nvmem-reboot-mode (pmk8350.dtsi) writes a boot-mode byte into PMIC SDAM
+ * that survives reboot and is read by the bootloader. Motorola keeps its own
+ * restart-reason data in the same SDAM block (yupik-moto-extra-overlay.dtsi:
+ * pmk8350_sdam_2 extra_restart_reason@a0); the encodings are unverified.
+ */
+&{/reboot-mode} {
+	status = "disabled";
+};
+
+/*
+ * The stock berlna DT (firmware T1RMS33.1-110-17-8) has no
+ * APPS-side LPASS clock controller; LPASS clocks belong to the ADSP firmware.
+ * kodiak enables the APPS-controlled sc7280 variant. Its only consumers here
+ * (soundwire, audio codec) are disabled, so disable it. A later audio stage
+ * should follow spacewar/taoyao/FP5: compatible "qcom,qcm6490-lpassaudiocc"
+ * (resets only) without power-domains.
+ */
+&lpass_audiocc {
+	status = "disabled";
+};
+
+/*
+ * TLMM pins owned by the secure world. Motorola's downstream
+ * pinctrl driver hard-codes them (moto kernel-msm MMI-T1RM33.1-110-17-8-2 and
+ * LineageOS android_kernel_motorola_sm7325, drivers/pinctrl/qcom/
+ * pinctrl-yupik.c: yupik_reserved_gpios = 32, 33, 48-51, 56-59). Mainline
+ * pinctrl-sc7280 has no such list and relies on this property; without it,
+ * gpiochip registration reads the GPIO_CTL register of every pin, including
+ * these. Dubai and taoyao reserve <48 4>, <56 4> (eSE and fingerprint SPI);
+ * QCM6490 FP5 reserves <32 2>, <56 4>.
+ */
+&tlmm {
+	gpio-reserved-ranges = <32 2>, <48 4>, <56 4>;
+};
+/*
+ * Display: the MSM DPU and DSI take over the DSC video stream ABL left
+ * running on the Tianma NT36672E, or restart the link with the panel's bias
+ * as ABL set it. No PMIC LCDB node, so Linux holds no handle that could drop
+ * the panel bias. The backlight is the PM7325B WLED (below).
+ */
+
+#include <dt-bindings/interconnect/qcom,sc7280.h>
+
+&framebuffer0 {
+	/* The splash region ABL scans out. */
+	memory-region = <&splash_mem>;
+	/* Keep the splash fetch fed if interconnect sync_state drops boot votes. */
+	interconnects = <&mmss_noc MASTER_MDP0 QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+	status = "okay";
+};
+
+&splash_mem {
+	/*
+	 * Stock maps the splash for stream 0x900/0x402 at SMMU attach
+	 * (qcom,iommu-earlymap on smmu_sde_unsec). IOVA equals PA, as ABL
+	 * left it. Unmapped, MDSS fetches would fault before msm takes over.
+	 */
+	iommu-addresses = <&mdss 0x0 0xe1000000 0x0 0x2400000>;
+};
+
+&apps_rsc {
+	regulators-0 {
+		/*
+		 * L6B: DSI controller 1.2 V (stock vdda-1p2, 1.14-1.26 V, init
+		 * 1.2 V). Also feeds UFS PHY, PCIe, DP and USB QMP PHY, all
+		 * disabled here. No boot-on or always-on: an RPMh rail of unknown
+		 * state is skipped by unused-regulator cleanup.
+		 */
+		vreg_l6b_1p2: ldo6 {
+			regulator-name = "vreg_l6b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		/*
+		 * L12C: panel VDDIO 1.8 V (stock panel supply entry 0; rail range
+		 * 1.65-2.0 V). Sole stock consumer is the primary display.
+		 */
+		vreg_l12c_1p8: ldo12 {
+			regulator-name = "vreg_l12c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&mdss {
+	/* A boot display: msm keeps the boot framebuffer until it holds its own. */
+	memory-region = <&splash_mem>;
+	status = "okay";
+};
+
+&mdss_dsi {
+	vdda-supply = <&vreg_l6b_1p2>;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "motorola,berlna-tianma-nt36672e";
+		reg = <0>;
+
+		/* Stock raw levels high/low/high: low resets the panel. */
+		reset-gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
+		vddi-supply = <&vreg_l12c_1p8>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi_phy {
+	/*
+	 * Stock vdda-0p9 is PM8350C L10C, shared with the USB HS PHY. Its
+	 * regulator node pins it to exactly 880 mV and omits
+	 * regulator-allow-set-load, so this consumer can neither retune it nor
+	 * change its mode; its disable drops only its own reference.
+	 */
+	vdds-supply = <&vreg_l10c_0p88>;
+	status = "okay";
+};
+/*
+ * Touch: the Novatek NT36675 on SPI13. Stock DT (spi@a94000 and novatek@0):
+ * QUP wrapper 1 SE5, CS0, 9.6 MHz, GPI DMA 1 channel 5, IRQ on TLMM 81
+ * (rising edge), reset on TLMM 105, panel supplier "tm", fast-read window
+ * 0x3f310, 1080 x 2460. The touch side has no supply of its own: the panel
+ * owns every rail.
+ */
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+/* qupv3_se13_spi_active: 6 mA, no bias on all four lines. */
+&qup_spi13_data_clk {
+	drive-strength = <6>;
+	bias-disable;
+};
+
+&qup_spi13_cs {
+	drive-strength = <6>;
+	bias-disable;
+};
+
+&tlmm {
+	/* qupv3_se13_spi_sleep and qupv3_se13_spi_cs_sleep */
+	spi13_sleep: spi13-sleep-state {
+		pins = "gpio52", "gpio53", "gpio54";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	spi13_cs_sleep: spi13-cs-sleep-state {
+		pins = "gpio55";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-pull-up;
+	};
+};
+
+&spi13 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_spi13_data_clk>, <&qup_spi13_cs>;
+	pinctrl-1 = <&spi13_sleep>, <&spi13_cs_sleep>;
+	status = "okay";
+
+	/*
+	 * Stock references no pin state for the touch lines (ts_active and
+	 * the ts_*_suspend states exist unused): neither does this node.
+	 */
+	touchscreen@0 {
+		compatible = "novatek,nt36675-spi";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		irq-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+		/* No reset-gpios: the panel's reset sequence resets the touch side. */
+		panel = <&panel>;
+		firmware-name = "novatek/novatek_ts-NT36675-21061805-603a-berlna.bin";
+		novatek,spi-rd-fast-addr = <0x3f310>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2460>;
+		touchscreen-x-mm = <69>;
+		touchscreen-y-mm = <157>;
+		wakeup-source;
+	};
+};
+/*
+ * Thermal: board thermistors read by the PMK8350 ADC7 over SPMI and
+ * monitored by the PMK8350 ADC-TM5 gen2, each with the stock channel
+ * number, pull-up, ratiometric calibration and settle time (stock
+ * vadc@3100 and adc_tm@3400):
+ *
+ *   ADC-TM  zone              stock label              stock reg  upstream macro
+ *   0       xo-thermal        pmk8350_xo_therm         0x044      PMK8350_ADC7_AMUX_THM1_100K_PU
+ *   1       quiet-thermal     pm7325_quiet_therm       0x144      PM7325_ADC7_AMUX_THM1_100K_PU
+ *   2       sdm-skin-thermal  pm7325_sdm_skin_therm    0x146      PM7325_ADC7_AMUX_THM3_100K_PU
+ *   3       chg-skin-thermal  pm7325b_chg_skin_therm   0x34b      PM8350B_ADC7_GPIO2_100K_PU
+ *
+ * Stock zones carry only placeholder 125 °C passive trips for a userspace
+ * governor, so these limits are chosen here, conservatively, for a board
+ * thermistor:
+ *   45000 passive: step_wise caps every cpufreq domain (cpu0, cpu4, cpu7).
+ *   60000 critical: hardware protection power-off.
+ * Every zone is also polled (1 s), in addition to the ADC-TM threshold IRQ.
+ *
+ * Unit: these channels report the adcmap7_100k value, which is °C x 1024
+ * (as in the stock kernel), not m°C. So 45000 and 60000 fire at 43.9 °C and
+ * 58.6 °C, slightly early.
+ */
+#include <dt-bindings/iio/qcom,spmi-adc7-pm7325.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pm8350b.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
+#include <dt-bindings/thermal/thermal.h>
+
+&pmk8350_vadc {
+	status = "okay";
+
+	channel@44 {
+		reg = <PMK8350_ADC7_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "pmk8350_xo_therm";
+	};
+
+	channel@144 {
+		reg = <PM7325_ADC7_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "pm7325_quiet_therm";
+	};
+
+	channel@146 {
+		reg = <PM7325_ADC7_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "pm7325_sdm_skin_therm";
+	};
+
+	channel@34b {
+		reg = <PM8350B_ADC7_GPIO2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "pm7325b_chg_skin_therm";
+	};
+};
+
+&pmk8350_adc_tm {
+	status = "okay";
+
+	xo-therm@0 {
+		reg = <0>;
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	quiet-therm@1 {
+		reg = <1>;
+		io-channels = <&pmk8350_vadc PM7325_ADC7_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	sdm-skin-therm@2 {
+		reg = <2>;
+		io-channels = <&pmk8350_vadc PM7325_ADC7_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	chg-skin-therm@3 {
+		reg = <3>;
+		io-channels = <&pmk8350_vadc PM8350B_ADC7_GPIO2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&thermal_zones {
+	xo-thermal {
+		polling-delay-passive = <1000>;
+		polling-delay = <1000>;
+		thermal-sensors = <&pmk8350_adc_tm 0>;
+
+		trips {
+			xo_passive: trip-passive {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			trip-critical {
+				temperature = <60000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&xo_passive>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	quiet-thermal {
+		polling-delay-passive = <1000>;
+		polling-delay = <1000>;
+		thermal-sensors = <&pmk8350_adc_tm 1>;
+
+		trips {
+			quiet_passive: trip-passive {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			trip-critical {
+				temperature = <60000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&quiet_passive>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	sdm-skin-thermal {
+		polling-delay-passive = <1000>;
+		polling-delay = <1000>;
+		thermal-sensors = <&pmk8350_adc_tm 2>;
+
+		trips {
+			sdm_skin_passive: trip-passive {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			trip-critical {
+				temperature = <60000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&sdm_skin_passive>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	chg-skin-thermal {
+		polling-delay-passive = <1000>;
+		polling-delay = <1000>;
+		thermal-sensors = <&pmk8350_adc_tm 3>;
+
+		trips {
+			chg_skin_passive: trip-passive {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			trip-critical {
+				temperature = <60000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&chg_skin_passive>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+};
+
+/* Keep ABL's DSI reference through deferred probe, unwind and late cleanup. */
+&refgen {
+	regulator-always-on;
+};
+/*
+ * The ADSP, from the phone's own firmware. Its charger protection domain
+ * (msm/adsp/charger_pd) owns the PM7325B peripherals Linux may not write
+ * and configures them as under Android; it also runs audio and the sensors.
+ * kodiak.dtsi's node and adsp@86700000 match the stock map.
+ */
+&remoteproc_adsp {
+	firmware-name = "qcom/sm7325/motorola/berlna/adsp.mdt";
+	status = "okay";
+};
+/*
+ * The ADSP's PMIC GLINK clients, as on every mainline SM7325/QCM6490 phone
+ * (sm7325-nothing-spacewar.dts, sm7325-motorola-dubai-common.dtsi,
+ * qcm6490-fairphone-fp5.dts). Its charger_pd owns PM7325B (PM8350B-class)
+ * charging, Type-C and the GPIO2 chg-skin input; Linux never writes those
+ * registers, and reads chg-skin on PM8350B_ADC7_GPIO2_100K_PU as spacewar
+ * does. qcom_battmgr reports the battery and takes the stock charge-current
+ * table as a cooling device (BATT_CHG_CTRL_LIM, the property Android's
+ * qti_battery_charger uses for the same table).
+ *
+ * No connector node: USB stays the peripheral-only DWC3, so UCSI and altmode
+ * find no port to drive. Type-C remains under the ADSP, as on Android.
+ */
+
+/ {
+	pmic_glink: pmic-glink {
+		compatible = "qcom,sm7325-pmic-glink",
+			     "qcom,qcm6490-pmic-glink",
+			     "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#cooling-cells = <2>;
+
+		/*
+		 * Stock berlna qcom,battery-charger qcom,thermal-mitigation
+		 * (stock DT), in uA: 6.0, 5.0, 4.0, 3.0, 1.5, 1.0, 0.5 A.
+		 * Cooling state n selects entry n (1-based); 0 is no limit.
+		 */
+		qcom,charge-current-limits-microamp = <6000000 5000000 4000000
+						       3000000 1500000 1000000
+						       500000>;
+	};
+};
+
+/*
+ * Charging follows the charger-area thermistor, below the CPU passive trip
+ * (45000) and the critical trip (60000), which stay unchanged. Units are the
+ * ADC7 table unit, degC x 1024: 37888 = 37, 39936 = 39, 41984 = 41 degC.
+ */
+&thermal_zones {
+	chg-skin-thermal {
+		trips {
+			chg_skin_charge_3a: trip-charge-3a {
+				temperature = <37888>;
+				hysteresis = <2048>;
+				type = "passive";
+			};
+
+			chg_skin_charge_1a5: trip-charge-1a5 {
+				temperature = <39936>;
+				hysteresis = <2048>;
+				type = "passive";
+			};
+
+			chg_skin_charge_0a5: trip-charge-0a5 {
+				temperature = <41984>;
+				hysteresis = <2048>;
+				type = "passive";
+			};
+		};
+
+		cooling-maps {
+			map-charge-3a {
+				trip = <&chg_skin_charge_3a>;
+				cooling-device = <&pmic_glink 4 4>;
+			};
+
+			map-charge-1a5 {
+				trip = <&chg_skin_charge_1a5>;
+				cooling-device = <&pmic_glink 5 5>;
+			};
+
+			map-charge-0a5 {
+				trip = <&chg_skin_charge_0a5>;
+				cooling-device = <&pmic_glink 7 7>;
+			};
+		};
+	};
+};
+/*
+ * GPU: the Adreno 642L. Stock KGSL reports chip id 0x06030500, which
+ * a6xx_catalog.c serves as adreno-635.0 with a660_sqe.fw, a660_gmu.bin and
+ * a660_zap.mbn. It needs msm.separate_gpu_kms=1 (bootargs above): otherwise
+ * the GPU is a component of the MSM display master, and a GPU failure
+ * would hold the display back.
+ */
+
+&gpu {
+	status = "okay";
+
+	/*
+	 * The QFPROM eFuse block stays disabled (it exposes a
+	 * fuse-blowing path), so the speed bin cannot be read. Without a
+	 * speed bin a6xx sets no supported-hw mask and the OPP core enables
+	 * every listed OPP. The table below therefore lists only what every
+	 * stock berlna bin supports.
+	 */
+	/delete-property/ nvmem-cells;
+	/delete-property/ nvmem-cell-names;
+};
+
+/*
+ * Stock bins (KGSL gpu-pwrlevel-bins) top out at 450, 550, 608, 700 or
+ * 812 MHz; the lowest is 450 MHz (speed bin 0x60). Keep 315 and 450 MHz at
+ * the stock RPMh levels (LOW_SVS, SVS), the same levels Perpetua uses.
+ */
+&gpu_opp_table {
+	/delete-node/ opp-550000000-0;
+	/delete-node/ opp-550000000-1;
+	/delete-node/ opp-608000000;
+	/delete-node/ opp-700000000;
+	/delete-node/ opp-812000000;
+	/delete-node/ opp-840000000;
+	/delete-node/ opp-900000000;
+
+	opp-315000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-450000000 {
+		/delete-property/ opp-supported-hw;
+	};
+};
+
+/*
+ * The zap shader must stay present and available: without it a6xx writes
+ * RBBM_SECVID_TRUST_CNTL directly, which a production-fused part refuses.
+ * berlna's own signed ZAP is in its stock modem partition (image/: the
+ * split a660_zap.mdt and .b00-.b02, Motorola-signed for SM7325). As on
+ * Denial's other Motorola port, the early userspace binds that folder at
+ * qcom/sm7325/motorola/berlna/ (stock-firmware.conf) and qcom_mdt_load()
+ * reads the segments in place: nothing is copied, renamed or re-signed.
+ * Never substitute dubai's image or the vendor partition's a615 files.
+ */
+&gpu_zap_shader {
+	firmware-name = "qcom/sm7325/motorola/berlna/a660_zap.mdt";
+};
+
+/*
+ * GPU thermal protection. With QCOM_TSENS built in, every TSENS zone would
+ * register (27 zones); only the two GPU zones are described, with their
+ * kodiak.dtsi trips unchanged (passive 95 C cooling the GPU through
+ * devfreq, critical 110 C). thermal_of registers available zone nodes
+ * only, and tsens skips a sensor without a zone. The CPU TSENS zones are
+ * not described yet: the board thermistors above cool the CPUs.
+ */
+&{/thermal-zones/cpu0-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu1-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu2-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu3-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu4-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu5-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu6-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu7-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu8-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu9-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu10-thermal} { status = "disabled"; };
+&{/thermal-zones/cpu11-thermal} { status = "disabled"; };
+&{/thermal-zones/aoss0-thermal} { status = "disabled"; };
+&{/thermal-zones/aoss1-thermal} { status = "disabled"; };
+&{/thermal-zones/cpuss0-thermal} { status = "disabled"; };
+&{/thermal-zones/cpuss1-thermal} { status = "disabled"; };
+&{/thermal-zones/nspss0-thermal} { status = "disabled"; };
+&{/thermal-zones/nspss1-thermal} { status = "disabled"; };
+&{/thermal-zones/video-thermal} { status = "disabled"; };
+&{/thermal-zones/ddr-thermal} { status = "disabled"; };
+&{/thermal-zones/mdmss0-thermal} { status = "disabled"; };
+&{/thermal-zones/mdmss1-thermal} { status = "disabled"; };
+&{/thermal-zones/mdmss2-thermal} { status = "disabled"; };
+&{/thermal-zones/mdmss3-thermal} { status = "disabled"; };
+&{/thermal-zones/camera0-thermal} { status = "disabled"; };
+
+&apps_rsc {
+	regulators-0 {
+		ufs_vcc: ldo7 {
+			regulator-name = "vreg_l7b_2p952";
+			regulator-min-microvolt = <2952000>;
+			regulator-max-microvolt = <2952000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		ufs_vccq: ldo9 {
+			regulator-name = "vreg_l9b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
+	vcc-supply = <&ufs_vcc>;
+	vcc-max-microamp = <800000>;
+	vccq-supply = <&ufs_vccq>;
+	vccq-max-microamp = <900000>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l10c_0p88>;
+	vdda-pll-supply = <&vreg_l6b_1p2>;
+	status = "okay";
+};
+/*
+ * WCN6750 Wi-Fi (WPSS + ath11k) and Bluetooth (UART7, hci_qca).
+ *
+ * - Memory: wlan_fw_mem, wlan_ce_mem and wpss_mem are kodiak.dtsi's, equal
+ *   to the stock reserved-memory map (wlan_fw@80c00000 0xc00000,
+ *   wlan@9ae00000 0x1900000).
+ * - Firmware: the booted slot's modem and bluetooth partitions, bound
+ *   read-only into the firmware path by the early userspace. Nothing
+ *   proprietary is in this tree or the boot image.
+ * - BT pins and rails: downstream yupik.dtsi bt_wcn6750 (BT_EN gpio85,
+ *   SW_CTRL gpio86; L19B, S7B, S1B, S8B, S1C, L11C), the same as mainline
+ *   qcm6490-fairphone-fp5 and sm7325-motorola-dubai. gpio84-86 are outside
+ *   the TLMM reserved ranges. The QUP wrapper 0 clocks are not protected.
+ * - Bluetooth describes no rails: see its note below.
+ */
+
+/* Wi-Fi: WPSS and ath11k. */
+
+&remoteproc_wpss {
+	firmware-name = "qcom/sm7325/motorola/berlna/wpss.mdt";
+	status = "okay";
+};
+
+&wifi {
+	status = "okay";
+};
+/*
+ * Bluetooth: QUP wrapper 0, UART7, WCN6750 BT.
+ *
+ * No rails and no supplies. The WCN6750 rails (L19B, S7B, S1B, S8B, S1C,
+ * L11C) are already on for WPSS/Wi-Fi, held by the bootloader and AOP. A
+ * Linux RPMh vote on any of them replaces the bootloader's apps vote and
+ * reset the phone before userspace even with every rail pinned to its
+ * downstream init voltage and always-on (bisection: rails alone reset it).
+ * hci_qca takes dummy regulators; BT_EN alone powers the BT core, as
+ * downstream's bt_power does once the rails are up.
+ */
+
+/*
+ * qcom_geni_serial numbers a non-console port from the highest "serial"
+ * alias; with none it computes a negative line and refuses the port
+ * ("Invalid line -19"). As sm7325-motorola-dubai.
+ */
+/ {
+	aliases {
+		serial1 = &uart7;
+	};
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&tlmm {
+	bt_en_default: bt-en-default-state {
+		pins = "gpio85";
+		function = "gpio";
+		output-low;
+		bias-disable;
+	};
+
+	bt_sw_ctrl_default: bt-sw-ctrl-default-state {
+		pins = "gpio86";
+		function = "gpio";
+		bias-pull-down;
+	};
+};
+
+&uart7 {
+	status = "okay";
+
+	bluetooth: bluetooth {
+		compatible = "qcom,wcn6750-bt";
+		pinctrl-0 = <&bt_en_default>, <&bt_sw_ctrl_default>;
+		pinctrl-names = "default";
+		enable-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+		swctrl-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+		max-speed = <3200000>;
+	};
+};
+/*
+ * chg-skin (PM8350B GPIO2) reads a bogus near-trip value until the ADSP
+ * releases GPIO2, 1.0-1.5 s after the kernel starts; the value rises with
+ * board temperature, so a warm board met the 60000 critical trip and
+ * powered off at boot. Its critical trip is held off for the first 10 s
+ * after boot (thermal: of: hold off a zone's critical trip after boot),
+ * then acts as before through the 1 s polling. Its passive trip, and every
+ * trip of the xo, quiet and sdm-skin zones, are unchanged.
+ */
+
+&{/thermal-zones/chg-skin-thermal} {
+	critical-holdoff-ms = <10000>;
+};
