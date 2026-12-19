@@ -27,6 +27,8 @@ properties:
     description: power supply (3.3V)
 
   reset-gpios: true
+  pinctrl-0: true
+  pinctrl-names: true
 
 required:
   - compatible
