@@ -544,6 +544,16 @@
 	status = "okay";
 };
 
+/*
+ * No driver binds qcom,sm7250-videocc yet. While it stays unbound,
+ * rpmhpd never reaches sync_state and holds CX and MX at their highest
+ * level, awake and in suspend, so CX never collapses. Venus, its only
+ * consumer, is disabled in the SoC dtsi.
+ */
+&videocc {
+	status = "disabled";
+};
+
 &wifi {
 	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
 	vdd-1.8-xo-supply = <&vreg_l14a_1p8>;
