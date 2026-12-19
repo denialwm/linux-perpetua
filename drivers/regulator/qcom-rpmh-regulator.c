@@ -175,6 +175,7 @@ struct rpmh_vreg {
 	bool				bypassed;
 	int				voltage_selector;
 	unsigned int			mode;
+	struct linear_range		fixed_range;
 };
 
 /**
@@ -574,6 +575,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	const struct rpmh_vreg_init_data *rpmh_data;
 	struct regulator_init_data *init_data;
 	struct regulator_dev *rdev;
+	u32 val;
 	int ret;
 
 	vreg->dev = dev;
@@ -617,6 +619,21 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 		vreg->rdesc.linear_ranges = rpmh_data->hw_data->voltage_ranges;
 		vreg->rdesc.n_linear_ranges = rpmh_data->hw_data->n_linear_ranges;
 		vreg->rdesc.n_voltages = rpmh_data->hw_data->n_voltages;
+	}
+
+	/*
+	 * RPMh accepts a millivolt vote independent of the PMIC selector
+	 * table. Some rails must use an exact operating point that does not
+	 * fall on the generic linear range grid, so describe it in the tree.
+	 */
+	if (!of_property_read_u32(node, "qcom,voltage-microvolt", &val)) {
+		vreg->fixed_range.min = val;
+		vreg->fixed_range.min_sel = 0;
+		vreg->fixed_range.max_sel = 0;
+		vreg->fixed_range.step = 0;
+		vreg->rdesc.linear_ranges = &vreg->fixed_range;
+		vreg->rdesc.n_linear_ranges = 1;
+		vreg->rdesc.n_voltages = 1;
 	}
 
 	vreg->always_wait_for_ack = of_property_read_bool(node,
