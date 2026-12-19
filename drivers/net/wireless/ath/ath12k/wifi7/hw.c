@@ -792,6 +792,7 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
 		.iova_mask = 0,
 
 		.supports_aspm = true,
+		.supports_pcie_gen_switch = true,
 
 		.ce_ie_addr = NULL,
 		.ce_remap = NULL,
