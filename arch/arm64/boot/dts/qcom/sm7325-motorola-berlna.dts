@@ -1438,7 +1438,10 @@
  * while in use. VIN2 is BOB. VIN1 (LDO1 and LDO2) and the 1.05 V switch run
  * from S8B, which is not described: it stays as the bootloader set it.
  *
- * The focus motor (DW9800, stock actuator@0) and the EEPROM come later.
+ * Stock's roll of 90 leaves the picture upside down in braun: the sensor
+ * is turned 270. The focus motor is the DW9800 of the stock actuator@0 at
+ * 0x18 (8-bit), on LDO5, programmed as the stock module does (mode 0x40,
+ * resonance 0x7a). The module EEPROM comes later.
  */
 
 #include <dt-bindings/media/video-interfaces.h>
@@ -1469,6 +1472,12 @@
 		regulators {
 			vreg_cam_ldo3: ldo3 {
 				regulator-name = "cam_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo5: ldo5 {
+				regulator-name = "cam_ldo5";
 				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
 			};
@@ -1505,6 +1514,18 @@
 };
 
 &cci0_i2c1 {
+	vcm_main: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_cam_ldo5>;
+		/* The CCI pull-ups are on every sensor's vio */
+		vio-supply = <&vreg_cam_ldo7>;
+
+		dongwoon,sac-mode = <1>;
+		dongwoon,vcm-prescale = <0x7a>;
+	};
+
 	camera@56 {
 		compatible = "samsung,s5khm2";
 		reg = <0x56>;
@@ -1521,9 +1542,10 @@
 		dvdd-supply = <&cam_dvdd_main>;
 		dovdd-supply = <&vreg_cam_ldo7>;
 
-		/* Stock sensor-position: roll 90, yaw 180 */
+		lens-focus = <&vcm_main>;
+
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_main_ep: endpoint {
