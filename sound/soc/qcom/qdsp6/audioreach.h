@@ -664,6 +664,14 @@ struct param_id_tdm_lane_cfg {
 	uint16_t reserved;
 } __packed;
 
+#define PARAM_ID_HW_INTF_CLK_CFG		0x0800113C
+struct param_id_hw_intf_clk_cfg {
+	uint32_t clock_id;
+	uint32_t clock_freq;
+	uint32_t clock_attri;
+	uint32_t clock_root;
+} __packed;
+
 #define PORT_ID_I2S_INPUT		2
 #define PORT_ID_I2S_OUPUT		1
 #define I2S_STACK_SIZE			2048

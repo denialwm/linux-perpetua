@@ -13,6 +13,7 @@
 #include <linux/soundwire/sdw.h>
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
+#include <sound/cs35l41.h>
 #include "qdsp6/q6afe.h"
 #include "qdsp6/q6apm.h"
 #include "qdsp6/q6prm.h"
@@ -27,6 +28,27 @@
 	((rate) * (I2S_MCLKFS))
 #define I2S_BIT_RATE(rate, channels, format) \
 	((rate) * (channels) * (format))
+
+static int sc8280xp_parse_sample_format(const char *name)
+{
+	static const struct {
+		const char *name;
+		snd_pcm_format_t format;
+	} formats[] = {
+		{ "s8", SNDRV_PCM_FORMAT_S8 },
+		{ "s16_le", SNDRV_PCM_FORMAT_S16_LE },
+		{ "s24_le", SNDRV_PCM_FORMAT_S24_LE },
+		{ "s24_3le", SNDRV_PCM_FORMAT_S24_3LE },
+		{ "s32_le", SNDRV_PCM_FORMAT_S32_LE },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(formats); i++)
+		if (!strcmp(name, formats[i].name))
+			return formats[i].format;
+
+	return -EINVAL;
+}
 
 static struct snd_soc_dapm_widget sc8280xp_dapm_widgets[] = {
 	SND_SOC_DAPM_HP("Headphone Jack", NULL),
@@ -120,7 +142,9 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_dai *codec_dai;
 	struct qcom_snd_tdm_slot_cfg cpu_cfg;
 	struct qcom_snd_tdm_slot_cfg codec_cfg;
-	unsigned int codec_fmt;
+	unsigned int codec_fmt = data->priv->tdm_codec_dai_fmt ?: data->priv->codec_dai_fmt;
+	struct device_node *link_np __free(device_node) = qcom_snd_get_link_node(rtd);
+	struct device_node *codec_np __free(device_node) = NULL;
 	int bclk_freq;
 	int ret;
 	int i;
@@ -136,7 +160,15 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 	if (ret && ret != -ENOTSUPP)
 		return ret;
 
-	codec_fmt = data->priv->tdm_codec_dai_fmt ?: data->priv->codec_dai_fmt;
+	if (link_np)
+		codec_np = of_get_child_by_name(link_np, "codec");
+	if (codec_np && of_property_present(codec_np, "dai-format")) {
+		unsigned int dt_fmt = snd_soc_daifmt_parse_format(codec_np, NULL);
+
+		dt_fmt |= snd_soc_daifmt_parse_clock_provider_as_flag(codec_np, NULL);
+		codec_fmt = dt_fmt;
+	}
+
 	if (codec_fmt) {
 		for_each_rtd_codec_dais(rtd, i, codec_dai) {
 			ret = snd_soc_dai_set_fmt(codec_dai, codec_fmt);
@@ -161,6 +193,33 @@ static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 				__func__, ret);
 			return ret;
 		}
+	}
+
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		const char *pll_source;
+		int clk_id;
+
+		if (device_property_read_string(codec_dai->dev, "cirrus,pll-source",
+						&pll_source))
+			continue;
+
+		if (!strcmp(pll_source, "sclk"))
+			clk_id = CS35L41_CLKID_SCLK;
+		else if (!strcmp(pll_source, "lrclk"))
+			clk_id = CS35L41_CLKID_LRCLK;
+		else if (!strcmp(pll_source, "mclk"))
+			clk_id = CS35L41_CLKID_MCLK;
+		else {
+			dev_err(codec_dai->dev, "Invalid cirrus,pll-source: %s\n",
+				pll_source);
+			return -EINVAL;
+		}
+
+		ret = snd_soc_component_set_sysclk(codec_dai->component,
+						   clk_id, 0, bclk_freq,
+						   SND_SOC_CLOCK_IN);
+		if (ret)
+			return ret;
 	}
 
 	if (data->priv->codec_sysclk_set) {
@@ -235,9 +294,9 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	unsigned int mask;
 
 	rate->min = rate->max = 48000;
-	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 	channels->min = 2;
 	channels->max = 2;
+	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 	switch (cpu_dai->id) {
 	case TX_CODEC_DMA_TX_0:
 	case TX_CODEC_DMA_TX_1:
@@ -278,6 +337,29 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		break;
 	}
 
+	{
+		struct device_node *link_np __free(device_node) =
+			qcom_snd_get_link_node(rtd);
+		u32 val;
+		const char *sample_format;
+
+		if (!link_np)
+			return 0;
+
+		if (!of_property_read_u32(link_np, "convert-rate", &val))
+			rate->min = rate->max = val;
+		if (!of_property_read_u32(link_np, "convert-channels", &val))
+			channels->min = channels->max = val;
+		if (!of_property_read_string(link_np, "convert-sample-format",
+					     &sample_format)) {
+			int sample_fmt = sc8280xp_parse_sample_format(sample_format);
+
+			if (sample_fmt >= 0) {
+				snd_mask_none(fmt);
+				snd_mask_set_format(fmt, sample_fmt);
+			}
+		}
+	}
 
 	return 0;
 }
