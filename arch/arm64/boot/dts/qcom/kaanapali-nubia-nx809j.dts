@@ -2608,8 +2608,11 @@
 };
 
 /*
- * Fan backstop: full speed when any CPU core passes 90 C, beside the cores'
- * own passive trip at KAANAPALI_CPU_PASSIVE_MC.
+ * Fan backstop: full speed when a cluster's LLC passes 90 C. The core
+ * sensors are not used: one busy thread at boost clock takes a core sensor
+ * past 100 C within 3 s while its LLC stays near 78 C, and the cores' own
+ * passive trips at KAANAPALI_CPU_PASSIVE_MC already rein that in. A
+ * sustained all-core load takes the LLC sensors past 90 C.
  */
 #define FAN_BACKSTOP(label)						\
 	trips {								\
@@ -2626,21 +2629,9 @@
 		};							\
 	};
 
-&{/thermal-zones/cpu-0-0-0-thermal} { FAN_BACKSTOP(cpu_0_0_0_fan_backstop) };
-&{/thermal-zones/cpu-0-0-1-thermal} { FAN_BACKSTOP(cpu_0_0_1_fan_backstop) };
-&{/thermal-zones/cpu-0-1-0-thermal} { FAN_BACKSTOP(cpu_0_1_0_fan_backstop) };
-&{/thermal-zones/cpu-0-1-1-thermal} { FAN_BACKSTOP(cpu_0_1_1_fan_backstop) };
-&{/thermal-zones/cpu-0-2-0-thermal} { FAN_BACKSTOP(cpu_0_2_0_fan_backstop) };
-&{/thermal-zones/cpu-0-2-1-thermal} { FAN_BACKSTOP(cpu_0_2_1_fan_backstop) };
-&{/thermal-zones/cpu-0-3-0-thermal} { FAN_BACKSTOP(cpu_0_3_0_fan_backstop) };
-&{/thermal-zones/cpu-0-3-1-thermal} { FAN_BACKSTOP(cpu_0_3_1_fan_backstop) };
-&{/thermal-zones/cpu-0-4-0-thermal} { FAN_BACKSTOP(cpu_0_4_0_fan_backstop) };
-&{/thermal-zones/cpu-0-4-1-thermal} { FAN_BACKSTOP(cpu_0_4_1_fan_backstop) };
-&{/thermal-zones/cpu-0-5-0-thermal} { FAN_BACKSTOP(cpu_0_5_0_fan_backstop) };
-&{/thermal-zones/cpu-0-5-1-thermal} { FAN_BACKSTOP(cpu_0_5_1_fan_backstop) };
-&{/thermal-zones/cpu-1-0-0-thermal} { FAN_BACKSTOP(cpu_1_0_0_fan_backstop) };
-&{/thermal-zones/cpu-1-0-1-thermal} { FAN_BACKSTOP(cpu_1_0_1_fan_backstop) };
-&{/thermal-zones/cpu-1-1-0-thermal} { FAN_BACKSTOP(cpu_1_1_0_fan_backstop) };
-&{/thermal-zones/cpu-1-1-1-thermal} { FAN_BACKSTOP(cpu_1_1_1_fan_backstop) };
+&{/thermal-zones/cpullc-0-0-thermal} { FAN_BACKSTOP(cpullc_0_0_fan_backstop) };
+&{/thermal-zones/cpullc-0-1-thermal} { FAN_BACKSTOP(cpullc_0_1_fan_backstop) };
+&{/thermal-zones/cpullc-1-0-thermal} { FAN_BACKSTOP(cpullc_1_0_fan_backstop) };
+&{/thermal-zones/cpullc-1-1-thermal} { FAN_BACKSTOP(cpullc_1_1_fan_backstop) };
 
 #undef FAN_BACKSTOP
