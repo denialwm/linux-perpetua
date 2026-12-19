@@ -86,7 +86,12 @@
 /* For PMIC7 */
 #define ADC_APP_SID				0x40
 #define ADC_APP_SID_MASK			GENMASK(3, 0)
-#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(10)
+/*
+ * PMIC7 conversions go through the PMIC arbiter and can wait behind other
+ * requesters: 15 ms is typical and 500 ms the worst case (Qualcomm's
+ * downstream driver for this SoC waits 501 ms).
+ */
+#define ADC7_CONV_TIMEOUT			msecs_to_jiffies(501)
 
 enum adc5_cal_method {
 	ADC5_NO_CAL = 0,
@@ -357,7 +362,7 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 			u16 *data_volt, u16 *data_cur)
 {
 	int ret;
-	u8 status;
+	u8 status = 0;
 
 	mutex_lock(&adc->lock);
 
@@ -367,8 +372,33 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 		goto unlock;
 	}
 
-	/* No support for polling mode at present */
-	wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT);
+	/*
+	 * Without an end of conversion the result registers hold a stale or
+	 * reset value. For a thermistor, code 0 reads as the hottest table
+	 * entry and can trip a critical thermal zone, so a timeout fails.
+	 */
+	if (adc->poll_eoc) {
+		unsigned long timeout = jiffies + ADC7_CONV_TIMEOUT;
+
+		for (;;) {
+			ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
+			if (ret)
+				goto unlock;
+			if (status & ADC5_USR_STATUS1_EOC)
+				break;
+			if (time_after(jiffies, timeout)) {
+				ret = -ETIMEDOUT;
+				break;
+			}
+			usleep_range(ADC5_CONV_TIME_MIN_US, ADC5_CONV_TIME_MAX_US);
+		}
+	} else if (!wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT)) {
+		ret = -ETIMEDOUT;
+	}
+	if (ret) {
+		dev_err(adc->dev, "channel %#x conversion timed out\n", prop->channel);
+		goto unlock;
+	}
 
 	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
 	if (ret)
@@ -376,6 +406,12 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 
 	if (status & ADC5_USR_STATUS1_CONV_FAULT) {
 		dev_err(adc->dev, "Unexpected conversion fault\n");
+		ret = -EIO;
+		goto unlock;
+	}
+
+	if (!(status & ADC5_USR_STATUS1_EOC)) {
+		dev_err(adc->dev, "channel %#x EOC not set, status %#x\n", prop->channel, status);
 		ret = -EIO;
 		goto unlock;
 	}
