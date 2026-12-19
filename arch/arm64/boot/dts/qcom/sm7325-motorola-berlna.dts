@@ -1049,22 +1049,23 @@
 	critical-holdoff-ms = <10000>;
 };
 /*
- * Loudspeaker: one Awinic AW88261 (stock "aw882xx_smartpa@34" on
+ * Loudspeaker: one Awinic AW882xx, product ID 0x1852 (stock
+ * "aw882xx_smartpa@34" on
  * qupv3_se1_i2c, dtbo "Berlna" fragment@73) fed by the ADSP's senary MI2S
  * (stock afe-rx-portid 0x1018) on the LPASS I2S2 pads (stock
  * cdc_sen_mi2s_gpios: lpi_i2s2_sck/ws/sd0/sd1), data on SD0 (stock
  * dai_mi2s5_rx qcom,msm-mi2s-lines = 0x01). The same Elite APR audio as the
- * Fairphone 5 (qcm6490-fairphone-fp5.dts), whose AW88261 speakers this
+ * Fairphone 5 (qcm6490-fairphone-fp5.dts), whose speaker link this
  * follows.
  *
  * The stock amp takes its reset from gpio68 (driven high to run) and has
  * no supply of its own in the stock tree; the mainline driver has no reset
- * line and wants dvdd: the pad is held high by its pin state, and the
- * supply is L18B, the 1.8 V codec rail of the stock tree (yupik
- * pm7325_l18, 1.800-2.000 V), as on the FP5.
+ * line: the pad is held high by its pin state. Its dvdd is L18B, the
+ * 1.8 V codec rail of the stock tree (yupik pm7325_l18, 1.800-2.000 V),
+ * as for the FP5's amplifiers.
  *
- * Its tuning is the stock aw882xx_spk_reg.bin (vendor firmware), wrapped
- * unchanged as an ACF (tools/phonewave/aw88261-acf).
+ * Its tuning is the stock register list aw882xx_spk_reg.bin (vendor
+ * firmware), loaded unchanged.
  */
 
 &apps_rsc {
@@ -1083,7 +1084,7 @@
 	status = "okay";
 
 	speaker_amp: audio-codec@34 {
-		compatible = "awinic,aw88261";
+		compatible = "awinic,aw882xx-1852";
 		reg = <0x34>;
 
 		pinctrl-0 = <&spk_amp_reset_n>;
@@ -1091,9 +1092,7 @@
 
 		dvdd-supply = <&vreg_l18b>;
 		sound-name-prefix = "Speaker";
-		firmware-name = "aw88261_acf.bin";
-
-		awinic,audio-channel = <0>;
+		firmware-name = "aw882xx_spk_reg.bin";
 
 		#sound-dai-cells = <0>;
 	};
