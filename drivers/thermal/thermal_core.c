@@ -337,6 +337,32 @@ void thermal_zone_device_critical_shutdown(struct thermal_zone_device *tz)
 	thermal_zone_device_halt(tz, HWPROT_ACT_SHUTDOWN);
 }
 
+/*
+ * Some sensors read garbage until firmware outside the kernel has set them
+ * up, early in boot. A zone with tzp->critical_holdoff_ms ignores its
+ * critical trip until that much time has passed since boot. A trip held off
+ * this way is acted on by the first update after the hold-off if the zone is
+ * still past it (see thermal_zone_handle_trips()); thermal_of only accepts
+ * the hold-off on a polled zone, so that update comes.
+ */
+static bool thermal_critical_held_off(struct thermal_zone_device *tz)
+{
+	return ktime_to_ms(ktime_get_boottime()) < tz->tzp->critical_holdoff_ms;
+}
+
+void thermal_zone_device_critical_holdoff(struct thermal_zone_device *tz)
+{
+	if (thermal_critical_held_off(tz)) {
+		dev_warn(&tz->device,
+			 "%s: critical temperature %d ignored during the boot hold-off\n",
+			 tz->type, tz->temperature);
+		tz->critical_held = true;
+		return;
+	}
+	tz->critical_held = false;
+	thermal_zone_device_critical(tz);
+}
+
 void thermal_zone_device_critical_reboot(struct thermal_zone_device *tz)
 {
 	thermal_zone_device_halt(tz, HWPROT_ACT_REBOOT);
@@ -530,6 +556,17 @@ static void thermal_zone_handle_trips(struct thermal_zone_device *tz,
 	/* Move all of the trips from the temporary list to trips_high. */
 	list_for_each_entry_safe(td, next, &way_down_list, list_node)
 		move_to_trips_high(tz, td);
+
+	/* A critical trip held off at boot and still reached acts now. */
+	if (tz->critical_held && !thermal_critical_held_off(tz)) {
+		tz->critical_held = false;
+		list_for_each_entry(td, &tz->trips_reached, list_node) {
+			if (td->trip.type == THERMAL_TRIP_CRITICAL) {
+				handle_critical_trips(tz, &td->trip);
+				break;
+			}
+		}
+	}
 
 	if (!list_empty(&tz->trips_reached)) {
 		td = list_last_entry(&tz->trips_reached,
