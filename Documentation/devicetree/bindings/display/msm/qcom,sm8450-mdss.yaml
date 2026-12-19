@@ -4,14 +4,14 @@
 $id: http://devicetree.org/schemas/display/msm/qcom,sm8450-mdss.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Qualcomm SM8450 Display MDSS
+title: Qualcomm SM8450 and SM8475 Display MDSS
 
 maintainers:
   - Dmitry Baryshkov <dmitry.baryshkov@linaro.org>
 
 description:
-  SM8450 MSM Mobile Display Subsystem(MDSS), which encapsulates sub-blocks like
-  DPU display controller, DSI and DP interfaces etc.
+  SM8450 and SM8475 MSM Mobile Display Subsystems (MDSS), which encapsulate
+  sub-blocks like the DPU display controller, DSI and DP interfaces.
 
 $ref: /schemas/display/msm/mdss-common.yaml#
 
