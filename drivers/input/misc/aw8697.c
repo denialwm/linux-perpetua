@@ -22,6 +22,7 @@
 
 #define AW8697_REG_ID			0x00
 #define AW8697_CHIP_ID			0x97
+#define AW8695_CHIP_ID			0x95
 #define AW8697_SOFT_RESET		0xaa
 
 #define AW8697_REG_SYSST		0x01
@@ -128,8 +129,6 @@
 #define AW8697_REG_DRV_LVL		0x7b
 #define AW8697_REG_DRV_LVL_OV		0x7c
 
-/* Preset resonant frequency: 1000000000 / (1700 * 260) = 2262 (170 Hz). */
-#define AW8697_F_PRE_170HZ		0x08d6
 #define AW8697_CONT_TD_DEFAULT		0x00ef
 #define AW8697_CONT_ZC_THR_DEFAULT	0x08f8
 #define AW8697_CONT_DRV_LVL_MIN		0x18
@@ -142,6 +141,12 @@ struct aw8697_data {
 	struct input_dev *input_dev;
 	struct regmap *regmap;
 	struct gpio_desc *reset_gpio;
+	u16 f_pre;
+	u16 cont_td;
+	u16 zc_thr;
+	u8 brk_num;
+	u8 drv_lvl_max;
+	u8 drv_lvl_ov;
 	u16 level;
 	u8 boost_code;
 	bool motor_protection;
@@ -207,9 +212,9 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 
 	drv_lvl = clamp_t(unsigned int,
 			  DIV_ROUND_CLOSEST(level *
-					    AW8697_CONT_DRV_LVL_MAX, 0xffff),
-			  AW8697_CONT_DRV_LVL_MIN, AW8697_CONT_DRV_LVL_MAX);
-	drv_lvl_ov = max_t(u8, drv_lvl, AW8697_CONT_DRV_LVL_OV_DEFAULT);
+					    haptics->drv_lvl_max, 0xffff),
+			  AW8697_CONT_DRV_LVL_MIN, haptics->drv_lvl_max);
+	drv_lvl_ov = max_t(u8, drv_lvl, haptics->drv_lvl_ov);
 
 	/*
 	 * Drive the LRA directly with the AW8697 hardware continuous resonant
@@ -245,12 +250,12 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_F_PRE_H,
-			   AW8697_F_PRE_170HZ >> 8);
+			   haptics->f_pre >> 8);
 	if (err)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_F_PRE_L,
-			   AW8697_F_PRE_170HZ & 0xff);
+			   haptics->f_pre & 0xff);
 	if (err)
 		return err;
 
@@ -270,12 +275,12 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_TD_H,
-			   AW8697_CONT_TD_DEFAULT >> 8);
+			   haptics->cont_td >> 8);
 	if (err)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_TD_L,
-			   AW8697_CONT_TD_DEFAULT & 0xff);
+			   haptics->cont_td & 0xff);
 	if (err)
 		return err;
 
@@ -284,17 +289,17 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_ZC_THRSH_H,
-			   AW8697_CONT_ZC_THR_DEFAULT >> 8);
+			   haptics->zc_thr >> 8);
 	if (err)
 		return err;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_ZC_THRSH_L,
-			   AW8697_CONT_ZC_THR_DEFAULT & 0xff);
+			   haptics->zc_thr & 0xff);
 	if (err)
 		return err;
 
 	err = regmap_update_bits(haptics->regmap, AW8697_REG_BEMF_NUM,
-				 AW8697_BEMF_NUM_BRK_MASK, 3);
+				 AW8697_BEMF_NUM_BRK_MASK, haptics->brk_num);
 	if (err)
 		return err;
 
@@ -534,6 +539,33 @@ static irqreturn_t aw8697_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The motor's tuning, as the vendor device trees give it; the defaults are
+ * for the 170 Hz LRA this driver was written for.
+ */
+static void aw8697_read_tuning(struct device *dev, struct aw8697_data *haptics)
+{
+	u32 f0 = 1700, td = AW8697_CONT_TD_DEFAULT;
+	u32 zc = AW8697_CONT_ZC_THR_DEFAULT, brk = 3;
+	u32 lvl = AW8697_CONT_DRV_LVL_MAX, ov = AW8697_CONT_DRV_LVL_OV_DEFAULT;
+
+	/* Resonant frequency in 0.1 Hz; F_PRE = 10^9 / (f0 * 260) */
+	device_property_read_u32(dev, "awinic,f0-preset-decihertz", &f0);
+	device_property_read_u32(dev, "awinic,cont-td", &td);
+	device_property_read_u32(dev, "awinic,cont-zc-threshold", &zc);
+	device_property_read_u32(dev, "awinic,cont-brake-periods", &brk);
+	device_property_read_u32(dev, "awinic,cont-drive-level", &lvl);
+	device_property_read_u32(dev, "awinic,cont-drive-level-overdrive", &ov);
+
+	f0 = clamp_t(u32, f0, 500, 4000);
+	haptics->f_pre = DIV_ROUND_CLOSEST(1000000000U, f0 * 260);
+	haptics->cont_td = min_t(u32, td, 0xffff);
+	haptics->zc_thr = min_t(u32, zc, 0xffff);
+	haptics->brk_num = min_t(u32, brk, 0xf);
+	haptics->drv_lvl_max = clamp_t(u32, lvl, AW8697_CONT_DRV_LVL_MIN, 0x7f);
+	haptics->drv_lvl_ov = min_t(u32, ov, 0x7f);
+}
+
 static int aw8697_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -550,6 +582,7 @@ static int aw8697_probe(struct i2c_client *client)
 	haptics->motor_protection = device_property_read_bool(dev, "awinic,motor-protection");
 
 	device_property_read_u32(dev, "awinic,boost-microvolt", &boost_uv);
+	aw8697_read_tuning(dev, haptics);
 	boost_uv = clamp_t(u32, boost_uv, AW8697_BST_MIN_UV, AW8697_BST_MAX_UV);
 	haptics->boost_code = (boost_uv - AW8697_BST_MIN_UV) /
 			      AW8697_BST_STEP_UV;
@@ -575,7 +608,7 @@ static int aw8697_probe(struct i2c_client *client)
 	if (err)
 		return dev_err_probe(dev, err, "failed to read chip ID\n");
 
-	if (chip_id != AW8697_CHIP_ID)
+	if (chip_id != AW8697_CHIP_ID && chip_id != AW8695_CHIP_ID)
 		return dev_err_probe(dev, -ENODEV,
 				     "unexpected chip ID 0x%02x\n", chip_id);
 
@@ -641,12 +674,14 @@ static int aw8697_suspend(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(aw8697_pm_ops, aw8697_suspend, NULL);
 
 static const struct i2c_device_id aw8697_id[] = {
+	{ "aw8695" },
 	{ "aw8697" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(i2c, aw8697_id);
 
 static const struct of_device_id aw8697_of_match[] = {
+	{ .compatible = "awinic,aw8695" },
 	{ .compatible = "awinic,aw8697" },
 	{ /* sentinel */ }
 };
