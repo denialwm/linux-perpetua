@@ -178,6 +178,8 @@ static const struct power_supply_desc barbet_battery_desc = {
 	.properties = barbet_battery_props,
 	.num_properties = ARRAY_SIZE(barbet_battery_props),
 	.get_property = barbet_battery_get_property,
+	/* The status comes from the charger: pass its changes on */
+	.external_power_changed = power_supply_changed,
 };
 
 static int barbet_battery_probe(struct platform_device *pdev)
