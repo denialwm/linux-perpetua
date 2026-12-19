@@ -195,7 +195,8 @@
 	 * DWC3 peripheral gadget remains the only control/data path.
 	 */
 	pmic-glink {
-		compatible = "qcom,sm8475-pmic-glink",
+		compatible = "xiaomi,sm8350-pmic-glink",
+			     "qcom,sm8475-pmic-glink",
 			     "qcom,sm8450-pmic-glink",
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
@@ -457,12 +458,33 @@
 	regulators-1 {
 		compatible = "qcom,pm8350c-rpmh-regulators";
 		qcom,pmic-id = "c";
+		vdd-bob-supply = <&vph_pwr>;
 
 		pm8350c_s1: smps1 {
 			regulator-name = "pm8350c_s1";
-			regulator-min-microvolt = <1800000>;
+			regulator-min-microvolt = <1880000>;
 			regulator-max-microvolt = <2024000>;
 			regulator-always-on;
+		};
+
+		/*
+		 * Camera sensor I/O and VCM I/O rails (S5KJN1 and IMX596
+		 * modules), 1.8 V.  The vendor's own regulator-pm8350c-l1
+		 * (phandle 0x300) is the camera vddio vote.
+		 */
+		pm8350c_l1: ldo1 {
+			regulator-name = "pm8350c_l1";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* WCD938x mic-bias rail; the vendor DT uses pm8350c BOB. */
+		pm8350c_bob: bob {
+			regulator-name = "pm8350c_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		/*
@@ -475,6 +497,31 @@
 			regulator-name = "pm8350c_l2";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1980000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * The depth camera's I/O rail.  The vendor's own l4 range is
+		 * 1.62-3.3 V with a 1.8 V default (phandle 0x305); 1.8 V is
+		 * pinned here because nothing else on this board uses l4.
+		 */
+		pm8350c_l4: ldo4 {
+			regulator-name = "pm8350c_l4";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * Shared by the S5KJN1 module's GT9764 focus actuator.
+		 * The stock 3100 mV vote is not on the generic PLDO grid;
+		 * keep off when idle so standby stays at 26-33 mA.
+		 */
+		pm8350c_l7: ldo7 {
+			regulator-name = "pm8350c_l7";
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+			qcom,voltage-microvolt = <3100000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -1650,6 +1697,7 @@
 		regulator-name = "camera_front_avdd_ldo";
 		regulator-min-microvolt = <2900000>;
 		regulator-max-microvolt = <2900000>;
+		vin-supply = <&pm8350c_bob>;
 		regulator-enable-ramp-delay = <100>;
 		gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
