@@ -1176,6 +1176,14 @@
 	};
 
 	regulators-1 {
+		/* yupik pm8350c_l9: 2.7-3.544 V; Motorola sets 3.0 V for the sensor */
+		vreg_l9c: ldo9 {
+			regulator-name = "vreg_l9c";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		/* yupik pm8350c_bob: 3.008-3.960 V */
 		vreg_bob: bob {
 			regulator-name = "vreg_bob";
@@ -1187,6 +1195,21 @@
 };
 
 / {
+	/*
+	 * Egis ET5xx side fingerprint sensor (stock "egistec,et516", et528):
+	 * the secure world owns its SPI bus and the egtzappfingerprint trusted
+	 * app drives it; Linux powers it and reports the interrupt.
+	 */
+	fingerprint {
+		compatible = "egistec,et516";
+		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l9c>;
+
+		pinctrl-0 = <&fingerprint_default>;
+		pinctrl-names = "default";
+	};
+
 	wcd9370: audio-codec-0 {
 		compatible = "qcom,wcd9370-codec";
 
@@ -1356,6 +1379,22 @@
 
 &tlmm {
 	/* stock wcd93xx_reset_active */
+	fingerprint_default: fingerprint-default-state {
+		irq-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		reset-pins {
+			pins = "gpio35";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	wcd_reset_n: wcd-reset-n-active-state {
 		pins = "gpio83";
 		function = "gpio";
