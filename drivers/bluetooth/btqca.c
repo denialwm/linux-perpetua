@@ -733,8 +733,35 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	}
 
 	bda = (struct hci_rp_read_bd_addr *)skb->data;
-	if (!bacmp(&bda->bdaddr, &config->bdaddr))
-		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	if (!bacmp(&bda->bdaddr, &config->bdaddr)) {
+		const u8 *local_bdaddr = of_get_property(hdev->dev.of_node,
+							"local-bd-address", NULL);
+		if (local_bdaddr) {
+			bdaddr_t dt_addr;
+			int i;
+
+			/* DT stores the address in air order (big endian). */
+			for (i = 0; i < 6; i++)
+				dt_addr.b[i] = local_bdaddr[5 - i];
+			bacpy(&hdev->public_addr, &dt_addr);
+			bt_dev_info(hdev, "QCA using DT BDADDR %pMR", &dt_addr);
+		} else {
+			/*
+			 * The controller reports the default address and this
+			 * platform provides no local-bd-address property, so
+			 * the USE_BDADDR_PROPERTY quirk would leave hci0 with
+			 * no address at all. Derive a valid locally-administered
+			 * unicast address from the default one instead.
+			 */
+			bdaddr_t derived = bda->bdaddr;
+
+			derived.b[5] &= 0xfc;
+			derived.b[5] |= 0x02;
+			bacpy(&hdev->public_addr, &derived);
+			bt_dev_info(hdev, "QCA using derived BDADDR %pMR",
+				    &derived);
+		}
+	}
 
 	kfree_skb(skb);
 

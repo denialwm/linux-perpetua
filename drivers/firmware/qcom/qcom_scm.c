@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2010,2015,2019 The Linux Foundation. All rights reserved.
  * Copyright (C) 2015 Linaro Ltd.
+ * Copyright (C) 2026 Dawid Wróbel <me@dawidwrobel.com>
  */
 
 #include <linux/arm-smccc.h>
@@ -19,6 +20,7 @@
 #include <linux/init.h>
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
+#include <linux/list.h>
 #include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -2113,6 +2115,9 @@ static bool qseecom_available;
 
 #define QSEECOM_MAX_LISTENER_ROUNDS	256
 
+/* Registered in-kernel listener services, protected by the send lock. */
+static LIST_HEAD(qcom_scm_qseecom_services);
+
 static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
 				   struct qcom_scm_qseecom_resp *res)
 {
@@ -2281,12 +2286,29 @@ int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_get_id);
 
+static struct qcom_scm_qseecom_listener *
+qcom_scm_qseecom_service_find(u32 id)
+{
+	struct qcom_scm_qseecom_listener *listener;
+
+	lockdep_assert_held(&qcom_scm_qseecom_send_lock);
+
+	list_for_each_entry(listener, &qcom_scm_qseecom_services, node) {
+		if (listener->id == id)
+			return listener;
+	}
+
+	return NULL;
+}
+
 /*
  * Make a QSEECOM call that the secure world may suspend to ask a listener for
  * something: while it answers INCOMPLETE with a listener ID, @cb serves the
  * request in that listener's buffer and the call resumes with the
- * listener-response command. Without @cb every such request is answered with
- * a failure. Called with qcom_scm_qseecom_send_lock held.
+ * listener-response command. Without @cb, an in-kernel listener registered
+ * through qcom_scm_qseecom_service_register() is looked up and its service
+ * callback invoked; if there is none, the request is answered with a failure.
+ * Called with qcom_scm_qseecom_send_lock held.
  */
 static int qcom_scm_qseecom_call_listeners(const struct qcom_scm_desc *desc,
 					   struct qcom_scm_qseecom_resp *res,
@@ -2301,13 +2323,43 @@ static int qcom_scm_qseecom_call_listeners(const struct qcom_scm_desc *desc,
 
 	while (!status && res->result == QSEECOM_RESULT_INCOMPLETE &&
 	       res->resp_type == QSEECOM_SCM_RES_QSEOS_LISTENER_ID) {
+		struct qcom_scm_qseecom_listener *listener;
 		struct qcom_scm_desc rdesc = {};
-		u32 listener_id = (u32)res->data;
-		u32 listener_status = QSEECOM_RESULT_FAILURE;
+		u32 listener_id;
+		u32 listener_status;
+		bool fail;
 
-		if (cb && rounds < QSEECOM_MAX_LISTENER_ROUNDS) {
-			if (!cb(listener_id, ctx))
+		if (res->data > U32_MAX) {
+			dev_err(__scm->dev,
+				"qseecom: listener id %llx out of range; the interface is now stuck until reboot\n",
+				res->data);
+			return -EPROTO;
+		}
+
+		listener_id = (u32)res->data;
+
+		fail = false;
+		if (cb) {
+			listener_status = QSEECOM_RESULT_FAILURE;
+			if (rounds < QSEECOM_MAX_LISTENER_ROUNDS &&
+			    !cb(listener_id, ctx))
 				listener_status = QSEECOM_RESULT_SUCCESS;
+		} else if (rounds >= QSEECOM_MAX_LISTENER_ROUNDS) {
+			dev_err(__scm->dev,
+				"qseecom: listener %u will not settle, failing it\n",
+				listener_id);
+			listener_status = QSEECOM_LISTENER_FAILURE;
+			fail = true;
+		} else {
+			listener = qcom_scm_qseecom_service_find(listener_id);
+			if (listener) {
+				listener_status = listener->service(listener);
+			} else {
+				dev_warn_once(__scm->dev,
+					      "qseecom: no listener %u registered, failing the request\n",
+					      listener_id);
+				listener_status = QSEECOM_LISTENER_FAILURE;
+			}
 		}
 		rounds++;
 
@@ -2320,6 +2372,14 @@ static int qcom_scm_qseecom_call_listeners(const struct qcom_scm_desc *desc,
 
 		memset(res, 0, sizeof(*res));
 		status = qcom_scm_qseecom_call_raw(&rdesc, res);
+		if (fail)
+			return status ? status : -ELOOP;
+	}
+
+	if (!status && !cb && res->result == QSEECOM_RESULT_BLOCKED_ON_LISTENER) {
+		dev_warn_ratelimited(__scm->dev,
+				     "qseecom: blocked on a busy listener\n");
+		return -EBUSY;
 	}
 
 	return status;
@@ -2400,6 +2460,116 @@ int qcom_scm_qseecom_listener_unregister(u32 listener_id)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_unregister);
+
+/**
+ * qcom_scm_qseecom_service_register() - Offer an in-kernel listener service.
+ * @listener: The listener to register, with its service callback and shared
+ *            buffer already filled in.
+ *
+ * Registers @listener with TZ and remembers it so calls made without an
+ * explicit listener callback can dispatch requests to @listener->service.
+ *
+ * Return: Zero on success, nonzero on failure.
+ */
+int qcom_scm_qseecom_service_register(struct qcom_scm_qseecom_listener *listener)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	phys_addr_t sb_phys;
+	int status;
+
+	if (!IS_ENABLED(CONFIG_TEE_QSEECOM))
+		return -EOPNOTSUPP;
+
+	if (!listener->service || !listener->sb || !listener->sb_len)
+		return -EINVAL;
+
+	sb_phys = qcom_tzmem_to_phys(listener->sb);
+	if (!sb_phys)
+		return -EINVAL;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_LISTENER;
+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER;
+	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW,
+				     QCOM_SCM_VAL);
+	desc.args[0] = listener->id;
+	desc.args[1] = sb_phys;
+	desc.args[2] = listener->sb_len;
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+
+	if (qcom_scm_qseecom_service_find(listener->id)) {
+		mutex_unlock(&qcom_scm_qseecom_send_lock);
+		return -EBUSY;
+	}
+
+	status = qcom_scm_qseecom_call_raw(&desc, &res);
+	if (status || res.result != QSEECOM_RESULT_SUCCESS) {
+		memset(&res, 0, sizeof(res));
+		desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE;
+		status = qcom_scm_qseecom_call_raw(&desc, &res);
+	}
+
+	if (!status && res.result != QSEECOM_RESULT_SUCCESS)
+		status = -EIO;
+	if (!status)
+		list_add_tail(&listener->node, &qcom_scm_qseecom_services);
+
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+
+	if (status)
+		dev_err(__scm->dev,
+			"qseecom: failed to register listener %u: %d\n",
+			listener->id, status);
+
+	return status;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_service_register);
+
+/**
+ * qcom_scm_qseecom_service_unregister() - Withdraw an in-kernel listener.
+ * @listener: The listener to unregister.
+ *
+ * The shared buffer may only be freed once this has returned successfully.
+ *
+ * Return: Zero on success, nonzero on failure.
+ */
+int qcom_scm_qseecom_service_unregister(struct qcom_scm_qseecom_listener *listener)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	int status;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_LISTENER;
+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_UNREGISTER;
+	desc.arginfo = QCOM_SCM_ARGS(1, QCOM_SCM_VAL);
+	desc.args[0] = listener->id;
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+
+	if (qcom_scm_qseecom_service_find(listener->id) != listener) {
+		mutex_unlock(&qcom_scm_qseecom_send_lock);
+		return -ENOENT;
+	}
+
+	status = qcom_scm_qseecom_call_raw(&desc, &res);
+	if (!status && res.result != QSEECOM_RESULT_SUCCESS)
+		status = -EIO;
+	if (!status)
+		list_del(&listener->node);
+
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+
+	if (status)
+		dev_err(__scm->dev,
+			"qseecom: failed to unregister listener %u: %d\n",
+			listener->id, status);
+
+	return status;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_service_unregister);
 
 /**
  * qcom_scm_qseecom_app_send_cb() - Send data to a QSEE app with listener callbacks.
@@ -2497,6 +2667,82 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 					    rsp, rsp_size, NULL, NULL);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
+
+/**
+ * qcom_scm_qseecom_app_load() - Load a QSEE app from an assembled image.
+ * @img:      Image buffer, already in TZ memory and 4 MiB aligned.
+ * @mdt_len:  Length of the .mdt metadata at the start of @img.
+ * @img_len:  Total length of the assembled image.
+ * @app_id:   Out: ID of the newly loaded app.
+ *
+ * Hands a signed, split-ELF application image to QTEE for authentication and
+ * loading. Unlike qcom_scm_qseecom_app_start(), the caller owns the staging
+ * buffer rather than the SCM's shared pool, so a board without a dedicated
+ * QSEECOM heap can still load an application. Listener requests made while
+ * the application starts are serviced from the registered service list.
+ *
+ * Return: Zero on success, nonzero on failure.
+ */
+int qcom_scm_qseecom_app_load(void *img, size_t mdt_len, size_t img_len,
+			      u32 *app_id)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	phys_addr_t img_phys;
+	int status;
+
+	if (!img || !mdt_len || mdt_len > img_len)
+		return -EINVAL;
+
+	img_phys = qcom_tzmem_to_phys(img);
+	if (!img_phys)
+		return -EINVAL;
+
+	if (img_phys > U32_MAX || !IS_ALIGNED(img_phys, SZ_4M)) {
+		dev_err(__scm->dev,
+			"qseecom: image is not 4 MiB aligned (%pa)\n", &img_phys);
+		return -EINVAL;
+	}
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_START;
+	desc.arginfo = QCOM_SCM_ARGS(3);
+	desc.args[0] = mdt_len;
+	desc.args[1] = img_len;
+	desc.args[2] = img_phys;
+
+	status = qcom_scm_clk_enable();
+	if (status)
+		return status;
+
+	status = qcom_scm_bw_enable();
+	if (status) {
+		qcom_scm_clk_disable();
+		return status;
+	}
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+	status = qcom_scm_qseecom_call_listeners(&desc, &res, NULL, NULL);
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+
+	qcom_scm_bw_disable();
+	qcom_scm_clk_disable();
+
+	if (status)
+		return status;
+
+	if (res.result != QSEECOM_RESULT_SUCCESS)
+		return -EIO;
+
+	if (res.resp_type != QSEECOM_SCM_RES_APP_ID)
+		return -EINVAL;
+
+	*app_id = res.data;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_load);
 
 /*
  * Load a QSEE image that the boot chain did not load: TZ reads the split ELF
@@ -2661,6 +2907,33 @@ static void qcom_scm_qseecom_free(void *data)
 	platform_device_put(qseecom_dev);
 }
 
+static void qcom_scm_qseecom_tee_free(void *data)
+{
+	platform_device_unregister(data);
+}
+
+/*
+ * The TEE front-end is a separate driver with its own tee_device, sharing
+ * only the exported SCM helpers with the in-kernel client plumbing. It is
+ * kept apart from qcomtee deliberately: legacy QSEECom and smcinvoke are
+ * genuinely different ABIs, and the TEE core is happy to carry both.
+ */
+static int qcom_scm_qseecom_tee_init(struct qcom_scm *scm)
+{
+	struct platform_device *tee_dev;
+
+	if (!IS_ENABLED(CONFIG_TEE_QSEECOM))
+		return 0;
+
+	tee_dev = platform_device_register_data(scm->dev, "qcom_qseecom_tee",
+						PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(tee_dev))
+		return PTR_ERR(tee_dev);
+
+	return devm_add_action_or_reset(scm->dev, qcom_scm_qseecom_tee_free,
+					tee_dev);
+}
+
 static int qcom_scm_qseecom_init(struct qcom_scm *scm)
 {
 	struct platform_device *qseecom_dev;
@@ -2685,6 +2958,18 @@ static int qcom_scm_qseecom_init(struct qcom_scm *scm)
 
 	qseecom_available = true;
 	dev_info(scm->dev, "qseecom: found qseecom with version 0x%x\n", version);
+
+	/*
+	 * Set up the TEE interface device, which is what lets user space reach
+	 * an application. This is deliberately not behind the allowlist below:
+	 * that gates in-kernel clients, which attach to applications during
+	 * probe whether or not anyone wants them, whereas this one is opt-in at
+	 * build time (CONFIG_TEE_QSEECOM; a no-op without it) and touches
+	 * nothing until user space asks it to.
+	 */
+	ret = qcom_scm_qseecom_tee_init(scm);
+	if (ret)
+		return ret;
 
 	if (IS_ENABLED(CONFIG_QCOM_QSEECOM_APP)) {
 		app_dev = platform_device_alloc("qcom_qseecom_app", -1);

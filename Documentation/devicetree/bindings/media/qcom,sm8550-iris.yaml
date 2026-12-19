@@ -24,6 +24,7 @@ properties:
           - const: qcom,sm8550-iris
       - enum:
           - qcom,qcs8300-iris
+          - qcom,sm8450-iris
           - qcom,sm8550-iris
           - qcom,sm8650-iris
           - qcom,x1p42100-iris
@@ -73,10 +74,9 @@ properties:
 
   reset-names:
     minItems: 1
+    maxItems: 3
     items:
-      - const: bus
-      - const: xo
-      - const: core
+      enum: [bus, xo, core]
 
   iommus:
     maxItems: 2
@@ -97,6 +97,23 @@ properties:
   opp-table:
     type: object
 
+  secure-nonpixel:
+    type: object
+    description:
+      Iris2 secure non-pixel DMA context, used by encoder ARP scratch buffers
+      even when encoding non-secure video.
+    additionalProperties: false
+    properties:
+      compatible:
+        const: qcom,sm8450-iris-cp-nonpixel
+      iommus:
+        maxItems: 1
+      dma-coherent: true
+    required:
+      - compatible
+      - iommus
+      - dma-coherent
+
 required:
   - compatible
   - power-domain-names
@@ -111,20 +128,46 @@ allOf:
   - if:
       properties:
         compatible:
+          not:
+            contains:
+              const: qcom,sm8450-iris
+    then:
+      properties:
+        secure-nonpixel: false
+  - if:
+      properties:
+        compatible:
           enum:
-            - qcom,sm8650-iris
+            - qcom,sm8450-iris
     then:
       properties:
         resets:
-          minItems: 3
+          minItems: 2
+          maxItems: 2
         reset-names:
-          minItems: 3
+          minItems: 2
+          maxItems: 2
+          items:
+            - const: bus
+            - const: core
     else:
-      properties:
-        resets:
-          maxItems: 1
-        reset-names:
-          maxItems: 1
+      if:
+        properties:
+          compatible:
+            enum:
+              - qcom,sm8650-iris
+      then:
+        properties:
+          resets:
+            minItems: 3
+          reset-names:
+            minItems: 3
+      else:
+        properties:
+          resets:
+            maxItems: 1
+          reset-names:
+            maxItems: 1
   - if:
       properties:
         compatible:

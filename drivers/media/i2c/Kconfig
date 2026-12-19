@@ -179,6 +179,17 @@ config VIDEO_IMX214
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx214.
 
+config VIDEO_IMX596
+	tristate "Sony IMX596 sensor support"
+	depends on I2C && VIDEO_DEV
+	select NVMEM
+	select V4L2_CCI_I2C
+	help
+	  Support the Sony IMX596 four-lane RAW10 sensor at 19.2 MHz with
+	  on-sensor phase detection and a four-lane C-PHY link, as found in
+	  the Xiaomi Pad 6 Pro front camera. Choose Y here to build the
+	  driver in, or M to build it as a module.
+
 config VIDEO_IMX219
 	tristate "Sony IMX219 sensor support"
 	select V4L2_CCI_I2C
@@ -1137,6 +1148,16 @@ config VIDEO_DW9719
 	  This is a driver for the DW9719 camera lens voice coil.
 	  This is designed for linear control of voice coil motors,
 	  controlled via I2C serial interface.
+
+config VIDEO_GT9764
+	tristate "Q-Tech GT9764 lens support"
+	depends on I2C && VIDEO_DEV
+	select V4L2_CCI_I2C
+	help
+	  Support the Q-Tech GT9764 voice coil actuator used by the Xiaomi
+	  Pad 6 Pro main camera for autofocus and optical image
+	  stabilisation. Choose Y here to build the driver in, or M to
+	  build it as a module.
 
 config VIDEO_DW9768
 	tristate "DW9768 lens voice coil support"

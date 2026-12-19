@@ -13,6 +13,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/overflow.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/reboot.h>
@@ -1369,6 +1370,9 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = battmgr->status.current_now;
+		/* Xiaomi charger firmware uses positive current for discharge. */
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350)
+			val->intval = -val->intval;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
 		val->intval = battmgr->status.power_now;
@@ -1398,7 +1402,16 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->status.capacity;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		val->intval = battmgr->info.charge_count;
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350) {
+			/* Xiaomi reports the counter in mAh. */
+			unsigned int counter = battmgr->info.charge_count;
+
+			if (check_mul_overflow(counter, MILLI, &counter))
+				return -ERANGE;
+			val->intval = counter;
+		} else {
+			val->intval = battmgr->info.charge_count;
+		}
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
@@ -5297,6 +5310,18 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
 	smp_store_release(&battmgr->service_waitable, true);
+
+	/*
+	 * liuqin's ADSP charger firmware never announces the "tms/servreg"
+	 * PDR service, but pmic_glink marks PMIC_RTR_ADSP_APPS as
+	 * pdr_available, so pdr_state stays DOWN and clients are never told
+	 * the service is up.  The glink link itself is alive (notifications
+	 * arrive and property requests are answered), so declare the service
+	 * up here.  Without this, every power_supply property read returns
+	 * -EAGAIN forever even though the firmware has valid data.
+	 */
+	battmgr->service_up = true;
+	complete_all(&battmgr->service_ready);
 
 	return 0;
 }

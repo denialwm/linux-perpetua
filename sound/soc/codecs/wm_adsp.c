@@ -1095,9 +1095,16 @@ static int wm_adsp_pre_run(struct cs_dsp *cs_dsp)
 static int wm_adsp_event_post_run(struct cs_dsp *cs_dsp)
 {
 	struct wm_adsp *dsp = container_of(cs_dsp, struct wm_adsp, cs_dsp);
+	int ret;
 
-	if (wm_adsp_fw[dsp->fw].num_caps != 0)
-		return wm_adsp_buffer_init(dsp);
+	if (wm_adsp_fw[dsp->fw].num_caps != 0) {
+		ret = wm_adsp_buffer_init(dsp);
+		if (ret)
+			return ret;
+	}
+
+	if (dsp->post_run)
+		return dsp->post_run(dsp);
 
 	return 0;
 }
@@ -1105,6 +1112,9 @@ static int wm_adsp_event_post_run(struct cs_dsp *cs_dsp)
 static void wm_adsp_event_post_stop(struct cs_dsp *cs_dsp)
 {
 	struct wm_adsp *dsp = container_of(cs_dsp, struct wm_adsp, cs_dsp);
+
+	if (dsp->post_stop)
+		dsp->post_stop(dsp);
 
 	if (wm_adsp_fw[dsp->fw].num_caps != 0)
 		wm_adsp_buffer_free(dsp);

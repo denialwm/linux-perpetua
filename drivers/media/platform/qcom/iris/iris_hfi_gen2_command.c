@@ -232,6 +232,11 @@ static int iris_hfi_gen2_set_crop_offsets(struct iris_inst *inst, u32 plane)
 	u32 left_offset, top_offset;
 	u32 payload[2], codec_align;
 
+	/* Iris2 accepts encoder crop offsets only on the bitstream port. */
+	if (inst->domain == ENCODER && V4L2_TYPE_IS_OUTPUT(plane) &&
+	    inst->core->iris_platform_data == &sm8450_data)
+		return 0;
+
 	if (inst->domain == DECODER) {
 		if (V4L2_TYPE_IS_OUTPUT(plane)) {
 			bottom_offset = (inst->fmt_src->fmt.pix_mp.height - inst->crop.height);
@@ -799,6 +804,7 @@ static int iris_hfi_gen2_session_set_default_header(struct iris_inst *inst)
 static int iris_hfi_gen2_session_open(struct iris_inst *inst)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	u32 secure = 0;
 	int ret;
 
 	if (inst->state != IRIS_INST_DEINIT)
@@ -829,6 +835,14 @@ static int iris_hfi_gen2_session_open(struct iris_inst *inst)
 	ret = iris_hfi_gen2_session_set_codec(inst);
 	if (ret)
 		goto fail_free_packet;
+
+	if (inst->domain == ENCODER && inst->core->iris_platform_data->requires_secure_arp) {
+		ret = iris_hfi_gen2_session_set_property(inst, HFI_PROP_SECURE,
+							 HFI_HOST_FLAGS_NONE, HFI_PORT_NONE,
+							 HFI_PAYLOAD_U32, &secure, sizeof(secure));
+		if (ret)
+			goto fail_free_packet;
+	}
 
 	if (inst->domain == DECODER) {
 		ret = iris_hfi_gen2_session_set_default_header(inst);
@@ -1154,7 +1168,16 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 	if (ret)
 		return ret;
 
-	return iris_wait_for_session_response(inst, false);
+	/* The response wait drops inst->lock, allowing buffers to be returned. */
+	if (plane == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		inst_hfi_gen2->output_stopping = true;
+
+	ret = iris_wait_for_session_response(inst, false);
+
+	if (plane == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		inst_hfi_gen2->output_stopping = false;
+
+	return ret;
 }
 
 static int iris_hfi_gen2_session_pause(struct iris_inst *inst, u32 plane)
@@ -1175,10 +1198,10 @@ static int iris_hfi_gen2_session_pause(struct iris_inst *inst, u32 plane)
 					inst_hfi_gen2->packet->size);
 }
 
-static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
+static int iris_hfi_gen2_session_resume(struct iris_inst *inst, u32 plane, u32 reason)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
-	u32 payload = HFI_CMD_SETTINGS_CHANGE;
+	bool no_payload = inst->core->iris_platform_data->resume_without_payload;
 
 	iris_hfi_gen2_packet_session_command(inst,
 					     HFI_CMD_RESUME,
@@ -1186,31 +1209,22 @@ static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 					     HFI_HOST_FLAGS_INTR_REQUIRED),
 					     iris_hfi_gen2_get_port(inst, plane),
 					     inst->session_id,
-					     HFI_PAYLOAD_U32,
-					     &payload,
-					     sizeof(u32));
+					     no_payload ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
+					     no_payload ? NULL : &reason,
+					     no_payload ? 0 : sizeof(reason));
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
 }
 
+static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
+{
+	return iris_hfi_gen2_session_resume(inst, plane, HFI_CMD_SETTINGS_CHANGE);
+}
+
 static int iris_hfi_gen2_session_resume_drain(struct iris_inst *inst, u32 plane)
 {
-	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
-	u32 payload = HFI_CMD_DRAIN;
-
-	iris_hfi_gen2_packet_session_command(inst,
-					     HFI_CMD_RESUME,
-					     (HFI_HOST_FLAGS_RESPONSE_REQUIRED |
-					     HFI_HOST_FLAGS_INTR_REQUIRED),
-					     iris_hfi_gen2_get_port(inst, plane),
-					     inst->session_id,
-					     HFI_PAYLOAD_U32,
-					     &payload,
-					     sizeof(u32));
-
-	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
-					inst_hfi_gen2->packet->size);
+	return iris_hfi_gen2_session_resume(inst, plane, HFI_CMD_DRAIN);
 }
 
 static int iris_hfi_gen2_session_drain(struct iris_inst *inst, u32 plane)
@@ -1303,7 +1317,8 @@ static void iris_hfi_gen2_get_buffer(u32 domain, struct iris_buffer *buffer,
 	buf->data_size = buffer->data_size;
 	if (buffer->attr & BUF_ATTR_PENDING_RELEASE)
 		buf->flags |= HFI_BUF_HOST_FLAG_RELEASE;
-	buf->flags |= HFI_BUF_HOST_FLAGS_CB_NON_SECURE;
+	if (!buffer->secure)
+		buf->flags |= HFI_BUF_HOST_FLAGS_CB_NON_SECURE;
 	buf->timestamp = buffer->timestamp;
 }
 
@@ -1315,7 +1330,7 @@ static int iris_hfi_gen2_session_queue_buffer(struct iris_inst *inst, struct iri
 	int ret;
 
 	iris_hfi_gen2_get_buffer(inst->domain, buffer, &hfi_buffer);
-	if (buffer->type == BUF_COMV) {
+	if (inst->domain == DECODER && buffer->type == BUF_COMV) {
 		ret = iris_hfi_gen2_set_num_comv(inst);
 		if (ret)
 			return ret;

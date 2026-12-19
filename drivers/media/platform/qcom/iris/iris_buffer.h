@@ -77,6 +77,7 @@ enum iris_buffer_attributes {
  * @data_offset: accessible buffer offset from base address
  * @data_size: data size in bytes
  * @device_addr: device address of the buffer
+ * @secure: secure non-pixel allocation, if required by this buffer
  * @kvaddr: kernel virtual address of the buffer
  * @dma_attrs: dma attributes
  * @flags: buffer flags. It is represented as bit masks.
@@ -95,6 +96,7 @@ struct iris_buffer {
 	size_t				data_size;
 	dma_addr_t			device_addr;
 	void				*kvaddr;
+	struct iris_secure_buffer	*secure;
 	unsigned long			dma_attrs;
 	u32				flags; /* V4L2_BUF_FLAG_* */
 	u64				timestamp;

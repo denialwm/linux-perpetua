@@ -317,7 +317,7 @@ EXPORT_SYMBOL_GPL(servreg_set_ack_resp_ei);
 const struct qmi_elem_info servreg_loc_pfr_req_ei[] = {
 	{
 		.data_type = QMI_STRING,
-		.elem_len = SERVREG_NAME_LENGTH + 1,
+		.elem_len = sizeof_field(struct servreg_loc_pfr_req, reason),
 		.elem_size = sizeof(char),
 		.array_type = VAR_LEN_ARRAY,
 		.tlv_type = 0x01,

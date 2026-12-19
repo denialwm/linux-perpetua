@@ -465,6 +465,10 @@ void iris_session_init_caps(struct iris_core *core)
 		core->inst_fw_caps_enc[cap_id].hfi_id = caps[i].hfi_id;
 		core->inst_fw_caps_enc[cap_id].set = caps[i].set;
 	}
+
+	/* Iris2 shares the decoder's fixed four-pipe topology. */
+	if (core->iris_platform_data == &sm8450_data)
+		core->inst_fw_caps_enc[PIPE] = core->inst_fw_caps_dec[PIPE];
 }
 
 static u32 iris_get_port_info(struct iris_inst *inst,

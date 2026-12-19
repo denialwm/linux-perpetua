@@ -97,6 +97,7 @@ enum camss_version {
 	CAMSS_8350,
 	CAMSS_845,
 	CAMSS_8550,
+	CAMSS_SM8475,
 	CAMSS_8650,
 	CAMSS_8750,
 	CAMSS_8775P,
@@ -154,6 +155,7 @@ struct camss {
 	struct icc_path *icc_path[ICC_SM8250_COUNT];
 	const struct camss_resources *res;
 	bool legacy_phy;
+	bool ife680_pix;
 };
 
 struct camss_camera_interface {

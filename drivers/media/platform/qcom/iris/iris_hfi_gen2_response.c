@@ -101,9 +101,7 @@ static int iris_hfi_gen2_get_driver_buffer_flags(struct iris_inst *inst, u32 hfi
 		HFI_GEN2_PICTURE_CRA | HFI_GEN2_PICTURE_BLA;
 	u32 driver_flags = 0;
 
-	if (inst_hfi_gen2->hfi_frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW)
-		driver_flags |= V4L2_BUF_FLAG_ERROR;
-	else if (inst_hfi_gen2->hfi_frame_info.picture_type & keyframe)
+	if (inst_hfi_gen2->hfi_frame_info.picture_type & keyframe)
 		driver_flags |= V4L2_BUF_FLAG_KEYFRAME;
 	else if (inst_hfi_gen2->hfi_frame_info.picture_type & HFI_GEN2_PICTURE_P)
 		driver_flags |= V4L2_BUF_FLAG_PFRAME;
@@ -215,7 +213,12 @@ static int iris_hfi_gen2_handle_session_info(struct iris_inst *inst,
 		break;
 	case HFI_INFO_HFI_FLAG_DRAIN_LAST:
 		info = "drain last flag";
-		ret = iris_inst_sub_state_change_drain_last(inst);
+		if (inst->core->iris_platform_data->drc_uses_last_flag &&
+		    (inst->sub_state & IRIS_INST_SUB_DRC) &&
+		    !(inst->sub_state & IRIS_INST_SUB_DRAIN))
+			ret = iris_inst_sub_state_change_drc_last(inst);
+		else
+			ret = iris_inst_sub_state_change_drain_last(inst);
 		break;
 	case HFI_INFO_HFI_FLAG_PSC_LAST:
 		info = "drc last flag";
@@ -348,9 +351,40 @@ static int iris_hfi_gen2_handle_input_buffer(struct iris_inst *inst,
 	return 0;
 }
 
+static int iris_hfi_gen2_requeue_output_buffer(struct iris_inst *inst,
+					      struct iris_buffer *buf)
+{
+	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	u64 timestamp = buf->timestamp;
+	int ret;
+
+	buf->data_size = 0;
+	buf->timestamp = 0;
+	buf->flags = 0;
+	buf->attr &= ~BUF_ATTR_DEQUEUED;
+	buf->attr |= BUF_ATTR_DEFERRED;
+
+	/* Leave stopped buffers for streamoff cleanup or the next streamon. */
+	if (inst_hfi_gen2->output_stopping ||
+	    (inst->state != IRIS_INST_STREAMING &&
+	     inst->state != IRIS_INST_OUTPUT_STREAMING))
+		return 0;
+
+	ret = iris_queue_buffer(inst, buf);
+	if (ret) {
+		buf->attr &= ~BUF_ATTR_DEFERRED;
+		buf->attr |= BUF_ATTR_DEQUEUED;
+		buf->flags = V4L2_BUF_FLAG_ERROR;
+		buf->timestamp = timestamp;
+	}
+
+	return ret;
+}
+
 static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 					      struct iris_hfi_buffer *hfi_buffer)
 {
+	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
 	struct v4l2_m2m_buffer *m2m_buffer, *n;
 	struct iris_buffer *buf;
@@ -358,7 +392,16 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 	int ret;
 
 	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST) {
-		ret = iris_inst_sub_state_change_drain_last(inst);
+		/*
+		 * Iris2 (SM8450) firmware predates HFI_BUF_FW_FLAG_PSC_LAST and
+		 * marks the final DRC output buffer with HFI_BUF_FW_FLAG_LAST.
+		 */
+		if (inst->core->iris_platform_data->drc_uses_last_flag &&
+		    (inst->sub_state & IRIS_INST_SUB_DRC) &&
+		    !(inst->sub_state & IRIS_INST_SUB_DRAIN))
+			ret = iris_inst_sub_state_change_drc_last(inst);
+		else
+			ret = iris_inst_sub_state_change_drain_last(inst);
 		if (ret)
 			return ret;
 	}
@@ -393,8 +436,19 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 
 	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
 
+	if (inst->domain == DECODER &&
+	    (!buf->data_size ||
+	     inst_hfi_gen2->hfi_frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW)) {
+		/* Iris2 also returns empty buffers without a NOSHOW picture flag. */
+		buf->data_size = 0;
+		if (inst->state == IRIS_INST_ERROR)
+			buf->flags |= V4L2_BUF_FLAG_ERROR;
+		if (!(buf->flags & (V4L2_BUF_FLAG_ERROR | V4L2_BUF_FLAG_LAST)))
+			return iris_hfi_gen2_requeue_output_buffer(inst, buf);
+	}
+
 	if (!buf->data_size && inst->state == IRIS_INST_STREAMING &&
-	    !(hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST)) {
+	    !(buf->flags & V4L2_BUF_FLAG_LAST)) {
 		buf->flags |= V4L2_BUF_FLAG_ERROR;
 	}
 
@@ -511,9 +565,13 @@ static int iris_hfi_gen2_handle_session_buffer(struct iris_inst *inst,
 static int iris_hfi_gen2_handle_session_drain(struct iris_inst *inst,
 					      struct iris_hfi_packet *pkt)
 {
+	bool legacy_ack = inst->domain == ENCODER &&
+		inst->core->iris_platform_data->enc_drain_no_success && !pkt->flags;
 	int ret = 0;
 
-	if (!(pkt->flags & HFI_FW_FLAGS_SUCCESS)) {
+	/* Iris2 acknowledges encoder drain with zero flags, as in the OEM driver. */
+	if (pkt->flags & (HFI_FW_FLAGS_SESSION_ERROR | HFI_FW_FLAGS_SYSTEM_ERROR) ||
+	    (!(pkt->flags & HFI_FW_FLAGS_SUCCESS) && !legacy_ack)) {
 		iris_inst_change_state(inst, IRIS_INST_ERROR);
 		return 0;
 	}

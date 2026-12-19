@@ -23,6 +23,7 @@
 #include <linux/input/touchscreen.h>
 #include <linux/of.h>
 #include <linux/spi/spi.h>
+#include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
 
@@ -127,7 +128,16 @@ struct nvt_ts_data {
 	int8_t phys[32];
 #if defined(CONFIG_DRM_PANEL)
 	struct drm_panel_follower panel_follower;
+	bool panel_follower_registered;
 #endif
+	/* Serializes panel ownership, resource readiness and wake commit. */
+	spinlock_t lifecycle_lock;
+	bool is_panel_follower;
+	bool resources_ready;
+	bool stopping;
+	bool touch_awake;
+	bool irq_requested;
+	uint32_t resume_count;
 	const char *fw_name;
 	uint8_t fw_ver;
 	uint8_t x_num;
@@ -237,6 +247,7 @@ void nvt_fw_crc_enable(void);
 void nvt_tx_auto_copy_mode(void);
 void nvt_read_fw_history(uint32_t fw_history_addr);
 int32_t nvt_update_firmware(const char *firmware_name);
+int32_t nvt_update_firmware_no_eng_reset(const char *firmware_name);
 int32_t nvt_check_fw_reset_state(RST_COMPLETE_STATE check_reset_state);
 int32_t nvt_get_fw_info(void);
 int32_t nvt_apply_pen_type(void);

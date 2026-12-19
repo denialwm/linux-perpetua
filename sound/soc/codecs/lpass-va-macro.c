@@ -1772,12 +1772,8 @@ static int va_macro_probe(struct platform_device *pdev)
 			goto err;
 	}
 
-	ret = devm_pm_clk_create(dev);
+	ret = lpass_macro_pm_clks_init(dev);
 	if (ret)
-		goto err;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
 		goto err;
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
@@ -1867,6 +1863,13 @@ static void va_macro_remove(struct platform_device *pdev)
 	lpass_macro_pds_exit(va->pds);
 }
 
+static int va_macro_set_clocks(struct va_macro *va, bool enable)
+{
+	struct clk *clks[] = { va->macro, va->dcodec, va->mclk, va->npl };
+
+	return lpass_macro_pm_clks_set(va->dev, clks, ARRAY_SIZE(clks), enable);
+}
+
 static int va_macro_runtime_suspend(struct device *dev)
 {
 	struct va_macro *va = dev_get_drvdata(dev);
@@ -1874,7 +1877,7 @@ static int va_macro_runtime_suspend(struct device *dev)
 
 	regcache_cache_only(va->regmap, true);
 
-	ret = pm_clk_suspend(dev);
+	ret = va_macro_set_clocks(va, false);
 	if (ret) {
 		regcache_cache_only(va->regmap, false);
 		return ret;
@@ -1890,7 +1893,7 @@ static int va_macro_runtime_resume(struct device *dev)
 	struct va_macro *va = dev_get_drvdata(dev);
 	int ret, sret;
 
-	ret = pm_clk_resume(dev);
+	ret = va_macro_set_clocks(va, true);
 	if (ret) {
 		regcache_cache_only(va->regmap, true);
 		regcache_mark_dirty(va->regmap);
@@ -1903,7 +1906,7 @@ static int va_macro_runtime_resume(struct device *dev)
 	if (ret) {
 		regcache_cache_only(va->regmap, true);
 		regcache_mark_dirty(va->regmap);
-		sret = pm_clk_suspend(dev);
+		sret = va_macro_set_clocks(va, false);
 		if (sret)
 			dev_err(va->dev,
 				"failed to suspend clocks after regcache sync failure: %d\n",

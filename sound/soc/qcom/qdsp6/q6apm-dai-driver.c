@@ -382,7 +382,7 @@ static int q6apm_dai_prepare(struct snd_soc_component *component,
 		}
 	}
 
-	/* Now that graph as been prepared and started update the internal state accordingly */
+	/* The DSP graph is running: allow the client's initial buffer prefill. */
 	prtd->state = Q6APM_STREAM_RUNNING;
 
 	return 0;
@@ -401,6 +401,9 @@ static int q6apm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 		return 0;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		if (prtd->state != Q6APM_STREAM_RUNNING)
+			return 0;
+
 		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
 		for (i = 0; i < avail_periods; i++) {
 			ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
@@ -429,6 +432,7 @@ static int q6apm_dai_trigger(struct snd_soc_component *component,
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		prtd->state = Q6APM_STREAM_RUNNING;
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 		/* TODO support be handled via SoftPause Module */

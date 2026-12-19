@@ -9,6 +9,7 @@
 struct qcom_smmu {
 	struct arm_smmu_device smmu;
 	const struct qcom_smmu_match_data *data;
+	struct workqueue_struct *secure_wq;
 	bool bypass_quirk;
 	u8 bypass_cbndx;
 	u32 stall_enabled;

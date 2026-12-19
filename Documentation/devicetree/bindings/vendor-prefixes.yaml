@@ -1186,6 +1186,8 @@ patternProperties:
     description: Macronix International Co., Ltd.
   "^myir,.*":
     description: MYIR Tech Limited
+  "^nanosic,.*":
+    description: Nanosic Technologies
   "^national,.*":
     description: National Semiconductor
   "^neardi,.*":
@@ -1419,6 +1421,8 @@ patternProperties:
     description: QNAP Systems, Inc.
   "^qstcorp,.*":
     description: QST Corporation Limited
+  "^qtech,.*":
+    description: Q Technology (Group) Company Limited
   "^quanta,.*":
     description: Quanta Computer Inc.
   "^radxa,.*":

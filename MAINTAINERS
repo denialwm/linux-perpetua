@@ -18768,6 +18768,12 @@ F:	rust/kernel/pid_namespace.rs
 F:	kernel/pid_namespace.c
 F:	tools/testing/selftests/pid_namespace/
 
+NANOSIC WN8030 KEYBOARD BRIDGE DRIVER
+M:	Erwin <yzddmr7@gmail.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/input/nanosic,wn8030.yaml
+F:	drivers/hid/hid-nanosic.c
+
 NATIONAL INSTRUMENTS SERIAL DRIVER
 M:	Chaitanya Vadrevu <chaitanya.vadrevu@emerson.com>
 L:	linux-serial@vger.kernel.org
@@ -29996,6 +30002,13 @@ F:	Documentation/filesystems/xfs/*
 F:	fs/xfs/
 F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
+
+XIAOMI PAD 6 PRO (LIUQIN) PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm8475-xiaomi-liuqin.dts
+F:	devices/liuqin/
 
 XILINX AMS DRIVER
 M:	Sai Krishna Potthuri <sai.krishna.potthuri@amd.com>

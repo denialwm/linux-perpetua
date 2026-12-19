@@ -50,8 +50,6 @@ static void release_pen_event(void);
 uint32_t ENG_RST_ADDR  = 0x7FFF80;
 uint32_t SPI_RD_FAST_ADDR = 0;	//read from dtsi
 
-static uint8_t bTouchIsAwake = 0;
-
 /* Host commands and gesture ids as the stock driver uses them. */
 #define NVT_CMD_GESTURE		0x13
 #define NVT_CMD_EXT		0x7F
@@ -83,6 +81,9 @@ return:
 *******************************************************/
 static void nvt_irq_enable(bool enable)
 {
+	if (!ts || !ts->irq_requested)
+		return;
+
 	if (enable) {
 		if (!ts->irq_enabled) {
 			enable_irq(ts->client->irq);
@@ -384,6 +385,7 @@ static int32_t nvt_set_pen_type(bool awake)
 	uint8_t cmd[3] = { NVT_CMD_EXT, 0, NVT_PEN_UPLINK_AWAKE };
 	uint8_t type = awake ? ts->pen_type : 0;
 
+	/* A raw host enable/disable command, as stock does with 0x7b <1|0>. */
 	if (ts->pen_enable_cmd_len) {
 		uint8_t pcmd[4];
 
@@ -1186,7 +1188,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 	}
 
-	/* Protocol frames (input_id 30) carry no touch data: their payload would parse as contacts. */
+	/*
+	 * A DATA_PROTOCOL frame (input id 30) carries no touch data: its
+	 * payload would otherwise be parsed as contacts. It is the OPP uplink
+	 * only when that handshake is enabled.
+	 */
 	if ((point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
 		if (ts->pen_opp)
 			nvt_pen_uplink_frame(point_data);
@@ -1315,6 +1321,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				// NVT_LOG("pen_battery=%d\n", pen_battery);
 			} else if (pen_format_id == 0xF0 || pen_format_id == 0xF1) {
 				// Pen MAC address (0xF0) or Pen ID (0xF1) packet
+			} else if (pen_format_id == 0x00) {
+				// idle report, ignored
 			} else {
 				dev_warn_ratelimited(&ts->client->dev,
 						     "unknown pen format id 0x%02x\n",
@@ -1487,6 +1495,114 @@ static int32_t nvt_ts_check_chip_ver_trim_loop(void) {
 	return ret;
 }
 
+static void nvt_ts_set_default_chip_id(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(trim_id_table); i++) {
+		if (trim_id_table[i].mmap != &NT36532_single_memory_map)
+			continue;
+		ts->mmap = trim_id_table[i].mmap_casc;
+		ts->hw_crc = trim_id_table[i].hwinfo->hw_crc;
+		ts->auto_copy = trim_id_table[i].hwinfo->auto_copy;
+		ts->chip_ver_trim_addr =
+			trim_id_table[i].hwinfo->hw_regs->chip_ver_trim_addr;
+		ts->swrst_sif_addr =
+			trim_id_table[i].hwinfo->hw_regs->swrst_sif_addr;
+		ts->crc_err_flag_addr =
+			trim_id_table[i].hwinfo->hw_regs->crc_err_flag_addr;
+		return;
+	}
+}
+
+static bool nvt_panel_resume_allowed(struct nvt_ts_data *ts_core)
+{
+	unsigned long flags;
+	bool allowed;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	allowed = ts_core->is_panel_follower && ts_core->resources_ready &&
+		  ts_core->panel_on && !ts_core->stopping &&
+		  !ts_core->touch_awake;
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+
+	return allowed;
+}
+
+static bool nvt_panel_is_on(struct nvt_ts_data *ts_core)
+{
+	unsigned long flags;
+	bool panel_on;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	panel_on = ts_core->panel_on && !ts_core->stopping;
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+
+	return panel_on;
+}
+
+static void nvt_set_touch_awake_state(struct nvt_ts_data *ts_core, bool awake)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	ts_core->touch_awake = awake;
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+}
+
+static bool nvt_commit_follower_awake(struct nvt_ts_data *ts_core)
+{
+	unsigned long flags;
+	bool committed = false;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	if (ts_core->resources_ready && ts_core->panel_on &&
+	    !ts_core->stopping) {
+		ts_core->touch_awake = true;
+		committed = true;
+	}
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+
+	return committed;
+}
+
+#if defined(CONFIG_DRM_PANEL)
+static void nvt_unregister_panel_follower(struct nvt_ts_data *ts_core)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	ts_core->stopping = true;
+	ts_core->resources_ready = false;
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+
+	if (!ts_core->panel_follower_registered)
+		return;
+
+	drm_panel_remove_follower(&ts_core->panel_follower);
+	ts_core->panel_follower_registered = false;
+}
+#else
+static void nvt_unregister_panel_follower(struct nvt_ts_data *ts_core) { }
+#endif
+
+static void nvt_destroy_workqueues(struct nvt_ts_data *ts_core)
+{
+	if (ts_core->event_wq) {
+		cancel_work_sync(&ts_core->resume_work);
+		destroy_workqueue(ts_core->event_wq);
+		ts_core->event_wq = NULL;
+	}
+
+#if BOOT_UPDATE_FIRMWARE
+	if (nvt_fwu_wq) {
+		cancel_delayed_work_sync(&ts_core->nvt_fwu_work);
+		destroy_workqueue(nvt_fwu_wq);
+		nvt_fwu_wq = NULL;
+	}
+#endif
+}
+
 static void nvt_resume_work(struct work_struct *work)
 {
 	struct nvt_ts_data *ts_core = container_of(work, struct nvt_ts_data, resume_work);
@@ -1504,7 +1620,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 {
 	int32_t ret = 0;
 	u32 val;
-	int32_t retry_count = 0;
+	unsigned long flags;
 
 	NVT_LOG("start\n");
 
@@ -1558,40 +1674,37 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	mutex_init(&ts->lock);
 	mutex_init(&ts->xbuf_lock);
 	mutex_init(&ts->pen_uplink_lock);
+	spin_lock_init(&ts->lifecycle_lock);
 	INIT_DELAYED_WORK(&ts->pen_out_work, nvt_pen_out_work);
 
-#if defined(CONFIG_DRM_PANEL)
-	/* If the device follows a DRM panel, configure panel follower */
-	if (drm_is_panel_follower(&client->dev)) {
-		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		drm_panel_add_follower(&client->dev, &ts->panel_follower);
+	ts->is_panel_follower = drm_is_panel_follower(&client->dev);
+
+	/*
+	 * A panel follower shares the TDDI die with the display.  It must not
+	 * issue an engineering reset before the panel owns and prepares that die.
+	 * The non-follower path keeps the legacy cold-boot sequence.
+	 */
+	if (!ts->is_panel_follower) {
+		ts->panel_on = true;
+		nvt_eng_reset();
+		gpiod_set_value_cansleep(ts->reset_gpio, 0);
+		usleep_range(10000, 11000);
 	}
-#endif
 
-	//---eng reset before TP_RESX high
-	nvt_eng_reset();
-	gpiod_set_value_cansleep(ts->reset_gpio, 0);
-
-	// need 10ms delay after POR(power on reset)
-	msleep(10);
-
-	while (!ts->panel_on) {
-		if(retry_count > 5) {
-			ret = -EPROBE_DEFER;
-			NVT_ERR("panel wait failed, ret=%d\n", ret);
-			goto err_panelwait_failed;
+	/*
+	 * The panel owns the shared TDDI while it is up.  A follower must not
+	 * touch SPI before panel_prepared has reset and re-initialised it, so
+	 * use the known NT36532 memory map instead of probing the chip.
+	 */
+	if (ts->is_panel_follower) {
+		nvt_ts_set_default_chip_id();
+	} else {
+		ret = nvt_ts_check_chip_ver_trim_loop();
+		if (ret) {
+			NVT_ERR("chip is not identified\n");
+			ret = -EINVAL;
+			goto err_chipvertrim_failed;
 		}
-		NVT_LOG("panel is off, retry=%d\n", retry_count);
-		retry_count++;
-		msleep(200);
-	}
-
-	//---check chip version trim---
-	ret = nvt_ts_check_chip_ver_trim_loop();
-	if (ret) {
-		NVT_ERR("chip is not identified\n");
-		ret = -EINVAL;
-		goto err_chipvertrim_failed;
 	}
 
 	ts->x_num = TOUCH_DEFAULT_NUM_X;
@@ -1736,19 +1849,28 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	//---set int-pin & request irq---
 	client->irq = gpio_to_irq(ts->irq_gpio);
-	if (client->irq) {
-		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
-		ts->irq_enabled = true;
-		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
-				ts->int_trigger_type | IRQF_ONESHOT, NVT_SPI_NAME, ts);
-		if (ret != 0) {
-			NVT_ERR("request irq failed. ret=%d\n", ret);
-			goto err_int_request_failed;
-		} else {
-			nvt_irq_enable(false);
-			NVT_LOG("request irq %d succeed\n", client->irq);
-		}
+	if (client->irq < 0) {
+		ret = client->irq;
+		NVT_ERR("gpio_to_irq failed. ret=%d\n", ret);
+		goto err_int_request_failed;
 	}
+
+	NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
+	ts->irq_enabled = !ts->is_panel_follower;
+	ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
+			ts->int_trigger_type | IRQF_ONESHOT |
+			(ts->is_panel_follower ? IRQF_NO_AUTOEN : 0),
+			NVT_SPI_NAME, ts);
+	if (ret != 0) {
+		NVT_ERR("request irq failed. ret=%d\n", ret);
+		goto err_int_request_failed;
+	}
+	ts->irq_requested = true;
+	if (!ts->is_panel_follower)
+		nvt_irq_enable(false);
+	NVT_LOG("request irq %d %s\n", client->irq,
+		ts->is_panel_follower ? "disabled until firmware is ready" :
+		"using legacy cold-boot sequencing");
 
 	ts->ic_state = NVT_IC_INIT;
 	ts->dev_pm_suspend = false;
@@ -1763,8 +1885,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		goto err_create_nvt_fwu_wq_failed;
 	}
 	INIT_DELAYED_WORK(&ts->nvt_fwu_work, Boot_Update_Firmware);
-	// please make sure boot update start after display reset(RESX) sequence
-	queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, 0);
 #endif
 
 	ts->event_wq = alloc_workqueue("nvt-event-queue",
@@ -1777,13 +1897,52 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	INIT_WORK(&ts->resume_work, nvt_resume_work);
 
-	bTouchIsAwake = 1;
-	NVT_LOG("end\n");
+	/*
+	 * Register only after every callback-visible resource exists.  If the
+	 * panel object is not registered yet, this is the sole allowed probe
+	 * defer and it occurs before any follower SPI write or reset.
+	 */
+#if defined(CONFIG_DRM_PANEL)
+	if (ts->is_panel_follower) {
+		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
+		ret = drm_panel_add_follower(&client->dev,
+					     &ts->panel_follower);
+		if (ret) {
+			NVT_ERR("failed to add panel follower: %d\n", ret);
+			goto err_register_panel_follower_failed;
+		}
+		ts->panel_follower_registered = true;
+	}
+#endif
 
-	nvt_irq_enable(true);
+	{
+		bool queue_resume;
+
+		spin_lock_irqsave(&ts->lifecycle_lock, flags);
+		ts->resources_ready = true;
+		queue_resume = ts->is_panel_follower && ts->panel_on &&
+			       !ts->stopping;
+		spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
+
+		if (queue_resume)
+			queue_work(ts->event_wq, &ts->resume_work);
+	}
+
+	if (!ts->is_panel_follower) {
+		ts->touch_awake = true;
+#if BOOT_UPDATE_FIRMWARE
+		// please make sure boot update start after display reset(RESX) sequence
+		queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, 0);
+#endif
+		nvt_irq_enable(true);
+	}
+
+	NVT_LOG("probe complete: follower=%u panel_on=%u\n",
+		ts->is_panel_follower, ts->panel_on);
 
 	return 0;
 
+err_register_panel_follower_failed:
 err_alloc_work_thread_failed:
 #if BOOT_UPDATE_FIRMWARE
 	if (nvt_fwu_wq) {
@@ -1793,7 +1952,11 @@ err_alloc_work_thread_failed:
 	}
 err_create_nvt_fwu_wq_failed:
 #endif
-	free_irq(client->irq, ts);
+	nvt_irq_enable(false);
+	if (ts->irq_requested) {
+		free_irq(client->irq, ts);
+		ts->irq_requested = false;
+	}
 err_int_request_failed:
 	device_init_wakeup(&client->dev, false);
 err_gesture_input_failed:
@@ -1817,7 +1980,6 @@ err_input_register_device_failed:
 		ts->input_dev = NULL;
 	}
 err_input_dev_alloc_failed:
-err_panelwait_failed:
 err_chipvertrim_failed:
 #if defined(CONFIG_DRM_PANEL)
 	if (ts->panel_follower.panel) {
@@ -1857,31 +2019,15 @@ static void nvt_ts_remove(struct spi_device *client)
 {
 	NVT_LOG("Removing driver...\n");
 
-#if defined(CONFIG_DRM_PANEL)
-	if (ts->panel_follower.panel) {
-		drm_panel_remove_follower(&ts->panel_follower);
-		ts->panel_follower.panel = NULL;
-	}
-#endif
-
-	bTouchIsAwake = 0;
-
-	cancel_delayed_work_sync(&ts->pen_out_work);
-	mutex_destroy(&ts->pen_switch_lock);
-	destroy_workqueue(ts->event_wq);
-	ts->event_wq = NULL;
-
-#if BOOT_UPDATE_FIRMWARE
-	if (nvt_fwu_wq) {
-		cancel_delayed_work_sync(&ts->nvt_fwu_work);
-		destroy_workqueue(nvt_fwu_wq);
-		nvt_fwu_wq = NULL;
-	}
-#endif
-
+	nvt_unregister_panel_follower(ts);
 	nvt_irq_enable(false);
-	free_irq(client->irq, ts);
-
+	cancel_delayed_work_sync(&ts->pen_out_work);
+	nvt_destroy_workqueues(ts);
+	if (ts->irq_requested) {
+		free_irq(client->irq, ts);
+		ts->irq_requested = false;
+	}
+	mutex_destroy(&ts->pen_switch_lock);
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 
@@ -1921,20 +2067,11 @@ static void nvt_ts_shutdown(struct spi_device *client)
 {
 	NVT_LOG("Shutdown driver...\n");
 
+	nvt_unregister_panel_follower(ts);
 	nvt_irq_enable(false);
-
 	cancel_delayed_work_sync(&ts->pen_out_work);
+	nvt_destroy_workqueues(ts);
 	mutex_destroy(&ts->pen_switch_lock);
-	destroy_workqueue(ts->event_wq);
-	ts->event_wq = NULL;
-
-#if BOOT_UPDATE_FIRMWARE
-	if (nvt_fwu_wq) {
-		cancel_delayed_work_sync(&ts->nvt_fwu_work);
-		destroy_workqueue(nvt_fwu_wq);
-		nvt_fwu_wq = NULL;
-	}
-#endif
 }
 
 /*******************************************************
@@ -1947,8 +2084,10 @@ return:
 static int32_t nvt_ts_suspend(struct device *dev)
 {
 	uint32_t i = 0;
+	bool was_awake;
 
-	if (!bTouchIsAwake) {
+	was_awake = READ_ONCE(ts->touch_awake);
+	if (!was_awake) {
 		NVT_LOG("Touch is already suspend\n");
 		return 0;
 	}
@@ -1962,7 +2101,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	NVT_LOG("start\n");
 
-	bTouchIsAwake = 0;
+	ts->touch_awake = false;
 
 	/*
 	 * Enter gesture mode and keep the IRQ enabled only when wake-on-touch
@@ -2018,7 +2157,10 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
-	if (bTouchIsAwake) {
+	bool hold_wake = ts->dev_pm_suspend;
+	int32_t ret = 0;
+
+	if (READ_ONCE(ts->touch_awake)) {
 		NVT_LOG("Touch is already resume\n");
 		return 0;
 	}
@@ -2028,29 +2170,61 @@ static int32_t nvt_ts_resume(struct device *dev)
 		return 0;
 	}
 
-	if (ts->dev_pm_suspend)
-		pm_stay_awake(dev);
+	if (ts->is_panel_follower && !nvt_panel_resume_allowed(ts)) {
+		NVT_LOG("panel is not ready for touch resume\n");
+		return -EHOSTDOWN;
+	}
 
+	/* Keep every failure path quiescent before taking the SPI mutex. */
 	nvt_irq_enable(false);
 
-	mutex_lock(&ts->lock);
+	if (hold_wake)
+		pm_stay_awake(dev);
 
-	NVT_LOG("start\n");
+	mutex_lock(&ts->lock);
+	if (ts->is_panel_follower && !nvt_panel_is_on(ts)) {
+		ret = -EHOSTDOWN;
+		goto resume_fail;
+	}
 
 	ts->gesture = false;
 	ts->ic_state = NVT_IC_RESUME_IN;
+	ts->resume_count++;
+	NVT_LOG("resume #%u start\n", ts->resume_count);
 
-	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
-	if (nvt_update_firmware(ts->fw_name)) {
-		NVT_ERR("download firmware failed, ignore check fw state\n");
-	} else {
-		nvt_check_fw_reset_state(RESET_STATE_REK);
-		nvt_apply_pen_type();
+	/*
+	 * The panel has already reset and initialized the shared TDDI.  A
+	 * follower may only use the HW-CRC download path, which is explicitly
+	 * guaranteed not to issue a standalone engineering reset.
+	 */
+	if (ts->is_panel_follower)
+		ret = nvt_update_firmware_no_eng_reset(ts->fw_name);
+	else
+		ret = nvt_update_firmware(ts->fw_name);
+	if (ret) {
+		NVT_ERR("download firmware failed: %d\n", ret);
+		goto resume_fail;
 	}
 
-	nvt_irq_enable(true);
+	ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+	if (ret) {
+		NVT_ERR("firmware did not reach ReK: %d\n", ret);
+		goto resume_fail;
+	}
 
-	bTouchIsAwake = 1;
+	if (ts->is_panel_follower && !nvt_panel_is_on(ts)) {
+		ret = -EHOSTDOWN;
+		goto resume_fail;
+	}
+
+	nvt_apply_pen_type();
+
+	if (ts->is_panel_follower && !nvt_commit_follower_awake(ts)) {
+		ret = -EHOSTDOWN;
+		goto resume_fail;
+	}
+	if (!ts->is_panel_follower)
+		nvt_set_touch_awake_state(ts, true);
 
 	if (likely(ts->ic_state == NVT_IC_RESUME_IN)) {
 		ts->ic_state = NVT_IC_RESUME_OUT;
@@ -2060,11 +2234,22 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	mutex_unlock(&ts->lock);
 
-	NVT_LOG("end\n");
+	nvt_irq_enable(true);
 
-	if (ts->dev_pm_suspend)
+	NVT_LOG("resume #%u complete\n", ts->resume_count);
+
+	if (hold_wake)
 		pm_relax(dev);
 	return 0;
+
+resume_fail:
+	nvt_set_touch_awake_state(ts, false);
+	ts->ic_state = NVT_IC_SUSPEND_OUT;
+	mutex_unlock(&ts->lock);
+	if (hold_wake)
+		pm_relax(dev);
+	NVT_ERR("resume failed closed: %d (IRQ off, touch stays suspended)\n", ret);
+	return ret;
 }
 
 
@@ -2072,15 +2257,18 @@ static int32_t nvt_ts_resume(struct device *dev)
 static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+	unsigned long flags;
+	bool queue_resume;
 
+	spin_lock_irqsave(&ts->lifecycle_lock, flags);
 	ts->panel_on = true;
+	queue_resume = ts->resources_ready && !ts->stopping;
+	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
 
-	if (!ts->event_wq) {
-		return 0;
-	}
+	NVT_LOG("panel prepared\n");
 
-	flush_workqueue(ts->event_wq);
-	queue_work(ts->event_wq, &ts->resume_work);
+	if (queue_resume)
+		queue_work(ts->event_wq, &ts->resume_work);
 
 	return 0;
 }
@@ -2088,28 +2276,28 @@ static int panel_prepared(struct drm_panel_follower *follower)
 static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+	unsigned long flags;
+	bool resources_ready;
 
+	spin_lock_irqsave(&ts->lifecycle_lock, flags);
 	ts->panel_on = false;
+	resources_ready = ts->resources_ready;
+	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
 
+	NVT_LOG("panel unpreparing\n");
+
+	/* The callback is the barrier before the panel's physical reset. */
 	if (ts->event_wq)
-		flush_workqueue(ts->event_wq);
-	return nvt_ts_suspend(&ts->client->dev);
-}
+		cancel_work_sync(&ts->resume_work);
 
-/*
- * The firmware takes the gesture command only while the display still runs:
- * after sleep-in it may leave it pending. Stock suspends touch before the LCD
- * for the same reason.
- */
-static int panel_disabling(struct drm_panel_follower *follower)
-{
-	return panel_unpreparing(follower);
+	if (!resources_ready)
+		return 0;
+	return nvt_ts_suspend(&ts->client->dev);
 }
 
 static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs = {
 	.panel_prepared = panel_prepared,
 	.panel_unpreparing = panel_unpreparing,
-	.panel_disabling = panel_disabling,
 };
 #endif
 
@@ -2134,7 +2322,7 @@ static ssize_t pen_type_store(struct device *dev, struct device_attribute *attr,
 	mutex_lock(&ts->lock);
 	ts->pen_type = type;
 	/* Otherwise the firmware is told when it runs again, at resume. */
-	if (bTouchIsAwake)
+	if (READ_ONCE(ts->touch_awake))
 		ret = nvt_apply_pen_type();
 	mutex_unlock(&ts->lock);
 
@@ -2203,7 +2391,7 @@ static ssize_t pen_downlink_store(struct device *dev,
 		return -EINVAL;
 
 	mutex_lock(&ts->lock);
-	if (!bTouchIsAwake || ts->gesture) {
+	if (!READ_ONCE(ts->touch_awake) || ts->gesture) {
 		ret = -EAGAIN;
 		goto out;
 	}
