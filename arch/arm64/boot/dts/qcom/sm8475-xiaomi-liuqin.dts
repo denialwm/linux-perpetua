@@ -243,9 +243,11 @@
 
 	/*
 	 * The charger PD runs on ADSP and publishes PMIC_RTR_ADSP_APPS, exactly
-	 * as the vendor FDT describes. Keep USB role wiring out of this first
-	 * step: battmgr and UCSI may report state, while the already-validated
-	 * DWC3 peripheral gadget remains the only control/data path.
+	 * as the vendor FDT describes. The connector is wired through as well:
+	 * pmic-glink UCSI reports the data role, the DWC3 follows it as an OTG
+	 * dual-role port, and the QMP combo PHY takes the cable orientation for
+	 * its lane swap. There is deliberately no orientation-gpios: TLMM gpio91
+	 * is the QMP combo PHY port-select input, not a CC-orientation line.
 	 */
 	pmic-glink {
 		compatible = "xiaomi,sm8350-pmic-glink",
@@ -1689,11 +1691,18 @@
 };
 
 &usb_1 {
-	qcom,select-utmi-as-pipe-clk;
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
+	/*
+	 * UCSI on the ADSP drives the role. Default to host: UCSI reports
+	 * USB_ROLE_NONE for dock types it does not recognise, and DWC3 maps that
+	 * onto role-switch-default-mode, which otherwise defaults to peripheral
+	 * and tears down xHCI while the dock is attached.
+	 */
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "host";
+	maximum-speed = "super-speed";
+	phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
+	phy-names = "usb2-phy", "usb3-phy";
 
 	status = "okay";
 };
