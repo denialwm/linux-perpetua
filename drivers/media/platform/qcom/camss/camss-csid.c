@@ -779,7 +779,9 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 			return -ENOLINK;
 	}
 
-	if (csid->phy.need_vc_update) {
+	/* SM8475 keeps CSID powered across sessions; always configure on start/stop. */
+	if (csid->camss->res->version == CAMSS_SM8475 ||
+	    csid->phy.need_vc_update) {
 		csid->res->hw_ops->configure_stream(csid, enable);
 		csid->phy.need_vc_update = false;
 	}
