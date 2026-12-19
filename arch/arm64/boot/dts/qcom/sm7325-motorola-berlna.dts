@@ -17,6 +17,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
@@ -24,6 +25,7 @@
 #include "sm7325.dtsi"
 #include "pm7325.dtsi"
 #include "pmk8350.dtsi" /* PMK7325 */
+#include "pm8350c.dtsi"
 
 / {
 	model = "Motorola Edge (2021)";
@@ -1853,5 +1855,53 @@
 				remote-endpoint = <&csiphy1_ep>;
 			};
 		};
+	};
+};
+
+&spmi_bus {
+	/* PM7325B: only its WLED is described here. */
+	pmic@3 {
+		compatible = "qcom,pm7325b", "qcom,spmi-pmic";
+		reg = <0x3 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * The LCD backlight: WLED5 at 0xfb00/0xfc00 (stock
+		 * qcom,pm7325b-spmi-wled), three strings at 25 mA full scale,
+		 * OVP 23.5 V, boost limit 1050 mA, all as stock sets them. Stock
+		 * CABC is left off: the panel driver sends no CABC signal.
+		 */
+		backlight: leds@fb00 {
+			compatible = "qcom,pm7325b-wled", "qcom,pm8150l-wled";
+			reg = <0xfb00>, <0xfc00>;
+			interrupts = <0x3 0xfb 0x1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "ovp";
+			label = "backlight";
+
+			qcom,num-strings = <3>;
+			qcom,current-limit-microamp = <25000>;
+			qcom,ovp-millivolt = <23500>;
+			qcom,current-boost-limit = <1050>;
+			default-brightness = <2047>;
+		};
+	};
+};
+
+/*
+ * The rear flash: two PM8350C flash channels ganged (stock qcom,flash_0/1
+ * of led_flash_rear_main). Stock allows 1.5 A flash and 500 mA torch per
+ * channel; this stays below: 1.5 A flash and 500 mA torch for the pair.
+ */
+&pm8350c_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <2>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
 	};
 };
