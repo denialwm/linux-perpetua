@@ -2,6 +2,7 @@
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
@@ -1541,6 +1542,7 @@
 &soc {
 	camss: isp@acb7000 {
 		compatible = "qcom,sm8475-camss";
+		qcom,ife680-pix;
 
 		reg = <0x0 0x0acb7000 0x0 0x0d00>,
 		      <0x0 0x0acb9000 0x0 0x0d00>,
@@ -1565,7 +1567,7 @@
 			    "vfe_lite0", "vfe_lite1";
 
 		clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
-			 <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			 <&gcc GCC_CAMERA_HF_AXI_CLK>,
 			 <&camcc CAM_CC_CPAS_AHB_CLK>,
 			 <&camcc CAM_CC_CPAS_FAST_AHB_CLK>,
 			 <&camcc CAM_CC_CPAS_IFE_0_CLK>,
@@ -1586,7 +1588,7 @@
 			 <&camcc CAM_CC_IFE_LITE_AHB_CLK>, <&camcc CAM_CC_IFE_LITE_CLK>,
 			 <&camcc CAM_CC_IFE_LITE_CSID_CLK>,
 			 <&camcc CAM_CC_IFE_LITE_CPHY_RX_CLK>;
-		clock-names = "camnoc_rt_axi", "camnoc_nrt_axi", "cpas_ahb",
+		clock-names = "camnoc_rt_axi", "gcc_axi_hf", "cpas_ahb",
 			      "cpas_fast_ahb", "cpas_vfe0", "cpas_vfe1", "cpas_vfe2",
 			      "cpas_ife_lite", "csid", "csiphy_rx",
 			      "csiphy0", "csiphy0_timer", "csiphy1", "csiphy1_timer",
@@ -1810,17 +1812,72 @@
 };
 
 &cci0 {
+	qcom,serialize-masters;
+	assigned-clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			  <&camcc CAM_CC_CCI_0_CLK>;
+	assigned-clock-rates = <300000000>, <37500000>;
 	status = "okay";
+};
+
+&cci0_i2c0 {
+	status = "okay";
+
+	/* AAC IMX596 GT24P64E: read via imx596 NVMEM provider at 0x51. */
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		status = "disabled";
+	};
+
+	camera@10 {
+		compatible = "sony,imx596";
+		reg = <0x10>;
+		eeprom-size = <8192>;
+		eeprom-address = <0x51>;
+		orientation = <0>;
+		rotation = <180>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		clocks = <&camcc CAM_CC_MCLK5_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK5_CLK>;
+		assigned-clock-rates = <19200000>;
+		reset-gpios = <&tlmm 127 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&camera_front_avdd_ldo>;
+		dvdd-supply = <&camera_front_vdig_ldo>;
+		iovdd-supply = <&pm8350c_l1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_sensor_mclk5_active &cam_sensor_active_rst5>;
+
+		port {
+			imx596_ep: endpoint {
+				link-frequencies = /bits/ 64 <678400000>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&camss_in2>;
+			};
+		};
+	};
 };
 
 &cci0_i2c1 {
 	status = "okay";
 
+	camera_lens: lens@c {
+		compatible = "qtech,liuqin-gt9764";
+		reg = <0x0c>;
+		vdd-supply = <&pm8350c_l7>;
+		vddio-supply = <&pm8350c_l1>;
+	};
+
 	camera@10 {
 		compatible = "samsung,s5kjn1";
+		lens-focus = <&camera_lens>;
+		flash-leds = <&rear_flash>;
+		eeprom-size = <18432>;
+		eeprom-address = <0x51>;
 		orientation = <1>; /* rear */
 		rotation = <180>;
 		reg = <0x10>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
 		clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		/*
@@ -1836,7 +1893,7 @@
 		pinctrl-1 = <&cam_sensor_mclk2_suspend &cam_sensor_suspend_rst0>;
 		vddd-supply = <&camera_wide_dvdd_ldo>;
 		vdda-supply = <&camera_wide_avdd_ldo>;
-		vddio-supply = <&pm8350c_l2>;
+		vddio-supply = <&pm8350c_l1>;
 		status = "okay";
 
 		port {
@@ -1850,14 +1907,52 @@
 		};
 	};
 
+	eeprom@51 {
+		compatible = "atmel,24c128";
+		reg = <0x51>;
+		status = "disabled";
+	};
+};
+
+/*
+ * Rear camera flash: PM8350C LED controller channel 1, matching OEM
+ * camxoverridesettings.txt limits (130 mA torch, 375 mA flash, 200 ms max).
+ */
+&pm8350c_flash {
+	status = "okay";
+
+	rear_flash: led-0 {
+		qcom,no-external-strobe;
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>;
+		led-max-microamp = <130000>;
+		flash-max-microamp = <375000>;
+		flash-max-timeout-us = <200000>;
+	};
+};
+
+&iris {
+	status = "okay";
 };
 
 &camss {
 	ports {
+		port@2 {
+			reg = <2>;
+			camss_in2: endpoint {
+				link-frequencies = /bits/ 64 <678400000>;
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx596_ep>;
+			};
+		};
+
 		port@3 {
 			reg = <3>;
 			camss_in3: endpoint {
-				clock-lanes = <4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				clock-lanes = <7>;
 				data-lanes = <0 1 2 3>;
 				remote-endpoint = <&camera_out>;
 			};
