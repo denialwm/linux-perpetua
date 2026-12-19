@@ -397,6 +397,7 @@ static struct thermal_zone_device *thermal_of_zone_register(struct device_node *
 	struct thermal_zone_params tzp = {};
 	struct device_node *np;
 	const char *action;
+	u32 holdoff;
 	int delay, pdelay;
 	int ntrips;
 	int ret;
@@ -434,6 +435,19 @@ static struct thermal_zone_device *thermal_of_zone_register(struct device_node *
 			of_ops.critical = thermal_zone_device_critical_reboot;
 		else if (!strcasecmp(action, "shutdown"))
 			of_ops.critical = thermal_zone_device_critical_shutdown;
+	}
+
+	if (!of_property_read_u32(np, "critical-holdoff-ms", &holdoff)) {
+		if (!delay)
+			pr_warn("%pOFn: critical-holdoff-ms needs polling-delay, ignored\n", np);
+		else if (holdoff > 60000)
+			pr_warn("%pOFn: critical-holdoff-ms over 60000, ignored\n", np);
+		else if (of_ops.critical)
+			pr_warn("%pOFn: critical-holdoff-ms with critical-action, ignored\n", np);
+		else {
+			tzp.critical_holdoff_ms = holdoff;
+			of_ops.critical = thermal_zone_device_critical_holdoff;
+		}
 	}
 
 	tz = thermal_zone_device_register_with_trips(np->name, trips, ntrips,

@@ -149,6 +149,12 @@ struct thermal_zone_params {
 	const char *governor_name;
 
 	/*
+	 * Milliseconds after boot during which the critical trip is held off:
+	 * see thermal_zone_device_critical_holdoff().
+	 */
+	u32 critical_holdoff_ms;
+
+	/*
 	 * a boolean to indicate if the thermal to hwmon sysfs interface
 	 * is required. when no_hwmon == false, a hwmon sysfs interface
 	 * will be created. when no_hwmon == true, nothing will be done
