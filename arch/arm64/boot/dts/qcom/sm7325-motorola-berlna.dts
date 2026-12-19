@@ -1263,6 +1263,7 @@
 		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
 		interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
 		vdd-supply = <&vreg_l9c>;
+		wakeup-source;
 
 		pinctrl-0 = <&fingerprint_default>;
 		pinctrl-names = "default";
