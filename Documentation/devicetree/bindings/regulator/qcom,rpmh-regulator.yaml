@@ -146,6 +146,13 @@ patternProperties:
     description: smps/ldo regulator nodes(s).
     dependencies:
       regulator-allow-set-load: [ regulator-allowed-modes ]
+    properties:
+      qcom,voltage-microvolt:
+        description:
+          Exact voltage vote in microvolts for rails that have one fixed
+          operating point outside the generic PMIC selector range grid.
+        minimum: 0
+        maximum: 6000000
 
 required:
   - compatible
