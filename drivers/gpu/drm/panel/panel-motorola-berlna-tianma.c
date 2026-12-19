@@ -374,6 +374,14 @@ static int tianma_probe(struct mipi_dsi_device *dsi)
 
 	/* The host must be in LP-11 before the ON table goes out. */
 	t->panel.prepare_prev_first = true;
+
+	/* The WLED backlight goes dark whenever the panel is disabled. */
+	ret = drm_panel_of_backlight(&t->panel);
+	if (ret) {
+		dev_err_probe(dev, ret, "cannot get the backlight\n");
+		goto err_release;
+	}
+
 	drm_panel_add(&t->panel);
 	ret = mipi_dsi_attach(dsi);
 	if (ret) {
