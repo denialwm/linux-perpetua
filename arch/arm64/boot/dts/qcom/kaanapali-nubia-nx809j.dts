@@ -2475,16 +2475,82 @@
 		};
 	};
 
+	/*
+	 * The fan follows the case, sampled every second: each trip asks for one
+	 * pwm-fan cooling level, and the highest level any trip asks for wins.
+	 *
+	 * fan0 asks for level 3, which is heard only with an ear next to the
+	 * phone, from the same temperature as fan1. While fan1 is there it
+	 * changes nothing; with fan1-fan4 disabled through their writable
+	 * trip temperatures, it keeps a quiet fan turning.
+	 */
 	skin-msm-thermal {
-		polling-delay = <5000>;
+		polling-delay = <1000>;
 
 		thermal-sensors = <&skin_temp>;
 
 		trips {
+			skin_fan0: fan0 {
+				temperature = <35000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan1: fan1 {
+				temperature = <35000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan2: fan2 {
+				temperature = <39000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan3: fan3 {
+				temperature = <42000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan4: fan4 {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
 			skin-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			fan0 {
+				trip = <&skin_fan0>;
+				cooling-device = <&fan 3 3>;
+			};
+
+			fan1 {
+				trip = <&skin_fan1>;
+				cooling-device = <&fan 7 7>;
+			};
+
+			fan2 {
+				trip = <&skin_fan2>;
+				cooling-device = <&fan 12 12>;
+			};
+
+			fan3 {
+				trip = <&skin_fan3>;
+				cooling-device = <&fan 16 16>;
+			};
+
+			fan4 {
+				trip = <&skin_fan4>;
+				cooling-device = <&fan 21 21>;
 			};
 		};
 	};
@@ -2506,70 +2572,10 @@
 
 
 /*
- * Fan and liquid cooling pump follow the prime core and GPU sensors. The fan
- * starts at 40 C and goes up one level every 2 C to full speed at 80 C; each
- * level holds until 2 C below its trip. The pump runs at the vendor's high
- * level from 70 C until the sensors fall below 65 C.
+ * The liquid cooling pump follows the prime core and GPU sensors: it runs at
+ * the vendor's high level from 70 C until the sensors fall below 65 C. The
+ * fan follows the case (skin-msm-thermal, above).
  */
-#define FAN_TRIP(zone, n, temp)						\
-	zone##_fan##n: fan##n {						\
-		temperature = <temp>;					\
-		hysteresis = <2000>;					\
-		type = "active";					\
-	};
-
-#define FAN_MAP(zone, n)						\
-	map##n {							\
-		trip = <&zone##_fan##n>;				\
-		cooling-device = <&fan n n>;				\
-	};
-
-#define FAN_TRIPS(zone)							\
-	FAN_TRIP(zone, 1, 40000)					\
-	FAN_TRIP(zone, 2, 42000)					\
-	FAN_TRIP(zone, 3, 44000)					\
-	FAN_TRIP(zone, 4, 46000)					\
-	FAN_TRIP(zone, 5, 48000)					\
-	FAN_TRIP(zone, 6, 50000)					\
-	FAN_TRIP(zone, 7, 52000)					\
-	FAN_TRIP(zone, 8, 54000)					\
-	FAN_TRIP(zone, 9, 56000)					\
-	FAN_TRIP(zone, 10, 58000)					\
-	FAN_TRIP(zone, 11, 60000)					\
-	FAN_TRIP(zone, 12, 62000)					\
-	FAN_TRIP(zone, 13, 64000)					\
-	FAN_TRIP(zone, 14, 66000)					\
-	FAN_TRIP(zone, 15, 68000)					\
-	FAN_TRIP(zone, 16, 70000)					\
-	FAN_TRIP(zone, 17, 72000)					\
-	FAN_TRIP(zone, 18, 74000)					\
-	FAN_TRIP(zone, 19, 76000)					\
-	FAN_TRIP(zone, 20, 78000)					\
-	FAN_TRIP(zone, 21, 80000)
-
-#define FAN_MAPS(zone)							\
-	FAN_MAP(zone, 1)						\
-	FAN_MAP(zone, 2)						\
-	FAN_MAP(zone, 3)						\
-	FAN_MAP(zone, 4)						\
-	FAN_MAP(zone, 5)						\
-	FAN_MAP(zone, 6)						\
-	FAN_MAP(zone, 7)						\
-	FAN_MAP(zone, 8)						\
-	FAN_MAP(zone, 9)						\
-	FAN_MAP(zone, 10)						\
-	FAN_MAP(zone, 11)						\
-	FAN_MAP(zone, 12)						\
-	FAN_MAP(zone, 13)						\
-	FAN_MAP(zone, 14)						\
-	FAN_MAP(zone, 15)						\
-	FAN_MAP(zone, 16)						\
-	FAN_MAP(zone, 17)						\
-	FAN_MAP(zone, 18)						\
-	FAN_MAP(zone, 19)						\
-	FAN_MAP(zone, 20)						\
-	FAN_MAP(zone, 21)
-
 #define PUMP_TRIP(zone)							\
 	zone##_pump: pump {						\
 		temperature = <70000>;					\
@@ -2585,22 +2591,56 @@
 
 &{/thermal-zones/cpu-1-0-0-thermal} {
 	cooling-maps {
-		FAN_MAPS(cpu_1_0_0)
 		PUMP_MAP(cpu_1_0_0)
 	};
 };
 
 &{/thermal-zones/cpu-1-0-0-thermal/trips} {
-	FAN_TRIPS(cpu_1_0_0)
 	PUMP_TRIP(cpu_1_0_0)
 };
 
 &{/thermal-zones/gpuss-0-thermal/cooling-maps} {
-	FAN_MAPS(gpuss_0)
 	PUMP_MAP(gpuss_0)
 };
 
 &{/thermal-zones/gpuss-0-thermal/trips} {
-	FAN_TRIPS(gpuss_0)
 	PUMP_TRIP(gpuss_0)
 };
+
+/*
+ * Fan backstop: full speed when any CPU core passes 90 C, beside the cores'
+ * own passive trip at KAANAPALI_CPU_PASSIVE_MC.
+ */
+#define FAN_BACKSTOP(label)						\
+	trips {								\
+		label: fan-backstop {					\
+			temperature = <90000>;				\
+			hysteresis = <5000>;				\
+			type = "active";				\
+		};							\
+	};								\
+	cooling-maps {							\
+		fan-backstop {						\
+			trip = <&label>;				\
+			cooling-device = <&fan 21 21>;			\
+		};							\
+	};
+
+&{/thermal-zones/cpu-0-0-0-thermal} { FAN_BACKSTOP(cpu_0_0_0_fan_backstop) };
+&{/thermal-zones/cpu-0-0-1-thermal} { FAN_BACKSTOP(cpu_0_0_1_fan_backstop) };
+&{/thermal-zones/cpu-0-1-0-thermal} { FAN_BACKSTOP(cpu_0_1_0_fan_backstop) };
+&{/thermal-zones/cpu-0-1-1-thermal} { FAN_BACKSTOP(cpu_0_1_1_fan_backstop) };
+&{/thermal-zones/cpu-0-2-0-thermal} { FAN_BACKSTOP(cpu_0_2_0_fan_backstop) };
+&{/thermal-zones/cpu-0-2-1-thermal} { FAN_BACKSTOP(cpu_0_2_1_fan_backstop) };
+&{/thermal-zones/cpu-0-3-0-thermal} { FAN_BACKSTOP(cpu_0_3_0_fan_backstop) };
+&{/thermal-zones/cpu-0-3-1-thermal} { FAN_BACKSTOP(cpu_0_3_1_fan_backstop) };
+&{/thermal-zones/cpu-0-4-0-thermal} { FAN_BACKSTOP(cpu_0_4_0_fan_backstop) };
+&{/thermal-zones/cpu-0-4-1-thermal} { FAN_BACKSTOP(cpu_0_4_1_fan_backstop) };
+&{/thermal-zones/cpu-0-5-0-thermal} { FAN_BACKSTOP(cpu_0_5_0_fan_backstop) };
+&{/thermal-zones/cpu-0-5-1-thermal} { FAN_BACKSTOP(cpu_0_5_1_fan_backstop) };
+&{/thermal-zones/cpu-1-0-0-thermal} { FAN_BACKSTOP(cpu_1_0_0_fan_backstop) };
+&{/thermal-zones/cpu-1-0-1-thermal} { FAN_BACKSTOP(cpu_1_0_1_fan_backstop) };
+&{/thermal-zones/cpu-1-1-0-thermal} { FAN_BACKSTOP(cpu_1_1_0_fan_backstop) };
+&{/thermal-zones/cpu-1-1-1-thermal} { FAN_BACKSTOP(cpu_1_1_1_fan_backstop) };
+
+#undef FAN_BACKSTOP
