@@ -18768,6 +18768,11 @@ F:	rust/kernel/pid_namespace.rs
 F:	kernel/pid_namespace.c
 F:	tools/testing/selftests/pid_namespace/
 
+NANOSIC WN8030 KEYBOARD BRIDGE DRIVER
+M:	Erwin <yzddmr7@gmail.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/input/nanosic,wn8030.yaml
+
 NATIONAL INSTRUMENTS SERIAL DRIVER
 M:	Chaitanya Vadrevu <chaitanya.vadrevu@emerson.com>
 L:	linux-serial@vger.kernel.org
