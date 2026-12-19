@@ -34,6 +34,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/mutex.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -706,11 +707,6 @@ static int nu1669_tx_init(struct nu1669 *nu, int irq)
 	INIT_DELAYED_WORK(&nu->tx_poll, nu1669_tx_poll);
 	INIT_WORK(&nu->tx_lost, nu1669_tx_lost);
 
-	/* The system stays up while the phone transmits. */
-	ret = devm_device_init_wakeup(dev);
-	if (ret)
-		return ret;
-
 	/* Optional: the poll reads the events too, once a second. */
 	if (irq > 0) {
 		ret = devm_request_threaded_irq(dev, irq, NULL, nu1669_event_irq,
@@ -792,6 +788,14 @@ static int nu1669_probe(struct i2c_client *client)
 		}
 	}
 
+	/*
+	 * Placing the phone on a pad or lifting it off wakes the system, and
+	 * the system stays up while the phone transmits.
+	 */
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return ret;
+
 	if (nu->tx_supply) {
 		ret = nu1669_tx_init(nu, client->irq);
 		if (ret)
@@ -823,6 +827,10 @@ static int nu1669_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to request the power-good interrupt\n");
+
+	ret = devm_pm_set_wake_irq(dev, irq);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set the wake interrupt\n");
 
 	if (nu1669_online(nu))
 		nu1669_log_link(nu);
