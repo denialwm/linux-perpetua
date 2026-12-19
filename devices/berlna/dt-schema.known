@@ -1,0 +1,16 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# fdt-handoff: the generic dtschema chosen.yaml rejects Perpetua's child,
+# as on every device that uses it.
+#
+# wcn6750-bt supplies: the WCN6750 rails are on for Wi-Fi, held by the
+# bootloader and AOP. Any Linux RPMh vote on them resets the phone before
+# userspace, even pinned to their downstream voltages and always-on, so
+# the node describes none (see its comment in the DTS).
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+bluetooth (qcom,wcn6750-bt): 'vddaon-supply' is a required property
+bluetooth (qcom,wcn6750-bt): 'vddrfa0p8-supply' is a required property
+bluetooth (qcom,wcn6750-bt): 'vddrfa1p2-supply' is a required property
+bluetooth (qcom,wcn6750-bt): 'vddrfa1p7-supply' is a required property
+bluetooth (qcom,wcn6750-bt): 'vddrfacmn-supply' is a required property
