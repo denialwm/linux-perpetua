@@ -945,6 +945,8 @@ enum ath12k_device_family {
 /* Master structure to hold the hw data which may be used in core module */
 struct ath12k_base {
 	enum ath12k_hw_rev hw_rev;
+	/* Mobile Kiwi module with a dedicated IOVA window and WAKE MSI. */
+	bool mobile_kiwi;
 	/* Userspace keeps station power save off, see power_save_allowed. */
 	bool power_save_blocked;
 	/* The host holds the link through suspend (Qualcomm PCIe DRV). */

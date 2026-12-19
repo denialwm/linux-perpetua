@@ -23,6 +23,7 @@
 #include <drm/drm_rect.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_self_refresh_helper.h>
+#include <drm/msm_frame_done.h>
 
 #include "dpu_kms.h"
 #include "dpu_hw_lm.h"
@@ -659,6 +660,12 @@ void dpu_crtc_vblank_callback(struct drm_crtc *crtc)
 	trace_dpu_crtc_vblank_cb(DRMID(crtc));
 }
 
+/* Board-local, process-context indication. No framebuffer data is exposed.
+ * The panel registers only while waiting for a post-resume frame.
+ */
+BLOCKING_NOTIFIER_HEAD(pdx234_frame_done);
+EXPORT_SYMBOL_GPL(pdx234_frame_done);
+
 static void dpu_crtc_frame_event_work(struct kthread_work *work)
 {
 	struct dpu_crtc_frame_event *fevent = container_of(work,
@@ -700,6 +707,12 @@ static void dpu_crtc_frame_event_work(struct kthread_work *work)
 
 	if (frame_done)
 		complete_all(&dpu_crtc->frame_done_comp);
+
+	if ((fevent->event & DPU_ENCODER_FRAME_EVENT_DONE) &&
+	    !(fevent->event & (DPU_ENCODER_FRAME_EVENT_ERROR |
+			       DPU_ENCODER_FRAME_EVENT_PANEL_DEAD)))
+		blocking_notifier_call_chain(&pdx234_frame_done,
+					     drm_crtc_index(crtc), &fevent->ts);
 
 	spin_lock_irqsave(&dpu_crtc->spin_lock, flags);
 	list_add_tail(&fevent->list, &dpu_crtc->frame_event_list);

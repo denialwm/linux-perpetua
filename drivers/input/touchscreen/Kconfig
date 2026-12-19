@@ -1266,6 +1266,15 @@ config TOUCHSCREEN_ST1232
 	  To compile this driver as a module, choose M here: the
 	  module will be called st1232_ts.
 
+config TOUCHSCREEN_SW82907
+	tristate "LX Semicon SW82907 touchscreen"
+	depends on I2C && OF && DRM_PANEL
+	help
+	  Follow panel power events for the shared reset and touch supply
+	  on the Xperia 1 V. The controller is accessed over I2C and
+	  reports multi-touch coordinates through a falling-edge interrupt.
+	  The module is called sw82907.
+
 config TOUCHSCREEN_STMFTS
 	tristate "STMicroelectronics STMFTS touchscreen"
 	depends on I2C || SPI_MASTER

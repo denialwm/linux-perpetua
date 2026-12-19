@@ -1,0 +1,4 @@
+# dt-schema 2026.12's generic chosen.yaml has no slot for Perpetua's
+# arm/fdt-handoff.yaml. Also reported on the unmodified rtwo and aston.
+# The child remains subject to its own binding. Do not mask any other finding.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

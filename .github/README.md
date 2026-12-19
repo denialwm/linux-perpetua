@@ -25,6 +25,7 @@ Each release has its own branch, `perpetua/v<version>`: the upstream tag
 | `nx809j`     | Nubia RedMagic 11 Pro       | Qualcomm Kaanapali (SM8850) |
 | `oriole`     | Google Pixel 6              | Google Tensor (GS101)       |
 | `p3mini`     | DOOGEE T20 Mini             | Unisoc UMS9230              |
+| `pdx234`     | Sony Xperia 1 V             | Qualcomm SM8550             |
 | `pong`       | Nothing Phone (2)           | Qualcomm SM8475             |
 | `pudding`    | Xiaomi 17                   | Qualcomm Kaanapali (SM8850) |
 | `roadstr`    | Motorola Edge 70            | Qualcomm Eliza              |

@@ -1255,6 +1255,37 @@ out_unlock:
 	return ret;
 }
 
+static bool qcom_battmgr_sony_glink(struct qcom_battmgr *battmgr)
+{
+	return of_device_is_compatible(battmgr->dev->parent->of_node,
+				       "sony,sm8550-pmic-glink");
+}
+
+/*
+ * Sony firmware reports discharge during a host hold even when USB
+ * supplies the entire load. Preserve real discharge on a weak source.
+ */
+static bool qcom_battmgr_usb_hold_idle(struct qcom_battmgr *battmgr)
+{
+	bool idle = false;
+
+	if (!qcom_battmgr_sony_glink(battmgr))
+		return false;
+
+	mutex_lock(&battmgr->lock);
+	if (battmgr->charge_limit.held && qcom_battmgr_charge_held(battmgr) &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+					   BATT_CURR_NOW, 0) &&
+	    !battmgr->status.current_now &&
+	    !qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					   USB_ONLINE, 0) &&
+	    battmgr->usb.online)
+		idle = true;
+	mutex_unlock(&battmgr->lock);
+
+	return idle;
+}
+
 static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 				enum power_supply_property psp,
 				union power_supply_propval *val)
@@ -1333,6 +1364,10 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = battmgr->status.status;
+		if (val->intval == POWER_SUPPLY_STATUS_DISCHARGING &&
+		    qcom_battmgr_usb_hold_idle(battmgr))
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+
 		/* The firmware still counts a held charge as charging. */
 		if (((READ_ONCE(battmgr->charge_inhibited) &&
 		      !READ_ONCE(battmgr->hold_floor_low)) ||
@@ -3908,6 +3943,19 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		    battmgr->charge_inhibited)
 			qcom_battmgr_apply_charge_limit(battmgr);
 	}
+	/*
+	 * A cable present at boot may generate no new plug event. Refresh
+	 * the host hold from an existing threshold as soon as GLINK is up.
+	 */
+	if (qcom_battmgr_sony_glink(battmgr)) {
+		if (!battmgr->info.charge_ctrl_end)
+			qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+						       BATT_CHG_CTRL_END_THR, 0);
+		if (battmgr->info.charge_ctrl_end >= CHARGE_CTRL_END_THR_MIN &&
+		    qcom_battmgr_thresholds_kept(battmgr))
+			mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
+	}
+
 	/* And its own voltage limit. */
 	battmgr->oplus.voltage_mv = 0;
 	mutex_unlock(&battmgr->lock);

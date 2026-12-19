@@ -67,6 +67,7 @@ struct rpmh_request {
 	struct completion *completion;
 	const struct device *dev;
 	bool needs_free;
+	struct pdx234_sample *sample;
 };
 
 /**

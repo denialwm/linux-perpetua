@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,ana6707.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung ANA6707 DDI for 1644x3840@120Hz 6.5" OLED DSI panels
+
+maintainers:
+  - Marijn Suijten <marijn.suijten@somainline.org>
+
+description: |
+  Samsung ANA6707 Display-Driver-IC found in the Sony Xperia 1 III, Sony Xperia
+  1 IV and Sony Xperia 1 V smartphones, paired with the amb650yl01 panel.  It
+  is always programmed with Display Stream Compression 1.1 enabled, and requires
+  two DSI interfaces.
+
+  The Xperia 1 V board also has shared touchscreen supplies and reset.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    items:
+      - const: sony,pdx234-ana6707
+      - const: samsung,ana6707-amb650yl01
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/properties/port
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+    required: [ "port@0", "port@1" ]
+  te-gpios:
+    maxItems: 1
+    description:
+      Tearing effect signal routed to MDP. Sample the input without
+      switching the pin out of its display function.
+
+  touch-reset-gpios:
+    maxItems: 1
+  vddr-supply: true
+  ts-vddh-supply: true
+  ts-io-supply: true
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel
+
+  reset-gpios: true
+
+  vci-supply:
+    description: DriverIC Operation supply (3.0V)
+
+  vddio-supply:
+    description: I/O voltage supply (1.8V)
+
+required:
+  - compatible
+  - ports
+  - vddr-supply
+  - ts-io-supply
+  - ts-vddh-supply
+  - te-gpios
+  - touch-reset-gpios
+  - reg
+  - reset-gpios
+  - vci-supply
+  - vddio-supply
+
+unevaluatedProperties: false

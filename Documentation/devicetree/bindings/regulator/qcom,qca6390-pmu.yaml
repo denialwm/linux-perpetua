@@ -22,6 +22,10 @@ properties:
               - qcom,wcn6755-pmu
           - const: qcom,wcn6750-pmu
 
+      - items:
+          - const: sony,pdx234-wcn7850-pmu
+          - const: qcom,wcn7850-pmu
+
       - enum:
           - qcom,qca6390-pmu
           - qcom,wcn6750-pmu

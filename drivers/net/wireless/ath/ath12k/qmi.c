@@ -15,6 +15,8 @@
 #include <linux/ioport.h>
 #include <linux/of_reserved_mem.h>
 
+#include "pci.h"
+
 #define SLEEP_CLOCK_SELECT_INTERNAL_BIT	0x02
 #define HOST_CSTATE_BIT			0x04
 #define PLATFORM_CAP_PCIE_GLOBAL_RESET	0x08
@@ -62,6 +64,24 @@ static const struct qmi_elem_info wlfw_host_mlo_chip_info_s_v01_ei[] = {
 		.array_type	= NO_ARRAY,
 		.tlv_type	= QMI_COMMON_TLV_TYPE,
 	},
+};
+
+static const struct qmi_elem_info ath12k_host_ddr_range_ei[] = {
+	{
+		.data_type = QMI_UNSIGNED_8_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(u64),
+		.array_type = NO_ARRAY,
+		.offset = offsetof(struct qmi_wlanfw_host_ddr_range, start),
+	}, {
+		.data_type = QMI_UNSIGNED_8_BYTE,
+		.elem_len = 1,
+		.elem_size = sizeof(u64),
+		.array_type = NO_ARRAY,
+		.offset = offsetof(struct qmi_wlanfw_host_ddr_range, size),
+	}, {
+		.data_type = QMI_EOTI,
+	}
 };
 
 static const struct qmi_elem_info qmi_wlanfw_host_cap_req_msg_v01_ei[] = {
@@ -361,6 +381,7 @@ static const struct qmi_elem_info qmi_wlanfw_host_cap_req_msg_v01_ei[] = {
 		.tlv_type	= 0x1F,
 		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
 					   ddr_range),
+		.ei_array = ath12k_host_ddr_range_ei,
 	},
 	{
 		.data_type	= QMI_OPT_FLAG,
@@ -2379,7 +2400,13 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 	/* BRINGUP: here we are piggybacking a lot of stuff using
 	 * internal_sleep_clock, should it be split?
 	 */
-	if (ab->hw_params->internal_sleep_clock) {
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    ab->mobile_kiwi) {
+		/* This Qualcomm host provides the PMK8550 sleep clock. */
+		req.nm_modem_valid = 1;
+		req.nm_modem = 0;
+		req.feature_list &= ~BIT_ULL(CNSS_QDSS_CFG_MISS_V01);
+	} else if (ab->hw_params->internal_sleep_clock) {
 		req.nm_modem_valid = 1;
 
 		/* Notify firmware that this is non-qualcomm platform. */
@@ -2401,6 +2428,40 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 	if (ab->qmi.dynamic_ddr_support) {
 		req.dynamic_mem_support_valid = 1;
 		req.dynamic_mem_support = 1;
+	}
+
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    ab->mobile_kiwi) {
+		struct ath12k_pci *ap = ath12k_pci_priv(ab);
+		u32 base, data, lo, hi;
+		int count;
+
+		if (ap->msi_config->total_vectors == 32) {
+			ret = ath12k_pci_get_user_msi_assignment(ab, "WAKE", &count,
+								  &data, &base);
+			if (ret || count != 1 || !data) {
+				ret = -EINVAL;
+				goto out;
+			}
+			req.wake_msi_valid = 1;
+			req.wake_msi = data;
+		}
+		ath12k_pci_get_msi_address(ab, &lo, &hi);
+		/*
+		 * Advertise the mobile host window only when PCI actually
+		 * placed the MSI doorbell inside the same DMA aperture.
+		 */
+		if (!hi && lo >= 0xa0000000U && lo < 0xb0000000U &&
+		    ab->dev->bus_dma_limit == 0xafffffffULL) {
+			req.mem_cfg_mode_valid = 0;
+			req.nm_modem_valid = 0;
+			req.host_build_type_valid = 1;
+			req.host_build_type = QMI_WLANFW_HOST_BUILD_TYPE_SECONDARY_V01;
+			req.ddr_range_valid = 1;
+			req.ddr_range[0].start = 0xa0000000ULL;
+			/* Includes stock IPA reservation in metadata only. */
+			req.ddr_range[0].size = SZ_256M + SZ_64K;
+		}
 	}
 
 	ret = qmi_txn_init(&ab->qmi.handle, &txn,
@@ -2774,6 +2835,15 @@ static int ath12k_qmi_alloc_chunk(struct ath12k_base *ab,
 		ath12k_warn(ab, "memory allocation failure for %u size: %u\n",
 			    chunk->type, chunk->size);
 		return -ENOMEM;
+	}
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    ab->mobile_kiwi) {
+		if (chunk->paddr < 0xa0000000ULL || chunk->paddr >= 0xb0000000ULL ||
+		    chunk->size > 0xb0000000ULL - chunk->paddr) {
+			dma_free_coherent(ab->dev, chunk->size, chunk->v.addr, chunk->paddr);
+			chunk->v.addr = NULL;
+			return -ERANGE;
+		}
 	}
 	chunk->prev_type = chunk->type;
 	chunk->prev_size = chunk->size;
@@ -3378,6 +3448,11 @@ int ath12k_qmi_wlanfw_m3_info_send(struct ath12k_base *ab)
 		}
 		req.addr = m3_mem->paddr;
 		req.size = m3_mem->size;
+		if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+		    ab->mobile_kiwi) {
+			if (req.addr < 0xa0000000ULL || req.addr + req.size > 0xb0000000ULL)
+				return -ERANGE;
+		}
 	}
 
 	ret = qmi_txn_init(&ab->qmi.handle, &txn,
@@ -3764,6 +3839,7 @@ static int ath12k_qmi_wlanfw_wlan_cfg_send(struct ath12k_base *ab)
 		goto out;
 	}
 
+
 out:
 	kfree(req);
 	return ret;
@@ -4030,12 +4106,14 @@ int ath12k_qmi_event_load_bdf(struct ath12k_qmi *qmi)
 		}
 	}
 
-	if (!(hw_params->qmi_cnss_feature_bitmap & BIT(CNSS_QDSS_CFG_MISS_V01))) {
+	if (!(hw_params->qmi_cnss_feature_bitmap & BIT(CNSS_QDSS_CFG_MISS_V01)) ||
+	    (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	     ab->mobile_kiwi)) {
 		ret = ath12k_qmi_wlanfw_qdss_dnld_send(ab);
 		if (ret < 0) {
 			ath12k_warn(ab, "qmi failed to send qdss info req: %d\n", ret);
 			return ret;
-		}		
+		}
 	}
 
 	return ret;

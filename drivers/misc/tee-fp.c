@@ -4,8 +4,8 @@
  * application does the rest. Reset timing and IRQ polarity follow each
  * sensor's stock module: the NX809J's zte_fingerprint for the Goodix
  * GUM5228, the Edge 70's anc_fps_mmi for the JIIOV JV0307, the Pixel 6's
- * goodixfp for the Goodix G6. They differ only in how long the sensor
- * settles after reset.
+ * goodixfp for the Goodix G6. The Xperia 1 V uses the et603-int reset timing
+ * and biases the interrupt line only when the external LDO is on.
  *
  * Where the secure world drives an SPI controller that Linux clocks, as
  * Trusty does on the gs101, the node lists the controller's clocks, and
@@ -23,6 +23,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeup.h>
 #include <linux/poll.h>
@@ -33,6 +34,7 @@
 
 struct tee_fp_data {
 	unsigned int settle_us;
+	bool level_high;
 	bool retain_in_suspend;
 };
 
@@ -45,10 +47,15 @@ struct tee_fp {
 	struct kref ref;
 	struct gpio_desc *reset, *interrupt;
 	struct regulator *vdd;
+	struct pinctrl *pins;
+	struct pinctrl_state *active;
+	struct pinctrl_state *idle;
 	struct clk_bulk_data *clks;
 	int num_clks;
 	wait_queue_head_t wait;
 	atomic_t sequence;
+	atomic_t armed;
+	bool level_high;
 	u32 seen, reset_sequence;
 	int irq;
 	bool opened, powered, removed, suspended_powered, suspended_wakeup;
@@ -69,7 +76,7 @@ static void tee_fp_reset(struct tee_fp *fp)
 	fp->reset_sequence++;
 }
 
-static int tee_fp_power_on(struct tee_fp *fp)
+static int tee_fp_power_on(struct tee_fp *fp, bool held)
 {
 	int ret;
 
@@ -83,10 +90,33 @@ static int tee_fp_power_on(struct tee_fp *fp)
 		regulator_disable(fp->vdd);
 		return ret;
 	}
-	tee_fp_reset(fp);
+	if (fp->pins) {
+		ret = pinctrl_select_state(fp->pins, fp->active);
+		if (ret) {
+			clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+			regulator_disable(fp->vdd);
+			return ret;
+		}
+	}
+	if (held) {
+		gpiod_set_value_cansleep(fp->reset, 1);
+		usleep_range(3000, 4000);
+	} else {
+		tee_fp_reset(fp);
+	}
 	fp->powered = true;
-	enable_irq(fp->irq);
+	if (!fp->level_high)
+		enable_irq(fp->irq);
 	return 0;
+}
+
+/* Only one of the IRQ handler and cancellation owns the disable. */
+static void tee_fp_disarm(struct tee_fp *fp)
+{
+	if (atomic_xchg(&fp->armed, 0))
+		disable_irq(fp->irq);
+	else
+		synchronize_irq(fp->irq);
 }
 
 static int tee_fp_power_off(struct tee_fp *fp)
@@ -95,11 +125,21 @@ static int tee_fp_power_off(struct tee_fp *fp)
 
 	if (!fp->powered)
 		return 0;
-	disable_irq(fp->irq);
+	if (fp->level_high)
+		tee_fp_disarm(fp);
+	else
+		disable_irq(fp->irq);
 	gpiod_set_value_cansleep(fp->reset, 1);
+	if (fp->pins && pinctrl_select_state(fp->pins, fp->idle))
+		dev_warn(fp->misc.parent, "failed to remove IRQ pull-up\n");
 	ret = regulator_disable(fp->vdd);
 	if (ret) {
-		enable_irq(fp->irq);
+		if (fp->level_high) {
+			pinctrl_select_state(fp->pins, fp->active);
+			tee_fp_reset(fp);
+		} else {
+			enable_irq(fp->irq);
+		}
 		return ret;
 	}
 	clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
@@ -111,6 +151,11 @@ static irqreturn_t tee_fp_irq(int irq, void *data)
 {
 	struct tee_fp *fp = data;
 
+	if (fp->level_high) {
+		if (!atomic_xchg(&fp->armed, 0))
+			return IRQ_HANDLED;
+		disable_irq_nosync(irq);
+	}
 	if (device_may_wakeup(fp->dev))
 		pm_wakeup_event(fp->dev, 3000);
 	atomic_inc(&fp->sequence);
@@ -167,7 +212,15 @@ static long tee_fp_ioctl(struct file *file, unsigned int cmd,
 	}
 	switch (cmd) {
 	case TEE_FP_IOC_ENABLE_POWER:
-		ret = tee_fp_power_on(fp);
+		ret = tee_fp_power_on(fp, false);
+		break;
+	case TEE_FP_IOC_ENABLE_HELD:
+		if (!fp->level_high)
+			ret = -EOPNOTSUPP;
+		else if (fp->powered)
+			ret = -EBUSY;
+		else
+			ret = tee_fp_power_on(fp, true);
 		break;
 	case TEE_FP_IOC_DISABLE_POWER:
 		ret = tee_fp_power_off(fp);
@@ -175,8 +228,31 @@ static long tee_fp_ioctl(struct file *file, unsigned int cmd,
 	case TEE_FP_IOC_RESET:
 		if (!fp->powered)
 			ret = -EHOSTDOWN;
-		else
+		else {
+			if (fp->level_high)
+				tee_fp_disarm(fp);
 			tee_fp_reset(fp);
+		}
+		break;
+	case TEE_FP_IOC_ARM_HIGH:
+		if (!fp->level_high)
+			ret = -EOPNOTSUPP;
+		else if (!fp->powered)
+			ret = -EHOSTDOWN;
+		else if (atomic_read(&fp->armed))
+			ret = -EBUSY;
+		else {
+			/* An earlier handler may still be masking the line. */
+			synchronize_irq(fp->irq);
+			atomic_set(&fp->armed, 1);
+			enable_irq(fp->irq);
+		}
+		break;
+	case TEE_FP_IOC_DISARM:
+		if (!fp->level_high)
+			ret = -EOPNOTSUPP;
+		else
+			tee_fp_disarm(fp);
 		break;
 	case TEE_FP_IOC_GET_STATE:
 		state = (struct tee_fp_state) {
@@ -265,8 +341,23 @@ static int tee_fp_probe(struct platform_device *pdev)
 	kref_init(&fp->ref);
 	init_waitqueue_head(&fp->wait);
 	atomic_set(&fp->sequence, 0);
+	atomic_set(&fp->armed, 0);
+	fp->level_high = data->level_high;
 	fp->settle_us = data->settle_us;
 	fp->retain_in_suspend = data->retain_in_suspend;
+	if (data->level_high) {
+		fp->pins = devm_pinctrl_get(dev);
+		if (IS_ERR(fp->pins)) {
+			ret = PTR_ERR(fp->pins);
+			goto fail;
+		}
+		fp->idle = pinctrl_lookup_state(fp->pins, PINCTRL_STATE_DEFAULT);
+		fp->active = pinctrl_lookup_state(fp->pins, "powered");
+		if (IS_ERR(fp->idle) || IS_ERR(fp->active)) {
+			ret = IS_ERR(fp->idle) ? PTR_ERR(fp->idle) : PTR_ERR(fp->active);
+			goto fail;
+		}
+	}
 	fp->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(fp->reset)) {
 		ret = PTR_ERR(fp->reset);
@@ -292,9 +383,10 @@ static int tee_fp_probe(struct platform_device *pdev)
 		ret = fp->irq;
 		goto fail;
 	}
-	/* Both stock modules request IRQF_TRIGGER_RISING | IRQF_ONESHOT. */
+	/* Egis selects a single high-level event only after sensor setup. */
 	ret = devm_request_irq(dev, fp->irq, tee_fp_irq,
-			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       (fp->level_high ? IRQF_TRIGGER_HIGH :
+				IRQF_TRIGGER_RISING) | IRQF_NO_AUTOEN,
 			       dev_name(dev), fp);
 	if (ret)
 		goto fail;
@@ -394,7 +486,13 @@ static const struct tee_fp_data tee_fp_10ms_data = {
 	.settle_us = 10000,
 };
 
+static const struct tee_fp_data tee_fp_egis_data = {
+	.settle_us = 3000,
+	.level_high = true,
+};
+
 static const struct of_device_id tee_fp_of_match[] = {
+	{ .compatible = "egistec,et603", .data = &tee_fp_egis_data },
 	/*
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.

@@ -7,6 +7,7 @@
 
 #include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/cs35l45.h>
@@ -21,8 +22,11 @@
 /* TODO: Only one SID of PMR735D seems accessible? */
 
 /delete-node/ &hwfence_shbuf;
-/delete-node/ &mpss_mem;
 /delete-node/ &rmtfs_mem;
+/* The generic OEM VM reservation overlaps the Xperia's RMTFS area. */
+/delete-node/ &oem_vm_mem;
+/delete-node/ &oem_vm_vblk0_ring;
+/delete-node/ &oem_vm_swiotlb;
 / {
 	model = "Sony Xperia 1 V";
 	compatible = "sony,pdx234", "qcom,sm8550";
@@ -35,10 +39,53 @@
 		i2c11 = &i2c11;
 		i2c16 = &i2c_hub_2;
 		serial0 = &uart7;
+		serial1 = &uart14;
+	};
+
+	xperia_wcd: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+		pinctrl-names = "default";
+		pinctrl-0 = <&xperia_wcd_rst>;
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&pm8550_l15>;
+		vdd-rxtx-supply = <&pm8550_l15>;
+		vdd-io-supply = <&pm8550_l15>;
+		vdd-mic-bias-supply = <&pm8550_bob1>;
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+		/* SM8550 HDK detection thresholds, not Xperia button calibration. */
+		qcom,mbhc-buttons-vthreshold-microvolt =
+			<75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&xperia_wcd_rx>;
+		qcom,tx-device = <&xperia_wcd_tx>;
+		#sound-dai-cells = <1>;
 	};
 
 	chosen {
 		stdout-path = "serial0:115200n8";
+		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig";
+
+		/* XQ-DQ72, Sony 67.2.A.3.178, base DTB 1 and overlay 7. */
+		fdt-handoff {
+			stock-compatible = "somc,pdx234-generic";
+			stock-model = "Sony Corporation. PDX-234(Kalama QRD)";
+			keep-initrd;
+		};
+	};
+
+	/* QTEE owns the fingerprint SPI bus. */
+	fingerprint {
+		compatible = "egistec,et603";
+		pinctrl-names = "default", "powered";
+		pinctrl-0 = <&egis_reset &egis_irq_idle>;
+		pinctrl-1 = <&egis_reset &egis_irq_active>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&egis_vcc>;
 	};
 
 	gpio-keys {
@@ -76,8 +123,9 @@
 		};
 	};
 
-	pmic-glink {
-		compatible = "qcom,sm8550-pmic-glink", "qcom,pmic-glink";
+	pdx234_glink: pmic-glink {
+		compatible = "sony,sm8550-pmic-glink", "qcom,sm8550-pmic-glink",
+			     "qcom,pmic-glink";
 		orientation-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -107,16 +155,29 @@
 						remote-endpoint = <&usb_dp_qmpphy_out>;
 					};
 				};
+
+				port@2 {
+					reg = <2>;
+					pdx234_sbu_in: endpoint {
+						remote-endpoint = <&pdx234_sbu_out>;
+					};
+				};
 			};
 		};
 	};
 
-	reserved-memory {
-		mpss_mem: mpss-region@89800000 {
-			reg = <0x0 0x89800000 0x0 0x10800000>;
-			no-map;
-		};
+	egis_vcc: regulator-fingerprint {
+		compatible = "regulator-fixed";
+		regulator-name = "egis_vcc";
+		vin-supply = <&pm8550_bob1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&egis_vcc_en>;
+		gpio = <&pm8550_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		off-on-delay-us = <50000>;
+	};
 
+	reserved-memory {
 		splash@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
 			no-map;
@@ -151,6 +212,83 @@
 		};
 	};
 
+	sound {
+		compatible = "sony,pdx234-sndcard", "qcom,sm8550-sndcard",
+			     "qcom,sm8450-sndcard";
+		model = "Xperia-PDX234";
+		pinctrl-names = "default";
+		pinctrl-0 = <&xperia_i2s2>;
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"VA DMIC1", "MIC BIAS3",
+				"VA DMIC3", "MIC BIAS1",
+				"VA DMIC5", "MIC BIAS4";
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+			};
+
+			codec {
+				sound-dai = <&xperia_wcd 0>, <&swr1 0>, <&lpass_rxmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&xperia_wcd 1>, <&swr2 0>, <&lpass_txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		speaker-playback-dai-link {
+			link-name = "Senary MI2S Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai SENARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&cs35l45_l 0>, <&cs35l45_r 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		va-capture-dai-link {
+			link-name = "VA Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+			};
+
+			codec {
+				sound-dai = <&lpass_vamacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -159,6 +297,81 @@
 
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	usbdp-sbu-mux {
+		compatible = "sony,pdx234-sbu-mux", "gpio-sbu-mux";
+		enable-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		select-gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_sbu_default>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			pdx234_sbu_out: endpoint {
+				remote-endpoint = <&pdx234_sbu_in>;
+			};
+		};
+	};
+
+	wcn7850-pmu {
+		compatible = "sony,pdx234-wcn7850-pmu", "qcom,wcn7850-pmu";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&wcn_enable>, <&wcn_sleep_clk>;
+
+		wlan-enable-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+
+		vdd-supply = <&pm8550vs_3_s5>;
+		vddio-supply = <&pm8550_l15>;
+		vddaon-supply = <&pm8550vs_3_s2>;
+		vdddig-supply = <&pm8550vs_2_s4>;
+		vddrfa1p2-supply = <&pm8550vs_3_s4>;
+		vddrfa1p8-supply = <&pm8550vs_3_s6>;
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p8: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p8";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+		};
 	};
 };
 
@@ -190,7 +403,12 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* L4 exists in cmd-db, but the board seems to crash on access */
+		/* Firmware-held, checked by the panel before reset. */
+		panel_ts_io: ldo4 {
+			regulator-name = "pm8550_l4";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
 
 		pm8550_l5: ldo5 {
 			regulator-name = "pm8550_l5";
@@ -314,7 +532,12 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* L3 exists in cmd-db, but the board seems to crash on access */
+		/* Firmware-held, checked by the panel before reset. */
+		panel_vddr: ldo3 {
+			regulator-name = "pm8550vs_1_l3";
+			regulator-min-microvolt = <1600000>;
+			regulator-max-microvolt = <1600000>;
+		};
 	};
 
 	regulators-3 {
@@ -461,12 +684,38 @@
 	/* TODO: Unknown PMIC @ k, l, PM8010 @ m, n */
 };
 
+&dmic01_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+	data-pins {
+		drive-strength = <2>;
+	};
+};
+
+&dmic23_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+	data-pins {
+		drive-strength = <2>;
+	};
+};
+
 &gpi_dma1 {
 	status = "okay";
 };
 
 &gpi_dma2 {
 	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8550/Sony/yodo/a740_zap.mbn";
 };
 
 &i2c_hub_2 {
@@ -535,7 +784,18 @@
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	/* NXP NFC @ 28 */
+	nfc@28 {
+		compatible = "sony,pdx234-sn-nci";
+		reg = <0x28>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <55 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_nfc_pins>;
+		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		clock-request-gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8550_l15>;
+	};
 };
 
 &i2c4 {
@@ -549,16 +809,31 @@
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	/* Cirrus Logic CS40L25A boosted haptics driver @ 40 */
+	haptic-driver@40 {
+		compatible = "cirrus,cs40l25a";
+		reg = <0x40>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * Sony cs40l2x drives the physical line low then high.
+		 * cs40l25 uses the logical values assert then deassert.
+		 */
+		reset-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
+		firmware-name = "cs40l25a_a2h.wmfw";
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,boost-peak-milliamp = <3500>;
+	};
 };
 
 &i2c11 {
 	clock-frequency = <1000000>;
 	status = "okay";
 
-	cs35l41_l: speaker-amp@30 {
+	cs35l45_l: speaker-amp@30 {
 		compatible = "cirrus,cs35l45";
 		reg = <0x30>;
+		sound-name-prefix = "L";
 		interrupts-extended = <&tlmm 182 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 183 GPIO_ACTIVE_HIGH>;
 		cirrus,asp-sdout-hiz-ctrl = <(CS35L45_ASP_TX_HIZ_UNUSED | CS35L45_ASP_TX_HIZ_DISABLED)>;
@@ -569,9 +844,10 @@
 		};
 	};
 
-	cs35l41_r: speaker-amp@31 {
+	cs35l45_r: speaker-amp@31 {
 		compatible = "cirrus,cs35l45";
 		reg = <0x31>;
+		sound-name-prefix = "R";
 		interrupts-extended = <&tlmm 182 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 183 GPIO_ACTIVE_HIGH>;
 		cirrus,asp-sdout-hiz-ctrl = <(CS35L45_ASP_TX_HIZ_UNUSED | CS35L45_ASP_TX_HIZ_DISABLED)>;
@@ -583,7 +859,64 @@
 	};
 };
 
+&ipa {
+	firmware-name = "qcom/sm8550/Sony/yodo/ipa_fws.mdt";
+	status = "okay";
+};
+
+&iris {
+	firmware-name = "qcom/sm8550/Sony/pdx234/vpu30_4v.mbn";
+	status = "okay";
+};
+
+&lpass_tlmm {
+	xperia_dmic45: dmic45-default-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <2>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <2>;
+			input-enable;
+		};
+	};
+
+	xperia_i2s2: i2s2-default-state {
+		clk-pins {
+			pins = "gpio10";
+			function = "i2s2_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		ws-pins {
+			pins = "gpio11";
+			function = "i2s2_ws";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		data-pins {
+			pins = "gpio15", "gpio16";
+			function = "i2s2_data";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&lpass_vamacro {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>, <&xperia_dmic45>;
+	qcom,dmic-sample-rate = <2400000>;
+};
+
 &pcie0 {
+	/* Kiwi uses a dedicated 256 MiB IOVA window below the IPA range. */
+	dma-ranges = <0x02000000 0x0 0xa0000000 0x0 0xa0000000 0x0 0x10000000>;
 	wake-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
 	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
 
@@ -591,6 +924,23 @@
 	pinctrl-names = "default";
 
 	status = "okay";
+};
+
+&pcie0_port0 {
+	wifi@0 {
+		compatible = "pci17cb,1107";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p8>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+	};
 };
 
 &pcie0_phy {
@@ -603,6 +953,7 @@
 &pm8550_flash {
 	status = "okay";
 
+	/* The Xperia flash module uses only sources 1 and 4 together. */
 	led-0 {
 		function = LED_FUNCTION_FLASH;
 		color = <LED_COLOR_ID_WHITE>;
@@ -612,19 +963,17 @@
 		flash-max-timeout-us = <1280000>;
 		function-enumerator = <0>;
 	};
-
-	led-1 {
-		function = LED_FUNCTION_FLASH;
-		color = <LED_COLOR_ID_YELLOW>;
-		led-sources = <2>, <3>;
-		led-max-microamp = <500000>;
-		flash-max-microamp = <1000000>;
-		flash-max-timeout-us = <1280000>;
-		function-enumerator = <1>;
-	};
 };
 
 &pm8550_gpios {
+	egis_vcc_en: fingerprint-enable-state {
+		pins = "gpio9";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+		output-low;
+	};
+
 	vol_down_n: volume-down-n-state {
 		pins = "gpio6";
 		function = "normal";
@@ -696,6 +1045,17 @@
 	vdd3-supply = <&pm8550_l5>;
 };
 
+&pmk8550_gpios {
+	wcn_sleep_clk: sleep-clk-state {
+		pins = "gpio3";
+		function = "func1";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+	};
+};
+
 &pon_pwrkey {
 	status = "okay";
 };
@@ -703,6 +1063,17 @@
 &pon_resin {
 	linux,code = <KEY_VOLUMEUP>;
 	status = "okay";
+};
+
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	dai@93 {
+		reg = <SENARY_MI2S_RX>;
+		/* Sony machine_dlkm: WSA is interface 5, PRM clock 0x10b. */
+		clocks = <&q6prmcc LPASS_CLK_ID_QUI_MI2S_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
 };
 
 &qupv3_id_0 {
@@ -713,16 +1084,34 @@
 	status = "okay";
 };
 
+/* Explicit reboot reason from the Sony PMK8550 reason table. */
+&{/reboot-mode} {
+	mode-dm-verity-enforcing = <0x05>;
+};
+
 &remoteproc_adsp {
-	firmware-name = "qcom/sm8550/Sony/yodo/adsp.mbn",
-			"qcom/sm8550/Sony/yodo/adsp_dtb.mbn";
+	firmware-name = "qcom/sm8550/Sony/yodo/adsp.mdt",
+			"qcom/sm8550/Sony/yodo/adsp_dtb.mdt";
 	status = "okay";
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm8550/Sony/yodo/cdsp.mbn",
-			"qcom/sm8550/Sony/yodo/cdsp_dtb.mbn";
+	firmware-name = "qcom/sm8550/Sony/yodo/cdsp.mdt",
+			"qcom/sm8550/Sony/yodo/cdsp_dtb.mdt";
 	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8550/Sony/yodo/modem.mdt",
+			"qcom/sm8550/Sony/yodo/modem_dtb.mdt";
+	status = "okay";
+
+	glink-edge {
+		ipc-router {
+			qcom,glink-channels = "IPCRTR";
+			qcom,intents = <2048 5>, <8192 3>, <17408 2>;
+		};
+	};
 };
 
 &sdhc_2 {
@@ -741,15 +1130,146 @@
 	clock-frequency = <32764>;
 };
 
+&swr1 {
+	status = "okay";
+
+	xperia_wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	xperia_wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 2 3 4>;
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <32 8>;
+
+	pdx234_nfc_pins: nfc-state {
+		irq-pins {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+			output-disable;
+		};
+
+		control-pins {
+			pins = "gpio30", "gpio31";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	pdx234_sbu_default: dp-sbu-default-state {
+		pins = "gpio50", "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	xperia_wcd_rst: wcd-reset-n-active-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
+	egis_reset: fingerprint-reset-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	egis_irq_idle: fingerprint-irq-idle-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-disable;
+	};
+
+	egis_irq_active: fingerprint-irq-active-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-disable;
+	};
+
+	wcn_enable: wcn-enable-state {
+		wlan-pins {
+			pins = "gpio80";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-pull-down;
+		};
+
+		bt-pins {
+			pins = "gpio81";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
 };
 
 &uart7 {
 	status = "okay";
 };
 
+&uart14 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn7850-bt";
+		max-speed = <3200000>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p8>;
+	};
+};
+
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
+	limit-hs-gear = <4>;
+	vcc-supply = <&pm8550_l17>;
+	vcc-max-microamp = <1300000>;
+	vccq-supply = <&pm8550vs_3_l1>;
+	vccq-max-microamp = <1200000>;
+	/* L3G supplies the UFS reference clock on this board. */
+	vdd-hba-supply = <&pm8550vs_3_l3>;
+
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&pm8550vs_1_l1>;
+	vdda-pll-supply = <&pm8550vs_2_l3>;
+
+	status = "okay";
+};
+
 &usb_1 {
+	qcom,sdp-charger = <&pdx234_glink>;
 	status = "okay";
 };
 
@@ -778,4 +1298,480 @@
 
 &xo_board {
 	clock-frequency = <76800000>;
+};
+
+// PDX234 has two 4-lane D-PHY links. Only PHY0 is the PLL source.
+&mdss {
+	status = "okay";
+};
+
+&mdss_dp0 {
+	status = "okay";
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&pm8550vs_2_l1>;
+	status = "okay";
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&pm8550vs_2_l1>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8550vs_2_l3>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	qcom,master-dsi;
+	status = "okay";
+	pdx234_panel: panel@0 {
+		compatible = "sony,pdx234-ana6707", "samsung,ana6707-amb650yl01";
+		reg = <0>;
+		reset-gpios = <&tlmm 133 GPIO_ACTIVE_LOW>;
+		te-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+		touch-reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx_te &pdx_rst>;
+		vddio-supply = <&pm8550_l12>;
+		vddr-supply = <&panel_vddr>;
+		vci-supply = <&pm8550_l13>;
+		ts-vddh-supply = <&pm8550_l14>;
+		ts-io-supply = <&panel_ts_io>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 {
+				reg = <0>;
+				pdx_left: endpoint { remote-endpoint = <&mdss_dsi0_out>; };
+			};
+			port@1 {
+				reg = <1>;
+				pdx_right: endpoint { remote-endpoint = <&mdss_dsi1_out>; };
+			};
+		};
+	};
+};
+
+&mdss_dsi1 {
+	vdda-supply = <&pm8550vs_2_l3>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+	status = "okay";
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_left>;
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_right>;
+};
+
+&tlmm {
+	pdx_te: pdx-te-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+	pdx_rst: pdx-rst-state {
+		pins = "gpio133";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+// XQ-DQ72, stock sw82907@28. GPIO24 remains exclusively owned by the panel.
+&i2c4 {
+	touchscreen@28 {
+		compatible = "lxs,sw82907";
+		reg = <0x28>;
+		interrupts-extended = <&tlmm 25 IRQ_TYPE_EDGE_FALLING>;
+		panel = <&pdx234_panel>;
+		touchscreen-size-x = <1644>;
+		touchscreen-size-y = <3840>;
+	};
+};
+
+// XQ-DQ72 67.2.A.3.178. No changes to the two shared CSI/DSI supplies.
+/ {
+	pdx234_vin7: regulator-camera-vin7 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_pmic0_vin7_supply";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdx234_vin7_default>;
+		gpio = <&pm8550ve_gpios 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		off-on-delay-us = <5000>;
+	};
+};
+
+&pm8550ve_gpios {
+	pdx234_vin7_default: cam-vin7-state {
+		pins = "gpio8";
+		function = "normal";
+		output-low;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		power-source = <1>;
+	};
+};
+
+&i2c_hub_2 {
+	pmic@75 {
+		vin7-supply = <&pdx234_vin7>;
+	};
+};
+
+&apps_rsc {
+	regulators-8 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "m";
+		pdx234_l6m: ldo6 {
+			regulator-name = "pm8010m_l6";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		pdx234_l7m: ldo7 {
+			regulator-name = "pm8010m_l7";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx234_rst2: cam2-rst-state {
+		pins = "gpio118";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	clock-frequency = <400000>;
+	pdx234_imx563: camera@10 {
+		compatible = "sony,pdx234-imx563";
+		reg = <0x10>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		clock-names = "xclk";
+		reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam2_default &pdx234_rst2>;
+		pinctrl-1 = <&cam2_sleep &pdx234_rst2>;
+		pinctrl-names = "default", "sleep";
+		vio-supply = <&slg51000_a_ldo7>;
+		vana-supply = <&pdx234_l6m>;
+		vana2-supply = <&pdx234_l7m>;
+		vdig-supply = <&slg51000_a_ldo6>;
+		vaf-supply = <&slg51000_a_ldo4>;
+	};
+};
+
+// Sony ResourceMgr::startSensorCsi selects CSIPHY2 for slot 3.
+&pdx234_imx563 {
+	port {
+		imx563_ep: endpoint {
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <0 1 2>;
+			link-frequencies = /bits/ 64 <742500000>;
+			remote-endpoint = <&isp2_ep>;
+		};
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&pm8550vs_2_l1>;
+	vdda-pll-supply = <&pm8550vs_2_l3>;
+	status = "okay";
+	ports {
+		port@2 {
+			isp2_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx563_ep>;
+			};
+		};
+	};
+};
+
+// SEM52BC0 on XQ-DQ72. The second analog rail is a GPIO switch.
+&apps_rsc {
+	regulators-8 {
+		pdx234_l1m: ldo1 {
+			regulator-name = "pm8010m_l1";
+			regulator-min-microvolt = <870000>;
+			regulator-max-microvolt = <870000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		pdx234_l5m: ldo5 {
+			regulator-name = "pm8010m_l5";
+			regulator-min-microvolt = <2900000>;
+			regulator-max-microvolt = <2900000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx234_main_low: cam-main-low-state {
+		pins = "gpio72", "gpio117";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+	camera@1a {
+		compatible = "sony,pdx234-imx888";
+		reg = <0x1a>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "xclk";
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		vana2-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&cam1_default &pdx234_main_low>;
+		pinctrl-1 = <&cam1_sleep &pdx234_main_low>;
+		pinctrl-names = "default", "sleep";
+		gyro-supply = <&pm8550_l1>;
+		vio-supply = <&slg51000_a_ldo7>;
+		vana-supply = <&slg51000_a_ldo1>;
+		vdig-supply = <&pdx234_l1m>;
+		vaf-supply = <&pdx234_l5m>;
+		port {
+			imx888_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <390000000>;
+				remote-endpoint = <&isp1_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@1 {
+			isp1_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx888_ep>;
+			};
+		};
+	};
+};
+
+&apps_rsc {
+	regulators-8 {
+		pdx234_l2m: ldo2 {
+			regulator-name = "pm8010m_l2";
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l3m: ldo3 {
+			regulator-name = "pm8010m_l3";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+	regulators-9 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "n";
+
+		pdx234_l1n: ldo1 {
+			regulator-name = "pm8010n_l1";
+			regulator-min-microvolt = <810000>;
+			regulator-max-microvolt = <810000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l2n: ldo2 {
+			regulator-name = "pm8010n_l2";
+			regulator-min-microvolt = <900000>;
+			regulator-max-microvolt = <900000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l3n: ldo3 {
+			regulator-name = "pm8010n_l3";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l4n: ldo4 {
+			regulator-name = "pm8010n_l4";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l5n: ldo5 {
+			regulator-name = "pm8010n_l5";
+			regulator-min-microvolt = <1860000>;
+			regulator-max-microvolt = <1860000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l6n: ldo6 {
+			regulator-name = "pm8010n_l6";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pdx234_l7n: ldo7 {
+			regulator-name = "pm8010n_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	pdx234_tele_low: cam-tele-low-state {
+		pins = "gpio73", "gpio116";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	pdx234_front_low: cam-front-low-state {
+		pins = "gpio119";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	pdx234_aon_active: cam-front-cci-active-state {
+		pins = "gpio208", "gpio209";
+		function = "aon_cci";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	pdx234_aon_idle: cam-front-cci-idle-state {
+		pins = "gpio208", "gpio209";
+		function = "egpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+&cci1 {
+	i2c-bus@1 {
+		reg = <1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clock-frequency = <400000>;
+
+		camera@10 {
+			compatible = "sony,pdx234-imx663";
+			reg = <0x10>;
+			clocks = <&camcc CAM_CC_MCLK3_CLK>;
+			clock-names = "xclk";
+			reset-gpios = <&tlmm 119 GPIO_ACTIVE_LOW>;
+			pinctrl-names = "default", "stream";
+			pinctrl-0 = <&cam3_sleep &pdx234_front_low &pdx234_aon_idle>;
+			pinctrl-1 = <&cam3_default &pdx234_front_low &pdx234_aon_active>;
+			vio-supply = <&slg51000_a_ldo7>;
+			vana-supply = <&pdx234_l3m>;
+			vdig-supply = <&pdx234_l2m>;
+
+			port {
+				imx663_ep: endpoint {
+					bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+					clock-lanes = <4>;
+					data-lanes = <0 1 2 3>;
+					link-frequencies = /bits/ 64 <900000000>;
+					remote-endpoint = <&isp3_ep>;
+				};
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@3 {
+			isp3_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx663_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	camera@20 {
+		compatible = "sony,pdx234-imx650";
+		reg = <0x20>;
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-names = "xclk";
+		reset-gpios = <&tlmm 116 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default", "stream";
+		pinctrl-0 = <&cam0_sleep &pdx234_tele_low>;
+		pinctrl-1 = <&cam0_default &pdx234_tele_low>;
+		vana2-gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
+		vio-supply = <&pdx234_l5n>;
+		vana-supply = <&slg51000_a_ldo2>;
+		vdig2-supply = <&pdx234_l2n>;
+		vdig-supply = <&pdx234_l1n>;
+		vaf-supply = <&pdx234_l3n>;
+		vaf2-supply = <&pdx234_l4n>;
+		ois-supply = <&pdx234_l6n>;
+		ois2-supply = <&pdx234_l7n>;
+
+		port {
+			imx650_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <1548000000>;
+				remote-endpoint = <&isp0_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@0 {
+			isp0_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx650_ep>;
+			};
+		};
+	};
 };

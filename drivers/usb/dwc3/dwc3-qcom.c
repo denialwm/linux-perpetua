@@ -789,6 +789,18 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 			qcom->current_role = USB_ROLE_DEVICE;
 	}
 
+	if (of_property_present(dev->of_node, "qcom,sdp-charger")) {
+		struct device_node *charger;
+
+		charger = of_parse_phandle(dev->of_node, "qcom,sdp-charger", 0);
+		if (charger && of_device_is_available(charger) &&
+		    of_device_is_compatible(charger, "qcom,sm8550-pmic-glink")) {
+			qcom->dwc.usb_psy_name = "qcom-battmgr-usb";
+			qcom->dwc.sdp_only = true;
+		}
+		of_node_put(charger);
+	}
+
 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
 
 	qcom->dwc.dev = dev;

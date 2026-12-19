@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/nfc/sony,pdx234-sn-nci.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony Xperia 1 V NFC controller on I2C
+
+maintainers:
+  - takanashi-tetsuya <97165228+takanashi-tetsuya@users.noreply.github.com>
+
+description:
+  The pdx234 board uses an NXP NCI controller with a separate clock
+  request line. Access to the controller is shared with the secure world.
+
+properties:
+  compatible:
+    const: sony,pdx234-sn-nci
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+    description: Active-high VEN control.
+
+  firmware-gpios:
+    maxItems: 1
+    description: Firmware download select, low during normal operation.
+
+  clock-request-gpios:
+    maxItems: 1
+    description: Controller clock request output to the host.
+
+  vdd-supply:
+    description: 1.8 V supply.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - enable-gpios
+  - firmware-gpios
+  - clock-request-gpios
+  - vdd-supply
+
+additionalProperties: false
+...

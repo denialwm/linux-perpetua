@@ -1076,6 +1076,7 @@ struct dwc3_glue_ops {
  *			usb role is USB_ROLE_NONE.
  * @usb_psy: pointer to power supply interface.
  * @usb_psy_name: name of the USB power supply
+ * @sdp_only: use gadget power requests only on a standard downstream port
  * @psy_nb: power supply notifier block
  * @vbus_draw_work: Work to set the vbus drawing limit
  * @current_limit: How much current to draw from vbus, in milliAmperes.
@@ -1280,6 +1281,7 @@ struct dwc3 {
 
 	struct power_supply	*usb_psy;
 	const char		*usb_psy_name;
+	bool			sdp_only;
 	struct notifier_block	psy_nb;
 	struct work_struct	vbus_draw_work;
 	unsigned int		current_limit;

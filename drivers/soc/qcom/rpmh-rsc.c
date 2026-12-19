@@ -33,6 +33,7 @@
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 
 #include "rpmh-internal.h"
+#include <soc/qcom/pdx234-sample.h>
 
 #define CREATE_TRACE_POINTS
 #include "trace-rpmh.h"
@@ -457,6 +458,24 @@ static irqreturn_t tcs_tx_done(int irq, void *p)
 		if (req->is_read) {
 			reg = drv->regs[RSC_DRV_CMD_RESP_DATA];
 			req->cmds[0].data = read_tcs_reg(drv, reg, i);
+			/* Capture only an explicitly requested PDX234 sample. */
+			{
+				struct pdx234_sample *s;
+
+				s = container_of(req, struct rpmh_request, msg)->sample;
+
+				if (s) {
+					s->tcs = i;
+					s->first = req->cmds[0].data;
+					s->addr = read_tcs_cmd(drv,
+							       drv->regs[RSC_DRV_CMD_ADDR], i, 0);
+					s->msgid = read_tcs_cmd(drv,
+							       drv->regs[RSC_DRV_CMD_MSGID], i, 0);
+					s->status = read_tcs_cmd(drv,
+							       drv->regs[RSC_DRV_CMD_STATUS], i, 0);
+					s->second = read_tcs_reg(drv, reg, i);
+				}
+			}
 		}
 
 		/* Clear AMC trigger & enable modes and
@@ -661,10 +680,29 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 
 	spin_lock_irq(&drv->lock);
 
-	/* Wait forever for a free tcs. It better be there eventually! */
-	wait_event_lock_irq(drv->tcs_wait,
-			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
-			    drv->lock);
+	/* PDX234: observed valid responses only on active TCS 0.
+	 * Keep the normal in-flight conflict check and ownership protocol.
+	 */
+	if (msg->is_read && container_of(msg, struct rpmh_request, msg)->sample) {
+		long left;
+
+		if (tcs->type != ACTIVE_TCS || tcs->offset || !tcs->num_tcs) {
+			spin_unlock_irq(&drv->lock);
+			return -EOPNOTSUPP;
+		}
+		left = wait_event_lock_irq_timeout(drv->tcs_wait,
+			claim_tcs_for_req(drv, tcs, msg) == 0,
+			drv->lock, msecs_to_jiffies(1000));
+		if (!left) {
+			spin_unlock_irq(&drv->lock);
+			return -ETIMEDOUT;
+		}
+		tcs_id = 0;
+	} else {
+		wait_event_lock_irq(drv->tcs_wait,
+				    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+				    drv->lock);
+	}
 
 	tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);

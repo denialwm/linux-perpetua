@@ -253,6 +253,16 @@ int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 
 	mhi_ctrl->iova_start = 0;
 	mhi_ctrl->iova_stop = ab_pci->dma_mask;
+	/* Match cnss_pci_register_mhi on the Sony IOMMU path. */
+	if (ab->hw_rev == ATH12K_HW_WCN7850_HW20 &&
+	    ab->mobile_kiwi) {
+		if (ab->dev->bus_dma_limit != 0xafffffffULL) {
+			ret = -ERANGE;
+			goto free_controller;
+		}
+		mhi_ctrl->iova_start = 0xa0000000ULL;
+		mhi_ctrl->iova_stop = mhi_ctrl->iova_start + SZ_256M;
+	}
 	mhi_ctrl->sbl_size = SZ_512K;
 	mhi_ctrl->seg_len = SZ_512K;
 	mhi_ctrl->fbc_download = true;

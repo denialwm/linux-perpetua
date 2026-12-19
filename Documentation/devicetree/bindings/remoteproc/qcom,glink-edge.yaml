@@ -38,6 +38,31 @@ properties:
   interrupts:
     maxItems: 1
 
+  ipc-router:
+    type: object
+    description: Qualcomm IPC router transport over the GLINK channel.
+    additionalProperties: false
+    properties:
+      qcom,glink-channels:
+        description: Channel name advertised by the remote IPC router.
+        $ref: /schemas/types.yaml#/definitions/string
+        const: IPCRTR
+
+      qcom,intents:
+        $ref: /schemas/types.yaml#/definitions/uint32-matrix
+        description: Receive buffers to preallocate for each supported size.
+        minItems: 1
+        maxItems: 32
+        items:
+          items:
+            - description: Buffer size in bytes
+              minimum: 1
+            - description: Number of buffers
+              minimum: 1
+
+    required:
+      - qcom,glink-channels
+
   label:
     description:
       Name of the edge, used for debugging and identification purposes. The

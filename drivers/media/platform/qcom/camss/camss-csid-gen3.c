@@ -9,7 +9,6 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
-#include <linux/of.h>
 
 #include "camss.h"
 #include "camss-csid.h"
@@ -113,6 +112,14 @@
 							(0x54C + 0x100 * (rdi)))
 #define CSI2_RX_CFG0_PHY_SEL_BASE_IDX	1
 
+static bool xperia_cphy_rdi(struct csid_device *csid)
+{
+	return csid->id == 0 && csid->camss->res->version == CAMSS_8550 &&
+	       csid->phy.csiphy_id <= 2 &&
+	       csid->phy.phy_sel == CSID_PHY_SEL_CPHY &&
+	       csid->camss->xperia_cphy;
+}
+
 static void __csid_configure_rx(struct csid_device *csid,
 				struct csid_phy_config *phy, int vc)
 {
@@ -214,7 +221,23 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 		val |= RDI_CFG1_CROP_V_EN;
 	}
 
+	/* Preserve all incoming lines in the fixed full-frame RDI0 test. */
+	if (xperia_cphy_rdi(csid) && port == 0)
+		val &= ~(RDI_CFG1_CROP_H_EN | RDI_CFG1_CROP_V_EN |
+			 RDI_CFG1_DROP_H_EN | RDI_CFG1_DROP_V_EN);
 	writel(val, csid->base + CSID_RDI_CFG1(port));
+
+	/* PDX234 CSID 780 RDI0 ERR_RECOVERY_CFG0 at 0x514. The 880
+	 * table has an extra 0x1000 wrapper offset. Match RDI0
+	 * only and preserve the rest of the Gen3 configuration.
+	 */
+	if (enable && port == 0 && xperia_cphy_rdi(csid)) {
+		void __iomem *recovery = csid->base + 0x514;
+
+		writel(BIT(3) | BIT(0), recovery);
+		dev_dbg(csid->camss->dev, "pdx234 rx recovery=%08x\n",
+			 readl(recovery));
+	}
 
 	/*
 	 * The 970 lite only raises its line for top level bits that are

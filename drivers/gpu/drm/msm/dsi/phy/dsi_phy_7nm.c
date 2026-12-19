@@ -1134,6 +1134,25 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	dsi_7nm_phy_load_boot_timing(phy, clk_req);
 
 	/*
+	 * PDX234 timing@3 from the live XQ-DQ72 DT. Registers 0, 9,
+	 * 10 and 11 already use the same values in the D-PHY path.
+	 */
+	if (!phy->cphy_mode && !clk_req->boot_stream &&
+	    clk_req->bitclk_rate == 1191321360UL &&
+	    clk_req->ana6707_120) {
+		timing->clk_zero = 0x27;
+		timing->clk_prepare = 0x0a;
+		timing->clk_trail = 0x0a;
+		timing->hs_exit = 0x1b;
+		timing->hs_zero = 0x25;
+		timing->hs_prepare = 0x0a;
+		timing->hs_trail = 0x0b;
+		timing->hs_rqst = 0x0a;
+		timing->shared_timings.clk_pre = 0x20;
+		timing->shared_timings.clk_post = 0x0f;
+	}
+
+	/*
 	 * The host takes over the video stream the bootloader started: the PHY
 	 * and its PLL carry it and stay as they run.
 	 */

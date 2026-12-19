@@ -33,6 +33,10 @@ properties:
               - qcom,sm8750-sndcard
           - const: qcom,sm8450-sndcard
       - items:
+          - const: sony,pdx234-sndcard
+          - const: qcom,sm8550-sndcard
+          - const: qcom,sm8450-sndcard
+      - items:
           - const: motorola,hawao-sndcard
           - const: qcom,qrb4210-rb2-sndcard
       - enum:

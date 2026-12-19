@@ -157,6 +157,7 @@ struct msm_dsi_phy_clk_request {
 	 * PHY and its PLL carry it and stay as they run.
 	 */
 	bool boot_stream;
+	bool ana6707_120;
 };
 
 void msm_dsi_phy_driver_register(void);

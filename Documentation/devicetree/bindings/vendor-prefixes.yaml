@@ -513,6 +513,8 @@ patternProperties:
     description: eGalax_eMPIA Technology Inc
   "^efinix,.*":
     description: Efinix, Inc.
+  "^egistec,.*":
+    description: Egis Technology Inc.
   "^egnite,.*":
     description: egnite GmbH
   "^einfochips,.*":
@@ -1043,6 +1045,8 @@ patternProperties:
     description: Linux Automation GmbH
   "^lxd,.*":
     description: LXD Research & Display, LLC
+  "^lxs,.*":
+    description: LX Semicon
   "^m5stack,.*":
     description: M5Stack
   "^macnica,.*":
