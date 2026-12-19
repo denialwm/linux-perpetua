@@ -1458,6 +1458,20 @@
 		pinctrl-0 = <&cam_dvdd_main_en>;
 		pinctrl-names = "default";
 	};
+
+	/* Stock cam_avdd_front: the front sensor's 2.8 V vana, from BOB */
+	cam_avdd_front: regulator-cam-avdd-front {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_avdd_front";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 79 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+		pinctrl-0 = <&cam_avdd_front_en>;
+		pinctrl-names = "default";
+	};
 };
 
 &i2c1 {
@@ -1470,6 +1484,12 @@
 		vin2-supply = <&vreg_bob>;
 
 		regulators {
+			vreg_cam_ldo1: ldo1 {
+				regulator-name = "cam_ldo1";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
 			vreg_cam_ldo2: ldo2 {
 				regulator-name = "cam_ldo2";
 				regulator-min-microvolt = <1200000>;
@@ -1511,6 +1531,15 @@
 	status = "okay";
 
 	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+
 		port@1 {
 			csiphy1_ep: endpoint {
 				clock-lanes = <7>;
@@ -1532,6 +1561,43 @@
 
 &cci0 {
 	status = "okay";
+};
+
+&cci0_i2c0 {
+	/*
+	 * Front: the 32 MP OmniVision OV32B40 of the stock qcom,cam-sensor@1
+	 * (vendor module mot_berlna_ov32b40_qtech) on CCI0's first master at
+	 * 0x20 (8-bit), over four D-PHY lanes into CSIPHY0, on MCLK3 (GPIO 67)
+	 * at 24 MHz, reset through GPIO 20; vana from cam_avdd_front, vdig
+	 * LDO1 (1.1 V), vio LDO7. It runs 2x2 binned, 3264x2448.
+	 */
+	camera@10 {
+		compatible = "ovti,ov32b40";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk3_default>, <&cam_front_reset>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&cam_avdd_front>;
+		dvdd-supply = <&vreg_cam_ldo1>;
+		dovdd-supply = <&vreg_cam_ldo7>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <414000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
 };
 
 &cci0_i2c1 {
@@ -1581,6 +1647,20 @@
 };
 
 &tlmm {
+	cam_front_reset: cam-front-reset-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_avdd_front_en: cam-avdd-front-en-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	cam_mclk1_default: cam-mclk1-default-state {
 		pins = "gpio65";
 		function = "cam_mclk";
