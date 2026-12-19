@@ -42,7 +42,7 @@
 /* Analog gain control */
 #define IMX376_REG_ANALOG_GAIN		CCI_REG16(0x0204)
 #define IMX376_ANA_GAIN_MIN		0
-#define IMX376_ANA_GAIN_MAX		480
+#define IMX376_ANA_GAIN_MAX		960
 #define IMX376_ANA_GAIN_STEP		1
 #define IMX376_ANA_GAIN_DEFAULT		0x0
 
