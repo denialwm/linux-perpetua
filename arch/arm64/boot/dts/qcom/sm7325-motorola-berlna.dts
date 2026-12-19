@@ -482,6 +482,24 @@
 	status = "okay";
 };
 
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/*
+	 * NFC: an ST21NFC (stock fragment@48) at 0x08, interrupt on GPIO 41,
+	 * reset on GPIO 38 (low holds it in reset).
+	 */
+	nfc@8 {
+		compatible = "st,st21nfcc-i2c";
+		reg = <0x08>;
+		interrupts-extended = <&tlmm 41 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&nfc_int_default>, <&nfc_enable_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &gpi_dma1 {
 	status = "okay";
 };
@@ -1100,6 +1118,25 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
+	/*
+	 * Vibration: an Awinic AW8695 LRA driver (stock fragment@39), reset
+	 * through GPIO 46; Motorola's tuning: a 235 Hz motor, drive level
+	 * 0x6e (overdrive 0x78), TD 0x6c, zero-cross threshold 0xff1, three
+	 * brake periods.
+	 */
+	haptics@5a {
+		compatible = "awinic,aw8695";
+		reg = <0x5a>;
+		reset-gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
+
+		awinic,f0-preset-decihertz = <2350>;
+		awinic,cont-drive-level = <0x6e>;
+		awinic,cont-drive-level-overdrive = <0x78>;
+		awinic,cont-td = <0x6c>;
+		awinic,cont-zc-threshold = <0xff1>;
+		awinic,cont-brake-periods = <3>;
+	};
+
 	speaker_amp: audio-codec@34 {
 		compatible = "awinic,aw882xx-1852";
 		reg = <0x34>;
@@ -1668,6 +1705,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	nfc_int_default: nfc-int-default-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_enable_default: nfc-enable-default-state {
+		pins = "gpio38", "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	cam_mclk0_default: cam-mclk0-default-state {
