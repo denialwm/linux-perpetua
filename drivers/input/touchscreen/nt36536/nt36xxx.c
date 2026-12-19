@@ -2018,6 +2018,8 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
+	int32_t ret = 0;
+
 	if (bTouchIsAwake) {
 		NVT_LOG("Touch is already resume\n");
 		return 0;
@@ -2040,15 +2042,26 @@ static int32_t nvt_ts_resume(struct device *dev)
 	ts->gesture = false;
 	ts->ic_state = NVT_IC_RESUME_IN;
 
+	/*
+	 * The panel reset the shared TDDI on its way up, so the touch
+	 * controller only comes back after firmware has been reloaded and
+	 * reached ReK.  Fail closed here: the old code ignored download errors
+	 * and set bTouchIsAwake anyway, leaving the chip stuck in gesture mode
+	 * (status 0x13) with touch permanently dead until the next reboot.
+	 * Staying suspended lets a later panel_prepared retry the resume.
+	 */
 	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
-	if (nvt_update_firmware(ts->fw_name)) {
-		NVT_ERR("download firmware failed, ignore check fw state\n");
-	} else {
-		nvt_check_fw_reset_state(RESET_STATE_REK);
-		nvt_apply_pen_type();
+	ret = nvt_update_firmware(ts->fw_name);
+	if (ret) {
+		NVT_ERR("download firmware failed: %d, keep touch suspended\n", ret);
+		goto resume_fail;
 	}
-
-	nvt_irq_enable(true);
+	ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+	if (ret) {
+		NVT_ERR("firmware did not reach ReK: %d, keep touch suspended\n", ret);
+		goto resume_fail;
+	}
+	nvt_apply_pen_type();
 
 	bTouchIsAwake = 1;
 
@@ -2060,11 +2073,21 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	mutex_unlock(&ts->lock);
 
+	nvt_irq_enable(true);
+
 	NVT_LOG("end\n");
 
 	if (ts->dev_pm_suspend)
 		pm_relax(dev);
 	return 0;
+
+resume_fail:
+	ts->ic_state = NVT_IC_SUSPEND_OUT;
+	mutex_unlock(&ts->lock);
+	if (ts->dev_pm_suspend)
+		pm_relax(dev);
+	NVT_ERR("resume failed closed: %d (IRQ off, touch stays suspended)\n", ret);
+	return ret;
 }
 
 
