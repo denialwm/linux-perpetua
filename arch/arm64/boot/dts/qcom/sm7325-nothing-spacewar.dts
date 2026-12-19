@@ -8,6 +8,7 @@
 
 #include <dt-bindings/arm/qcom,ids.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/iio/qcom,spmi-adc7-pm7325.h>
 #include <dt-bindings/iio/qcom,spmi-adc7-pm8350b.h>
 #include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
@@ -43,6 +44,26 @@
 		ranges;
 
 		stdout-path = "serial0:115200n8";
+
+		/*
+		 * clk_ignore_unused, pd_ignore_unused: the bootloader's framebuffer
+		 * lives on its clocks and domains until the display driver takes over.
+		 */
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig";
+
+		/*
+		 * The bootloader picks a "qcom,yupik" tree from vendor_boot and
+		 * applies a dtbo overlay to it. It passes the vendor_boot ramdisk
+		 * followed by the boot one, which carries the boot userspace: this
+		 * phone launched with Android 12 and has no init_boot partition.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,yupik";
+			stock-model = "Qualcomm Technologies, Inc. Yupik QRD",
+				      "Qualcomm Technologies, Inc. Yupik SoC";
+			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
+		};
 
 		framebuffer0: framebuffer@e1000000 {
 			compatible = "simple-framebuffer";
@@ -281,6 +302,32 @@
 		vin-supply = <&vreg_bob>;
 	};
 
+	/* Stock goodix_fp: fp-gpio-power, a load switch on GPIO 2 */
+	vreg_fp_3p3: regulator-fp {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp_3p3";
+
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+
+		gpio = <&tlmm 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		vin-supply = <&vreg_bob>;
+	};
+
+	/*
+	 * Goodix under-display optical sensor (G3S family, goodixfp64 in QTEE).
+	 * Its SPI bus (QUP SE14) belongs to the secure world; Linux only powers,
+	 * resets and watches the interrupt (stock fp-gpio-reset 61, fp-gpio-irq 34).
+	 */
+	fingerprint {
+		compatible = "goodix,g3s";
+		reset-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp_3p3>;
+	};
+
 	vreg_camf_vdig_1p1: regulator-camf-vdig {
 		compatible = "regulator-fixed";
 		regulator-name = "vreg_camf_vdig_1p1";
@@ -380,6 +427,44 @@
 		regulator-max-microvolt = <65535>;
 		regulator-always-on;
 		vin-supply = <&vph_pwr>;
+	};
+};
+
+/ {
+	/*
+	 * WCD9385 on the reference design's wiring (sc7280-qcard): reset on
+	 * GPIO 83, L18B for rxtx and io, L17B for the buck, BOB for the mic
+	 * bias. Stock's mic bias: 2.75 V, but 2.7 V on MIC BIAS2. There is
+	 * no 3.5 mm jack; qcard's us-euro switch on GPIO 81 is this phone's
+	 * touchscreen interrupt and is left out.
+	 */
+	wcd9385: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 83 GPIO_ACTIVE_LOW>;
+
+		vdd-rxtx-supply = <&vreg_l18b_1p8>;
+		vdd-io-supply = <&vreg_l18b_1p8>;
+		vdd-buck-supply = <&vreg_l17b_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000
+							  500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
 	};
 };
 
@@ -711,8 +796,13 @@
 		vdd_ts:
 		vreg_l3c_3p0: ldo3 {
 			regulator-name = "vreg_l3c_3p0";
-			regulator-min-microvolt = <2800000>;
-			regulator-max-microvolt = <3540000>;
+			/*
+			 * The touchscreen's vdd. Fixed at 3.008 V, which works;
+			 * a boot with it at 3.3 V (the vendor driver's value)
+			 * froze, but that was not shown to be the cause.
+			 */
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -751,8 +841,8 @@
 		vdd_sensor_1p8:
 		vreg_l8c_1p8: ldo8 {
 			regulator-name = "vreg_l8c_1p8";
-			regulator-min-microvolt = <1620000>;
-			regulator-max-microvolt = <2000000>;
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -843,7 +933,35 @@
 };
 
 &cci0_i2c0 {
-	/* D-PHY sony,imx471 (Front) @ 0x1a */
+	/* Front camera: CSIPHY 0, MCLK0 (GPIO 64), reset GPIO 20, as stock. */
+	camera@1a {
+		compatible = "sony,imx471";
+		reg = <0x1a>;
+
+		vana-supply = <&vreg_camf_vana_2p8>;
+		vdig-supply = <&vreg_camf_vdig_1p1>;
+		vddl-supply = <&vreg_cam_vio_1p8>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&cam_mclk0_default>;
+		pinctrl-names = "default";
+
+		orientation = <0>; /* Front facing */
+		rotation = <270>;
+
+		port {
+			camera_imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <200000000 390000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
 
 	camf_p24c64f: eeprom@52 {
 		compatible = "puya,p24c64f",
@@ -858,9 +976,66 @@
 	status = "okay";
 };
 
+&camss {
+	vdda-phy-supply = <&vreg_l10c_0p88>;
+	vdda-pll-supply = <&vreg_l6b_1p2>;
+
+	status = "okay";
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&camera_imx471_ep>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&camera_s5kjn1_ep>;
+			};
+		};
+	};
+};
+
 &cci1_i2c0 {
 	/* actuator (For Ultra Wide sensor) @ 0xc */
-	/* D-PHY samsung,s5kjn1 (Ultra Wide) @ 0x2d */
+
+	/*
+	 * Ultra-wide camera: CSIPHY 2, MCLK2 (GPIO 66), reset GPIO 77. Stock
+	 * runs MCLK at 19.2 MHz; the mainline driver supports only 24 MHz.
+	 */
+	camera@2d {
+		compatible = "samsung,s5kjn1";
+		reg = <0x2d>;
+
+		vdda-supply = <&vreg_camu_vana_2p8>;
+		vddd-supply = <&vreg_camu_vdig_1p1>;
+		vddio-supply = <&vreg_cam_vio_1p8>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&cam_mclk2_default>;
+		pinctrl-names = "default";
+
+		orientation = <1>; /* Rear facing */
+		rotation = <90>;
+
+		port {
+			camera_s5kjn1_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
 
 	camu_gt24p128e: eeprom@51 {
 		compatible = "giantec,gt24p128e",
@@ -920,7 +1095,118 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* awinic,aw21018 (Glyph LED) @ 20 */
+	/*
+	 * Glyph lights. Stock: aw210xx_led@20 in the yupik-qrd overlay. Channel
+	 * names and per-channel scaling from notrealOS; bar-1..8 run top to
+	 * bottom (channels 7, 14, 13, 9, 11, 8, 10, 12). Channels 5 and 17
+	 * are not used.
+	 */
+	led-controller@20 {
+		compatible = "awinic,aw21018";
+		reg = <0x20>;
+		enable-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&glyph_en_default>;
+		pinctrl-names = "default";
+		awinic,global-current = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			label = "glyph:diagonal";
+			awinic,scaling = <0x44>;
+		};
+
+		led@1 {
+			reg = <1>;
+			label = "glyph:ring-1";
+			awinic,scaling = <0x90>;
+		};
+
+		led@2 {
+			reg = <2>;
+			label = "glyph:ring-2";
+			awinic,scaling = <0x90>;
+		};
+
+		led@3 {
+			reg = <3>;
+			label = "glyph:ring-3";
+			awinic,scaling = <0xd6>;
+		};
+
+		led@4 {
+			reg = <4>;
+			label = "glyph:ring-4";
+			awinic,scaling = <0x3e>;
+		};
+
+		led@6 {
+			reg = <6>;
+			label = "glyph:camera";
+			awinic,scaling = <0xb2>;
+		};
+
+		led@7 {
+			reg = <7>;
+			label = "glyph:bar-1";
+			awinic,scaling = <0x06>;
+		};
+
+		led@8 {
+			reg = <8>;
+			label = "glyph:bar-6";
+			awinic,scaling = <0x06>;
+		};
+
+		led@9 {
+			reg = <9>;
+			label = "glyph:bar-4";
+			awinic,scaling = <0x06>;
+		};
+
+		led@10 {
+			reg = <10>;
+			label = "glyph:bar-7";
+			awinic,scaling = <0x06>;
+		};
+
+		led@11 {
+			reg = <11>;
+			label = "glyph:bar-5";
+			awinic,scaling = <0x06>;
+		};
+
+		led@12 {
+			reg = <12>;
+			label = "glyph:bar-8";
+			awinic,scaling = <0x06>;
+		};
+
+		led@13 {
+			reg = <13>;
+			label = "glyph:bar-3";
+			awinic,scaling = <0x06>;
+		};
+
+		led@14 {
+			reg = <14>;
+			label = "glyph:bar-2";
+			awinic,scaling = <0x06>;
+		};
+
+		led@15 {
+			reg = <15>;
+			label = "glyph:dot";
+			awinic,scaling = <0x06>;
+		};
+
+		led@16 {
+			reg = <16>;
+			label = "glyph:red";
+			awinic,scaling = <0x46>;
+		};
+	};
 
 	typec-mux@42 {
 		compatible = "fcs,fsa4480";
@@ -943,8 +1229,27 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* nxp,tfa9873 (EAR speaker codec) @ 34 */
-	/* nxp,tfa9873 (Main speaker codec) @ 35 */
+	/* Earpiece, also the top speaker */
+	tfa_ear: audio-codec@34 {
+		compatible = "nxp,tfa9873";
+		reg = <0x34>;
+		/*
+		 * Both amplifiers share this reset line (stock gives it only to
+		 * 0x34); it is pulsed when 0x34 probes, which is before 0x35.
+		 */
+		reset-gpios = <&tlmm 101 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Earpiece";
+		#sound-dai-cells = <0>;
+	};
+
+	/* Bottom speaker */
+	tfa_main: audio-codec@35 {
+		compatible = "nxp,tfa9873";
+		reg = <0x35>;
+		nxp,tdm-slot = <1>;
+		sound-name-prefix = "Speaker";
+		#sound-dai-cells = <0>;
+	};
 };
 
 &i2c9 {
@@ -979,6 +1284,79 @@
 &lpass_audiocc {
 	compatible = "qcom,qcm6490-lpassaudiocc";
 	/delete-property/ power-domains;
+};
+
+/*
+ * As qcs6490-audioreach.dtsi: on this LPASS the RX macro runs from the TX
+ * core clocks. The WCD9385 takes its master clock from the RX SoundWire bus.
+ */
+&lpass_rx_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&lpass_va_macro>;
+	clock-names = "mclk",
+		      "npl",
+		      "macro",
+		      "dcodec",
+		      "fsgen";
+	status = "okay";
+};
+
+&lpass_rx_swr_clk {
+	drive-strength = <2>;
+	slew-rate = <1>;
+	bias-disable;
+};
+
+&lpass_rx_swr_data {
+	drive-strength = <2>;
+	slew-rate = <1>;
+	bias-bus-hold;
+};
+
+&lpass_tx_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&lpass_va_macro>;
+	clock-names = "mclk",
+		      "npl",
+		      "macro",
+		      "dcodec",
+		      "fsgen";
+	status = "okay";
+};
+
+&lpass_tx_swr_clk {
+	drive-strength = <2>;
+	slew-rate = <1>;
+	bias-disable;
+};
+
+&lpass_tx_swr_data {
+	drive-strength = <2>;
+	slew-rate = <1>;
+	bias-bus-hold;
+};
+
+/* The TX and RX macros' frame sync clock; no digital mics are wired to it. */
+&lpass_va_macro {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+	clocks = <&q6afecc LPASS_CLK_ID_VA_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+		 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+	clock-names = "mclk",
+		      "macro",
+		      "dcodec";
+	status = "okay";
 };
 
 &mdss {
@@ -1040,6 +1418,14 @@
 		input-enable;
 		power-source = <1>;
 	};
+};
+
+&pm8350b_haptics {
+	/* Stock: 1.27 V RMS LRA, so a peak of sqrt(2) x 1.27 V; 170 Hz */
+	qcom,vmax-microvolt = <1800000>;
+	qcom,lra-period-us = <5880>;
+
+	status = "okay";
 };
 
 &pm8350c_flash {
@@ -1230,6 +1616,26 @@
 	};
 };
 
+&mi2s0_data0 {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_data1 {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_sclk {
+	drive-strength = <8>;
+	bias-disable;
+};
+
+&mi2s0_ws {
+	drive-strength = <8>;
+	bias-disable;
+};
+
 &qfprom {
 	vcc-supply = <&vdd_qfprom>;
 };
@@ -1253,34 +1659,152 @@
 };
 
 &remoteproc_adsp {
-	firmware-name = "qcom/sm7325/nothing/spacewar/adsp.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/adsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm7325/nothing/spacewar/cdsp.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/cdsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_mpss {
-	firmware-name = "qcom/sm7325/nothing/spacewar/modem.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/modem.mdt";
 	status = "okay";
 };
 
 &remoteproc_wpss {
-	firmware-name = "qcom/sm7325/nothing/spacewar/wpss.mbn";
+	firmware-name = "qcom/sm7325/nothing/spacewar/dsp/wpss.mdt";
 	status = "okay";
+};
+
+&sound {
+	compatible = "nothing,spacewar-sndcard";
+	model = "Nothing Phone (1)";
+
+	audio-routing = "AMIC1", "MIC BIAS1",
+			"AMIC2", "MIC BIAS2",
+			"AMIC3", "MIC BIAS3",
+			"AMIC4", "MIC BIAS3",
+			"AMIC5", "MIC BIAS4",
+			"TX SWR_ADC0", "ADC1_OUTPUT",
+			"TX SWR_ADC1", "ADC2_OUTPUT",
+			/*
+			 * This TX macro is LPASS v9.4 but driven as v9: the
+			 * WCD's second TX port (ADC3/ADC4) arrives on what the
+			 * v9 mux calls SWR_DMIC0/1 (stock: SWR_MIC4/5).
+			 */
+			"TX SWR_DMIC0", "ADC3_OUTPUT",
+			"TX SWR_DMIC1", "ADC4_OUTPUT";
+
+	pinctrl-0 = <&mi2s0_sclk>, <&mi2s0_ws>, <&mi2s0_data0>, <&mi2s0_data1>;
+	pinctrl-names = "default";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	mi2s-playback-dai-link {
+		link-name = "Primary MI2S Playback";
+
+		codec {
+			sound-dai = <&tfa_ear>, <&tfa_main>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+
+		codec {
+			sound-dai = <&wcd9385 1>, <&swr1 0>, <&lpass_tx_macro 0>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
 };
 
 &spi13 {
 	status = "okay";
 
-	/* focaltech,ft3680 (Touchscreen) @ 0 */
+	touchscreen@0 {
+		compatible = "focaltech,ft3680";
+		reg = <0>;
+		spi-max-frequency = <6000000>;
+
+		interrupts-extended = <&tlmm 81 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l3c_3p0>;
+		iovdd-supply = <&vreg_l8c_1p8>;
+
+		firmware-name = "qcom/sm7325/nothing/spacewar/ft3680.bin";
+
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+
+		panel = <&panel>;
+
+		pinctrl-0 = <&ts_int_default>, <&ts_reset_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&swr0 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 2 3 4>;
+	};
 };
 
 &tlmm {
 	/* 56-59: Fingerprint reader (SPI) */
 	gpio-reserved-ranges = <56 4>;
+
+	glyph_en_default: glyph-en-default-state {
+		pins = "gpio18";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
 		pins = "gpio28";
@@ -1304,6 +1828,41 @@
 		pins = "gpio31";
 		function = "gpio";
 		bias-pull-up;
+	};
+
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio64";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk2_default: cam-mclk2-default-state {
+		pins = "gpio66";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	wcd_reset_n: wcd-reset-n-state {
+		pins = "gpio83";
+		function = "gpio";
+		drive-strength = <16>;
+		output-high;
+	};
+
+	ts_int_default: ts-int-default-state {
+		pins = "gpio81";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio105";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
 	};
 
 	nfc_en: nfc-en-state {
@@ -1430,6 +1989,8 @@
 	qcom,select-utmi-as-pipe-clk;
 	dr_mode = "otg";
 	usb-role-switch;
+	/* A device port until the connector's partner says otherwise */
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	/* Remove USB3 phy */
 	phys = <&usb_1_hsphy>;

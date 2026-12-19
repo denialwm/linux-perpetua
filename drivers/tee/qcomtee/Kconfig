@@ -11,3 +11,16 @@ config QCOMTEE
 	  driver. It provides an API to access services offered by QTEE and
 	  its loaded Trusted Applications (TAs). Additionally, it facilitates
 	  the export of userspace services provided by supplicants to QTEE.
+
+config QCOMTEE_SHM_BELOW_4G
+	bool "Allocate QTEE shared memory below 4 GiB"
+	depends on QCOMTEE
+	help
+	  Legacy QSEECom trusted applications reached through the
+	  IQSEEComCompatApp interface may take their shared buffer's address
+	  as 32 bits, as Android's QSEECom_send_modified_cmd patches it (the
+	  Nothing Phone (1)'s goodixfp64). Allocate ordinary shared memory from
+	  ZONE_DMA32 first, falling back to any memory, so such applications
+	  can address it.
+
+	  If unsure, say N.

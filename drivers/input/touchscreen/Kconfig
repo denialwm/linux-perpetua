@@ -1456,6 +1456,18 @@ config TOUCHSCREEN_HIMAX_HX83112B
 
 endif
 
+config TOUCHSCREEN_FOCALTECH_FT3680
+	tristate "FocalTech FT3680 SPI touchscreen"
+	depends on SPI
+	select CRC_CCITT
+	help
+	  Say Y here to enable support for the FocalTech FT3680 touchscreen
+	  controller connected over SPI, as found in the Nothing Phone (1).
+	  The controller has no flash: the driver loads its firmware.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech-ft3680.
+
 config TOUCHSCREEN_STFTS_SPI
 	tristate "STMicroelectronics FingerTipS SPI touchscreen"
 	depends on SPI

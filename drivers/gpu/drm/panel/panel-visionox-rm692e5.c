@@ -8,9 +8,18 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/fp_illumination.h>
+#include <linux/fs.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kref.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -21,12 +30,16 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
+struct visionox_rm692e5_fp;
+
 struct visionox_rm692e5 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
+	/* Only where an optical fingerprint sensor sits under the panel. */
+	struct visionox_rm692e5_fp *fp;
 };
 
 static const struct regulator_bulk_data visionox_rm692e5_supplies[] = {
@@ -39,6 +52,20 @@ struct visionox_rm692e5 *to_visionox_rm692e5(struct drm_panel *panel)
 {
 	return container_of(panel, struct visionox_rm692e5, panel);
 }
+
+static int visionox_rm692e5_set_brightness(struct mipi_dsi_device *dsi,
+					   u16 brightness)
+{
+	int ret;
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	return ret < 0 ? ret : 0;
+}
+
+#include "panel-visionox-rm692e5-fp.h"
 
 static void visionox_rm692e5_reset(struct visionox_rm692e5 *ctx)
 {
@@ -170,11 +197,24 @@ static int visionox_rm692e5_on(struct visionox_rm692e5 *ctx)
 	return dsi_ctx.accum_err;
 }
 
+static int visionox_rm692e5_enable(struct drm_panel *panel)
+{
+	struct visionox_rm692e5 *ctx = to_visionox_rm692e5(panel);
+
+	if (ctx->fp)
+		visionox_rm692e5_fp_panel(ctx->fp, true);
+
+	return 0;
+}
+
 static int visionox_rm692e5_disable(struct drm_panel *panel)
 {
 	struct visionox_rm692e5 *ctx = to_visionox_rm692e5(panel);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+
+	if (ctx->fp)
+		visionox_rm692e5_fp_panel(ctx->fp, false);
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
@@ -295,6 +335,7 @@ static int visionox_rm692e5_get_modes(struct drm_panel *panel,
 
 static const struct drm_panel_funcs visionox_rm692e5_panel_funcs = {
 	.prepare = visionox_rm692e5_prepare,
+	.enable = visionox_rm692e5_enable,
 	.unprepare = visionox_rm692e5_unprepare,
 	.disable = visionox_rm692e5_disable,
 	.get_modes = visionox_rm692e5_get_modes,
@@ -303,35 +344,39 @@ static const struct drm_panel_funcs visionox_rm692e5_panel_funcs = {
 static int visionox_rm692e5_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
-	u16 brightness = backlight_get_brightness(bl);
-	int ret;
+	struct visionox_rm692e5 *ctx = mipi_dsi_get_drvdata(dsi);
+	int ret = 0;
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (!ctx->fp)
+		return visionox_rm692e5_set_brightness(dsi,
+						       backlight_get_brightness(bl));
 
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	if (ret < 0)
-		return ret;
+	/* A level requested while the sensor is lit is applied afterwards. */
+	mutex_lock(&ctx->fp->lock);
+	if (!ctx->fp->active)
+		ret = visionox_rm692e5_set_brightness(dsi,
+						      backlight_get_brightness(bl));
+	mutex_unlock(&ctx->fp->lock);
 
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return 0;
+	return ret;
 }
 
 static int visionox_rm692e5_bl_get_brightness(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct visionox_rm692e5 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness;
 	int ret;
 
+	if (ctx->fp)
+		mutex_lock(&ctx->fp->lock);
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
 	ret = mipi_dsi_dcs_get_display_brightness_large(dsi, &brightness);
-	if (ret < 0)
-		return ret;
-
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	if (ctx->fp)
+		mutex_unlock(&ctx->fp->lock);
 
-	return brightness;
+	return ret < 0 ? ret : brightness;
 }
 
 static const struct backlight_ops visionox_rm692e5_bl_ops = {
@@ -382,9 +427,18 @@ static int visionox_rm692e5_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	/* The panel decoder follows VESA DSC 1.1 Table E-5. */
+	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_DSC_TABLE_E5;
 
 	ctx->panel.prepare_prev_first = true;
+
+	/* Before the backlight: its writes take the illumination lock. */
+	if (of_device_is_compatible(dev->of_node, "nothing,rm692e5-spacewar")) {
+		ret = visionox_rm692e5_fp_init(ctx);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to register fingerprint illumination\n");
+	}
 
 	ctx->panel.backlight = visionox_rm692e5_create_backlight(dsi);
 	if (IS_ERR(ctx->panel.backlight))

@@ -1,0 +1,5 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+# Generic chosen.yaml does not allow the fdt-handoff child that this tree
+# needs; arm/fdt-handoff.yaml describes it.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

@@ -4420,6 +4420,12 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/pci/hws/
 
+AWINIC AW21018 LED DRIVER
+L:	linux-leds@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/leds/awinic,aw21018.yaml
+F:	drivers/leds/leds-aw21018.c
+
 AWINIC AW99706 WLED BACKLIGHT DRIVER
 M:	Junjie Cao <junjie.cao@linux.dev>
 S:	Maintained
@@ -10231,6 +10237,12 @@ M:	Markus Koch <markus@notsyncing.net>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	drivers/input/joystick/fsia6b.c
+
+FOCALTECH FT3680 TOUCHSCREEN DRIVER
+L:	linux-input@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/input/touchscreen/focaltech,ft3680.yaml
+F:	drivers/input/touchscreen/focaltech-ft3680.c
 
 FOCUSRITE CONTROL PROTOCOL/SCARLETT2 MIXER DRIVERS (Scarlett Gen 2+, Clarett, and Vocaster)
 M:	Geoffrey D. Bennett <g@b4.vu>
@@ -19458,6 +19470,14 @@ S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/nolibc/linux-nolibc.git
 F:	tools/include/nolibc/
 F:	tools/testing/selftests/nolibc/
+
+NOTHING PHONE (1) PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+F:	arch/arm64/configs/sm7325.config
+F:	devices/spacewar/
 
 NOVATEK NVT-TS I2C TOUCHSCREEN DRIVER
 M:	Hans de Goede <hansg@kernel.org>
