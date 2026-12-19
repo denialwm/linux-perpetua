@@ -7105,13 +7105,13 @@ static const struct camss_subdev_resources csid_res_sm8475[] = {
 };
 
 #define SM8475_VFE(_n, _lite) { \
-	.clock = { "camnoc_rt_axi", "camnoc_nrt_axi", "cpas_ahb", \
+	.clock = { "gcc_axi_hf", "camnoc_rt_axi", "cpas_ahb", \
 			   "cpas_fast_ahb", _lite ? "cpas_ife_lite" : "cpas_vfe" #_n, \
 			   _lite ? "vfe_lite_ahb" : "vfe" #_n "_fast_ahb", \
 			   _lite ? "vfe_lite" : "vfe" #_n }, \
-	.clock_rate = { { 400000000 }, { 0 }, { 0 }, { 0 }, { 0 }, \
-			{ 266666667, 400000000, 480000000 }, \
-			{ 266666667, 400000000, 480000000 } }, \
+	.clock_rate = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, \
+			{ 0 }, \
+			{ 432000000, 594000000, 675000000, 727000000 } }, \
 	.reg = { _lite ? "vfe_lite" #_n : "vfe" #_n }, \
 	.interrupt = { _lite ? "vfe_lite" #_n : "vfe" #_n }, \
 	.vfe = { .line_num = 4, .is_lite = _lite, \
@@ -7125,7 +7125,7 @@ static const struct camss_subdev_resources vfe_res_sm8475[] = {
 };
 
 static const struct resources_icc icc_res_sm8475[] = {
-	{ .name = "cam_ahb", .icc_bw_tbl = { .avg = 150000, .peak = 300000 } },
+	{ .name = "cam_ahb", .icc_bw_tbl = { .avg = 2097152, .peak = 2097152 } },
 	{ .name = "cam_hf_mnoc", .icc_bw_tbl = { .avg = 2097152, .peak = 2097152 } },
 };
 
