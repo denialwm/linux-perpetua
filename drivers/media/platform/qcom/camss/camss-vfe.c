@@ -284,10 +284,46 @@ const struct camss_formats vfe_formats_pix_845 = {
 	.formats = formats_rdi_845
 };
 
+static const u32 vfe680_bayer_codes[] = {
+	MEDIA_BUS_FMT_SRGGB10_1X10, MEDIA_BUS_FMT_SGRBG10_1X10,
+	MEDIA_BUS_FMT_SGBRG10_1X10, MEDIA_BUS_FMT_SBGGR10_1X10,
+};
+
+static const struct camss_format_info formats_pix_680[] = {
+	{ MEDIA_BUS_FMT_SRGGB10_1X10, 10, V4L2_PIX_FMT_SRGGB10P, 1,
+	  PER_PLANE_DATA(0, 1, 1, 1, 1, 10) },
+	{ MEDIA_BUS_FMT_YUYV8_1_5X8, 8, V4L2_PIX_FMT_NV12, 1,
+	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+};
+
+/* AWBBG17 needs at least two 32x24 regions and the chroma split is 2:1. */
+#define VFE680_PIX_MIN_WIDTH	64
+#define VFE680_PIX_MIN_HEIGHT	48
+#define VFE680_PIX_MAX_HEIGHT	4096
+
+static bool vfe680_pix_valid_size(u32 width, u32 height)
+{
+	return width >= VFE680_PIX_MIN_WIDTH && width <= CAMSS_FRAME_MAX_WIDTH &&
+	       height >= VFE680_PIX_MIN_HEIGHT &&
+	       height <= VFE680_PIX_MAX_HEIGHT &&
+	       !(width & 1) && !(height & 1);
+}
+
+static bool vfe680_pix_enabled(struct vfe_line *line)
+{
+	struct vfe_device *vfe = to_vfe(line);
+
+	return vfe->camss->ife680_pix && vfe->res->hw_ops == &vfe_ops_680 &&
+	       !vfe_is_lite(vfe) && line->id == VFE_LINE_PIX;
+}
+
 static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 			    unsigned int index, u32 src_req_code)
 {
 	struct vfe_device *vfe = to_vfe(line);
+
+	if (vfe680_pix_enabled(line))
+		return index ? 0 : MEDIA_BUS_FMT_YUYV8_1_5X8;
 
 	switch (vfe->camss->res->version) {
 	case CAMSS_8x16:
@@ -636,7 +672,31 @@ int vfe_enable_v2(struct vfe_line *line)
 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
 	int ret;
 
+	if (vfe680_pix_enabled(line)) {
+		struct v4l2_pix_format_mplane *p =
+			&line->video_out.active_fmt.fmt.pix_mp;
+		struct v4l2_mbus_framefmt *sink = &line->fmt[MSM_VFE_PAD_SINK];
+
+		if (p->pixelformat != V4L2_PIX_FMT_NV12 ||
+		    (sink->code != MEDIA_BUS_FMT_SRGGB10_1X10 &&
+		     sink->code != MEDIA_BUS_FMT_SGRBG10_1X10 &&
+		     sink->code != MEDIA_BUS_FMT_SGBRG10_1X10 &&
+		     sink->code != MEDIA_BUS_FMT_SBGGR10_1X10) ||
+		    p->width != sink->width || p->height != sink->height ||
+		    !vfe680_pix_valid_size(p->width, p->height))
+			return -EINVAL;
+	}
+
 	mutex_lock(&vfe->stream_lock);
+
+	/* The PIX configuration owns the full IFE pipeline. */
+	if (vfe->res->line_num > VFE_LINE_PIX &&
+	    vfe680_pix_enabled(&vfe->line[VFE_LINE_PIX]) && vfe->stream_count &&
+	    (line->id == VFE_LINE_PIX ||
+	     vfe->line[VFE_LINE_PIX].output.state != VFE_OUTPUT_OFF)) {
+		mutex_unlock(&vfe->stream_lock);
+		return -EBUSY;
+	}
 
 	if (vfe->res->hw_ops->enable_irq)
 		ops->enable_irq(vfe);
@@ -1041,6 +1101,9 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 
 				if (j == VFE_LINE_PIX) {
 					tmp = pixel_clock[j];
+					if (vfe680_pix_enabled(&vfe->line[j]))
+						tmp = DIV_ROUND_UP_ULL(
+							pixel_clock[j], 2);
 				} else {
 					struct vfe_line *l = &vfe->line[j];
 
@@ -1124,6 +1187,9 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 
 				if (j == VFE_LINE_PIX) {
 					tmp = pixel_clock[j];
+					if (vfe680_pix_enabled(&vfe->line[j]))
+						tmp = DIV_ROUND_UP_ULL(
+							pixel_clock[j], 2);
 				} else {
 					struct vfe_line *l = &vfe->line[j];
 
@@ -1424,6 +1490,33 @@ static void vfe_try_format(struct vfe_line *line,
 	unsigned int i;
 	u32 code;
 
+	if (vfe680_pix_enabled(line)) {
+		if (pad == MSM_VFE_PAD_SINK) {
+			for (i = 0; i < ARRAY_SIZE(vfe680_bayer_codes); i++)
+				if (fmt->code == vfe680_bayer_codes[i])
+					break;
+			if (i == ARRAY_SIZE(vfe680_bayer_codes))
+				fmt->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+
+			fmt->width = clamp_t(u32, fmt->width & ~1,
+					     VFE680_PIX_MIN_WIDTH,
+					     camss_max_width(to_vfe(line)->camss));
+			fmt->height = clamp_t(u32, fmt->height & ~1,
+					      VFE680_PIX_MIN_HEIGHT,
+					      VFE680_PIX_MAX_HEIGHT);
+		} else {
+			*fmt = *__vfe_get_format(line, sd_state,
+						 MSM_VFE_PAD_SINK, which);
+			fmt->code = MEDIA_BUS_FMT_YUYV8_1_5X8;
+		}
+		fmt->field = V4L2_FIELD_NONE;
+		fmt->colorspace = V4L2_COLORSPACE_SRGB;
+		fmt->ycbcr_enc = V4L2_YCBCR_ENC_601;
+		fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+		fmt->xfer_func = V4L2_XFER_FUNC_SRGB;
+		return;
+	}
+
 	switch (pad) {
 	case MSM_VFE_PAD_SINK:
 		/* Set format on sink pad */
@@ -1565,6 +1658,19 @@ static int vfe_enum_mbus_code(struct v4l2_subdev *sd,
 {
 	struct vfe_line *line = v4l2_get_subdevdata(sd);
 
+	if (vfe680_pix_enabled(line)) {
+		if (code->pad == MSM_VFE_PAD_SINK) {
+			if (code->index >= ARRAY_SIZE(vfe680_bayer_codes))
+				return -EINVAL;
+			code->code = vfe680_bayer_codes[code->index];
+		} else {
+			if (code->index)
+				return -EINVAL;
+			code->code = MEDIA_BUS_FMT_YUYV8_1_5X8;
+		}
+		return 0;
+	}
+
 	if (code->pad == MSM_VFE_PAD_SINK) {
 		if (code->index >= line->nformats)
 			return -EINVAL;
@@ -1665,6 +1771,11 @@ static int vfe_set_format(struct v4l2_subdev *sd,
 {
 	struct vfe_line *line = v4l2_get_subdevdata(sd);
 	struct v4l2_mbus_framefmt *format;
+
+	if (vfe680_pix_enabled(line) &&
+	    fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    line->output.state != VFE_OUTPUT_OFF)
+		return -EBUSY;
 
 	format = __vfe_get_format(line, sd_state, fmt->pad, fmt->which);
 	if (format == NULL)
@@ -1790,6 +1901,18 @@ static int vfe_set_selection(struct v4l2_subdev *sd,
 
 	if (line->id != VFE_LINE_PIX)
 		return -EINVAL;
+
+	if (vfe680_pix_enabled(line)) {
+		struct v4l2_mbus_framefmt *sink;
+
+		if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+		    line->output.state != VFE_OUTPUT_OFF)
+			return -EBUSY;
+		sink = __vfe_get_format(line, sd_state, MSM_VFE_PAD_SINK,
+					sel->which);
+		sel->r = (struct v4l2_rect){ .width = sink->width,
+					     .height = sink->height };
+	}
 
 	if (sel->target == V4L2_SEL_TGT_COMPOSE &&
 		sel->pad == MSM_VFE_PAD_SINK) {
@@ -2004,7 +2127,10 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		init_completion(&l->output.sof);
 		init_completion(&l->output.reg_update);
 
-		if (i == VFE_LINE_PIX) {
+		if (vfe680_pix_enabled(l)) {
+			l->nformats = ARRAY_SIZE(formats_pix_680);
+			l->formats = formats_pix_680;
+		} else if (i == VFE_LINE_PIX) {
 			l->nformats = res->vfe.formats_pix->nformats;
 			l->formats = res->vfe.formats_pix->formats;
 		} else {
@@ -2214,6 +2340,12 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 			goto error_init;
 		}
 
+		if (vfe680_pix_enabled(&vfe->line[i])) {
+			ret = vfe680_iq_init(&vfe->line[i]);
+			if (ret)
+				goto error_reg_subdev;
+		}
+
 		ret = v4l2_device_register_subdev(v4l2_dev, sd);
 		if (ret < 0) {
 			dev_err(dev, "Failed to register subdev: %d\n", ret);
@@ -2231,6 +2363,10 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
 
 		video_out->nformats = vfe->line[i].nformats;
 		video_out->formats = vfe->line[i].formats;
+		if (vfe680_pix_enabled(&vfe->line[i])) {
+			video_out->formats = &formats_pix_680[1];
+			video_out->nformats = 1;
+		}
 
 		snprintf(name, ARRAY_SIZE(name), "%s%d_%s%d",
 			 MSM_VFE_NAME, vfe->id, "video", i);
@@ -2262,6 +2398,7 @@ error_reg_video:
 	v4l2_device_unregister_subdev(sd);
 
 error_reg_subdev:
+	vfe680_iq_cleanup(&vfe->line[i]);
 	media_entity_cleanup(&sd->entity);
 
 error_init:
@@ -2272,6 +2409,7 @@ error_init:
 		msm_video_unregister(video_out);
 		v4l2_device_unregister_subdev(sd);
 		media_entity_cleanup(&sd->entity);
+		vfe680_iq_cleanup(&vfe->line[i]);
 	}
 
 	return ret;
@@ -2295,6 +2433,7 @@ void msm_vfe_unregister_entities(struct vfe_device *vfe)
 		msm_video_unregister(video_out);
 		v4l2_device_unregister_subdev(sd);
 		media_entity_cleanup(&sd->entity);
+		vfe680_iq_cleanup(&vfe->line[i]);
 	}
 }
 
