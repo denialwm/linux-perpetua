@@ -456,7 +456,7 @@ u32 vfe_hw_version(struct vfe_device *vfe)
  */
 void vfe_buf_done(struct vfe_device *vfe, int wm)
 {
-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
+	struct vfe_line *line;
 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
 	struct camss_buffer *ready_buf;
 	struct vfe_output *output;
@@ -471,7 +471,15 @@ void vfe_buf_done(struct vfe_device *vfe, int wm)
 				    "Received wm done for unmapped index\n");
 		goto out_unlock;
 	}
-	output = &vfe->line[vfe->wm_output_map[wm]].output;
+	line = &vfe->line[vfe->wm_output_map[wm]];
+	output = &line->output;
+	/*
+	 * STREAMOFF can race a pending image/stats completion. The write
+	 * master remains mapped until vfe_put_output(), but no buffer is active
+	 * once disable_output has stopped it. Never decrement below zero.
+	 */
+	if (output->state != VFE_OUTPUT_ON || output->gen2.active_num <= 0)
+		goto out_unlock;
 
 	ready_buf = output->buf[0];
 	if (!ready_buf) {
@@ -546,7 +554,10 @@ int vfe_enable_output_v2(struct vfe_line *line)
 		return -EINVAL;
 	}
 
-	WARN_ON(output->gen2.active_num);
+	if (WARN_ON_ONCE(output->gen2.active_num)) {
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+		return -EINVAL;
+	}
 
 	output->state = VFE_OUTPUT_ON;
 
@@ -596,7 +607,8 @@ int vfe_queue_buffer_v2(struct camss_video *vid,
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
 	if (output->state == VFE_OUTPUT_ON &&
-	    output->gen2.active_num < 2) {
+	    output->gen2.active_num >= 0 &&
+	    output->gen2.active_num < CAMSS_INIT_BUF_COUNT) {
 		output->buf[output->gen2.active_num++] = buf;
 		ops->vfe_wm_update(vfe, output->wm_idx[0],
 				   buf->addr[0], line);
@@ -830,6 +842,11 @@ static void vfe_disable_output(struct vfe_line *line)
 	unsigned int i;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
+	/*
+	 * Close the completion/queueing gate in the same critical section as
+	 * resetting active_num; vfe_put_output() drops the WM map separately.
+	 */
+	output->state = VFE_OUTPUT_OFF;
 	for (i = 0; i < output->wm_num; i++)
 		vfe->res->hw_ops->vfe_wm_stop(vfe, output->wm_idx[i]);
 	output->gen2.active_num = 0;
@@ -1306,9 +1323,20 @@ static int vfe_set_stream(struct v4l2_subdev *sd, int enable)
 	if (enable) {
 		line->output.state = VFE_OUTPUT_RESERVED;
 		ret = vfe->res->hw_ops->vfe_enable(line);
-		if (ret < 0)
+		if (ret < 0) {
+			/*
+			 * Don't leave the line in the reserved state: PIX format
+			 * and selection ioctls as well as the PIX exclusivity
+			 * check test output.state and would fail with -EBUSY
+			 * for every subsequent session.
+			 */
+			spin_lock_irq(&vfe->output_lock);
+			if (line->output.state == VFE_OUTPUT_RESERVED)
+				line->output.state = VFE_OUTPUT_OFF;
+			spin_unlock_irq(&vfe->output_lock);
 			dev_err(vfe->camss->dev,
-				"Failed to enable vfe outputs\n");
+				"Failed to enable vfe outputs: %d\n", ret);
+		}
 	} else {
 		ret = vfe->res->hw_ops->vfe_disable(line);
 		if (ret < 0)
@@ -2051,9 +2079,31 @@ static const struct v4l2_subdev_internal_ops vfe_v4l2_internal_ops = {
 	.open = vfe_init_formats,
 };
 
+/**
+ * vfe_link_validate - Validate a link into a VFE line
+ * @link: Media link to validate
+ *
+ * Validate the format of the link only when the VFE line's video node is
+ * actually being started. A link left enabled towards an idle VFE line (for
+ * example csid0:4 -> vfe0_pix when only RDI0 is used) must not make the
+ * pipeline validation of another line fail with -EPIPE.
+ *
+ * Return 0 on success or a negative error code otherwise.
+ */
+static int vfe_link_validate(struct media_link *link)
+{
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(link->sink->entity);
+	struct vfe_line *line = v4l2_get_subdevdata(sd);
+
+	if (!vb2_start_streaming_called(&line->video_out.vb2_q))
+		return 0;
+
+	return v4l2_subdev_link_validate(link);
+}
+
 static const struct media_entity_operations vfe_media_ops = {
 	.link_setup = vfe_link_setup,
-	.link_validate = v4l2_subdev_link_validate,
+	.link_validate = vfe_link_validate,
 };
 
 static int vfe_bpl_align_rdi(struct vfe_device *vfe)
