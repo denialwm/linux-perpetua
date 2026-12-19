@@ -385,6 +385,7 @@ static int32_t nvt_set_pen_type(bool awake)
 	uint8_t cmd[3] = { NVT_CMD_EXT, 0, NVT_PEN_UPLINK_AWAKE };
 	uint8_t type = awake ? ts->pen_type : 0;
 
+	/* A raw host enable/disable command, as stock does with 0x7b <1|0>. */
 	if (ts->pen_enable_cmd_len) {
 		uint8_t pcmd[4];
 
@@ -1187,7 +1188,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 	}
 
-	/* Protocol frames (input_id 30) carry no touch data: their payload would parse as contacts. */
+	/*
+	 * A DATA_PROTOCOL frame (input id 30) carries no touch data: its
+	 * payload would otherwise be parsed as contacts. It is the OPP uplink
+	 * only when that handshake is enabled.
+	 */
 	if ((point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
 		if (ts->pen_opp)
 			nvt_pen_uplink_frame(point_data);
@@ -1316,6 +1321,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 				// NVT_LOG("pen_battery=%d\n", pen_battery);
 			} else if (pen_format_id == 0xF0 || pen_format_id == 0xF1) {
 				// Pen MAC address (0xF0) or Pen ID (0xF1) packet
+			} else if (pen_format_id == 0x00) {
+				// idle report, ignored
 			} else {
 				dev_warn_ratelimited(&ts->client->dev,
 						     "unknown pen format id 0x%02x\n",
