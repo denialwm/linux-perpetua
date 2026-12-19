@@ -21,6 +21,7 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 #include <linux/wait.h>
 #include <uapi/linux/qcom_qseecom.h>
 
@@ -50,7 +51,11 @@ struct qcom_qseecom_file {
 	/* Protects listener registration state for this file */
 	struct mutex lock;
 	struct qcom_qseecom_listener *listener;
+	u32 app_id;	/* application this file loaded, 0 if none */
+	bool loading;	/* a LOAD is in progress, outside the lock */
 };
+
+#define QSEECOM_MAX_IMAGE	SZ_16M
 
 static struct qcom_tzmem_pool *qseecom_pool;
 static DEFINE_MUTEX(qseecom_listeners_lock);
@@ -163,6 +168,10 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 	if (!priv)
 		return 0;
 
+	/*
+	 * Close the listener first: a request waiting for it holds the SCM
+	 * send lock, which the application shutdown below needs too.
+	 */
 	l = priv->listener;
 	if (l) {
 		spin_lock_irqsave(&l->lock, flags);
@@ -171,6 +180,12 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 
 		wake_up_interruptible_all(&l->req_wq);
 		wake_up_all(&l->rsp_wq);
+	}
+
+	if (priv->app_id)
+		qcom_scm_qseecom_app_shutdown(priv->app_id);
+
+	if (l) {
 
 		/*
 		 * Serialized against in-flight app_send transactions in
@@ -270,6 +285,118 @@ static long qseecom_ioc_send(void __user *argp)
 		ret = -EFAULT;
 
 out:
+	memzero_explicit(buf, total);
+	qcom_tzmem_free(buf);
+	return ret;
+}
+
+static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
+			     void __user *argp)
+{
+	struct qcom_qseecom_load load;
+	void *img;
+	int ret;
+
+	if (copy_from_user(&load, argp, sizeof(load)))
+		return -EFAULT;
+	if (load.reserved || !load.img_len || load.img_len > QSEECOM_MAX_IMAGE ||
+	    load.mdt_len > load.img_len)
+		return -EINVAL;
+
+	img = kvmalloc(load.img_len, GFP_KERNEL);
+	if (!img)
+		return -ENOMEM;
+	if (copy_from_user(img, u64_to_user_ptr(load.img_ptr), load.img_len)) {
+		kvfree(img);
+		return -EFAULT;
+	}
+
+	mutex_lock(&priv->lock);
+	if (priv->app_id || priv->loading) {
+		mutex_unlock(&priv->lock);
+		kvfree(img);
+		return -EBUSY;
+	}
+	priv->loading = true;
+	mutex_unlock(&priv->lock);
+
+	/*
+	 * Not under priv->lock: the application may call a listener this
+	 * same file serves while it starts, and the listener's wait and
+	 * reply take that lock.
+	 */
+	ret = qcom_scm_qseecom_app_start(img, load.mdt_len, load.img_len,
+					 &load.app_id,
+					 qseecom_dispatch_listener, NULL);
+
+	mutex_lock(&priv->lock);
+	priv->loading = false;
+	if (!ret) {
+		priv->app_id = load.app_id;
+		if (copy_to_user(argp, &load, sizeof(load)))
+			ret = -EFAULT;
+	}
+	mutex_unlock(&priv->lock);
+	kvfree(img);
+	return ret;
+}
+
+static long qseecom_ioc_send_data(void __user *argp)
+{
+	struct qcom_qseecom_send_data sd;
+	size_t req_aligned, rsp_aligned, total;
+	void *buf, *rsp, *data;
+	phys_addr_t data_phys;
+	int ret;
+
+	if (copy_from_user(&sd, argp, sizeof(sd)))
+		return -EFAULT;
+	if (sd.send.reserved || !sd.send.app_id || sd.send.req_len < sizeof(u32) ||
+	    !sd.send.rsp_len || !sd.data_len)
+		return -EINVAL;
+	if (sd.send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    sd.send.rsp_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    sd.data_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    sd.data_offset > sd.send.req_len - sizeof(u32))
+		return -EINVAL;
+
+	req_aligned = ALIGN(sd.send.req_len, 64);
+	rsp_aligned = ALIGN(sd.send.rsp_len, 64);
+	total = req_aligned + rsp_aligned;
+	buf = qcom_tzmem_alloc(qseecom_pool, total, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	data = qcom_tzmem_alloc(qseecom_pool, sd.data_len, GFP_KERNEL);
+	if (!data) {
+		qcom_tzmem_free(buf);
+		return -ENOMEM;
+	}
+	memset(buf, 0, total);
+	rsp = buf + req_aligned;
+
+	data_phys = qcom_tzmem_to_phys(data);
+	if (data_phys > U32_MAX) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(buf, u64_to_user_ptr(sd.send.req_ptr), sd.send.req_len) ||
+	    copy_from_user(data, u64_to_user_ptr(sd.data_ptr), sd.data_len)) {
+		ret = -EFAULT;
+		goto out;
+	}
+	put_unaligned_le32((u32)data_phys, buf + sd.data_offset);
+
+	ret = qcom_scm_qseecom_app_send_cb(sd.send.app_id, buf, sd.send.req_len,
+					   rsp, sd.send.rsp_len,
+					   qseecom_dispatch_listener, NULL);
+	if (!ret && (copy_to_user(u64_to_user_ptr(sd.send.rsp_ptr), rsp,
+				  sd.send.rsp_len) ||
+		     copy_to_user(u64_to_user_ptr(sd.data_ptr), data, sd.data_len)))
+		ret = -EFAULT;
+
+out:
+	memzero_explicit(data, sd.data_len);
+	qcom_tzmem_free(data);
 	memzero_explicit(buf, total);
 	qcom_tzmem_free(buf);
 	return ret;
@@ -491,6 +618,10 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_listener_wait(priv, argp);
 	case QCOM_QSEECOM_IOC_LISTENER_REPLY:
 		return qseecom_ioc_listener_reply(priv, argp);
+	case QCOM_QSEECOM_IOC_LOAD:
+		return qseecom_ioc_load(priv, argp);
+	case QCOM_QSEECOM_IOC_SEND_DATA:
+		return qseecom_ioc_send_data(argp);
 	default:
 		return -ENOTTY;
 	}
