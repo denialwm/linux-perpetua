@@ -140,6 +140,33 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * Onboard microphones: four analog MEMS mics on WCD938x AMIC1/3/4/5,
+	 * carried over SoundWire to the TX macro. Supplies/reset/micbias from
+	 * the vendor wcd938x-codec node. No MBHC: this tablet has no headset
+	 * jack.
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9380-codec";
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&pm8350_s10>;
+		vdd-rxtx-supply = <&pm8350_s10>;
+		vdd-io-supply = <&pm8350_s10>;
+		vdd-mic-bias-supply = <&pm8350c_bob>;
+
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2750000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -740,6 +767,9 @@
 		reg = <0x43>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "TL";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+		cirrus,calibration-firmware = "cirrus/cs35l41-liuqin-TL-calr.bin";
 
 		VA-supply = <&cs35l41_va>;
 		VP-supply = <&cs35l41_vp>;
@@ -763,6 +793,9 @@
 		reg = <0x40>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "TR";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+		cirrus,calibration-firmware = "cirrus/cs35l41-liuqin-TR-calr.bin";
 
 		VA-supply = <&cs35l41_va>;
 		VP-supply = <&cs35l41_vp>;
@@ -791,6 +824,9 @@
 		reg = <0x40>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "BR";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+		cirrus,calibration-firmware = "cirrus/cs35l41-liuqin-BR-calr.bin";
 
 		VA-supply = <&cs35l41_va>;
 		VP-supply = <&cs35l41_vp>;
@@ -814,6 +850,9 @@
 		reg = <0x41>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "BL";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+		cirrus,calibration-firmware = "cirrus/cs35l41-liuqin-BL-calr.bin";
 
 		VA-supply = <&cs35l41_va>;
 		VP-supply = <&cs35l41_vp>;
@@ -850,6 +889,16 @@
 	compatible = "qcom,sm8450-sndcard";
 	model = "Xiaomi-Pad-6-Pro";
 
+	/*
+	 * Onboard-mic capture routing. Mainline wcd938x pins ADC1 to its TX
+	 * slave port1/channel0 and qcom,tx-port-mapping <1 1 2 3> lands that on
+	 * SoundWire master port 1 channel 0, which the TX macro exposes as
+	 * "TX SWR_INPUT0". MIC BIAS1 feeds AMIC1.
+	 */
+	audio-routing =
+		"AMIC1", "MIC BIAS1",
+		"TX SWR_INPUT0", "ADC1_OUTPUT";
+
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&tert_tdm_clk_active>, <&tert_tdm_ws_active>,
 		    <&tert_tdm_din_active>, <&tert_tdm_dout_active>;
@@ -858,6 +907,9 @@
 
 	speaker-playback-dai-link {
 		link-name = "Primary Spkr Playback";
+		convert-rate = <48000>;
+		convert-channels = <4>;
+		convert-sample-format = "s24_le";
 
 		cpu {
 			sound-dai = <&q6apmbedai TERTIARY_TDM_RX_0>;
@@ -880,6 +932,23 @@
 		codec {
 			sound-dai = <&cs35l41_tl 0>, <&cs35l41_tr 0>,
 				    <&cs35l41_br 0>, <&cs35l41_bl 0>;
+			dai-format = "dsp_a";
+		};
+	};
+
+	mic-capture-dai-link {
+		link-name = "WCD Capture";
+
+		cpu {
+			sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
 		};
 	};
 };
@@ -890,6 +959,51 @@
 
 &wsa2macro {
 	status = "disabled";
+};
+
+/* SWR pinctrl states live under the LPASS-local TLMM; it must probe first. */
+&lpass_tlmm {
+	status = "okay";
+};
+
+/*
+ * Mic chain: vamacro is the fsgen clock provider every other macro takes,
+ * rxmacro supplies the WCD938x master clock, txmacro captures. liuqin has
+ * no VA-macro DMICs.
+ */
+&vamacro {
+	qcom,driver-clock-order;
+	status = "okay";
+};
+
+&rxmacro {
+	qcom,driver-clock-order;
+	status = "okay";
+};
+
+&txmacro {
+	qcom,driver-clock-order;
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: wcd9380-rx@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: wcd9380-tx@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+	};
 };
 
 /*
