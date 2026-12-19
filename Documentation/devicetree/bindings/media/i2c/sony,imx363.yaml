@@ -73,7 +73,7 @@ required:
   - vif-supply
   - port
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
