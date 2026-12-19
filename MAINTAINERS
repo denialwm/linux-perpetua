@@ -30008,6 +30008,7 @@ L:	devicetree@vger.kernel.org
 L:	linux-arm-msm@vger.kernel.org
 S:	Odd Fixes
 F:	arch/arm64/boot/dts/qcom/sm8475-xiaomi-liuqin.dts
+F:	devices/liuqin/
 
 XILINX AMS DRIVER
 M:	Sai Krishna Potthuri <sai.krishna.potthuri@amd.com>
