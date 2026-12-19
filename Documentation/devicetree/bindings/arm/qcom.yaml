@@ -1107,6 +1107,7 @@ properties:
 
       - items:
           - enum:
+              - motorola,berlna
               - motorola,dubai
               - nothing,spacewar
               - xiaomi,taoyao
