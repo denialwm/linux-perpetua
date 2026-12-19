@@ -164,6 +164,12 @@ static const struct of_device_id qcom_ubwc_configs[] __maybe_unused = {
 	{ .compatible = "qcom,sm8350", .data = &ubwc_4_0_hbb16, },
 	{ .compatible = "qcom,sm8450", .data = &ubwc_4_0_hbb16, },
 	{ .compatible = "qcom,sm8475", .data = &ubwc_4_0_hbb16, },
+	/*
+	 * Xiaomi liuqin (SM8475): its ABL rewrites the root compatible to
+	 * "qcom,cape-mtp qcom,cape qcom,mtp" at boot, whatever the boot DTB
+	 * carries. Map the SM8475 board name to its UBWC configuration.
+	 */
+	{ .compatible = "qcom,cape", .data = &ubwc_4_0_hbb16, },
 	{ .compatible = "qcom,sm8550", .data = &ubwc_4_0_hbb16, },
 	{ .compatible = "qcom,sm8650", .data = &ubwc_4_0_hbb16, },
 	{ .compatible = "qcom,sm8750", .data = &ubwc_5_0_hbb16, },
