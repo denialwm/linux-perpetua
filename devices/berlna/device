@@ -1,0 +1,8 @@
+# Motorola edge 2021 (XT2141)
+name='Motorola edge 2021'
+vendor=qcom
+soc=sm7325
+# A version 3 boot image with only the kernel and the ramdisk; the device
+# tree that the bootloader boots and its vendor ramdisk are in vendor_boot,
+# which stays as it is.
+boot=android-gki
