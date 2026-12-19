@@ -1186,6 +1186,8 @@ patternProperties:
     description: Macronix International Co., Ltd.
   "^myir,.*":
     description: MYIR Tech Limited
+  "^nanosic,.*":
+    description: Nanosic Technologies
   "^national,.*":
     description: National Semiconductor
   "^neardi,.*":
