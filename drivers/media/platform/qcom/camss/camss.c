@@ -6445,6 +6445,7 @@ static int camss_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	camss->res = of_device_get_match_data(dev);
+	camss->ife680_pix = of_property_read_bool(dev->of_node, "qcom,ife680-pix");
 
 	atomic_set(&camss->ref_count, 0);
 	camss->dev = dev;

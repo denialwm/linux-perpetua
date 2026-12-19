@@ -83,7 +83,10 @@ struct vfe_output {
 	struct completion reg_update;
 };
 
+struct vfe680_iq;
+
 struct vfe_line {
+	struct vfe680_iq *iq;
 	enum vfe_line_id id;
 	struct v4l2_subdev subdev;
 	struct media_pad pads[MSM_VFE_PADS_NUM];
@@ -258,6 +261,8 @@ extern const struct vfe_hw_ops vfe_ops_170;
 extern const struct vfe_hw_ops vfe_ops_340;
 extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
+int vfe680_iq_init(struct vfe_line *line);
+void vfe680_iq_cleanup(struct vfe_line *line);
 extern const struct vfe_hw_ops vfe_ops_1080;
 extern const struct vfe_hw_ops vfe_ops_gen3;
 
