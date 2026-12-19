@@ -162,6 +162,18 @@
 		};
 
 		/*
+		 * QSEECOM heap for trusted-application images. Stock describes it
+		 * as a 32 MiB reusable pool below 4 GiB with 4 MiB alignment
+		 * (qseecom_region); a fixed no-map region at a 4 MiB aligned
+		 * address gives the SCM loader the same guarantees.
+		 */
+		qseecom_mem: qseecom@e4000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xe4000000 0x0 0x1400000>;
+			no-map;
+		};
+
+		/*
 		 * cont_splash_region (0x2300000) + dfps_data_memory (0x100000);
 		 * also matches chan1_shbuf (0xe1000000, 0x2400000) in yupik.dtsi.
 		 */
@@ -277,6 +289,12 @@
  */
 &rmtfs_mem {
 	status = "disabled";
+};
+
+/* The SCM's shared buffers, trusted-application images included. */
+&scm {
+	memory-region = <&qseecom_mem>;
+	memory-region-names = "qseecom";
 };
 
 /*
