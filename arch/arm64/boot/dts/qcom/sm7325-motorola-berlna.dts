@@ -1205,6 +1205,9 @@
 		qcom,micbias3-microvolt = <1800000>;
 		/* The WCD9370 has three; the binding asks for four */
 		qcom,micbias4-microvolt = <1800000>;
+		/* Headset buttons, as the Moto G42's stock (bengal.c def_wcd_mbhc_cal) */
+		qcom,mbhc-buttons-vthreshold-microvolt = <88000 138000 237000 500000
+							  500000 500000 500000 500000>;
 
 		qcom,rx-device = <&wcd937x_rx>;
 		qcom,tx-device = <&wcd937x_tx>;
@@ -1269,8 +1272,8 @@
 		"IN1_HPHL", "HPHL_OUT",
 		"IN2_HPHR", "HPHR_OUT",
 		"IN3_AUX", "AUX_OUT",
-		"TX SWR_INPUT0", "ADC1_OUTPUT",
-		"TX SWR_INPUT1", "ADC2_OUTPUT";
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT";
 
 	mm2-dai-link {
 		link-name = "MultiMedia2";
