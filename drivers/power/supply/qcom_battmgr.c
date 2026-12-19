@@ -4,8 +4,12 @@
  * Copyright (c) 2022, Linaro Ltd
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
+#include <linux/unaligned.h>
 #include <linux/auxiliary_bus.h>
+#include <linux/build_bug.h>
+#include <linux/ctype.h>
 #include <linux/delay.h>
+#include <linux/hex.h>
 #include <linux/devm-helpers.h>
 #include <linux/i2c-of-prober.h>
 #include <linux/module.h>
@@ -23,6 +27,7 @@
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
 #include <linux/spinlock.h>
+#include <linux/swab.h>
 #include <linux/math.h>
 #include <linux/math64.h>
 #include <linux/thermal.h>
@@ -52,6 +57,7 @@ enum qcom_battmgr_variant {
 #define NOTIF_BAT_PROPERTY		0x30
 #define NOTIF_USB_PROPERTY		0x32
 #define NOTIF_WLS_PROPERTY		0x34
+#define NOTIF_XM_PROPERTY		0x50
 #define NOTIF_BAT_STATUS		0x80
 #define NOTIF_BAT_INFO			0x81
 #define NOTIF_BAT_CHARGING_STATE	0x83
@@ -118,6 +124,47 @@ enum qcom_battmgr_variant {
 #define USB_TYPEC_MODE			22
 #define USB_OTG_VBUS_REGULATOR_ENABLE	24
 #define USB_OTG_BOOST_CURRENT		64
+
+#define BATTMGR_XM_PROPERTY_GET		0x50
+#define BATTMGR_XM_PROPERTY_SET		0x51
+
+#define XM_VERIFY_DIGEST		1
+#define XM_AUTHENTIC			3
+#define XM_REAL_TYPE			6
+#define XM_VERIFY_PROCESS		7
+#define XM_VDM_CHARGER_VERSION		8
+#define XM_VDM_CHARGER_VOLTAGE		9
+#define XM_VDM_CHARGER_TEMP		10
+#define XM_VDM_SESSION_SEED		11
+#define XM_VDM_AUTHENTICATION		12
+#define XM_VDM_VERIFIED			13
+#define XM_VDM_REMOVE_COMPENSATION	14
+#define XM_VDM_REVERSE_AUTHEN		15
+#define XM_CURRENT_STATE		16
+#define XM_ADAPTER_ID			17
+#define XM_ADAPTER_SVID			18
+#define XM_PD_VERIFIED			19
+#define XM_PDO2				20
+#define XM_UVDM_STATE			21
+#define XM_BQ2597X_BUS_CURRENT		24
+#define XM_BQ2597X_SLAVE_BUS_CURRENT	25
+#define XM_BQ2597X_BUS_VOLTAGE		27
+#define XM_FASTCHG_MODE			38
+#define XM_QUICK_CHARGE_TYPE		42
+#define XM_APDO_MAX			43
+#define XM_POWER_MAX			44
+#define XM_SLAVE_AUTHENTIC		139
+#define XM_DIGEST_LEN			32
+
+/* Vendor UVDM command numbers written to request_vdm_cmd. */
+#define XM_UVDM_CHARGER_VERSION		1
+#define XM_UVDM_CHARGER_VOLTAGE		2
+#define XM_UVDM_CHARGER_TEMP		3
+#define XM_UVDM_SESSION_SEED		4
+#define XM_UVDM_AUTHENTICATION		5
+#define XM_UVDM_VERIFIED		6
+#define XM_UVDM_REMOVE_COMPENSATION	7
+#define XM_UVDM_REVERSE_AUTHEN		8
 
 #define BATTMGR_WLS_PROPERTY_GET	0x34
 #define BATTMGR_WLS_PROPERTY_SET	0x35
@@ -262,6 +309,48 @@ struct qcom_battmgr_property_request {
 	__le32 battery;
 	__le32 property;
 	__le32 value;
+};
+
+/*
+ * Xiaomi's charger-PD service uses this 32 byte XM frame for the session
+ * seed and authentication exchanges.  Unlike the normal 24 byte property
+ * response, this frame has no ret_code field.
+ */
+struct qcom_battmgr_xm_words_message {
+	struct pmic_glink_hdr hdr;
+	__le32 property;
+	__le32 words[4];
+};
+static_assert(sizeof(struct qcom_battmgr_xm_words_message) == 32);
+
+/*
+ * The fuel-gauge authentication exchange carries a 32 byte digest plus a
+ * slave-cell flag in a 52 byte frame.  Like the words frame it has no
+ * ret_code.
+ */
+struct qcom_battmgr_xm_digest_message {
+	struct pmic_glink_hdr hdr;
+	__le32 property;
+	u8 digest[XM_DIGEST_LEN];
+	u8 slave_fg;
+	u8 reserved[3];
+};
+static_assert(sizeof(struct qcom_battmgr_xm_digest_message) == 52);
+
+enum qcom_battmgr_xm_response_kind {
+	QCOM_BATTMGR_XM_VALUE_RESPONSE,
+	QCOM_BATTMGR_XM_WORDS_RESPONSE,
+	QCOM_BATTMGR_XM_DIGEST_RESPONSE,
+};
+
+struct qcom_battmgr_xm_pending {
+	bool active;
+	u32 opcode;
+	u32 property;
+	enum qcom_battmgr_xm_response_kind response_kind;
+	u32 value;
+	u32 words[4];
+	u8 digest[XM_DIGEST_LEN];
 };
 
 struct qcom_battmgr_update_request {
@@ -589,6 +678,14 @@ struct qcom_battmgr {
 	struct qcom_battmgr_usb usb;
 	struct qcom_battmgr_wireless wireless;
 	struct qcom_battmgr_oplus oplus;
+	/*
+	 * XM is a vendor service that also sends unsolicited notifications.  Keep
+	 * a complete request identity, rather than accepting the next response on
+	 * the shared completion.  Serialized by @lock.
+	 */
+	struct qcom_battmgr_xm_pending xm;
+	/* verify_slave_flag: selects the slave fuel gauge for verify_digest. */
+	bool xm_slave_fg;
 	struct qcom_battmgr_charge_limit charge_limit;
 	/*
 	 * Charging held off while the charger stays connected: the system
@@ -723,6 +820,238 @@ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t
 
 	/* A firmware result code is not an errno. */
 	return ret > 0 ? -EREMOTEIO : ret;
+}
+
+static int qcom_battmgr_xm_transact_locked(struct qcom_battmgr *battmgr,
+					   u32 opcode, u32 property,
+					   enum qcom_battmgr_xm_response_kind kind,
+					   void *request, size_t request_len)
+{
+	int ret;
+
+	if (opcode != BATTMGR_XM_PROPERTY_GET &&
+	    opcode != BATTMGR_XM_PROPERTY_SET)
+		return -EINVAL;
+
+	/* The callback may run before pmic_glink_send() returns. */
+	battmgr->xm.opcode = opcode;
+	battmgr->xm.property = property;
+	battmgr->xm.response_kind = kind;
+	/* Publish the complete identity before the callback can observe active. */
+	smp_store_release(&battmgr->xm.active, true); /* pairs with callback acquire */
+
+	ret = qcom_battmgr_request(battmgr, request, request_len);
+
+	/* Retire this request; XM has no transaction ID for immediate same-key retry. */
+	WRITE_ONCE(battmgr->xm.active, false);
+	return ret;
+}
+
+static int qcom_battmgr_xm_request_locked(struct qcom_battmgr *battmgr,
+					  u32 opcode, u32 property, u32 request_value,
+					  const u32 *words,
+					  enum qcom_battmgr_xm_response_kind response_kind,
+					  u32 *value, u32 response_words[4])
+{
+	struct qcom_battmgr_property_request property_request = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(opcode),
+		.battery = cpu_to_le32(0),
+		.property = cpu_to_le32(property),
+		.value = cpu_to_le32(request_value),
+	};
+	struct qcom_battmgr_xm_words_message words_request = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(opcode),
+		.property = cpu_to_le32(property),
+	};
+	void *request = &property_request;
+	size_t request_len = sizeof(property_request);
+	int ret;
+
+	if (words) {
+		for (unsigned int i = 0; i < ARRAY_SIZE(words_request.words); i++)
+			words_request.words[i] = cpu_to_le32(words[i]);
+		request = &words_request;
+		request_len = sizeof(words_request);
+	}
+
+	ret = qcom_battmgr_xm_transact_locked(battmgr, opcode, property,
+					      response_kind, request, request_len);
+	if (ret)
+		return ret;
+
+	if (response_kind == QCOM_BATTMGR_XM_WORDS_RESPONSE) {
+		if (response_words)
+			memcpy(response_words, battmgr->xm.words,
+			       sizeof(battmgr->xm.words));
+	} else if (value) {
+		*value = battmgr->xm.value;
+	}
+
+	return 0;
+}
+
+static int qcom_battmgr_xm_get_value_locked(struct qcom_battmgr *battmgr,
+					    u32 property, u32 *value)
+{
+	return qcom_battmgr_xm_request_locked(battmgr, BATTMGR_XM_PROPERTY_GET,
+					      property, 0, NULL,
+					      QCOM_BATTMGR_XM_VALUE_RESPONSE,
+					      value, NULL);
+}
+
+static int qcom_battmgr_xm_get_words_locked(struct qcom_battmgr *battmgr,
+					    u32 property, u32 words[4])
+{
+	const u32 empty_words[4] = {};
+
+	/* The vendor uses a zeroed 32 byte request to read authentication words. */
+	return qcom_battmgr_xm_request_locked(battmgr, BATTMGR_XM_PROPERTY_GET,
+					      property, 0, empty_words,
+					      QCOM_BATTMGR_XM_WORDS_RESPONSE,
+					      NULL, words);
+}
+
+static bool qcom_battmgr_xm_set_allowed(u32 property)
+{
+	switch (property) {
+	case XM_AUTHENTIC:
+	case XM_SLAVE_AUTHENTIC:
+	case XM_VERIFY_PROCESS:
+	case XM_PD_VERIFIED:
+	case XM_VDM_CHARGER_VERSION:
+	case XM_VDM_CHARGER_VOLTAGE:
+	case XM_VDM_CHARGER_TEMP:
+	case XM_VDM_VERIFIED:
+	case XM_VDM_REMOVE_COMPENSATION:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int qcom_battmgr_xm_set_value_locked(struct qcom_battmgr *battmgr,
+					    u32 property, u32 value)
+{
+	if (!qcom_battmgr_xm_set_allowed(property))
+		return -EPERM;
+
+	return qcom_battmgr_xm_request_locked(battmgr, BATTMGR_XM_PROPERTY_SET,
+					      property, value, NULL,
+					      QCOM_BATTMGR_XM_VALUE_RESPONSE,
+					      NULL, NULL);
+}
+
+static int qcom_battmgr_xm_set_words_locked(struct qcom_battmgr *battmgr,
+					    u32 property, const u32 words[4])
+{
+	if (property != XM_VDM_SESSION_SEED &&
+	    property != XM_VDM_AUTHENTICATION &&
+	    property != XM_VDM_REVERSE_AUTHEN)
+		return -EPERM;
+
+	return qcom_battmgr_xm_request_locked(battmgr, BATTMGR_XM_PROPERTY_SET,
+					      property, 0, words,
+					      QCOM_BATTMGR_XM_WORDS_RESPONSE,
+					      NULL, NULL);
+}
+
+static int qcom_battmgr_xm_digest_locked(struct qcom_battmgr *battmgr,
+					 u32 opcode, bool slave_fg,
+					 const u8 *digest_in, u8 *digest_out)
+{
+	struct qcom_battmgr_xm_digest_message request = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(opcode),
+		.property = cpu_to_le32(XM_VERIFY_DIGEST),
+		.slave_fg = slave_fg,
+	};
+	int ret;
+
+	if (digest_in)
+		memcpy(request.digest, digest_in, sizeof(request.digest));
+
+	ret = qcom_battmgr_xm_transact_locked(battmgr, opcode, XM_VERIFY_DIGEST,
+					      QCOM_BATTMGR_XM_DIGEST_RESPONSE,
+					      &request, sizeof(request));
+	if (ret)
+		return ret;
+
+	if (digest_out)
+		memcpy(digest_out, battmgr->xm.digest, XM_DIGEST_LEN);
+
+	return 0;
+}
+
+static int qcom_battmgr_xm_get(struct qcom_battmgr *battmgr, u32 property,
+			       u32 *value)
+{
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_xm_get_value_locked(battmgr, property, value);
+	mutex_unlock(&battmgr->lock);
+	return ret;
+}
+
+static int qcom_battmgr_xm_set(struct qcom_battmgr *battmgr, u32 property,
+			       u32 value)
+{
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_xm_set_value_locked(battmgr, property, value);
+	mutex_unlock(&battmgr->lock);
+	return ret;
+}
+
+static int qcom_battmgr_xm_get_words(struct qcom_battmgr *battmgr,
+				     u32 property, u32 words[4])
+{
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_xm_get_words_locked(battmgr, property, words);
+	mutex_unlock(&battmgr->lock);
+	return ret;
+}
+
+static int qcom_battmgr_xm_set_words(struct qcom_battmgr *battmgr,
+				     u32 property, const u32 words[4])
+{
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_xm_set_words_locked(battmgr, property, words);
+	mutex_unlock(&battmgr->lock);
+	return ret;
+}
+
+static int qcom_battmgr_xm_digest(struct qcom_battmgr *battmgr, u32 opcode,
+				  bool slave_fg, const u8 *digest_in,
+				  u8 *digest_out)
+{
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_xm_digest_locked(battmgr, opcode, slave_fg,
+					    digest_in, digest_out);
+	mutex_unlock(&battmgr->lock);
+	return ret;
 }
 
 /*
@@ -2976,6 +3305,10 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		if (battmgr->wls_psy)
 			power_supply_changed(battmgr->wls_psy);
 		break;
+	case NOTIF_XM_PROPERTY:
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8350)
+			break;
+		fallthrough;
 	default:
 		dev_err(battmgr->dev, "unknown notification: %#x\n", notification);
 		break;
@@ -3466,15 +3799,116 @@ static bool qcom_battmgr_expected(struct qcom_battmgr *battmgr,
 	       le32_to_cpu(resp->intval.property) == battmgr->pending_property;
 }
 
+/*
+ * Return true when an XM request is in flight, whether or not @data is a
+ * valid reply.  In the invalid case it is intentionally not completed: a
+ * stale reply, an XM notification, or a frame for another property must time
+ * out rather than be attributed to the request currently holding @lock.
+ */
+static bool qcom_battmgr_xm_handle_response(struct qcom_battmgr *battmgr,
+					    const void *data, size_t len)
+{
+	const struct pmic_glink_hdr *hdr = data;
+	const struct qcom_battmgr_message *value_response = data;
+	const struct qcom_battmgr_xm_words_message *words_response = data;
+	const struct qcom_battmgr_xm_digest_message *digest_response = data;
+	const size_t value_len = sizeof(value_response->hdr) +
+				 sizeof(value_response->intval);
+	u32 owner;
+	u32 type;
+	u32 opcode;
+	u32 property;
+	size_t expected_len;
+
+	if (len < sizeof(*hdr))
+		return true;
+
+	owner = le32_to_cpu(hdr->owner);
+	type = le32_to_cpu(hdr->type);
+	opcode = le32_to_cpu(hdr->opcode);
+	switch (battmgr->xm.response_kind) {
+	case QCOM_BATTMGR_XM_WORDS_RESPONSE:
+		expected_len = sizeof(*words_response);
+		break;
+	case QCOM_BATTMGR_XM_DIGEST_RESPONSE:
+		expected_len = sizeof(*digest_response);
+		break;
+	default:
+		expected_len = value_len;
+		break;
+	}
+
+	/*
+	 * The vendor accepts a SET acknowledgment either as an echo of the
+	 * request frame (32 byte words, 52 byte digest; no ret_code) or as the
+	 * plain 24 byte property reply carrying ret_code.
+	 */
+	if (owner != PMIC_GLINK_OWNER_BATTMGR || type != PMIC_GLINK_REQ_RESP ||
+	    opcode != battmgr->xm.opcode ||
+	    (len != expected_len &&
+	     !(opcode == BATTMGR_XM_PROPERTY_SET && len == value_len)))
+		return true;
+
+	property = le32_to_cpu(value_response->intval.property);
+	if (property != battmgr->xm.property)
+		return true;
+
+	if (len == value_len) {
+		/* The 24 byte property reply is the only format carrying ret_code. */
+		if (le32_to_cpu(value_response->intval.result))
+			battmgr->error = -EREMOTEIO;
+		else
+			battmgr->xm.value = le32_to_cpu(value_response->intval.value);
+	} else if (battmgr->xm.response_kind == QCOM_BATTMGR_XM_DIGEST_RESPONSE) {
+		/* The 52 byte digest reply has no ret_code field. */
+		memcpy(battmgr->xm.digest, digest_response->digest,
+		       sizeof(battmgr->xm.digest));
+		battmgr->error = 0;
+	} else {
+		/* The exact 32 byte session/auth reply has no ret_code field. */
+		for (unsigned int i = 0; i < ARRAY_SIZE(battmgr->xm.words); i++)
+			battmgr->xm.words[i] = le32_to_cpu(words_response->words[i]);
+		battmgr->error = 0;
+	}
+
+	complete(&battmgr->ack);
+	return true;
+}
+
 static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 {
 	const struct pmic_glink_hdr *hdr = data;
 	struct qcom_battmgr *battmgr = priv;
-	unsigned int opcode = le32_to_cpu(hdr->opcode);
+	bool xm_active;
+	unsigned int opcode;
 	unsigned long flags;
+
+	if (len < sizeof(*hdr)) {
+		dev_warn(battmgr->dev, "short PMIC GLINK frame: %zu\n", len);
+		return;
+	}
+
+	opcode = le32_to_cpu(hdr->opcode);
+	xm_active = smp_load_acquire(&battmgr->xm.active); /* pairs with request publish */
+
+	/* Do this before the generic callback, whose old completion is broad. */
+	if (xm_active) {
+		if (opcode == BATTMGR_NOTIFICATION)
+			qcom_battmgr_notification(battmgr, data, len);
+		else
+			qcom_battmgr_xm_handle_response(battmgr, data, len);
+		return;
+	}
 
 	if (opcode == BATTMGR_NOTIFICATION) {
 		qcom_battmgr_notification(battmgr, data, len);
+		return;
+	}
+
+	/* XM must never reach the generic, broad completion path. */
+	if (opcode == BATTMGR_XM_PROPERTY_GET || opcode == BATTMGR_XM_PROPERTY_SET) {
+		dev_warn_ratelimited(battmgr->dev,
+				     "unsolicited XM response %#x ignored\n", opcode);
 		return;
 	}
 
@@ -4982,6 +5416,313 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	spin_unlock_irqrestore(&battmgr->rx_lock, flags);
 }
 
+/*
+ * Vendor-compatible "xiaomi" attribute group.  Names, output formats and
+ * the request_vdm_cmd protocol follow Xiaomi's qti_battery_charger.c class
+ * attributes so the MiPPS authentication daemon runs unchanged.
+ */
+static ssize_t qcom_battmgr_xm_parse_hex(const char *str, u8 *out, size_t max)
+{
+	size_t n = 0;
+
+	while (n < max && isxdigit(str[0]) && isxdigit(str[1])) {
+		out[n++] = (hex_to_bin(str[0]) << 4) | hex_to_bin(str[1]);
+		str += 2;
+	}
+	return n;
+}
+
+static ssize_t request_vdm_cmd_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	char payload[65] = {};
+	u8 bytes[16] = {};
+	u32 words[4];
+	u32 property;
+	int cmd;
+	int ret;
+
+	if (sscanf(buf, "%d,%64s", &cmd, payload) < 1)
+		return -EINVAL;
+
+	qcom_battmgr_xm_parse_hex(payload, bytes, sizeof(bytes));
+	for (unsigned int i = 0; i < ARRAY_SIZE(words); i++)
+		words[i] = get_unaligned_le32(bytes + 4 * i);
+
+	switch (cmd) {
+	case XM_UVDM_CHARGER_VERSION:
+		ret = qcom_battmgr_xm_set(battmgr, XM_VDM_CHARGER_VERSION, 0);
+		break;
+	case XM_UVDM_CHARGER_VOLTAGE:
+		ret = qcom_battmgr_xm_set(battmgr, XM_VDM_CHARGER_VOLTAGE, 0);
+		break;
+	case XM_UVDM_CHARGER_TEMP:
+		ret = qcom_battmgr_xm_set(battmgr, XM_VDM_CHARGER_TEMP, 0);
+		break;
+	case XM_UVDM_SESSION_SEED:
+		property = XM_VDM_SESSION_SEED;
+		goto words;
+	case XM_UVDM_AUTHENTICATION:
+		property = XM_VDM_AUTHENTICATION;
+		goto words;
+	case XM_UVDM_REVERSE_AUTHEN:
+		property = XM_VDM_REVERSE_AUTHEN;
+words:
+		/* The vendor byte-swaps each 32 bit word before sending. */
+		for (unsigned int i = 0; i < ARRAY_SIZE(words); i++)
+			words[i] = swab32(words[i]);
+		ret = qcom_battmgr_xm_set_words(battmgr, property, words);
+		break;
+	case XM_UVDM_VERIFIED:
+		ret = qcom_battmgr_xm_set(battmgr, XM_VDM_VERIFIED, words[0]);
+		break;
+	case XM_UVDM_REMOVE_COMPENSATION:
+		ret = qcom_battmgr_xm_set(battmgr, XM_VDM_REMOVE_COMPENSATION,
+					  words[0]);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return ret ? ret : count;
+}
+
+static ssize_t request_vdm_cmd_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u32 words[4];
+	u32 property;
+	u32 state;
+	u32 value;
+	int ret;
+
+	ret = qcom_battmgr_xm_get(battmgr, XM_UVDM_STATE, &state);
+	if (ret)
+		return ret;
+
+	switch (state) {
+	case XM_UVDM_CHARGER_VERSION:
+		property = XM_VDM_CHARGER_VERSION;
+		goto value;
+	case XM_UVDM_CHARGER_VOLTAGE:
+		property = XM_VDM_CHARGER_VOLTAGE;
+		goto value;
+	case XM_UVDM_CHARGER_TEMP:
+		property = XM_VDM_CHARGER_TEMP;
+value:
+		ret = qcom_battmgr_xm_get(battmgr, property, &value);
+		if (ret)
+			return ret;
+		return sysfs_emit(buf, "%u,%u\n", state, value);
+	case XM_UVDM_AUTHENTICATION:
+		ret = qcom_battmgr_xm_get_words(battmgr, XM_VDM_AUTHENTICATION,
+						words);
+		if (ret)
+			return ret;
+		return sysfs_emit(buf, "%u,%08x%08x%08x%08x\n", state,
+				  words[0], words[1], words[2], words[3]);
+	default:
+		return sysfs_emit(buf, "%u,Null\n", state);
+	}
+}
+static DEVICE_ATTR_RW(request_vdm_cmd);
+
+static ssize_t verify_slave_flag_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	bool val;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+	battmgr->xm_slave_fg = val;
+	return count;
+}
+
+static ssize_t verify_slave_flag_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", battmgr->xm_slave_fg);
+}
+static DEVICE_ATTR_RW(verify_slave_flag);
+
+static ssize_t verify_digest_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u8 digest[XM_DIGEST_LEN];
+	int ret;
+
+	if (qcom_battmgr_xm_parse_hex(buf, digest, sizeof(digest)) != sizeof(digest))
+		return -EINVAL;
+
+	ret = qcom_battmgr_xm_digest(battmgr, BATTMGR_XM_PROPERTY_SET,
+				     battmgr->xm_slave_fg, digest, NULL);
+	return ret ? ret : count;
+}
+
+static ssize_t verify_digest_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	u8 digest[XM_DIGEST_LEN];
+	int ret;
+
+	ret = qcom_battmgr_xm_digest(battmgr, BATTMGR_XM_PROPERTY_GET,
+				     battmgr->xm_slave_fg, NULL, digest);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%*phN\n", (int)sizeof(digest), digest);
+}
+static DEVICE_ATTR_RW(verify_digest);
+
+#define QCOM_BATTMGR_XM_BOOL_ATTR(_name, _property) \
+static ssize_t _name##_store(struct device *dev, \
+			     struct device_attribute *attr, \
+			     const char *buf, size_t count) \
+{ \
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev); \
+	bool val; \
+	int ret; \
+	if (kstrtobool(buf, &val)) \
+		return -EINVAL; \
+	ret = qcom_battmgr_xm_set(battmgr, _property, val); \
+	return ret ? ret : count; \
+} \
+static ssize_t _name##_show(struct device *dev, \
+			    struct device_attribute *attr, char *buf) \
+{ \
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev); \
+	u32 value; \
+	int ret; \
+	ret = qcom_battmgr_xm_get(battmgr, _property, &value); \
+	if (ret) \
+		return ret; \
+	return sysfs_emit(buf, "%u\n", value); \
+} \
+static DEVICE_ATTR_RW(_name)
+
+QCOM_BATTMGR_XM_BOOL_ATTR(authentic, XM_AUTHENTIC);
+QCOM_BATTMGR_XM_BOOL_ATTR(slave_authentic, XM_SLAVE_AUTHENTIC);
+QCOM_BATTMGR_XM_BOOL_ATTR(verify_process, XM_VERIFY_PROCESS);
+QCOM_BATTMGR_XM_BOOL_ATTR(pd_verifed, XM_PD_VERIFIED);
+
+#define QCOM_BATTMGR_XM_RO_ATTR(_name, _property, _fmt) \
+static ssize_t _name##_show(struct device *dev, \
+			    struct device_attribute *attr, char *buf) \
+{ \
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev); \
+	u32 value; \
+	int ret; \
+	ret = qcom_battmgr_xm_get(battmgr, _property, &value); \
+	if (ret) \
+		return ret; \
+	return sysfs_emit(buf, _fmt, value); \
+} \
+static DEVICE_ATTR_RO(_name)
+
+QCOM_BATTMGR_XM_RO_ATTR(adapter_id, XM_ADAPTER_ID, "%08x\n");
+QCOM_BATTMGR_XM_RO_ATTR(adapter_svid, XM_ADAPTER_SVID, "%04x\n");
+QCOM_BATTMGR_XM_RO_ATTR(pdo2, XM_PDO2, "%08x\n");
+QCOM_BATTMGR_XM_RO_ATTR(fastchg_mode, XM_FASTCHG_MODE, "%u\n");
+QCOM_BATTMGR_XM_RO_ATTR(apdo_max, XM_APDO_MAX, "%u\n");
+QCOM_BATTMGR_XM_RO_ATTR(power_max, XM_POWER_MAX, "%u\n");
+QCOM_BATTMGR_XM_RO_ATTR(bq2597x_bus_current, XM_BQ2597X_BUS_CURRENT, "%u\n");
+QCOM_BATTMGR_XM_RO_ATTR(bq2597x_slave_bus_current, XM_BQ2597X_SLAVE_BUS_CURRENT, "%u\n");
+QCOM_BATTMGR_XM_RO_ATTR(bq2597x_bus_voltage, XM_BQ2597X_BUS_VOLTAGE, "%u\n");
+
+static const char * const qcom_battmgr_xm_usb_type_text[] = {
+	"Unknown", "SDP", "DCP", "CDP", "ACA", "C",
+	"PD", "PD_DRP", "PD_PPS", "BrickID", "USB_FLOAT",
+};
+
+static const char * const qcom_battmgr_xm_qc_type_text[] = {
+	"HVDCP", "HVDCP_3", "HVDCP_3P5", "USB_FLOAT", "HVDCP_3",
+};
+
+static ssize_t real_type_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	const char *name = "Unknown";
+	u32 value;
+	int ret;
+
+	ret = qcom_battmgr_xm_get(battmgr, XM_REAL_TYPE, &value);
+	if (ret)
+		return ret;
+	if (value >= 0x80 &&
+	    value - 0x80 < ARRAY_SIZE(qcom_battmgr_xm_qc_type_text))
+		name = qcom_battmgr_xm_qc_type_text[value - 0x80];
+	else if (value < ARRAY_SIZE(qcom_battmgr_xm_usb_type_text))
+		name = qcom_battmgr_xm_usb_type_text[value];
+	return sysfs_emit(buf, "%s\n", name);
+}
+static DEVICE_ATTR_RO(real_type);
+
+static ssize_t current_state_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	const char *name;
+	u32 value;
+	int ret;
+
+	ret = qcom_battmgr_xm_get(battmgr, XM_CURRENT_STATE, &value);
+	if (ret)
+		return ret;
+	switch (value) {
+	case 25:
+		name = "SNK_Startup";
+		break;
+	case 31:
+		name = "SNK_Ready";
+		break;
+	case 5:
+		name = "SRC_Ready";
+		break;
+	default:
+		name = "UNKNOWN";
+		break;
+	}
+	return sysfs_emit(buf, "%s\n", name);
+}
+static DEVICE_ATTR_RO(current_state);
+
+static struct attribute *qcom_battmgr_xiaomi_attrs[] = {
+	&dev_attr_request_vdm_cmd.attr,
+	&dev_attr_verify_slave_flag.attr,
+	&dev_attr_verify_digest.attr,
+	&dev_attr_authentic.attr,
+	&dev_attr_slave_authentic.attr,
+	&dev_attr_verify_process.attr,
+	&dev_attr_pd_verifed.attr,
+	&dev_attr_adapter_id.attr,
+	&dev_attr_adapter_svid.attr,
+	&dev_attr_pdo2.attr,
+	&dev_attr_fastchg_mode.attr,
+	&dev_attr_apdo_max.attr,
+	&dev_attr_power_max.attr,
+	&dev_attr_bq2597x_bus_current.attr,
+	&dev_attr_bq2597x_slave_bus_current.attr,
+	&dev_attr_bq2597x_bus_voltage.attr,
+	&dev_attr_real_type.attr,
+	&dev_attr_current_state.attr,
+	NULL,
+};
+
+static const struct attribute_group qcom_battmgr_xiaomi_group = {
+	.name = "xiaomi",
+	.attrs = qcom_battmgr_xiaomi_attrs,
+};
+
 static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "asus,ai2202-pmic-glink", .data = (void *)ASUS_BATTMGR_AI2202 },
 	{ .compatible = "oneplus,sm8350-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8350 },
@@ -5447,6 +6188,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
 	smp_store_release(&battmgr->service_waitable, true);
+
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8350) {
+		ret = devm_device_add_group(dev, &qcom_battmgr_xiaomi_group);
+		if (ret)
+			return ret;
+	}
 
 	return 0;
 }
