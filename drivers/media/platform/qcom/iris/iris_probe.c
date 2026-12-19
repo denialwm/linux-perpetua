@@ -14,6 +14,7 @@
 
 #include "iris_core.h"
 #include "iris_ctrls.h"
+#include "iris_secure_memory.h"
 #include "iris_vidc.h"
 
 static int iris_init_icc(struct iris_core *core)
@@ -351,6 +352,7 @@ static int iris_probe(struct platform_device *pdev)
 
 	core->state = IRIS_CORE_DEINIT;
 	mutex_init(&core->lock);
+	init_waitqueue_head(&core->irq_disable_waitqueue);
 	init_completion(&core->core_init_done);
 
 	core->response_packet = devm_kzalloc(core->dev, IFACEQ_CORE_PKT_SIZE, GFP_KERNEL);
@@ -393,6 +395,10 @@ static int iris_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = iris_secure_memory_init(core);
+	if (ret)
+		return ret;
+
 	/*
 	 * Streams without context bank devices share the core device's IOVA
 	 * space, where the non-pixel stream cannot reach the low region. With
@@ -416,9 +422,11 @@ static int iris_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_v4l2_unreg;
 
-	ret = iris_register_video_device(core, ENCODER);
-	if (ret)
-		goto err_vdev_unreg_dec;
+	if (!core->iris_platform_data->requires_secure_arp || core->secure_pdev) {
+		ret = iris_register_video_device(core, ENCODER);
+		if (ret)
+			goto err_vdev_unreg_dec;
+	}
 
 	platform_set_drvdata(pdev, core);
 
@@ -463,14 +471,14 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
 
 	core = dev_get_drvdata(dev);
 
-	mutex_lock(&core->lock);
+	iris_acquire_core_lock(core);
 	if (core->state != IRIS_CORE_INIT)
 		goto exit;
 
 	ret = iris_hfi_pm_suspend(core);
 
 exit:
-	mutex_unlock(&core->lock);
+	iris_release_core_lock(core);
 
 	return ret;
 }
@@ -482,7 +490,7 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
 
 	core = dev_get_drvdata(dev);
 
-	mutex_lock(&core->lock);
+	iris_acquire_core_lock(core);
 	if (core->state != IRIS_CORE_INIT)
 		goto exit;
 
@@ -490,7 +498,7 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
 	pm_runtime_mark_last_busy(core->dev);
 
 exit:
-	mutex_unlock(&core->lock);
+	iris_release_core_lock(core);
 
 	return ret;
 }
@@ -527,6 +535,10 @@ static const struct of_device_id iris_dt_match[] = {
 		.data = &sm8250_data,
 	},
 	{
+		.compatible = "qcom,sm8450-iris",
+		.data = &sm8450_data,
+	},
+	{
 		.compatible = "qcom,sm8550-iris",
 		.data = &sm8550_data,
 	},
@@ -556,6 +568,27 @@ static struct platform_driver qcom_iris_driver = {
 	},
 };
 
-module_platform_driver(qcom_iris_driver);
+static int __init iris_module_init(void)
+{
+	int ret;
+
+	ret = platform_driver_register(&iris_secure_memory_driver);
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&qcom_iris_driver);
+	if (ret)
+		platform_driver_unregister(&iris_secure_memory_driver);
+
+	return ret;
+}
+module_init(iris_module_init);
+
+static void __exit iris_module_exit(void)
+{
+	platform_driver_unregister(&qcom_iris_driver);
+	platform_driver_unregister(&iris_secure_memory_driver);
+}
+module_exit(iris_module_exit);
 MODULE_DESCRIPTION("Qualcomm iris video driver");
 MODULE_LICENSE("GPL");
