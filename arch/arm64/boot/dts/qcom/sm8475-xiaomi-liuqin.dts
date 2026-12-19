@@ -160,8 +160,11 @@
 	/*
 	 * Onboard microphones: four analog MEMS mics on WCD938x AMIC1/3/4/5,
 	 * carried over SoundWire to the TX macro. Supplies/reset/micbias from
-	 * the vendor wcd938x-codec node. No MBHC: this tablet has no headset
-	 * jack.
+	 * the vendor wcd938x-codec node. No headset jack, but the codec driver
+	 * still initialises MBHC and needs the button/headset thresholds to
+	 * avoid its missing-property error. Values follow sm8475-asus-ai2202;
+	 * the stock sound node has qcom,msm-mbhc-hphl-swh = 0 and
+	 * qcom,msm-mbhc-gnd-swh = 0, the normally-closed switches.
 	 */
 	wcd938x: audio-codec {
 		compatible = "qcom,wcd9380-codec";
@@ -177,6 +180,11 @@
 		qcom,micbias2-microvolt = <2750000>;
 		qcom,micbias3-microvolt = <2750000>;
 		qcom,micbias4-microvolt = <2750000>;
+		qcom,hphl-jack-type-normally-closed;
+		qcom,ground-jack-type-normally-closed;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
 
 		qcom,rx-device = <&wcd_rx>;
 		qcom,tx-device = <&wcd_tx>;
@@ -998,6 +1006,7 @@
  */
 &vamacro {
 	qcom,driver-clock-order;
+	qcom,dmic-sample-rate = <600000>;
 	status = "okay";
 };
 
