@@ -34,6 +34,7 @@
 #define CDC_TX_TOP_CSR_TOP_CFG0		(0x0080)
 #define CDC_TX_TOP_CSR_ANC_CFG		(0x0084)
 #define CDC_TX_TOP_CSR_SWR_CTRL		(0x0088)
+#define CDC_TX_SWR_CTRL_AMIC_EN		BIT(0)
 #define CDC_TX_TOP_CSR_FREQ_MCLK	(0x0090)
 #define CDC_TX_TOP_CSR_DEBUG_BUS	(0x0094)
 #define CDC_TX_TOP_CSR_DEBUG_EN		(0x0098)
@@ -44,6 +45,8 @@
 #define CDC_TX_TOP_CSR_SWR_DMIC0_CTL	(0x00C0)
 /* Default divider for AMIC and DMIC clock: DIV2 */
 #define CDC_TX_SWR_MIC_CLK_DEFAULT	0
+#define CDC_TX_SWR_AMIC_CLK_SEL_MASK	GENMASK(3, 1)
+#define CDC_TX_SWR_AMIC_CLK_SEL_V2_0	0x6
 #define CDC_TX_SWR_DMIC_CLK_SEL_MASK	GENMASK(3, 1)
 #define CDC_TX_TOP_CSR_SWR_DMIC1_CTL	(0x00C4)
 #define CDC_TX_TOP_CSR_SWR_DMIC2_CTL	(0x00C8)
@@ -289,6 +292,8 @@ struct tx_macro {
 	unsigned int swr_wake_reg;
 	unsigned int swr_wake_mask;
 	bool dec_active[NUM_DECIMATORS];
+	/* Decimators using the codec 2.0 AMIC enable: it is shared. */
+	unsigned long amic_users;
 	struct mutex mute_lock; /* Compose user, stream and startup gates with routes. */
 	unsigned long capture_mute;
 	unsigned long stream_mute;
@@ -1049,6 +1054,28 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 				snd_soc_component_write_field(component, dmic_clk_reg,
 							CDC_TX_SWR_DMIC_CLK_SEL_MASK,
 							CDC_TX_SWR_MIC_CLK_DEFAULT);
+			} else if (lpass_macro_get_codec_version() ==
+				   LPASS_CODEC_VERSION_2_0) {
+				/*
+				 * LPASS codec 2.0 (SM7325) passes the analog
+				 * SoundWire mics to the decimators only with
+				 * this enable and AMIC clock select set; the
+				 * samples are zero otherwise. Downstream
+				 * bolero tx-macro does the same.
+				 */
+				set_bit(decimator, &tx->amic_users);
+				snd_soc_component_update_bits(component,
+							CDC_TX_TOP_CSR_SWR_CTRL,
+							CDC_TX_SWR_CTRL_AMIC_EN,
+							CDC_TX_SWR_CTRL_AMIC_EN);
+				snd_soc_component_write_field(component,
+							CDC_TX_TOP_CSR_SWR_AMIC0_CTL,
+							CDC_TX_SWR_AMIC_CLK_SEL_MASK,
+							CDC_TX_SWR_AMIC_CLK_SEL_V2_0);
+				snd_soc_component_write_field(component,
+							CDC_TX_TOP_CSR_SWR_AMIC1_CTL,
+							CDC_TX_SWR_AMIC_CLK_SEL_MASK,
+							CDC_TX_SWR_AMIC_CLK_SEL_V2_0);
 			}
 		}
 		snd_soc_component_write_field(component, dec_cfg_reg,
@@ -1170,6 +1197,11 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 					      0x1);
 			}
 		}
+		/* The last analog mic user turns the shared enable off. */
+		if (test_and_clear_bit(decimator, &tx->amic_users) && !tx->amic_users)
+			snd_soc_component_update_bits(component,
+						      CDC_TX_TOP_CSR_SWR_CTRL,
+						      CDC_TX_SWR_CTRL_AMIC_EN, 0);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_write_field(component, tx_vol_ctl_reg,
