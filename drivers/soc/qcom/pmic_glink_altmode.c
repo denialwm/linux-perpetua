@@ -32,6 +32,9 @@
 #define ALTMODE_PAN_EN		0x10
 #define ALTMODE_PAN_ACK		0x11
 
+/* liuqin's PMIC charger firmware tags DP alt mode with a vendor SVID. */
+#define PMIC_GLINK_LIUQIN_DP_SID	0xff01
+
 struct usbc_write_req {
 	struct pmic_glink_hdr   hdr;
 	__le32 cmd;
@@ -349,6 +352,11 @@ static void pmic_glink_altmode_safe(struct pmic_glink_altmode *altmode,
 		dev_err(altmode->dev, "failed to setup retimer to USB: %d\n", ret);
 }
 
+static bool pmic_glink_altmode_is_dp(u16 svid)
+{
+	return svid == USB_TYPEC_DP_SID || svid == PMIC_GLINK_LIUQIN_DP_SID;
+}
+
 static void pmic_glink_altmode_worker(struct work_struct *work)
 {
 	struct pmic_glink_altmode_port *alt_port = work_to_altmode_port(work);
@@ -362,7 +370,7 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 	 * to special-case the SVID=DP && mux_ctrl=NO_CONN case to deliver a
 	 * HPD notification
 	 */
-	if (alt_port->svid == USB_TYPEC_DP_SID) {
+	if (pmic_glink_altmode_is_dp(alt_port->svid)) {
 		if (alt_port->mux_ctrl == MUX_CTRL_STATE_NO_CONN) {
 			pmic_glink_altmode_safe(altmode, alt_port);
 		} else {
@@ -503,7 +511,7 @@ static void pmic_glink_altmode_sc8280xp_notify(struct pmic_glink_altmode *altmod
 	alt_port->svid = svid;
 	alt_port->mux_ctrl = notify->mux_ctrl;
 
-	if (svid == USB_TYPEC_DP_SID) {
+	if (pmic_glink_altmode_is_dp(svid)) {
 		dp = &notify->extended_data.dp;
 
 		alt_port->mode = dp->pin_assignment - DPAM_HPD_A;
