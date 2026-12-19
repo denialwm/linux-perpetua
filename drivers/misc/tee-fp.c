@@ -401,6 +401,11 @@ static const struct tee_fp_data tee_fp_10ms_data = {
 static const struct tee_fp_data tee_fp_egis_data = {
 	.settle_us = 20000,
 	.reset_us = 30000,
+	/*
+	 * Stays powered through suspend, its interrupt a wakeup source: the
+	 * trusted app's wait for a finger spans the whole locked period.
+	 */
+	.retain_in_suspend = true,
 };
 
 static const struct of_device_id tee_fp_of_match[] = {
