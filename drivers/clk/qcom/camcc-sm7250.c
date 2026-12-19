@@ -14,6 +14,8 @@
 #include <linux/of_device.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_clock.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,camcc-sm7250.h>
@@ -1404,24 +1406,6 @@ static struct clk_branch cam_cc_fd_core_uar_clk = {
 	},
 };
 
-static struct clk_branch cam_cc_gdsc_clk = {
-	.halt_reg = 0xc1a0,
-	.halt_check = BRANCH_HALT,
-	.clkr = {
-		.enable_reg = 0xc1a0,
-		.enable_mask = BIT(0),
-		.hw.init = &(struct clk_init_data){
-			.name = "cam_cc_gdsc_clk",
-			.parent_names = (const char *[]){
-				"cam_cc_xo_clk_src",
-			},
-			.num_parents = 1,
-			.flags = CLK_IS_CRITICAL | CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
-		},
-	},
-};
-
 static struct clk_branch cam_cc_icp_ahb_clk = {
 	.halt_reg = 0xc094,
 	.halt_check = BRANCH_HALT,
@@ -2070,7 +2054,6 @@ static struct clk_regmap *cam_cc_sm7250_clocks[] = {
 	[CAM_CC_FD_CORE_CLK] = &cam_cc_fd_core_clk.clkr,
 	[CAM_CC_FD_CORE_CLK_SRC] = &cam_cc_fd_core_clk_src.clkr,
 	[CAM_CC_FD_CORE_UAR_CLK] = &cam_cc_fd_core_uar_clk.clkr,
-	[CAM_CC_GDSC_CLK] = &cam_cc_gdsc_clk.clkr,
 	[CAM_CC_ICP_AHB_CLK] = &cam_cc_icp_ahb_clk.clkr,
 	[CAM_CC_ICP_CLK] = &cam_cc_icp_clk.clkr,
 	[CAM_CC_ICP_CLK_SRC] = &cam_cc_icp_clk_src.clkr,
@@ -2158,19 +2141,35 @@ MODULE_DEVICE_TABLE(of, cam_cc_sm7250_match_table);
 
 static int cam_cc_sm7250_probe(struct platform_device *pdev)
 {
-	struct clk *iface;
+	struct device *dev = &pdev->dev;
 	struct regmap *regmap;
 	int ret;
 
+	/*
+	 * Runtime PM drops the CX vote of required-opps while no camera
+	 * clock is in use; without it the vote, and CX, stay up for good.
+	 */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
+
 	/* The camera AHB clock gates access to the whole camera register block. */
-	iface = devm_clk_get_enabled(&pdev->dev, "iface");
-	if (IS_ERR(iface))
-		return dev_err_probe(&pdev->dev, PTR_ERR(iface),
-				     "cannot enable the camera AHB clock\n");
+	ret = devm_pm_clk_create(dev);
+	if (ret)
+		return ret;
+	ret = pm_clk_add(dev, "iface");
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot get the camera AHB clock\n");
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return ret;
 
 	regmap = qcom_cc_map(pdev, &cam_cc_sm7250_desc);
-	if (IS_ERR(regmap))
-		return PTR_ERR(regmap);
+	if (IS_ERR(regmap)) {
+		ret = PTR_ERR(regmap);
+		goto out;
+	}
 
 	clk_lucid_pll_configure(&cam_cc_pll0, regmap, &cam_cc_pll0_config);
 	clk_lucid_pll_configure(&cam_cc_pll1, regmap, &cam_cc_pll1_config);
@@ -2178,28 +2177,29 @@ static int cam_cc_sm7250_probe(struct platform_device *pdev)
 	clk_lucid_pll_configure(&cam_cc_pll3, regmap, &cam_cc_pll3_config);
 	clk_lucid_pll_configure(&cam_cc_pll4, regmap, &cam_cc_pll4_config);
 
-	ret = qcom_cc_really_probe(&pdev->dev, &cam_cc_sm7250_desc, regmap);
-	if (ret)
-		return ret;
-
 	/*
-	 * The GDSC control logic is clocked by cam_cc_gdsc_clk. camss probes
-	 * as a subsys_initcall and may power its domains before the critical
-	 * clock is enabled at late init, so enable it here.
+	 * The GDSC control logic is clocked by cam_cc_gdsc_clk: keep it on in
+	 * hardware, before the GDSCs register. Held through the clock
+	 * framework instead, it would keep the controller resumed for good.
 	 */
-	ret = clk_prepare_enable(cam_cc_gdsc_clk.clkr.hw.clk);
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret,
-				     "cannot enable the GDSC clock\n");
+	qcom_branch_set_clk_en(regmap, 0xc1a0); /* CAM_CC_GDSC_CLK */
 
-	return 0;
+	ret = qcom_cc_really_probe(dev, &cam_cc_sm7250_desc, regmap);
+out:
+	pm_runtime_put(dev);
+	return ret;
 }
+
+static const struct dev_pm_ops cam_cc_sm7250_pm_ops = {
+	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
+};
 
 static struct platform_driver cam_cc_sm7250_driver = {
 	.probe = cam_cc_sm7250_probe,
 	.driver = {
 		.name = "cam_cc-sm7250",
 		.of_match_table = cam_cc_sm7250_match_table,
+		.pm = &cam_cc_sm7250_pm_ops,
 	},
 };
 
