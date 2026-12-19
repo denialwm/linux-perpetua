@@ -16,6 +16,7 @@
 #include <linux/moduleparam.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
+#include <linux/unaligned.h>
 #include <sound/initval.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -326,11 +327,34 @@ static SOC_VALUE_ENUM_SINGLE_DECL(cs35l41_dsprx2_enum,
 static const struct snd_kcontrol_new dsp_rx2_mux =
 	SOC_DAPM_ENUM("DSPRX2 SRC", cs35l41_dsprx2_enum);
 
+static int cs35l41_calibrated_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = READ_ONCE(cs35l41->calibration_loaded);
+	return 0;
+}
+
 static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Speaker Calibration Loaded",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ,
+		.info = snd_ctl_boolean_mono_info,
+		.get = cs35l41_calibrated_get,
+	},
+	SOC_SINGLE("ASPTX1 Diagnostic Switch", CS35L41_SP_ENABLES,
+		   CS35L41_ASP_TX1_EN_SHIFT, 1, 0),
 	SOC_SINGLE_SX_TLV("Digital PCM Volume", CS35L41_AMP_DIG_VOL_CTRL,
 			  3, 0x4CF, 0x391, dig_vol_tlv),
 	SOC_SINGLE_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
 		       amp_gain_tlv),
+	SOC_SINGLE_RANGE("ASPRX1 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 0,
+			 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 8,
+			 0, 7, 0),
 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
@@ -510,10 +534,36 @@ static int cs35l41_main_amp_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+	bool post_pmu = cs35l41->calibration_firmware != NULL;
+	unsigned int source;
 	int ret = 0;
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		if (post_pmu)
+			break;
+		goto enable_sync;
+	case SND_SOC_DAPM_POST_PMU:
+		if (!post_pmu)
+			break;
+		ret = regmap_read(cs35l41->regmap, CS35L41_DAC_PCM1_SRC, &source);
+		if (ret || !READ_ONCE(cs35l41->calibration_loaded) ||
+		    (source & CS35L41_ASP_SOURCE_MASK) != CS35L41_INPUT_DSP_TX1) {
+			regmap_update_bits(cs35l41->regmap, CS35L41_AMP_DIG_VOL_CTRL,
+					   CS35L41_AMP_PCM_VOL_MASK,
+					   CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT);
+			return ret ? ret : -EACCES;
+		}
+		regmap_multi_reg_write_bypassed(cs35l41->regmap,
+						cs35l41_pup_patch,
+						ARRAY_SIZE(cs35l41_pup_patch));
+		ret = regmap_update_bits(cs35l41->regmap, CS35L41_PWR_CTRL1,
+					 CS35L41_GLOBAL_EN_MASK,
+					 1 << CS35L41_GLOBAL_EN_SHIFT);
+		if (!ret)
+			usleep_range(1000, 1100);
+		break;
+enable_sync:
 		regmap_multi_reg_write_bypassed(cs35l41->regmap,
 						cs35l41_pup_patch,
 						ARRAY_SIZE(cs35l41_pup_patch));
@@ -577,7 +627,8 @@ static const struct snd_soc_dapm_widget cs35l41_dapm_widgets[] = {
 
 	SND_SOC_DAPM_OUT_DRV_E("Main AMP", CS35L41_PWR_CTRL2, 0, 0, NULL, 0,
 			       cs35l41_main_amp_event,
-			       SND_SOC_DAPM_POST_PMD |	SND_SOC_DAPM_PRE_PMU),
+			       SND_SOC_DAPM_POST_PMD | SND_SOC_DAPM_PRE_PMU |
+			       SND_SOC_DAPM_POST_PMU),
 
 	SND_SOC_DAPM_MUX("ASP TX1 Source", SND_SOC_NOPM, 0, 0, &asp_tx1_mux),
 	SND_SOC_DAPM_MUX("ASP TX2 Source", SND_SOC_NOPM, 0, 0, &asp_tx2_mux),
@@ -1080,6 +1131,127 @@ static int cs35l41_handle_pdata(struct device *dev, struct cs35l41_hw_cfg *hw_cf
 	return 0;
 }
 
+static int cs35l41_load_calibration(struct wm_adsp *dsp);
+
+static int cs35l41_calibration_pre_run(struct wm_adsp *dsp)
+{
+	struct cs35l41_private *cs35l41 = container_of(dsp, struct cs35l41_private, dsp);
+	struct cs_dsp_coeff_ctl *ctl;
+	__be32 delay = cpu_to_be32(0x20);
+	int ret;
+
+	if (dsp->fw != 9 || !cs35l41->calibration_firmware)
+		return 0;
+
+	WRITE_ONCE(cs35l41->calibration_loaded, false);
+	/*
+	 * Protection initialization must happen before coefficient sync and
+	 * core start; cs_dsp_run() already holds pwr_lock here.
+	 */
+	ctl = cs_dsp_get_ctl(&dsp->cs_dsp, "MAX_LRCLK_DELAY", WMFW_ADSP2_XM, 0x400a4);
+	ret = cs_dsp_coeff_write_ctrl(ctl, 0, &delay, sizeof(delay));
+
+	return ret < 0 ? ret : cs35l41_load_calibration(dsp);
+}
+
+static void cs35l41_calibration_post_stop(struct wm_adsp *dsp)
+{
+	struct cs35l41_private *cs35l41 = container_of(dsp, struct cs35l41_private, dsp);
+
+	WRITE_ONCE(cs35l41->calibration_loaded, false);
+}
+
+static int cs35l41_load_calibration(struct wm_adsp *dsp)
+{
+	static const char * const names[] = { "CAL_R", "CAL_CHECKSUM", "CAL_STATUS" };
+	struct cs35l41_private *cs35l41 = container_of(dsp, struct cs35l41_private, dsp);
+	struct cs_dsp_coeff_ctl *ctl[ARRAY_SIZE(names)];
+	const struct firmware *fw;
+	__be32 want[ARRAY_SIZE(names)];
+	u32 calr;
+	int i, ret;
+
+	if (!cs35l41->calibration_firmware)
+		return 0;
+	WRITE_ONCE(cs35l41->calibration_loaded, false);
+	if (dsp->fw != 9) {
+		ret = -EINVAL;
+		goto mute;
+	}
+	/* Per-device factory data, provisioned separately from distributable tuning. */
+	ret = request_firmware_direct(&fw, cs35l41->calibration_firmware, cs35l41->dev);
+	if (ret)
+		goto mute;
+	if (fw->size != sizeof(u32)) {
+		ret = -EINVAL;
+		release_firmware(fw);
+		goto mute;
+	}
+	calr = get_unaligned_le32(fw->data);
+	release_firmware(fw);
+	if (!calr || calr > INT_MAX) {
+		ret = -ERANGE;
+		goto mute;
+	}
+	want[0] = cpu_to_be32(calr);
+	want[1] = cpu_to_be32(calr + 1);
+	want[2] = cpu_to_be32(1);
+	/* Vendor applies these before core start. Writing after start races the
+	 * firmware's selection of factory versus default speaker calibration.
+	 * STATUS is committed last; post_run verifies the completed memory sync.
+	 */
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		ctl[i] = cs_dsp_get_ctl(&dsp->cs_dsp, names[i], WMFW_ADSP2_XM, 0xcd);
+		/* These three legacy controls have flags=0 in v0.60 WMFW.
+		 * Cache here; cs_dsp_run synchronizes them before start_core.
+		 */
+		ret = cs_dsp_coeff_write_ctrl(ctl[i], 0, &want[i], sizeof(want[i]));
+		if (ret < 0)
+			goto mute;
+	}
+	cs35l41->calibration_r = calr;
+	return 0;
+
+mute:
+	regmap_update_bits(cs35l41->regmap, CS35L41_AMP_DIG_VOL_CTRL,
+			   CS35L41_AMP_PCM_VOL_MASK,
+			   CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT);
+	dev_err(cs35l41->dev, "Speaker calibration not ready: %d\n", ret);
+	return ret;
+}
+
+static int cs35l41_calibration_post_run(struct wm_adsp *dsp)
+{
+	static const char * const names[] = { "CAL_R", "CAL_CHECKSUM", "CAL_STATUS" };
+	struct cs35l41_private *cs35l41 = container_of(dsp, struct cs35l41_private, dsp);
+	struct cs_dsp_coeff_ctl *ctl;
+	__be32 want[] = { cpu_to_be32(cs35l41->calibration_r),
+			cpu_to_be32(cs35l41->calibration_r + 1), cpu_to_be32(1) };
+	__be32 got;
+	int i, ret;
+
+	if (!cs35l41->calibration_firmware)
+		return 0;
+	/* These flags=0 controls read hardware once running. Verify the pre-core
+	 * sync, not firmware adoption: that follows the complete playback start.
+	 * Blocking on CAL_R_SELECTED here prevents that later lifecycle stage.
+	 */
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		ctl = cs_dsp_get_ctl(&dsp->cs_dsp, names[i], WMFW_ADSP2_XM, 0xcd);
+		ret = cs_dsp_coeff_read_ctrl(ctl, 0, &got, sizeof(got));
+		if (ret || got != want[i]) {
+			regmap_update_bits(cs35l41->regmap, CS35L41_AMP_DIG_VOL_CTRL,
+					   CS35L41_AMP_PCM_VOL_MASK,
+					   CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT);
+			dev_err(cs35l41->dev, "Speaker calibration load not verified: %d\n",
+				ret ? ret : -EIO);
+			return ret ? ret : -EIO;
+		}
+	}
+	WRITE_ONCE(cs35l41->calibration_loaded, true);
+	return 0;
+}
+
 static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 {
 	struct wm_adsp *dsp;
@@ -1089,6 +1261,9 @@ static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 	dsp = &cs35l41->dsp;
 	dsp->part = "cs35l41";
 	dsp->fw = 9; /* 9 is WM_ADSP_FW_SPK_PROT in wm_adsp.c */
+	dsp->pre_run = cs35l41_calibration_pre_run;
+	dsp->post_run = cs35l41_calibration_post_run;
+	dsp->post_stop = cs35l41_calibration_post_stop;
 	dsp->toggle_preload = true;
 
 	cs35l41_configure_cs_dsp(cs35l41->dev, cs35l41->regmap, &dsp->cs_dsp);
@@ -1334,6 +1509,13 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 	if (ret < 0)
 		goto err;
 
+	ret = device_property_read_string(cs35l41->dev, "cirrus,calibration-firmware",
+					  &cs35l41->calibration_firmware);
+	if (ret) {
+		cs35l41->calibration_firmware = NULL;
+		ret = 0;
+	}
+
 	ret = cs35l41_dsp_init(cs35l41);
 	if (ret < 0)
 		goto err;
@@ -1497,3 +1679,4 @@ EXPORT_GPL_DEV_PM_OPS(cs35l41_pm_ops) = {
 MODULE_DESCRIPTION("ASoC CS35L41 driver");
 MODULE_AUTHOR("David Rhodes, Cirrus Logic Inc, <david.rhodes@cirrus.com>");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("FW_CS_DSP");
