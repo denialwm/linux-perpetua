@@ -1265,6 +1265,12 @@
 };
 
 &sound {
+	/*
+	 * The SoundWire master gives each WCD937x port its own channel mask,
+	 * so ADC2 (codec port 2, mapped to master port 1) arrives as master
+	 * port 1 channel 1, the same TX macro input as ADC1 (SWR_MIC0): both
+	 * microphones feed "TX SWR_ADC0", one at a time.
+	 */
 	audio-routing =
 		"AMIC1", "MIC BIAS1",
 		"AMIC2", "MIC BIAS2",
@@ -1273,7 +1279,7 @@
 		"IN2_HPHR", "HPHR_OUT",
 		"IN3_AUX", "AUX_OUT",
 		"TX SWR_ADC0", "ADC1_OUTPUT",
-		"TX SWR_ADC1", "ADC2_OUTPUT";
+		"TX SWR_ADC0", "ADC2_OUTPUT";
 
 	mm2-dai-link {
 		link-name = "MultiMedia2";
