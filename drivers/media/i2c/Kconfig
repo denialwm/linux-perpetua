@@ -702,6 +702,16 @@ config VIDEO_OV2740
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov2740.
 
+config VIDEO_OV32B40
+	tristate "OmniVision OV32B40 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the OmniVision OV32B40 32MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov32b40.
+
 config VIDEO_OV4689
 	tristate "OmniVision OV4689 sensor support"
 	depends on GPIOLIB
