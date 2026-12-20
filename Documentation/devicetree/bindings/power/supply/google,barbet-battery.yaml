@@ -10,7 +10,9 @@ description: |
   A voltage-only gauge for the Pixel 5a battery. It reads the PM7250B VADC
   battery voltage channel and reports the state of charge from the
   open-circuit voltage curve of its monitored-battery, or without one over a
-  linear window between the two voltage properties. The status follows the
+  linear window between the two voltage properties. With the QGauge and a
+  monitored-battery resistance, the terminal voltage is corrected to open
+  circuit for the current's drop across the cell. The status follows the
   PM7250B charger when it is present.
 
 allOf:
