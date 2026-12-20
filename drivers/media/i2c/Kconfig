@@ -1135,10 +1135,10 @@ config VIDEO_AD5820
 	  It is used for example in Nokia N900 (RX-51).
 
 config VIDEO_LC898217
-	tristate "ON Semiconductor LC898217 lens voice coil support"
+	tristate "ON Semiconductor LC898217/LC898217XC lens voice coil support"
 	help
-	  This is a driver for the ON Semiconductor LC898217 closed-loop
-	  Hall voice coil motor lens actuator.
+	  This is a driver for the ON Semiconductor LC898217 and LC898217XC
+	  closed-loop lens voice coil motor actuators.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called lc898217.
