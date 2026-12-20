@@ -191,6 +191,7 @@ struct qcom_flash_led {
 	bool				enabled;
 	bool				torch_enabled;
 	bool				strobing;
+	bool				torch_ires_12p5ma;
 };
 
 static int set_flash_module_en(struct qcom_flash_led *led, bool en)
@@ -215,6 +216,12 @@ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
 	mutex_unlock(&flash_data->lock);
 
 	return rc;
+}
+
+/* The torch's total current step over all its channels, in uA. */
+static u32 qcom_flash_torch_step_ua(struct qcom_flash_led *led)
+{
+	return (led->torch_ires_12p5ma ? FLASH_IRES_UA : TORCH_IRES_UA) * led->chan_count;
 }
 
 static int update_allowed_flash_current(struct qcom_flash_led *led, u32 *current_ma, bool strobe)
@@ -314,6 +321,9 @@ static int update_allowed_flash_current(struct qcom_flash_led *led, u32 *current
 		avail_ma = therm_ma - flash_data->total_ma;
 
 	*current_ma = min_t(u32, *current_ma, avail_ma);
+	/* At 12.5 mA resolution, account only for whole hardware steps. */
+	if (led->torch_ires_12p5ma)
+		*current_ma = rounddown(*current_ma, qcom_flash_torch_step_ua(led) / UA_PER_MA);
 	led->current_in_use_ma = *current_ma;
 	flash_data->total_ma += led->current_in_use_ma;
 
@@ -350,6 +360,9 @@ static int set_flash_current(struct qcom_flash_led *led, u32 current_ma, enum le
 	 * IRESOLUTION and ITARGET registers accordingly.
 	 */
 	itarg_ua = (current_ma * UA_PER_MA) / led->chan_count + 1;
+	/* Some boards' LEDs stay dark at the 5 mA torch resolution */
+	if (mode == TORCH_MODE && led->torch_ires_12p5ma)
+		mode = FLASH_MODE;
 	ires_ua = (mode == FLASH_MODE) ? FLASH_IRES_UA : TORCH_IRES_UA;
 
 	for (i = 0; i < led->chan_count; i++) {
@@ -477,6 +490,7 @@ static int qcom_flash_timeout_set(struct led_classdev_flash *fled_cdev, u32 time
 static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool state)
 {
 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+	/* Derating limits this strobe only, not the configured current. */
 	u32 current_ma = led->flash_current_ma;
 	int rc;
 
@@ -489,6 +503,12 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
 	rc = update_allowed_flash_current(led, &current_ma, state);
 	if (rc < 0)
 		return rc;
+
+	/* No room left for one whole 12.5 mA step: do not strobe. */
+	if (state && led->torch_ires_12p5ma && !current_ma) {
+		rc = set_flash_module_en(led, false);
+		return rc ? rc : -EBUSY;
+	}
 
 	rc = set_flash_current(led, current_ma, FLASH_MODE);
 	if (rc)
@@ -625,9 +645,26 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 			return rc;
 	}
 
+	/* A dim request still needs one whole 12.5 mA step per channel. */
+	if (enable && led->torch_ires_12p5ma)
+		current_ma = max(current_ma, qcom_flash_torch_step_ua(led) / UA_PER_MA);
+
 	rc = update_allowed_flash_current(led, &current_ma, enable);
 	if (rc < 0)
 		return rc;
+
+	/* No room left for one step: keep the torch off. */
+	if (enable && led->torch_ires_12p5ma && !current_ma) {
+		if (led->torch_enabled) {
+			rc = set_flash_strobe(led, SW_STROBE, false);
+			if (!rc)
+				rc = set_flash_module_en(led, false);
+			if (rc)
+				return rc;
+			led->torch_enabled = false;
+		}
+		return -EBUSY;
+	}
 
 	rc = set_flash_current(led, current_ma, TORCH_MODE);
 	if (rc)
@@ -685,6 +722,7 @@ qcom_flash_intensity_to_led_brightness(struct v4l2_flash *v4l2_flash, s32 intens
 	if (!current_ma)
 		return LED_OFF;
 
+	/* Round up, so the brightness maps back to at least this current. */
 	return DIV_ROUND_UP(current_ma * LED_FULL, led->max_torch_current_ma);
 }
 
@@ -694,7 +732,11 @@ static s32 qcom_flash_brightness_to_led_intensity(struct v4l2_flash *v4l2_flash,
 	struct led_classdev_flash *fled_cdev = v4l2_flash->fled_cdev;
 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
 
-	return (brightness * led->max_torch_current_ma * UA_PER_MA) / LED_FULL;
+	u32 step = qcom_flash_torch_step_ua(led);
+	u32 ua = (brightness * led->max_torch_current_ma * UA_PER_MA) / LED_FULL;
+
+	/* Report a value on the advertised intensity grid. */
+	return DIV_ROUND_CLOSEST(ua, step) * step;
 }
 
 static const struct v4l2_flash_ops qcom_v4l2_flash_ops = {
@@ -718,8 +760,8 @@ qcom_flash_v4l2_init(struct device *dev, struct qcom_flash_led *led, struct fwno
 	if (!(led->flash.led_cdev.flags & LED_DEV_CAP_FLASH))
 		return 0;
 
-	intensity->min = intensity->step = TORCH_IRES_UA * led->chan_count;
-	intensity->max = led->max_torch_current_ma * UA_PER_MA;
+	intensity->min = intensity->step = qcom_flash_torch_step_ua(led);
+	intensity->max = rounddown(led->max_torch_current_ma * UA_PER_MA, intensity->step);
 	intensity->val = min_t(u32, intensity->max, TORCH_CURRENT_DEFAULT_UA);
 
 	strscpy(v4l2_cfg.dev_name, led->flash.led_cdev.dev->kobj.name,
@@ -806,6 +848,18 @@ static int qcom_flash_register_led_device(struct device *dev,
 
 	current_ua = min_t(u32, current_ua, TORCH_CURRENT_MAX_UA * led->chan_count);
 	led->max_torch_current_ma = current_ua / UA_PER_MA;
+	led->torch_ires_12p5ma = fwnode_property_read_bool(node, "qcom,torch-ires-12p5ma");
+	/*
+	 * The driver counts current in mA: the 12.5 mA resolution needs an
+	 * even channel count, so that every step is a whole mA, and room for
+	 * one step.
+	 */
+	if (led->torch_ires_12p5ma &&
+	    (led->chan_count % 2 || current_ua < FLASH_IRES_UA * led->chan_count)) {
+		dev_err(dev, "qcom,torch-ires-12p5ma needs 2 or 4 channels and %u uA\n",
+			FLASH_IRES_UA * led->chan_count);
+		return -EINVAL;
+	}
 
 	torch_clamp = (current_ua / led->chan_count) / TORCH_IRES_UA;
 	if (torch_clamp != 0)
