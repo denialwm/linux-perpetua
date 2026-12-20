@@ -1839,6 +1839,8 @@
 };
 
 &pcie0 {
+	/* WCN7860 runs at Gen2 on the vendor stack, which CESTA needs */
+	max-link-speed = <2>;
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
 
