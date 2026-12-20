@@ -2490,12 +2490,8 @@ static int tx_macro_probe(struct platform_device *pdev)
 	if (ret)
 		goto err;
 
-	ret = devm_pm_clk_create(dev);
+	ret = lpass_macro_pm_clks_init(dev);
 	if (ret)
-		goto err;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
 		goto err;
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
@@ -2554,6 +2550,13 @@ static void tx_macro_remove(struct platform_device *pdev)
 	lpass_macro_pds_exit(tx->pds);
 }
 
+static int tx_macro_set_clocks(struct tx_macro *tx, bool enable)
+{
+	struct clk *clks[] = { tx->macro, tx->dcodec, tx->mclk, tx->npl, tx->fsgen };
+
+	return lpass_macro_pm_clks_set(tx->dev, clks, ARRAY_SIZE(clks), enable);
+}
+
 static int tx_macro_runtime_suspend(struct device *dev)
 {
 	struct tx_macro *tx = dev_get_drvdata(dev);
@@ -2561,7 +2564,7 @@ static int tx_macro_runtime_suspend(struct device *dev)
 
 	regcache_cache_only(tx->regmap, true);
 
-	ret = pm_clk_suspend(dev);
+	ret = tx_macro_set_clocks(tx, false);
 	if (ret) {
 		regcache_cache_only(tx->regmap, false);
 		return ret;
@@ -2577,7 +2580,7 @@ static int tx_macro_runtime_resume(struct device *dev)
 	struct tx_macro *tx = dev_get_drvdata(dev);
 	int ret;
 
-	ret = pm_clk_resume(dev);
+	ret = tx_macro_set_clocks(tx, true);
 	if (ret) {
 		regcache_cache_only(tx->regmap, true);
 		regcache_mark_dirty(tx->regmap);
@@ -2589,7 +2592,7 @@ static int tx_macro_runtime_resume(struct device *dev)
 	if (ret) {
 		regcache_cache_only(tx->regmap, true);
 		regcache_mark_dirty(tx->regmap);
-		pm_clk_suspend(dev);
+		tx_macro_set_clocks(tx, false);
 		return ret;
 	}
 

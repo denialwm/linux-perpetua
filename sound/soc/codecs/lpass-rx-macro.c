@@ -3892,12 +3892,8 @@ static int rx_macro_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = devm_pm_clk_create(dev);
+	ret = lpass_macro_pm_clks_init(dev);
 	if (ret)
-		return ret;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
 		return ret;
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
@@ -3968,6 +3964,13 @@ static const struct of_device_id rx_macro_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, rx_macro_dt_match);
 
+static int rx_macro_set_clocks(struct rx_macro *rx, bool enable)
+{
+	struct clk *clks[] = { rx->macro, rx->dcodec, rx->mclk, rx->npl, rx->fsgen };
+
+	return lpass_macro_pm_clks_set(rx->dev, clks, ARRAY_SIZE(clks), enable);
+}
+
 static int rx_macro_runtime_suspend(struct device *dev)
 {
 	struct rx_macro *rx = dev_get_drvdata(dev);
@@ -3975,7 +3978,7 @@ static int rx_macro_runtime_suspend(struct device *dev)
 
 	regcache_cache_only(rx->regmap, true);
 
-	ret = pm_clk_suspend(dev);
+	ret = rx_macro_set_clocks(rx, false);
 	if (ret) {
 		regcache_cache_only(rx->regmap, false);
 		return ret;
@@ -3991,7 +3994,7 @@ static int rx_macro_runtime_resume(struct device *dev)
 	struct rx_macro *rx = dev_get_drvdata(dev);
 	int ret;
 
-	ret = pm_clk_resume(dev);
+	ret = rx_macro_set_clocks(rx, true);
 	if (ret) {
 		regcache_cache_only(rx->regmap, true);
 		regcache_mark_dirty(rx->regmap);
@@ -4003,7 +4006,7 @@ static int rx_macro_runtime_resume(struct device *dev)
 	if (ret) {
 		regcache_cache_only(rx->regmap, true);
 		regcache_mark_dirty(rx->regmap);
-		pm_clk_suspend(dev);
+		rx_macro_set_clocks(rx, false);
 		return ret;
 	}
 
