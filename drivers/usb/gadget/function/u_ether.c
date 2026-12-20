@@ -1180,6 +1180,18 @@ struct net_device *gether_connect(struct gether *link)
 
 		spin_lock(&dev->lock);
 		dev->port_usb = link;
+		/*
+		 * A suspend can reach this link while it is not connected: a
+		 * host that sets the configuration without enabling the data
+		 * interface (UEFI firmware enumerating USB devices does this)
+		 * and then suspends the bus leaves is_suspend set, and the bus
+		 * reset that follows does not clear it, because the endpoints
+		 * were never enabled and gether_disconnect() is not called.
+		 * A connect starts a new session with the host, so start it
+		 * resumed; otherwise the first transmit stops the queue and
+		 * nothing restarts it.
+		 */
+		link->is_suspend = false;
 		if (netif_running(dev->net)) {
 			if (link->open)
 				link->open(link);
