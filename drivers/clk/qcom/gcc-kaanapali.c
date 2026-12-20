@@ -3140,7 +3140,7 @@ static struct gdsc gcc_pcie_0_gdsc = {
 		.name = "gcc_pcie_0_gdsc",
 	},
 	.pwrsts = PWRSTS_RET_ON,
-	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE | HW_CTRL_VOTE,
 };
 
 static struct gdsc gcc_pcie_0_phy_gdsc = {
