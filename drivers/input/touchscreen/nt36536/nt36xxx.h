@@ -133,6 +133,8 @@ struct nvt_ts_data {
 	/* Serializes panel ownership, resource readiness and wake commit. */
 	spinlock_t lifecycle_lock;
 	bool is_panel_follower;
+	/* DT marks the controller as an NT36532 that uses the liuqin follower path. */
+	bool nt36532;
 	bool resources_ready;
 	bool stopping;
 	bool touch_awake;
