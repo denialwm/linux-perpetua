@@ -1254,10 +1254,15 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* yupik pm8350c_bob: 3.008-3.960 V */
+		/*
+		 * yupik pm8350c_bob: 3.008-3.960 V, started at 3.296 V
+		 * (qcom,init-voltage). The PM8350C flash LED runs from BOB and
+		 * the upstream flash driver votes no voltage: at 3.008 V the
+		 * torch is enabled but stays dark. Hold stock's 3.296 V.
+		 */
 		vreg_bob: bob {
 			regulator-name = "vreg_bob";
-			regulator-min-microvolt = <3008000>;
+			regulator-min-microvolt = <3296000>;
 			regulator-max-microvolt = <3960000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
