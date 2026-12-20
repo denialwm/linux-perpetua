@@ -815,8 +815,67 @@ reset_msi_config:
 	return ret;
 }
 
+static irqreturn_t ath12k_pci_wake_irq_handler(int irq, void *data)
+{
+	struct ath12k_base *ab = data;
+
+	ath12k_dbg(ab, ATH12K_DBG_PCI, "wake msi\n");
+
+	if (READ_ONCE(ab->wow.wake_armed))
+		pm_wakeup_dev_event(ab->dev, 0, true);
+
+	return IRQ_HANDLED;
+}
+
+static int ath12k_pci_wake_irq_request(struct ath12k_pci *ab_pci)
+{
+	const struct ath12k_msi_config *msi_config = ab_pci->msi_config;
+	struct ath12k_base *ab = ab_pci->ab;
+	unsigned int vector;
+	int i, irq, ret;
+
+	if (!test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags))
+		return 0;
+
+	for (i = 0; i < msi_config->total_users; i++)
+		if (!strcmp(msi_config->users[i].name, "WAKE"))
+			break;
+	if (i == msi_config->total_users)
+		return 0;
+
+	vector = msi_config->users[i].base_vector;
+	irq = ath12k_pci_get_msi_irq(ab->dev, vector);
+	if (irq < 0)
+		return irq;
+
+	/*
+	 * The firmware signals a WoW wakeup with this MSI while the system is
+	 * in s2idle. MSI controllers usually cannot arm an MSI as a wakeup
+	 * interrupt, so keep it enabled through suspend and report the wakeup
+	 * from the handler.
+	 */
+	ret = request_irq(irq, ath12k_pci_wake_irq_handler, IRQF_NO_SUSPEND,
+			  "ath12k_wake", ab);
+	if (ret) {
+		ath12k_err(ab, "failed to request wake irq %d: %d\n", irq, ret);
+		return ret;
+	}
+
+	ab_pci->wake_irq = irq;
+	ab->wake_msi = ab_pci->msi_ep_base_data + vector;
+	ab->wake_msi_valid = true;
+
+	return 0;
+}
+
 static void ath12k_pci_msi_free(struct ath12k_pci *ab_pci)
 {
+	if (ab_pci->wake_irq) {
+		free_irq(ab_pci->wake_irq, ab_pci->ab);
+		ab_pci->wake_irq = 0;
+		ab_pci->ab->wake_msi_valid = false;
+	}
+
 	pci_free_irq_vectors(ab_pci->pdev);
 }
 
@@ -1597,6 +1656,10 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		ath12k_err(ab, "failed to alloc msi: %d\n", ret);
 		goto err_pci_free_region;
 	}
+
+	ret = ath12k_pci_wake_irq_request(ab_pci);
+	if (ret)
+		goto err_pci_msi_free;
 
 	ret = ath12k_core_pre_init(ab);
 	if (ret)

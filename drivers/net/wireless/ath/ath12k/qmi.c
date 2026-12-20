@@ -2539,6 +2539,11 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 	req.bdf_support_valid = 1;
 	req.bdf_support = 1;
 
+	if (ab->wake_msi_valid) {
+		req.wake_msi_valid = 1;
+		req.wake_msi = ab->wake_msi;
+	}
+
 	if (ab->hw_params->fw.m3_loader == ath12k_m3_fw_loader_driver) {
 		req.m3_support_valid = 1;
 		req.m3_support = 1;
