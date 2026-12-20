@@ -1924,7 +1924,19 @@
 	};
 };
 
+&pmih0108_gpios {
+	charger_therm_default: charger-therm-default-state {
+		pins = "gpio6", "gpio12", "gpio15", "gpio16", "gpio18";
+		function = "normal";
+		bias-high-impedance;
+		bias-disable;
+	};
+};
+
 &pmk8550_vadc {
+	pinctrl-0 = <&charger_therm_default>;
+	pinctrl-names = "default";
+
 	channel@44 {
 		reg = <0x44>;
 		label = "xo_therm";
