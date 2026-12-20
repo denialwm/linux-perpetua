@@ -3017,6 +3017,122 @@ static struct gdsc titan_top_gdsc = {
 	.pwrsts = PWRSTS_OFF_ON,
 };
 
+static struct gdsc sm8475_titan_top_gdsc;
+
+static struct gdsc sm8475_bps_gdsc = {
+	.gdscr = 0x10004,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "bps_gdsc",
+	},
+	.flags = HW_CTRL | POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_ipe_0_gdsc = {
+	.gdscr = 0x10078,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "ipe_0_gdsc",
+	},
+	.flags = HW_CTRL | POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_sbi_gdsc = {
+	.gdscr = 0x100d0,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "sbi_gdsc",
+	},
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_ife_0_gdsc = {
+	.gdscr = 0x11004,
+	.pd = { .name = "ife_0_gdsc" },
+	.flags = RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_ife_1_gdsc = {
+	.gdscr = 0x12004,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "ife_1_gdsc",
+	},
+	.flags = RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_ife_2_gdsc = {
+	.gdscr = 0x12050,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "ife_2_gdsc",
+	},
+	.flags = RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_sfe_0_gdsc = {
+	.gdscr = 0x13050,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "sfe_0_gdsc",
+	},
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_sfe_1_gdsc = {
+	.gdscr = 0x13098,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "sfe_1_gdsc",
+	},
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+	.parent = &sm8475_titan_top_gdsc.pd,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
+static struct gdsc sm8475_titan_top_gdsc = {
+	.gdscr = 0x131dc,
+	.pd = {
+		.name = "titan_top_gdsc",
+	},
+	/* Preserve cape firmware timing: GDSCR boots as 0x22f001. */
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.needs_icc = true,
+	.icc_path_index = 0,
+	.flags = RETAIN_FF_ENABLE,
+	.pwrsts = PWRSTS_OFF_ON,
+};
+
 static struct gdsc *cam_cc_sm8450_gdscs[] = {
 	[BPS_GDSC] = &bps_gdsc,
 	[IPE_0_GDSC] = &ipe_0_gdsc,
@@ -3058,6 +3174,20 @@ MODULE_DEVICE_TABLE(of, cam_cc_sm8450_match_table);
 static int cam_cc_sm8450_probe(struct platform_device *pdev)
 {
 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8475-camcc")) {
+		/*
+		 * SM8475 needs its own GDSC timing, retention and interconnect
+		 * vote; the shared SM8450 structures stay unchanged.
+		 */
+		cam_cc_sm8450_gdscs[BPS_GDSC] = &sm8475_bps_gdsc;
+		cam_cc_sm8450_gdscs[IPE_0_GDSC] = &sm8475_ipe_0_gdsc;
+		cam_cc_sm8450_gdscs[SBI_GDSC] = &sm8475_sbi_gdsc;
+		cam_cc_sm8450_gdscs[IFE_0_GDSC] = &sm8475_ife_0_gdsc;
+		cam_cc_sm8450_gdscs[IFE_1_GDSC] = &sm8475_ife_1_gdsc;
+		cam_cc_sm8450_gdscs[IFE_2_GDSC] = &sm8475_ife_2_gdsc;
+		cam_cc_sm8450_gdscs[SFE_0_GDSC] = &sm8475_sfe_0_gdsc;
+		cam_cc_sm8450_gdscs[SFE_1_GDSC] = &sm8475_sfe_1_gdsc;
+		cam_cc_sm8450_gdscs[TITAN_TOP_GDSC] = &sm8475_titan_top_gdsc;
+
 		/* Update CAMCC PLL0 */
 		cam_cc_pll0.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
 		cam_cc_pll0_out_even.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
