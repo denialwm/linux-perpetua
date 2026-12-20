@@ -949,6 +949,8 @@ struct ath12k_base {
 	bool power_save_blocked;
 	/* The host holds the link through suspend (Qualcomm PCIe DRV). */
 	bool suspend_keeps_link;
+	/* ... and does so whether or not the device is armed for wakeup. */
+	bool suspend_keeps_link_always;
 	/*
 	 * The host powers the link off in system suspend: a device tree host
 	 * without PCIe DRV, such as a Qualcomm DWC controller. An ACPI host

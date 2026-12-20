@@ -1603,6 +1603,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	ab->dev = &pdev->dev;
 	host = pci_find_host_bridge(pdev->bus);
 	ab->suspend_keeps_link = host->suspend_keeps_link;
+	ab->suspend_keeps_link_always = host->suspend_keeps_link_always;
 	ab->suspend_drops_link = !host->suspend_keeps_link &&
 				 dev_of_node(host->dev.parent);
 	ab_pci = ath12k_pci_priv(ab);
