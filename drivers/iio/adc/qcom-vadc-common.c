@@ -545,6 +545,13 @@ static int qcom_vadc7_scale_hw_calib_therm(
 	resistance *= R_PU_100K;
 	resistance = div64_s64(resistance, data->full_scale_code_raw - adc_code);
 
+	/*
+	 * With a 16-bit full scale, the codes just below it give more than
+	 * INT_MAX ohms. Saturate, so an open thermistor reads cold instead of
+	 * wrapping to the hot end of the table.
+	 */
+	resistance = min_t(s64, resistance, INT_MAX);
+
 	ret = qcom_vadc_map_voltage_temp(adcmap7_100k,
 				 ARRAY_SIZE(adcmap7_100k),
 				 resistance, &result);

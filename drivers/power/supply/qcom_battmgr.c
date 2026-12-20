@@ -35,6 +35,7 @@ enum qcom_battmgr_variant {
 	QCOM_BATTMGR_SM8350,
 	QCOM_BATTMGR_SM8550,
 	QCOM_BATTMGR_X1E80100,
+	ASUS_BATTMGR_AI2202,
 	OPLUS_BATTMGR_KAANAPALI,
 	OPLUS_BATTMGR_SM8350,
 	OPLUS_BATTMGR_SM8550,
@@ -133,6 +134,13 @@ enum qcom_battmgr_variant {
 #define CHARGE_CTRL_END_THR_MIN		55
 #define CHARGE_CTRL_END_THR_MAX		100
 #define CHARGE_CTRL_DELTA_SOC		5
+#define HOST_CTRL_START_THR_MIN		5
+#define HOST_CTRL_END_THR_MIN		10
+
+#define PMIC_GLINK_OWNER_ASUS_OEM	0x800e
+#define ASUS_OEM_WRITE_BUFFER		0x10001
+#define ASUS_OEM_USBIN_SUSPEND_EN	4
+#define ASUS_OEM_DATA_WORDS		16
 
 /*
  * A held charge carries the system only while the source covers the load:
@@ -230,6 +238,13 @@ struct qcom_battmgr_oplus_buffer_request {
 struct qcom_battmgr_oplus_buffer_response {
 	struct pmic_glink_hdr hdr;
 	__le32 data[128];
+	__le32 data_size;
+};
+
+struct qcom_battmgr_asus_oem_write {
+	struct pmic_glink_hdr hdr;
+	__le32 property;
+	__le32 data[ASUS_OEM_DATA_WORDS];
 	__le32 data_size;
 };
 
@@ -580,6 +595,7 @@ struct qcom_battmgr {
 	 * Applied as a charge current limit of 0.
 	 */
 	bool charge_inhibited;
+	bool force_discharge;
 	/*
 	 * The battery fell below charge_hold_floor and has not yet climbed
 	 * CHARGE_HOLD_FLOOR_MARGIN above it: a held charge charges again.
@@ -1051,6 +1067,12 @@ static bool qcom_battmgr_thresholds_kept(struct qcom_battmgr *battmgr)
 	return end && end < 100;
 }
 
+static bool qcom_battmgr_has_charge_hold(struct qcom_battmgr *battmgr)
+{
+	return battmgr->variant == QCOM_BATTMGR_SM8550 ||
+	       battmgr->variant == ASUS_BATTMGR_AI2202;
+}
+
 /*
  * Called with @battmgr->lock held. Follows the battery level against the
  * thresholds: held from the end threshold, charging again below the start
@@ -1262,6 +1284,19 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	enum qcom_battmgr_unit unit = battmgr->unit;
 	int ret;
 
+	if (battmgr->variant == ASUS_BATTMGR_AI2202) {
+		switch (psp) {
+		case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+			val->intval = READ_ONCE(battmgr->info.charge_ctrl_start);
+			return 0;
+		case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+			val->intval = READ_ONCE(battmgr->info.charge_ctrl_end);
+			return 0;
+		default:
+			break;
+		}
+	}
+
 	/* The host's charge policy, which needs no firmware to read. */
 	if (battmgr->variant == OPLUS_BATTMGR_SM8750 ||
 	    battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
@@ -1285,9 +1320,12 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 
 	/* The host's charge hold, which the firmware does not report back. */
 	if (psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR) {
-		val->intval = READ_ONCE(battmgr->charge_inhibited) ?
-			      POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
-			      POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		if (READ_ONCE(battmgr->force_discharge))
+			val->intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+		else if (READ_ONCE(battmgr->charge_inhibited))
+			val->intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		else
+			val->intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
 		return 0;
 	}
 
@@ -1493,16 +1531,22 @@ static int qcom_battmgr_set_charge_control(struct qcom_battmgr *battmgr,
 		.delta_soc = cpu_to_le32(delta_soc),
 	};
 
+	if (battmgr->variant == ASUS_BATTMGR_AI2202)
+		return 0;
+
 	return qcom_battmgr_request(battmgr, &request, sizeof(request));
 }
 
 static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr, int start_soc)
 {
+	int min_soc = battmgr->variant == ASUS_BATTMGR_AI2202 ? HOST_CTRL_START_THR_MIN :
+		      CHARGE_CTRL_START_THR_MIN;
 	u32 target_soc, delta_soc;
 	int ret;
 
-	start_soc = clamp(start_soc, CHARGE_CTRL_START_THR_MIN, CHARGE_CTRL_START_THR_MAX);
+	start_soc = clamp(start_soc, min_soc, CHARGE_CTRL_START_THR_MAX);
 
+	mutex_lock(&battmgr->lock);
 	/*
 	 * If the new start threshold is larger than the old end threshold,
 	 * move the end threshold one step (DELTA_SOC) after the new start
@@ -1514,18 +1558,17 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 		delta_soc = target_soc - start_soc;
 		delta_soc = min_t(u32, delta_soc, CHARGE_CTRL_DELTA_SOC);
 	} else {
-		target_soc =  battmgr->info.charge_ctrl_end;
+		target_soc = battmgr->info.charge_ctrl_end;
 		delta_soc = battmgr->info.charge_ctrl_end - start_soc;
 	}
 
-	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, target_soc, delta_soc);
-	if (!ret || battmgr->variant == QCOM_BATTMGR_SM8550) {
-		battmgr->info.charge_ctrl_start = start_soc;
+	if (!ret || qcom_battmgr_has_charge_hold(battmgr)) {
+		WRITE_ONCE(battmgr->info.charge_ctrl_start, start_soc);
 		WRITE_ONCE(battmgr->info.charge_ctrl_end, target_soc);
 	}
 	mutex_unlock(&battmgr->lock);
-	if (battmgr->variant == QCOM_BATTMGR_SM8550)
+	if (qcom_battmgr_has_charge_hold(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	return 0;
@@ -1533,27 +1576,29 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 
 static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, int end_soc)
 {
+	int min_soc = battmgr->variant == ASUS_BATTMGR_AI2202 ? HOST_CTRL_END_THR_MIN :
+		      CHARGE_CTRL_END_THR_MIN;
 	u32 delta_soc = CHARGE_CTRL_DELTA_SOC;
 	int ret;
 
-	end_soc = clamp(end_soc, CHARGE_CTRL_END_THR_MIN, CHARGE_CTRL_END_THR_MAX);
+	end_soc = clamp(end_soc, min_soc, CHARGE_CTRL_END_THR_MAX);
 
+	mutex_lock(&battmgr->lock);
 	if (battmgr->info.charge_ctrl_start && end_soc > battmgr->info.charge_ctrl_start)
 		delta_soc = end_soc - battmgr->info.charge_ctrl_start;
 
-	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_set_charge_control(battmgr, end_soc, delta_soc);
 	/*
 	 * On SM8550 the host holds the charge at the end threshold itself, so
 	 * it keeps the thresholds even where the firmware refuses them, as
 	 * Motorola's does.
 	 */
-	if (!ret || battmgr->variant == QCOM_BATTMGR_SM8550) {
-		battmgr->info.charge_ctrl_start = end_soc - delta_soc;
+	if (!ret || qcom_battmgr_has_charge_hold(battmgr)) {
+		WRITE_ONCE(battmgr->info.charge_ctrl_start, end_soc - delta_soc);
 		WRITE_ONCE(battmgr->info.charge_ctrl_end, end_soc);
 	}
 	mutex_unlock(&battmgr->lock);
-	if (battmgr->variant == QCOM_BATTMGR_SM8550)
+	if (qcom_battmgr_has_charge_hold(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	return 0;
@@ -1563,6 +1608,11 @@ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *batt
 {
 	int ret;
 	u8 en, end_soc, start_soc, delta_soc;
+
+	if (battmgr->variant == ASUS_BATTMGR_AI2202) {
+		battmgr->info.charge_ctrl_end = CHARGE_CTRL_END_THR_MAX;
+		return 0;
+	}
 
 	ret = nvmem_cell_read_u8(battmgr->dev->parent, "charge_limit_en", &en);
 	if (!ret && en != 0) {
@@ -1590,17 +1640,54 @@ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *batt
 
 static int qcom_battmgr_apply_charge_limit(struct qcom_battmgr *battmgr);
 
+/* The OEM reply has its own owner and does not complete a battmgr request. */
+static int qcom_battmgr_asus_set_usbin_suspend(struct qcom_battmgr *battmgr, bool suspend)
+{
+	struct qcom_battmgr_asus_oem_write msg = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_ASUS_OEM),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(ASUS_OEM_WRITE_BUFFER),
+		.property = cpu_to_le32(ASUS_OEM_USBIN_SUSPEND_EN),
+		.data[0] = cpu_to_le32(suspend),
+		.data_size = cpu_to_le32(1),
+	};
+
+	static_assert(sizeof(msg) == 84);
+
+	guard(mutex)(&battmgr->send_lock);
+	if (battmgr->detached)
+		return -ENODEV;
+
+	return pmic_glink_send(battmgr->client, &msg, sizeof(msg));
+}
+
+static void qcom_battmgr_asus_resume_usb_input(void *data)
+{
+	struct qcom_battmgr *battmgr = data;
+
+	guard(mutex)(&battmgr->lock);
+	if (!battmgr->force_discharge)
+		return;
+
+	WRITE_ONCE(battmgr->force_discharge, false);
+	if (qcom_battmgr_asus_set_usbin_suspend(battmgr, false))
+		dev_warn(battmgr->dev, "failed to resume the USB input\n");
+}
+
 static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int behaviour)
 {
-	bool inhibited, was;
-	int ret;
+	bool force = behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+	bool inhibited = behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+	bool was;
+	int ret = 0;
 
 	switch (behaviour) {
 	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
-		inhibited = false;
-		break;
 	case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
-		inhibited = true;
+		break;
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE:
+		if (battmgr->variant != ASUS_BATTMGR_AI2202)
+			return -EINVAL;
 		break;
 	default:
 		return -EINVAL;
@@ -1613,14 +1700,30 @@ static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int b
 		qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
 	was = battmgr->charge_inhibited;
 	WRITE_ONCE(battmgr->charge_inhibited, inhibited);
-	ret = qcom_battmgr_apply_charge_limit(battmgr);
-	if (ret)
+	if (inhibited != was || (!force && !battmgr->force_discharge))
+		ret = qcom_battmgr_apply_charge_limit(battmgr);
+	if (ret) {
 		WRITE_ONCE(battmgr->charge_inhibited, was);
+		goto out_unlock;
+	}
+
+	if (force != battmgr->force_discharge) {
+		ret = qcom_battmgr_asus_set_usbin_suspend(battmgr, force);
+		if (ret) {
+			WRITE_ONCE(battmgr->charge_inhibited, was);
+			if (inhibited != was)
+				qcom_battmgr_apply_charge_limit(battmgr);
+			goto out_unlock;
+		}
+		WRITE_ONCE(battmgr->force_discharge, force);
+	}
+
+out_unlock:
 	mutex_unlock(&battmgr->lock);
 
 	if (!ret) {
 		/* While a source is attached, the hold work keeps it. */
-		if (inhibited && battmgr->variant == QCOM_BATTMGR_SM8550)
+		if ((inhibited || force) && qcom_battmgr_has_charge_hold(battmgr))
 			mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 		power_supply_changed(battmgr->bat_psy);
 	}
@@ -1844,6 +1947,19 @@ static const struct power_supply_desc qcom_sm8550_bat_psy_desc = {
 	.num_properties = ARRAY_SIZE(qcom_sm8550_bat_props),
 	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
 			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.get_property = qcom_battmgr_bat_get_property,
+	.set_property = qcom_battmgr_bat_set_property,
+	.property_is_writeable = qcom_battmgr_bat_is_writeable,
+};
+
+static const struct power_supply_desc asus_ai2202_bat_psy_desc = {
+	.name = "qcom-battmgr-bat",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = qcom_sm8550_bat_props,
+	.num_properties = ARRAY_SIZE(qcom_sm8550_bat_props),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE),
 	.get_property = qcom_battmgr_bat_get_property,
 	.set_property = qcom_battmgr_bat_set_property,
 	.property_is_writeable = qcom_battmgr_bat_is_writeable,
@@ -2809,8 +2925,7 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		}
 	}
 
-	/* Only Qualcomm's own firmware holds the charge by its current limit. */
-	if (battmgr->variant == QCOM_BATTMGR_SM8550 && battmgr->bat_psy) {
+	if (qcom_battmgr_has_charge_hold(battmgr) && battmgr->bat_psy) {
 		switch (notification) {
 		case NOTIF_BAT_STATUS:
 		case NOTIF_BAT_PROPERTY:
@@ -2823,7 +2938,9 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			fallthrough;
 		case NOTIF_USB_PROPERTY:
 		case NOTIF_WLS_PROPERTY:
-			mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
+			/* USBIN suspend can generate its own USB notification. */
+			if (!READ_ONCE(battmgr->force_discharge))
+				mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 			break;
 		}
 	}
@@ -3441,7 +3558,7 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 	struct qcom_battmgr *battmgr = container_of(to_delayed_work(work),
 						    struct qcom_battmgr, hold_work);
 	struct qcom_battmgr_charge_limit *limit = &battmgr->charge_limit;
-	bool online, keep = false, changed = false;
+	bool online, resend = false, changed = false, keep, thresholds;
 
 	mutex_lock(&battmgr->lock);
 	/* The enable worker sends the limits when the service is back. */
@@ -3456,18 +3573,24 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 		qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET, WLS_ONLINE, 0);
 	online = battmgr->usb.online || (battmgr->wls_psy && battmgr->wireless.online);
 
-	if ((battmgr->charge_inhibited || battmgr->threshold_hold ||
-	     qcom_battmgr_thresholds_kept(battmgr)) &&
+	thresholds = qcom_battmgr_thresholds_kept(battmgr);
+	if ((battmgr->charge_inhibited || thresholds) &&
 	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0)) {
 		if (battmgr->charge_inhibited)
 			changed = qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
 		if (qcom_battmgr_threshold_follow(battmgr, battmgr->status.percent))
 			changed = true;
+	} else if (!thresholds && battmgr->threshold_hold) {
+		changed = qcom_battmgr_threshold_follow(battmgr, battmgr->status.percent);
 	}
 
 	keep = online && (battmgr->charge_inhibited || battmgr->threshold_hold ||
 			  limit->state || limit->host_ua);
-	WRITE_ONCE(battmgr->hold_resending, keep);
+	/* USB may report offline while the input is suspended. */
+	resend = keep || battmgr->force_discharge;
+	WRITE_ONCE(battmgr->hold_resending, resend);
+	if (battmgr->force_discharge && qcom_battmgr_asus_set_usbin_suspend(battmgr, true))
+		dev_err_ratelimited(battmgr->dev, "failed to suspend the USB input\n");
 	if (keep) {
 		u32 other = qcom_battmgr_charge_held(battmgr) ? CHARGE_LIMIT_OTHER_UA : 0;
 
@@ -3476,14 +3599,17 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 		limit->applied_ua = 0;
 		limit->held = false;
 	}
-	if ((keep || changed) && qcom_battmgr_apply_charge_limit(battmgr))
-		dev_err(battmgr->dev, "failed to send the charge limit again\n");
+	if ((keep || changed || (limit->held && !qcom_battmgr_charge_held(battmgr))) &&
+	    qcom_battmgr_apply_charge_limit(battmgr)) {
+		dev_err_ratelimited(battmgr->dev, "failed to send the charge limit again\n");
+		resend |= limit->held;
+	}
 
 out_unlock:
 	mutex_unlock(&battmgr->lock);
 
-	if (keep)
-		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
+	if (resend)
+		queue_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 	if (changed)
 		power_supply_changed(battmgr->bat_psy);
 }
@@ -3521,7 +3647,7 @@ static int qcom_battmgr_charge_set_cur_state(struct thermal_cooling_device *cdev
 	battmgr->charge_limit.state = state;
 	ret = qcom_battmgr_apply_charge_limit(battmgr);
 	mutex_unlock(&battmgr->lock);
-	if (!ret && state && battmgr->variant == QCOM_BATTMGR_SM8550)
+	if (!ret && state && qcom_battmgr_has_charge_hold(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, CHARGE_LIMIT_RESEND);
 
 	return ret;
@@ -3899,7 +4025,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	}
 
 	if (battmgr->charge_limit.num_levels || battmgr->charge_limit.host_ua ||
-	    battmgr->charge_inhibited) {
+	    battmgr->charge_inhibited || battmgr->variant == ASUS_BATTMGR_AI2202) {
 		/* A restarted firmware holds its defaults again. */
 		battmgr->charge_limit.max_ua = 0;
 		battmgr->charge_limit.applied_ua = 0;
@@ -3914,6 +4040,8 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 
 	if (qcom_battmgr_oplus_host_charging(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
+	if (battmgr->variant == ASUS_BATTMGR_AI2202)
+		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	/*
 	 * Until now every property read failed with -EAGAIN. Tell userspace
@@ -4842,6 +4970,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 }
 
 static const struct of_device_id qcom_battmgr_of_variants[] = {
+	{ .compatible = "asus,ai2202-pmic-glink", .data = (void *)ASUS_BATTMGR_AI2202 },
 	{ .compatible = "oneplus,sm8350-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8350 },
 	{ .compatible = "oneplus,sm8550-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8550 },
 	{ .compatible = "oneplus,sm8750-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8750 },
@@ -5151,6 +5280,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 		if (battmgr->gauge)
 			psy_desc = NULL;
+		else if (battmgr->variant == ASUS_BATTMGR_AI2202)
+			psy_desc = &asus_ai2202_bat_psy_desc;
 		else if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 			psy_desc = &oplus_sm8750_bat_psy_desc;
 		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
@@ -5293,6 +5424,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			return ret;
 	}
 
+	if (battmgr->variant == ASUS_BATTMGR_AI2202) {
+		ret = devm_add_action(dev, qcom_battmgr_asus_resume_usb_input, battmgr);
+		if (ret)
+			return ret;
+	}
+
 	pmic_glink_client_register(battmgr->client);
 
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
@@ -5307,12 +5444,21 @@ static const struct auxiliary_device_id qcom_battmgr_id_table[] = {
 };
 MODULE_DEVICE_TABLE(auxiliary, qcom_battmgr_id_table);
 
-/* Nothing in the firmware stops the wireless boost: stop it before power-off. */
+/*
+ * Nothing in the firmware stops the wireless boost or resumes an ASUS USB
+ * input suspended for force-discharge: do both before power-off.
+ */
 static void qcom_battmgr_shutdown(struct auxiliary_device *adev)
 {
 	struct qcom_battmgr *battmgr = auxiliary_get_drvdata(adev);
 
-	if (!battmgr || !battmgr->wls_boost)
+	if (!battmgr)
+		return;
+
+	if (battmgr->variant == ASUS_BATTMGR_AI2202)
+		qcom_battmgr_asus_resume_usb_input(battmgr);
+
+	if (!battmgr->wls_boost)
 		return;
 
 	mutex_lock(&battmgr->lock);

@@ -87,8 +87,8 @@ devices/boot holds one tool per boot chain that writes the images:
                 ramdisks in vendor_boot, gets only the kernel in boot.
 
 
-  android-legacy  Android header version 1: a gzip kernel followed by the
-                  device's vendor DTBs, plus a ramdisk in the same boot
+  android-legacy  Android header version 0 or 1: a gzip kernel followed by
+                  the device's vendor DTBs, plus a ramdisk in the same boot
                   partition. Keeps the template's header and unsigned AVB.
                   Usage: TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE].
 

@@ -146,7 +146,8 @@
 	};
 
 	pmic-glink {
-		compatible = "qcom,sm8450-pmic-glink", "qcom,pmic-glink";
+		compatible = "asus,ai2202-pmic-glink", "qcom,sm8450-pmic-glink",
+			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
 	};
@@ -442,6 +443,11 @@
 		vdd3v3-supply = <&vreg_l2b>;
 		/* Downstream qcom,param-override-seq tuning is not applied. */
 	};
+};
+
+&iris {
+	firmware-name = "qcom/sm8475/asus/ai2202/vpu20_4v.mbn";
+	status = "okay";
 };
 
 &pcie0 {

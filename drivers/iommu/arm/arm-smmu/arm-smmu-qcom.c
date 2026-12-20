@@ -10,6 +10,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/workqueue.h>
 
 #include "arm-smmu.h"
 #include "arm-smmu-qcom.h"
@@ -438,6 +439,81 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+/*
+ * The Iris2 CP_NON_PIXEL context walks stage-1 tables through VMID 0xb's
+ * stage 2. Keep writes private to HLOS and grant CP_NON_PIXEL read-only
+ * access. Reserve the reclaim work item at allocation time so freeing a
+ * table never needs either a blocking SCM call in atomic context or an
+ * atomic allocation.
+ */
+struct iris_pgtbl {
+	struct work_struct reclaim;
+	struct page *page;
+	unsigned int order;
+	u64 owners;
+};
+
+static void iris_pgtbl_reclaim(struct work_struct *work)
+{
+	struct iris_pgtbl *pt = container_of(work, struct iris_pgtbl, reclaim);
+	const struct qcom_scm_vmperm host = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
+	int ret;
+
+	ret = qcom_scm_assign_mem(page_to_phys(pt->page), PAGE_SIZE << pt->order,
+				  &pt->owners, &host, 1);
+	if (ret)
+		pr_err_ratelimited("arm-smmu: retaining shared Iris page table (%d)\n", ret);
+	else
+		__free_pages(pt->page, pt->order);
+	kfree(pt);
+}
+
+static void *iris_pgtbl_alloc(void *cookie, size_t bytes, gfp_t gfp)
+{
+	const struct qcom_scm_vmperm access[] = {
+		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
+		{ QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_READ },
+	};
+	struct iris_pgtbl *pt;
+
+	if (WARN_ON_ONCE(!gfpflags_allow_blocking(gfp)))
+		return NULL;
+
+	pt = kmalloc_obj(*pt, gfp);
+	if (!pt)
+		return NULL;
+
+	pt->order = get_order(PAGE_ALIGN(bytes));
+	pt->page = alloc_pages(gfp | __GFP_ZERO, pt->order);
+	if (!pt->page)
+		goto err_free;
+
+	pt->owners = BIT_ULL(QCOM_SCM_VMID_HLOS);
+	if (qcom_scm_assign_mem(page_to_phys(pt->page), PAGE_SIZE << pt->order,
+				&pt->owners, access, ARRAY_SIZE(access))) {
+		__free_pages(pt->page, pt->order);
+		goto err_free;
+	}
+
+	INIT_WORK(&pt->reclaim, iris_pgtbl_reclaim);
+	set_page_private(pt->page, (unsigned long)pt);
+	return page_address(pt->page);
+
+err_free:
+	kfree(pt);
+	return NULL;
+}
+
+static void iris_pgtbl_free(void *cookie, void *addr, size_t bytes)
+{
+	struct arm_smmu_domain *domain = cookie;
+	struct page *page = virt_to_page(addr);
+	struct iris_pgtbl *pt = (void *)page_private(page);
+
+	set_page_private(page, 0);
+	queue_work(to_qcom_smmu(domain->smmu)->iris_reclaim, &pt->reclaim);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -445,6 +521,16 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
+
+	if (dev && of_device_is_compatible(dev->of_node, "qcom,sm8450-iris-cp-nonpixel")) {
+		if (!qsmmu->iris_reclaim)
+			return -ENODEV;
+
+		/* Avoid 2 MiB block mappings that could split in atomic context. */
+		pgtbl_cfg->pgsize_bitmap &= SZ_4K;
+		pgtbl_cfg->alloc = iris_pgtbl_alloc;
+		pgtbl_cfg->free = iris_pgtbl_free;
+	}
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
 
@@ -699,6 +785,15 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 
 	qsmmu->smmu.impl = impl;
 	qsmmu->data = data;
+	qsmmu->iris_reclaim = NULL;
+
+	if (of_device_is_compatible(np, "qcom,sm8450-smmu-500") &&
+	    !of_device_is_compatible(np, "qcom,adreno-smmu")) {
+		qsmmu->iris_reclaim = devm_alloc_ordered_workqueue(qsmmu->smmu.dev,
+								   "iris-pgtbl", WQ_MEM_RECLAIM);
+		if (!qsmmu->iris_reclaim)
+			return ERR_PTR(-ENOMEM);
+	}
 
 	return &qsmmu->smmu;
 }

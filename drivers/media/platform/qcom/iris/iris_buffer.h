@@ -78,6 +78,7 @@ enum iris_buffer_attributes {
  * @data_size: data size in bytes
  * @device_addr: device address of the buffer
  * @kvaddr: kernel virtual address of the buffer
+ * @arp: DMA allocation owned by CP_NON_PIXEL for Iris2 ARP, NULL otherwise
  * @dma_attrs: dma attributes
  * @flags: buffer flags. It is represented as bit masks.
  * @timestamp: timestamp of the buffer in nano seconds (ns)
@@ -95,6 +96,7 @@ struct iris_buffer {
 	size_t				data_size;
 	dma_addr_t			device_addr;
 	void				*kvaddr;
+	struct sg_table			*arp;
 	unsigned long			dma_attrs;
 	u32				flags; /* V4L2_BUF_FLAG_* */
 	u64				timestamp;

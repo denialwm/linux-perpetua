@@ -25,6 +25,14 @@
 struct sm8250_snd_data {
 	bool is_barbet;
 	/*
+	 * Barbet's ADSP clocks: the LPASS core votes and the TDM bit clock
+	 * of each port, held only while a stream runs, so the ADSP sleeps
+	 * between streams.
+	 */
+	struct clk_bulk_data votes[2];
+	struct clk *pri_tdm_clk;
+	struct clk *quin_tdm_clk;
+	/*
 	 * Moto G42: two AW88261 amps on the primary MI2S, which run 24-bit
 	 * samples in 32-bit slots (64fs bit clock) as on stock.
 	 */
@@ -215,7 +223,72 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+static struct clk *sm8250_barbet_tdm_clk(struct sm8250_snd_data *data,
+					  int id)
+{
+	if (!data->is_barbet)
+		return NULL;
+	if (id == PRIMARY_TDM_TX_0)
+		return data->pri_tdm_clk;
+	if (id == QUINARY_TDM_RX_0)
+		return data->quin_tdm_clk;
+	return NULL;
+}
+
+/*
+ * Enabling a TDM bit clock through the clock framework makes q6afe issue
+ * the global AFE_PARAM_ID_CLOCK_SET that starts the LPASS TDM clock
+ * generator; the port's own set_sysclk does not.
+ */
+static int sm8250_barbet_clks_enable(struct sm8250_snd_data *data, int id)
+{
+	struct clk *clk = sm8250_barbet_tdm_clk(data, id);
+	int ret;
+
+	if (!clk)
+		return 0;
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(data->votes), data->votes);
+	if (ret)
+		return ret;
+	clk_set_rate(clk, tdm_clk_rate);
+	ret = clk_prepare_enable(clk);
+	if (ret)
+		clk_bulk_disable_unprepare(ARRAY_SIZE(data->votes),
+					   data->votes);
+	return ret;
+}
+
+static void sm8250_barbet_clks_disable(struct sm8250_snd_data *data, int id)
+{
+	struct clk *clk = sm8250_barbet_tdm_clk(data, id);
+
+	if (!clk)
+		return;
+
+	clk_disable_unprepare(clk);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(data->votes), data->votes);
+}
+
+static int __sm8250_snd_startup(struct snd_pcm_substream *substream);
+
 static int sm8250_snd_startup(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	int ret;
+
+	ret = sm8250_barbet_clks_enable(data, cpu_dai->id);
+	if (ret)
+		return ret;
+	ret = __sm8250_snd_startup(substream);
+	if (ret)
+		sm8250_barbet_clks_disable(data, cpu_dai->id);
+	return ret;
+}
+
+static int __sm8250_snd_startup(struct snd_pcm_substream *substream)
 {
 	unsigned int fmt = SND_SOC_DAIFMT_BP_FP;
 	unsigned int codec_dai_fmt = SND_SOC_DAIFMT_BC_FC;
@@ -514,6 +587,17 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 		clk_id = Q6AFE_LPASS_CLK_ID_INT3_MI2S_IBIT;
 		dir = SNDRV_PCM_STREAM_CAPTURE;
 		break;
+	/* Barbet's TDM clocks, set in startup: a held clock keeps the ADSP up */
+	case PRIMARY_TDM_TX_0:
+		if (data->is_barbet) {
+			clk_id = tdm_pri_clk_id;
+			dir = SNDRV_PCM_STREAM_CAPTURE;
+		}
+		break;
+	case QUINARY_TDM_RX_0:
+		if (data->is_barbet)
+			clk_id = quin_clk_id;
+		break;
 	default:
 		break;
 	}
@@ -527,6 +611,8 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 		data->tert_tdm_stream_on = false;
 		sm8250_tert_tdm_update_clk(data);
 	}
+
+	sm8250_barbet_clks_disable(data, cpu_dai->id);
 }
 
 static const struct snd_soc_ops sm8250_be_ops = {
@@ -589,63 +675,27 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 	}
 }
 
-static int sm8250_enable_vote_clocks(struct device *dev)
+static int sm8250_get_barbet_clocks(struct device *dev,
+				    struct sm8250_snd_data *data)
 {
-	struct clk *clk;
+	int ret;
 
-	clk = devm_clk_get_optional_enabled(dev, "lpass_audio_hw_vote");
-	if (IS_ERR(clk))
-		return dev_err_probe(dev, PTR_ERR(clk),
-				     "failed to enable LPASS vote clock\n");
+	data->votes[0].id = "lpass_audio_hw_vote";
+	data->votes[1].id = "lpass_dcodec_hw_vote";
+	ret = devm_clk_bulk_get_optional(dev, ARRAY_SIZE(data->votes),
+					 data->votes);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get LPASS votes\n");
 
-	clk = devm_clk_get_optional_enabled(dev, "lpass_dcodec_hw_vote");
-	if (PTR_ERR(clk) == -EPROBE_DEFER)
-		return -EPROBE_DEFER;
-	if (IS_ERR(clk))
-		dev_warn(dev, "failed to enable LPASS dcodec vote: %ld\n",
-			 PTR_ERR(clk));
+	data->pri_tdm_clk = devm_clk_get_optional(dev, "lpass_pri_tdm_ibit");
+	if (IS_ERR(data->pri_tdm_clk))
+		return dev_err_probe(dev, PTR_ERR(data->pri_tdm_clk),
+				     "failed to get the PRI TDM clock\n");
 
-	return 0;
-}
-
-static void sm8250_disable_tdm_clock(void *data)
-{
-	clk_disable_unprepare(data);
-}
-
-static int sm8250_enable_tdm_clocks(struct device *dev)
-{
-	static const char * const tdm_clk_names[] = {
-		"lpass_pri_tdm_ibit", "lpass_quin_tdm_ibit",
-	};
-	struct clk *tdm_clk;
-	int i, ret;
-
-	/*
-	 * Enabling these makes q6afe issue a global AFE_PARAM_ID_CLOCK_SET for
-	 * the TDM bit clocks, which is what actually starts the LPASS TDM
-	 * clock generators. Do not fail the card if the DSP rejects them.
-	 */
-	for (i = 0; i < ARRAY_SIZE(tdm_clk_names); i++) {
-		tdm_clk = devm_clk_get_optional(dev, tdm_clk_names[i]);
-		if (IS_ERR(tdm_clk)) {
-			if (PTR_ERR(tdm_clk) == -EPROBE_DEFER)
-				return -EPROBE_DEFER;
-			dev_warn(dev, "failed to get %s: %ld\n",
-				 tdm_clk_names[i], PTR_ERR(tdm_clk));
-			continue;
-		}
-		if (!tdm_clk)
-			continue;
-		clk_set_rate(tdm_clk, tdm_clk_rate);
-		ret = clk_prepare_enable(tdm_clk);
-		if (ret)
-			continue;
-		ret = devm_add_action_or_reset(dev, sm8250_disable_tdm_clock,
-					      tdm_clk);
-		if (ret)
-			return ret;
-	}
+	data->quin_tdm_clk = devm_clk_get_optional(dev, "lpass_quin_tdm_ibit");
+	if (IS_ERR(data->quin_tdm_clk))
+		return dev_err_probe(dev, PTR_ERR(data->quin_tdm_clk),
+				     "failed to get the QUIN TDM clock\n");
 
 	return 0;
 }
@@ -676,10 +726,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	snd_soc_card_set_drvdata(card, data);
 
 	if (data->is_barbet) {
-		ret = sm8250_enable_vote_clocks(dev);
-		if (ret)
-			return ret;
-		ret = sm8250_enable_tdm_clocks(dev);
+		ret = sm8250_get_barbet_clocks(dev, data);
 		if (ret)
 			return ret;
 	}

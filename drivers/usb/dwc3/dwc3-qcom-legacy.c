@@ -934,6 +934,19 @@ static int __maybe_unused dwc3_qcom_pm_resume(struct device *dev)
 
 	qcom->pm_suspended = false;
 
+	/*
+	 * Suspended at runtime before the system slept, the glue is powered
+	 * again but its runtime PM status still says suspended, and the dwc3
+	 * core below fails its resume with -EBUSY when it marks itself
+	 * active. Record the state the hardware is in.
+	 */
+	if (pm_runtime_suspended(dev)) {
+		pm_runtime_disable(dev);
+		pm_runtime_set_active(dev);
+		pm_runtime_enable(dev);
+		pm_runtime_mark_last_busy(dev);
+	}
+
 	return 0;
 }
 
