@@ -99,7 +99,18 @@ static int barbet_battery_get_qgauge(struct device *dev,
 static int barbet_battery_capacity(struct barbet_battery *b, int uv)
 {
 	struct power_supply_battery_info *info = READ_ONCE(b->info);
-	int cap;
+	int cap, current_ua;
+
+	/*
+	 * The OCV table is open-circuit voltage, while vbat_sns is the
+	 * terminal voltage. Subtract the drop across the cell's internal
+	 * resistance: current is negative while discharging, so this raises
+	 * the voltage, and positive while charging, so it lowers it.
+	 */
+	if (info && info->factory_internal_resistance_uohm && b->qg &&
+	    !barbet_battery_current(b, &current_ua))
+		uv -= div_s64((s64)current_ua *
+			      info->factory_internal_resistance_uohm, 1000000);
 
 	if (info && info->ocv_table_size[0] > 0) {
 		cap = power_supply_batinfo_ocv2cap(info, uv, 25);
