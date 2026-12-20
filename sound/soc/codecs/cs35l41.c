@@ -758,6 +758,9 @@ static const struct cs35l41_global_fs_config cs35l41_fs_rates[] = {
 	{ 32000,	0x13 },
 };
 
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clksrc,
+			   unsigned int freq);
+
 static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 				 struct snd_pcm_hw_params *params,
 				 struct snd_soc_dai *dai)
@@ -800,6 +803,17 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 				   asp_wl << CS35L41_ASP_TX_WL_SHIFT);
 	}
 
+	if (cs35l41->pll_source >= 0) {
+		int bclk;
+
+		bclk = snd_soc_tdm_params_to_bclk(params, asp_width,
+						  params_channels(params), 1);
+		if (bclk < 0)
+			return bclk;
+
+		return cs35l41_set_pll(cs35l41, cs35l41->pll_source, bclk);
+	}
+
 	return 0;
 }
 
@@ -815,34 +829,16 @@ static int cs35l41_get_clk_config(int freq)
 	return -EINVAL;
 }
 
-static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
-					int clk_id, int source,
-					unsigned int freq, int dir)
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clksrc,
+			   unsigned int freq)
 {
-	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
-	int extclk_cfg, clksrc;
-
-	switch (clk_id) {
-	case CS35L41_CLKID_SCLK:
-		clksrc = CS35L41_PLLSRC_SCLK;
-		break;
-	case CS35L41_CLKID_LRCLK:
-		clksrc = CS35L41_PLLSRC_LRCLK;
-		break;
-	case CS35L41_CLKID_MCLK:
-		clksrc = CS35L41_PLLSRC_MCLK;
-		break;
-	default:
-		dev_err(cs35l41->dev, "Invalid CLK Config\n");
-		return -EINVAL;
-	}
+	int extclk_cfg;
 
 	extclk_cfg = cs35l41_get_clk_config(freq);
-
 	if (extclk_cfg < 0) {
 		dev_err(cs35l41->dev, "Invalid CLK Config: %d, freq: %u\n",
 			extclk_cfg, freq);
-		return -EINVAL;
+		return extclk_cfg;
 	}
 
 	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
@@ -864,6 +860,31 @@ static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
 			   1 << CS35L41_PLL_CLK_EN_SHIFT);
 
 	return 0;
+}
+
+static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
+					int clk_id, int source,
+					unsigned int freq, int dir)
+{
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+	int clksrc;
+
+	switch (clk_id) {
+	case CS35L41_CLKID_SCLK:
+		clksrc = CS35L41_PLLSRC_SCLK;
+		break;
+	case CS35L41_CLKID_LRCLK:
+		clksrc = CS35L41_PLLSRC_LRCLK;
+		break;
+	case CS35L41_CLKID_MCLK:
+		clksrc = CS35L41_PLLSRC_MCLK;
+		break;
+	default:
+		dev_err(cs35l41->dev, "Invalid CLK Config\n");
+		return -EINVAL;
+	}
+
+	return cs35l41_set_pll(cs35l41, clksrc, freq);
 }
 
 static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
@@ -1206,6 +1227,31 @@ err:
 	return ret;
 }
 
+static int cs35l41_parse_pll_source(struct cs35l41_private *cs35l41)
+{
+	const char *source;
+	int ret;
+
+	cs35l41->pll_source = -1;
+
+	ret = device_property_read_string(cs35l41->dev, "cirrus,pll-source", &source);
+	if (ret)
+		return 0;
+
+	if (!strcmp(source, "sclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_SCLK;
+	else if (!strcmp(source, "lrclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_LRCLK;
+	else if (!strcmp(source, "mclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_MCLK;
+	else {
+		dev_err(cs35l41->dev, "Invalid cirrus,pll-source: %s\n", source);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg)
 {
 	u32 regid, reg_revid, i, mtl_revid, int_status, chipid_match;
@@ -1337,6 +1383,10 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 	}
 
 	ret = cs35l41_get_system_name(cs35l41);
+	if (ret < 0)
+		goto err;
+
+	ret = cs35l41_parse_pll_source(cs35l41);
 	if (ret < 0)
 		goto err;
 
