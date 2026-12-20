@@ -1920,6 +1920,12 @@
 		color = <LED_COLOR_ID_WHITE>;
 		led-sources = <1>, <2>;
 		led-max-microamp = <500000>;
+		/*
+		 * Stock runs the torch at the 12.5 mA resolution (qcom,ires-ua);
+		 * at the driver's 5 mA torch resolution the LED stays dark
+		 * while flash strobes light it.
+		 */
+		qcom,torch-ires-12p5ma;
 		flash-max-microamp = <1500000>;
 		flash-max-timeout-us = <1280000>;
 	};
