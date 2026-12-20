@@ -102,13 +102,15 @@
 	/*
 	 * The 4620 mAh cell (Google B9, LWN). Its open-circuit voltage curve
 	 * at 25 C is the stock QG profile's pc-temp-v1 table
-	 * (batterydata-qcom-b9-LWN-4620).
+	 * (batterydata-qcom-b9-LWN-4620). Its internal resistance, about
+	 * 150 mOhm, is measured from the voltage sag under load.
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion-polymer";
 		charge-full-design-microamp-hours = <4620000>;
 		voltage-max-design-microvolt = <4450000>;
+		factory-internal-resistance-micro-ohms = <150000>;
 		ocv-capacity-celsius = <25>;
 		ocv-capacity-table-0 = <4420000 100 4400600 98 4380400 96 4360100 94
 					4338800 92 4315800 90 4291900 88 4267900 86
