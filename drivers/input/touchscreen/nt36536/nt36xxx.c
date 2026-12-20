@@ -1104,7 +1104,6 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 {
 	int32_t ret = -1;
 	uint8_t point_data[POINT_DATA_LEN + 1 + DUMMY_BYTES];
-	uint8_t fw_state[7];
 	uint32_t position = 0;
 	uint32_t input_x = 0;
 	uint32_t input_y = 0;
@@ -1139,43 +1138,46 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		}
 	}
 
+	/* Leave the page register at the event buffer; other helpers change it. */
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+
 	point_data[0] = 0x00;
 	ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
 	if (ret < 0) {
 		NVT_ERR("CTP_SPI_READ failed.(%d)\n", ret);
 		goto XFER_ERROR;
 	}
-
-	fw_state[0] = 0x00;
-	ret = CTP_SPI_READ(ts->client, fw_state, 7);
-	if (ret < 0) {
-		NVT_ERR("CTP_SPI_READ failed.(%d)\n", ret);
-		goto XFER_ERROR;
-	}
 #if NVT_TOUCH_WDT_RECOVERY
 	/* ESD protect by WDT */
-	if (nvt_wdt_fw_recovery(fw_state)) {
-		NVT_ERR("Recover for fw reset, %02X\n", fw_state[1]);
-		if (fw_state[1] == 0xFE) {
+	if (nvt_wdt_fw_recovery(point_data)) {
+		NVT_ERR("Recover for fw reset, %02X\n", point_data[1]);
+		if (point_data[1] == 0xFE)
 			nvt_sw_reset_idle();
-		}
 		nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT0);
 		nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT1);
 		release_touch_event();
 		release_pen_event();
-		nvt_update_firmware(ts->fw_name);
-		/* The new firmware starts in touch mode. */
-		nvt_set_pen_type(!ts->gesture);
-		if (ts->gesture && nvt_cmd_store(NVT_CMD_GESTURE))
-			ts->gesture = false;
+		if (ts->is_panel_follower)
+			ret = nvt_update_firmware_no_eng_reset(ts->fw_name);
+		else
+			ret = nvt_update_firmware(ts->fw_name);
+		if (!ret)
+			ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+		if (ret) {
+			NVT_ERR("firmware recovery failed: %d\n", ret);
+		} else {
+			/* The new firmware starts in touch mode. */
+			nvt_set_pen_type(!ts->gesture);
+			if (ts->gesture && nvt_cmd_store(NVT_CMD_GESTURE))
+				ts->gesture = false;
+		}
 		goto XFER_ERROR;
 	}
 #endif /* #if NVT_TOUCH_WDT_RECOVERY */
 
 	/* ESD protect by FW handshake */
-	if (nvt_fw_recovery(fw_state)) {
+	if (nvt_fw_recovery(point_data))
 		goto XFER_ERROR;
-	}
 
 	if (ts->gesture) {
 		if ((point_data[1] >> 3) == NVT_GESTURE_DOUBLE_TAP) {
@@ -2101,7 +2103,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	NVT_LOG("start\n");
 
-	ts->touch_awake = false;
+	nvt_set_touch_awake_state(ts, false);
 
 	/*
 	 * Enter gesture mode and keep the IRQ enabled only when wake-on-touch
@@ -2258,6 +2260,24 @@ static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 	unsigned long flags;
+
+	spin_lock_irqsave(&ts->lifecycle_lock, flags);
+	ts->panel_on = true;
+	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
+
+	NVT_LOG("panel prepared\n");
+
+	return 0;
+}
+
+/*
+ * Run after the panel enable sequence (the DSI init writes reset the shared
+ * TDDI MCU), so the firmware download must not overlap it.
+ */
+static int panel_enabled(struct drm_panel_follower *follower)
+{
+	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+	unsigned long flags;
 	bool queue_resume;
 
 	spin_lock_irqsave(&ts->lifecycle_lock, flags);
@@ -2265,12 +2285,38 @@ static int panel_prepared(struct drm_panel_follower *follower)
 	queue_resume = ts->resources_ready && !ts->stopping;
 	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
 
-	NVT_LOG("panel prepared\n");
+	NVT_LOG("panel enabled\n");
 
 	if (queue_resume)
 		queue_work(ts->event_wq, &ts->resume_work);
 
 	return 0;
+}
+
+/*
+ * The display disable path sends display off and enter sleep to the shared
+ * TDDI, resetting the touch MCU. Suspend touch first, as stock does, so no
+ * frame (0xFD) or pen command reaches the MCU after it has stopped.
+ */
+static int panel_disabling(struct drm_panel_follower *follower)
+{
+	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+	unsigned long flags;
+	bool resources_ready;
+
+	spin_lock_irqsave(&ts->lifecycle_lock, flags);
+	ts->panel_on = false;
+	resources_ready = ts->resources_ready;
+	spin_unlock_irqrestore(&ts->lifecycle_lock, flags);
+
+	NVT_LOG("panel disabling\n");
+
+	if (ts->event_wq)
+		cancel_work_sync(&ts->resume_work);
+
+	if (!resources_ready)
+		return 0;
+	return nvt_ts_suspend(&ts->client->dev);
 }
 
 static int panel_unpreparing(struct drm_panel_follower *follower)
@@ -2297,6 +2343,8 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 
 static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs = {
 	.panel_prepared = panel_prepared,
+	.panel_enabled = panel_enabled,
+	.panel_disabling = panel_disabling,
 	.panel_unpreparing = panel_unpreparing,
 };
 #endif
