@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * ON Semiconductor LC898217 closed-loop Hall voice coil motor driver.
+ * ON Semiconductor LC898217 / LC898217XC closed-loop Hall voice coil motor
+ * driver.
  */
 
 #include <linux/delay.h>
@@ -23,19 +24,48 @@
 #define LC898217_REG_STBY_F6		0xf6
 
 #define LC898217_CHIP_ID		0x72
-#define LC898217_MAX_FOCUS_POS		1023
 #define LC898217_FOCUS_STEPS		1
-#define LC898217_POWER_ON_DELAY_US	12000
+
+struct lc898217_chip {
+	const char * const *supply_names;
+	unsigned int max_focus_pos;
+	unsigned int default_focus;
+	unsigned int power_on_delay_us;
+	bool init_sequence;
+	bool autosuspend;
+};
 
 static const char * const lc898217_supply_names[] = {
 	"vdd",
 	"vio",
 };
 
+static const char * const lc898217xc_supply_names[] = {
+	"vdd",
+	"vana",
+};
+
+static const struct lc898217_chip lc898217_chip = {
+	.supply_names = lc898217_supply_names,
+	.max_focus_pos = 1023,
+	.default_focus = 512,
+	.power_on_delay_us = 12000,
+	.init_sequence = true,
+};
+
+static const struct lc898217_chip lc898217xc_chip = {
+	.supply_names = lc898217xc_supply_names,
+	.max_focus_pos = 2047,
+	.default_focus = 0,
+	.power_on_delay_us = 8000,
+	.autosuspend = true,
+};
+
 struct lc898217_device {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_subdev sd;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(lc898217_supply_names)];
+	const struct lc898217_chip *chip;
 	struct v4l2_ctrl *focus;
 };
 
@@ -89,7 +119,7 @@ static int lc898217_set_position(struct lc898217_device *vcm, u16 pos)
 	struct i2c_client *client = v4l2_get_subdevdata(&vcm->sd);
 	int ret;
 
-	ret = lc898217_write_reg(client, LC898217_REG_POS_MSB, (pos >> 8) & 0x03);
+	ret = lc898217_write_reg(client, LC898217_REG_POS_MSB, (pos >> 8) & 0x07);
 	if (ret)
 		return ret;
 	return lc898217_write_reg(client, LC898217_REG_POS_LSB, pos & 0xff);
@@ -166,7 +196,13 @@ static int lc898217_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 
 static int lc898217_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	struct lc898217_device *vcm = sd_to_lc898217(sd);
+
+	if (vcm->chip->autosuspend)
+		pm_runtime_put_autosuspend(sd->dev);
+	else
+		pm_runtime_put(sd->dev);
+
 	return 0;
 }
 
@@ -188,13 +224,16 @@ static int lc898217_runtime_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	usleep_range(LC898217_POWER_ON_DELAY_US, LC898217_POWER_ON_DELAY_US + 2000);
+	usleep_range(vcm->chip->power_on_delay_us,
+		     vcm->chip->power_on_delay_us + 2000);
 
-	ret = lc898217_hw_init(vcm);
-	if (ret) {
-		regulator_bulk_disable(ARRAY_SIZE(lc898217_supply_names),
-				       vcm->supplies);
-		return ret;
+	if (vcm->chip->init_sequence) {
+		ret = lc898217_hw_init(vcm);
+		if (ret) {
+			regulator_bulk_disable(ARRAY_SIZE(lc898217_supply_names),
+					       vcm->supplies);
+			return ret;
+		}
 	}
 
 	if (vcm->focus)
@@ -209,9 +248,11 @@ static int lc898217_runtime_suspend(struct device *dev)
 	struct lc898217_device *vcm = sd_to_lc898217(sd);
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
 
-	lc898217_write_reg(client, LC898217_REG_STBY_98, 0xc0);
-	lc898217_write_reg(client, LC898217_REG_STBY_96, 0x28);
-	lc898217_write_reg(client, LC898217_REG_STBY_F6, 0x80);
+	if (vcm->chip->init_sequence) {
+		lc898217_write_reg(client, LC898217_REG_STBY_98, 0xc0);
+		lc898217_write_reg(client, LC898217_REG_STBY_96, 0x28);
+		lc898217_write_reg(client, LC898217_REG_STBY_F6, 0x80);
+	}
 
 	regulator_bulk_disable(ARRAY_SIZE(lc898217_supply_names),
 			       vcm->supplies);
@@ -221,16 +262,23 @@ static int lc898217_runtime_suspend(struct device *dev)
 
 static int lc898217_probe(struct i2c_client *client)
 {
+	const struct lc898217_chip *chip;
 	struct lc898217_device *vcm;
 	unsigned int i;
 	int ret;
+
+	chip = i2c_get_match_data(client);
+	if (!chip)
+		return -EINVAL;
 
 	vcm = devm_kzalloc(&client->dev, sizeof(*vcm), GFP_KERNEL);
 	if (!vcm)
 		return -ENOMEM;
 
+	vcm->chip = chip;
+
 	for (i = 0; i < ARRAY_SIZE(lc898217_supply_names); i++)
-		vcm->supplies[i].supply = lc898217_supply_names[i];
+		vcm->supplies[i].supply = chip->supply_names[i];
 
 	ret = devm_regulator_bulk_get(&client->dev,
 				      ARRAY_SIZE(lc898217_supply_names),
@@ -245,8 +293,9 @@ static int lc898217_probe(struct i2c_client *client)
 	v4l2_ctrl_handler_init(&vcm->ctrls, 1);
 	vcm->focus = v4l2_ctrl_new_std(&vcm->ctrls, &lc898217_ctrl_ops,
 				       V4L2_CID_FOCUS_ABSOLUTE, 0,
-				       LC898217_MAX_FOCUS_POS,
-				       LC898217_FOCUS_STEPS, 512);
+				       chip->max_focus_pos,
+				       LC898217_FOCUS_STEPS,
+				       chip->default_focus);
 	if (vcm->ctrls.error) {
 		ret = vcm->ctrls.error;
 		goto err_ctrl;
@@ -264,17 +313,28 @@ static int lc898217_probe(struct i2c_client *client)
 		goto err_entity;
 
 	pm_runtime_set_active(&client->dev);
+	if (chip->autosuspend)
+		pm_runtime_get_noresume(&client->dev);
 	pm_runtime_enable(&client->dev);
 
 	ret = v4l2_async_register_subdev(&vcm->sd);
 	if (ret)
 		goto err_pm;
 
-	pm_runtime_idle(&client->dev);
+	if (chip->autosuspend) {
+		pm_runtime_set_autosuspend_delay(&client->dev, 1000);
+		pm_runtime_use_autosuspend(&client->dev);
+		pm_runtime_put_autosuspend(&client->dev);
+	} else {
+		pm_runtime_idle(&client->dev);
+	}
+
 	return 0;
 
 err_pm:
 	pm_runtime_disable(&client->dev);
+	if (chip->autosuspend)
+		pm_runtime_put_noidle(&client->dev);
 	lc898217_runtime_suspend(&client->dev);
 err_entity:
 	media_entity_cleanup(&vcm->sd.entity);
@@ -298,7 +358,8 @@ static void lc898217_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id lc898217_of_table[] = {
-	{ .compatible = "onnn,lc898217" },
+	{ .compatible = "onnn,lc898217", .data = &lc898217_chip },
+	{ .compatible = "onnn,lc898217xc", .data = &lc898217xc_chip },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, lc898217_of_table);
@@ -317,5 +378,5 @@ static struct i2c_driver lc898217_i2c_driver = {
 };
 module_i2c_driver(lc898217_i2c_driver);
 
-MODULE_DESCRIPTION("ON Semiconductor LC898217 VCM driver");
+MODULE_DESCRIPTION("ON Semiconductor LC898217/LC898217XC VCM driver");
 MODULE_LICENSE("GPL");
