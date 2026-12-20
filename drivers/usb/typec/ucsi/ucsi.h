@@ -510,6 +510,12 @@ struct ucsi {
 
 /* USB4 connection can imply that USB communcation is supported */
 #define UCSI_USB4_IMPLIES_USB	BIT(2)
+/* The PPM holds a stale CCI ACK across PPM_RESET until it is acknowledged */
+#define UCSI_ACK_STALE_CCI	BIT(3)
+/* Resending PPM_RESET while the PPM is busy wedges its UCSI server */
+#define UCSI_NO_RESET_RESEND	BIT(4)
+/* PPM init may time out while the firmware is still starting */
+#define UCSI_RETRY_INIT_TIMEOUT	BIT(5)
 };
 
 #define UCSI_MAX_DATA_LENGTH(u) (((u)->version < UCSI_VERSION_2_0) ? 0x10 : 0xff)
