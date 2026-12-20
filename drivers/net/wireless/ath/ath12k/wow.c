@@ -36,6 +36,30 @@ static inline bool ath12k_wow_is_p2p_vdev(struct ath12k_vif *ahvif)
 		ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_P2P_GO);
 }
 
+/*
+ * The firmware refuses WoW entry close to the next TBTT of the station it
+ * serves. A retry a whole number of beacon intervals later lands at the same
+ * beacon phase and is refused again, so wait one and a half intervals.
+ */
+static unsigned int ath12k_wow_retry_wait_ms(struct ath12k *ar)
+{
+	struct ath12k_link_vif *arvif;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
+		    !arvif->is_up || !arvif->beacon_interval)
+			continue;
+
+		return clamp_t(u32,
+			       ieee80211_tu_to_usec(arvif->beacon_interval) * 3 / 2 /
+			       USEC_PER_MSEC, 50, 500);
+	}
+
+	return ATH12K_WOW_RETRY_WAIT_MS;
+}
+
 int ath12k_wow_enable(struct ath12k *ar)
 {
 	struct ath12k_base *ab = ar->ab;
@@ -70,7 +94,7 @@ int ath12k_wow_enable(struct ath12k *ar)
 
 		ath12k_warn(ab, "htc suspend not complete, retrying (try %d)\n",
 			    i);
-		msleep(ATH12K_WOW_RETRY_WAIT_MS);
+		msleep(ath12k_wow_retry_wait_ms(ar));
 	}
 
 	ath12k_warn(ab, "htc suspend not complete, failing after %d tries\n", i);
