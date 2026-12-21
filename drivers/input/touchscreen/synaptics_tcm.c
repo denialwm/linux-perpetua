@@ -49,6 +49,8 @@
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
 
+#include <drm/drm_panel.h>
+
 #define TCM_MARKER			0xa5
 #define TCM_PADDING			0x5a
 #define TCM_HEADER_SIZE			4
@@ -194,11 +196,15 @@ struct tcm_ts {
 	u8 *rx;
 	u8 *tx;
 
+	/* Display blanking and system sleep can happen independently. */
+	struct drm_panel_follower panel_follower;
+	bool panel_off;
+	bool gesturing;
+
 	/*
-	 * Waking the system on a touch (power/wakeup enabled): from
-	 * tcm_suspend() to tcm_resume() the IRQ thread reads nothing, since
-	 * the SPI controller may already be suspended. An attention that
-	 * arrives then is left for tcm_resume() with the line disabled.
+	 * When armed as a system wake source the IRQ thread leaves a
+	 * pending report for resume, with the line masked. The parent
+	 * bus controller may already be asleep.
 	 */
 	bool suspended;
 	bool irq_deferred;
@@ -513,6 +519,19 @@ static void tcm_report_touch(struct tcm_ts *ts, const u8 *report,
 	input_sync(input);
 }
 
+/* The level interrupt remains asserted until we can use the bus again. */
+static bool tcm_defer_irq(struct tcm_ts *ts, int irq)
+{
+	if (!READ_ONCE(ts->suspended))
+		return false;
+
+	disable_irq_nosync(irq);
+	WRITE_ONCE(ts->irq_deferred, true);
+	/* Also abort an in-progress suspend if the IRQ core hasn't done so. */
+	pm_wakeup_dev_event(ts->dev, 0, true);
+	return true;
+}
+
 #if IS_ENABLED(CONFIG_SPI_MASTER)
 /* Read and dispatch one message. Called from the IRQ thread. */
 static int tcm_read_message(struct tcm_ts *ts)
@@ -605,20 +624,8 @@ static irqreturn_t tcm_irq(int irq, void *data)
 {
 	struct tcm_ts *ts = data;
 
-	if (READ_ONCE(ts->suspended)) {
-		/*
-		 * The attention line is level-triggered and stays asserted
-		 * until the message is read, which can't happen before
-		 * resume. Disable it (without waiting for this thread) so it
-		 * doesn't fire again, and report the wakeup: a suspend still
-		 * in progress is aborted, and in suspend-to-idle the wake has
-		 * already been counted by the IRQ core.
-		 */
-		disable_irq_nosync(irq);
-		WRITE_ONCE(ts->irq_deferred, true);
-		pm_wakeup_dev_event(ts->dev, 0, true);
+	if (tcm_defer_irq(ts, irq))
 		return IRQ_HANDLED;
-	}
 
 	tcm_read_message(ts);
 
@@ -1175,6 +1182,19 @@ static int tcm_i2c_read(struct tcm_ts *ts, u8 *code)
 	return size;
 }
 
+static void tcm_i2c_gesture_report(struct tcm_ts *ts, unsigned int len)
+{
+	/* 8-bit ID, 48-bit information and 192-bit coordinates precede contacts. */
+	if (len < 1 + 6 + 24 || ts->rx[0] != BIT(0) || !device_may_wakeup(ts->dev))
+		return;
+
+	input_report_key(ts->input, KEY_WAKEUP, 1);
+	input_sync(ts->input);
+	input_report_key(ts->input, KEY_WAKEUP, 0);
+	input_sync(ts->input);
+	pm_wakeup_event(ts->dev, 0);
+}
+
 /* Called only before requesting the IRQ or with the IRQ disabled. */
 static int tcm_i2c_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 			   unsigned int len, void *resp, unsigned int resp_size)
@@ -1202,6 +1222,11 @@ static int tcm_i2c_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 			continue;
 		if (ret < 0)
 			return ret;
+		/* The panel may turn on with a gesture already in flight. */
+		if (code == TCM_REPORT_TOUCH && ts->gesturing) {
+			tcm_i2c_gesture_report(ts, ret);
+			continue;
+		}
 		/* A live rate change can interleave a contact or lift report. */
 		if (code == TCM_REPORT_TOUCH && len && payload[0] == TCM_DC_REPORT_RATE &&
 		    (cmd == TCM_CMD_GET_DYNAMIC_CONFIG || cmd == TCM_CMD_SET_DYNAMIC_CONFIG)) {
@@ -1282,34 +1307,46 @@ static int tcm_i2c_enable_touch(struct tcm_ts *ts)
 	return ret < 0 ? ret : 0;
 }
 
-static irqreturn_t tcm_i2c_irq(int irq, void *data)
+static void tcm_i2c_report(struct tcm_ts *ts)
 {
-	struct tcm_ts *ts = data;
 	u8 code;
 	int len;
 
 	len = tcm_i2c_read(ts, &code);
-	if (len < 0 || code != TCM_REPORT_TOUCH)
-		return IRQ_HANDLED;
+	if (len < 0 || code != TCM_REPORT_TOUCH || !ts->input_ready)
+		return;
 
-	if (!ts->suspended) {
+	if (ts->gesturing)
+		tcm_i2c_gesture_report(ts, len);
+	else
 		tcm_report_touch(ts, ts->rx, len);
-	} else if (len && ts->rx[0] == BIT(0)) {
-		/* The gesture layout puts the double-tap ID first. */
-		input_report_key(ts->input, KEY_WAKEUP, 1);
-		input_sync(ts->input);
-		input_report_key(ts->input, KEY_WAKEUP, 0);
-		input_sync(ts->input);
-		pm_wakeup_event(ts->dev, 0);
-	}
+}
+
+static irqreturn_t tcm_i2c_irq(int irq, void *data)
+{
+	struct tcm_ts *ts = data;
+
+	if (!tcm_defer_irq(ts, irq))
+		tcm_i2c_report(ts);
 
 	return IRQ_HANDLED;
 }
+
+static int tcm_i2c_set_dynamic(struct tcm_ts *ts, u8 id, u16 value)
+{
+	u8 payload[] = { id, value & 0xff, value >> 8 };
+
+	return tcm_i2c_command(ts, TCM_CMD_SET_DYNAMIC_CONFIG, payload, sizeof(payload),
+			       NULL, 0);
+}
+
+static const struct drm_panel_follower_funcs tcm_i2c_panel_funcs;
 
 static int tcm_i2c_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct tcm_ts *ts;
+	bool gesture_layout;
 	int error;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -1328,8 +1365,16 @@ static int tcm_i2c_probe(struct i2c_client *client)
 	if (error)
 		return dev_err_probe(dev, error, "failed to read sensor info\n");
 
-	/* A controller left in a gesture-only layout cannot report contacts. */
-	if (!tcm_has_coordinates(ts->report_cfg, ts->report_cfg_len)) {
+	/* Our gesture layout also contains X/Y, but only after a wake ID. */
+	gesture_layout = ts->report_cfg_len >= sizeof(tcm_gesture_config) &&
+			 !memcmp(ts->report_cfg, tcm_gesture_config, sizeof(tcm_gesture_config));
+	if (gesture_layout) {
+		error = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		if (error < 0)
+			return error;
+	}
+
+	if (gesture_layout || !tcm_has_coordinates(ts->report_cfg, ts->report_cfg_len)) {
 		error = tcm_i2c_command(ts, TCM_CMD_SET_TOUCH_REPORT_CONFIG,
 				      tcm_default_config, sizeof(tcm_default_config), NULL, 0);
 		if (error < 0)
@@ -1337,8 +1382,9 @@ static int tcm_i2c_probe(struct i2c_client *client)
 		error = tcm_read_config(ts);
 		if (error)
 			return error;
-		if (!tcm_has_coordinates(ts->report_cfg, ts->report_cfg_len))
-			return dev_err_probe(dev, -ENODEV, "no touch coordinates\n");
+		if (ts->report_cfg_len < sizeof(tcm_default_config) ||
+		    memcmp(ts->report_cfg, tcm_default_config, sizeof(tcm_default_config)))
+			return dev_err_probe(dev, -ENODEV, "unexpected touch layout\n");
 	}
 
 	error = tcm_i2c_enable_touch(ts);
@@ -1349,22 +1395,26 @@ static int tcm_i2c_probe(struct i2c_client *client)
 	if (error)
 		return error;
 
-	if (device_property_read_bool(dev, "wakeup-source")) {
-		error = devm_device_init_wakeup(dev);
-		if (error)
-			return error;
-	}
+	error = devm_request_threaded_irq(dev, client->irq, NULL, tcm_i2c_irq,
+					  IRQF_ONESHOT, dev_name(dev), ts);
+	if (error)
+		return error;
 
-	return devm_request_threaded_irq(dev, client->irq, NULL, tcm_i2c_irq,
-					 IRQF_ONESHOT, dev_name(dev), ts);
-}
+	if (!device_property_read_bool(dev, "wakeup-source"))
+		return 0;
 
-static int tcm_i2c_set_dynamic(struct tcm_ts *ts, u8 id, u16 value)
-{
-	u8 payload[] = { id, value & 0xff, value >> 8 };
+	error = devm_device_init_wakeup(dev);
+	if (error || !drm_is_panel_follower(dev))
+		return error;
 
-	return tcm_i2c_command(ts, TCM_CMD_SET_DYNAMIC_CONFIG, payload, sizeof(payload),
-			       NULL, 0);
+	/* Keep screen-off gesture scanning opt-in via power/wakeup. */
+	device_wakeup_disable(dev);
+	ts->panel_follower.funcs = &tcm_i2c_panel_funcs;
+	error = devm_drm_panel_add_follower(dev, &ts->panel_follower);
+	if (error)
+		return dev_err_probe(dev, error, "failed to follow display panel\n");
+
+	return 0;
 }
 
 /*
@@ -1398,6 +1448,10 @@ static ssize_t report_rate_mode_store(struct device *dev,
 		return -EINVAL;
 
 	guard(mutex)(&ts->cmd_lock);
+	if (ts->suspended || ts->gesturing)
+		return -EBUSY;
+	if (!ts->input_ready)
+		return -EIO;
 	if (ts->report_mode == mode)
 		return count;
 
@@ -1432,6 +1486,126 @@ static struct attribute *tcm_i2c_attrs[] = {
 };
 ATTRIBUTE_GROUPS(tcm_i2c);
 
+/* All layout changes hold cmd_lock with the IRQ thread stopped. */
+static int tcm_i2c_restore(struct tcm_ts *ts)
+{
+	int ret;
+
+	if (ts->gesturing) {
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		ts->gesturing = false;
+		if (ret >= 0)
+			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
+	} else if (ts->input_ready) {
+		ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
+	} else {
+		/* Retry a failed recovery when the panel next comes back. */
+		ret = -EIO;
+	}
+
+	if (ret < 0) {
+		ret = tcm_i2c_identify(ts);
+		/* A reset can leave the wake scanner armed independently of the layout. */
+		if (!ret && device_can_wakeup(ts->dev))
+			ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		if (ret >= 0)
+			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
+		if (!ret)
+			ret = tcm_i2c_enable_touch(ts);
+	}
+	/* Never decode a gesture-only layout as ordinary contacts. */
+	ts->input_ready = ret >= 0;
+	if (ret >= 0 && ts->report_mode &&
+	    tcm_i2c_set_dynamic(ts, TCM_DC_REPORT_RATE, ts->report_mode) < 0)
+		dev_warn(ts->dev, "could not restore touch report mode\n");
+
+	return ret < 0 ? ret : 0;
+}
+
+static void tcm_i2c_release_contacts(struct tcm_ts *ts)
+{
+	/* The low-power layouts don't report lifts. */
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
+static int tcm_i2c_gestures(struct tcm_ts *ts)
+{
+	int ret;
+
+	tcm_i2c_release_contacts(ts);
+
+	/* Leave any previous low-power state before selecting the wake layout. */
+	ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
+	if (ret < 0)
+		return ret;
+
+	ret = tcm_i2c_set_config(ts, tcm_gesture_config, sizeof(tcm_gesture_config));
+	if (!ret)
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 1);
+	if (ret >= 0)
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_GESTURE_MASK, BIT(0));
+	/* An incomplete transition also needs the normal layout restored. */
+	ts->gesturing = true;
+	if (ret >= 0)
+		return 0;
+
+	if (tcm_i2c_restore(ts))
+		dev_err(ts->dev, "could not restore touch after gesture setup failure\n");
+
+	return ret;
+}
+
+static int tcm_i2c_panel(struct drm_panel_follower *follower, bool off)
+{
+	struct tcm_ts *ts = container_of(follower, struct tcm_ts, panel_follower);
+	int irq = to_i2c_client(ts->dev)->irq;
+	int ret;
+
+	guard(mutex)(&ts->cmd_lock);
+	ts->panel_off = off;
+	if (ts->suspended)
+		return 0;
+	if (off) {
+		if (ts->gesturing || !ts->input_ready || !device_may_wakeup(ts->dev))
+			return 0;
+	} else if (!ts->gesturing && ts->input_ready) {
+		return 0;
+	}
+
+	disable_irq(irq);
+	ret = off ? tcm_i2c_gestures(ts) : tcm_i2c_restore(ts);
+	enable_irq(irq);
+	return ret;
+}
+
+static int tcm_i2c_panel_disabling(struct drm_panel_follower *follower)
+{
+	return tcm_i2c_panel(follower, true);
+}
+
+static int tcm_i2c_panel_enabled(struct drm_panel_follower *follower)
+{
+	return tcm_i2c_panel(follower, false);
+}
+
+static const struct drm_panel_follower_funcs tcm_i2c_panel_funcs = {
+	.panel_disabling = tcm_i2c_panel_disabling,
+	.panel_enabled = tcm_i2c_panel_enabled,
+};
+
+static void tcm_i2c_remove(struct i2c_client *client)
+{
+	struct tcm_ts *ts = i2c_get_clientdata(client);
+
+	/* Removing a follower from a lit panel also calls panel_disabling. */
+	if (!ts->panel_follower.funcs)
+		return;
+
+	device_wakeup_disable(&client->dev);
+	tcm_i2c_panel_enabled(&ts->panel_follower);
+}
+
 static int tcm_i2c_suspend(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
@@ -1440,45 +1614,32 @@ static int tcm_i2c_suspend(struct device *dev)
 
 	guard(mutex)(&ts->cmd_lock);
 	disable_irq(irq);
-	/* No lift reports arrive while the controller is asleep. */
-	input_mt_sync_frame(ts->input);
-	input_sync(ts->input);
-
-	if (!device_may_wakeup(dev)) {
+	if (!device_may_wakeup(dev) || !ts->input_ready) {
+		if (ts->gesturing) {
+			ret = tcm_i2c_restore(ts);
+			if (ret)
+				goto out;
+		}
+		tcm_i2c_release_contacts(ts);
 		ret = tcm_i2c_command(ts, TCM_CMD_ENTER_DEEP_SLEEP, NULL, 0, NULL, 0);
-		if (ret >= 0)
-			return 0;
-		enable_irq(irq);
-		return ret;
+		if (ret < 0)
+			goto out;
+		ts->suspended = true;
+		return 0;
 	}
 
-	/* Leave any previous low-power state before selecting the wake layout. */
-	ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
-	if (ret < 0) {
-		enable_irq(irq);
-		return ret;
+	/* The display can already be off before system sleep starts. */
+	if (!ts->gesturing) {
+		ret = tcm_i2c_gestures(ts);
+		if (ret)
+			goto out;
 	}
-
-	ret = tcm_i2c_set_config(ts, tcm_gesture_config, sizeof(tcm_gesture_config));
-	if (ret)
-		goto restore;
-	ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 1);
-	if (ret < 0)
-		goto restore;
-	ret = tcm_i2c_set_dynamic(ts, TCM_DC_GESTURE_MASK, BIT(0));
-	if (ret < 0)
-		goto restore;
 	ret = enable_irq_wake(irq);
-	if (ret)
-		goto restore;
-
-	ts->suspended = true;
-	enable_irq(irq);
-	return 0;
-
-restore:
-	tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
-	tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
+	if (!ret)
+		WRITE_ONCE(ts->suspended, true);
+	else if (!ts->panel_off)
+		tcm_i2c_restore(ts);
+out:
 	enable_irq(irq);
 	return ret;
 }
@@ -1487,32 +1648,24 @@ static int tcm_i2c_resume(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
 	int irq = to_i2c_client(dev)->irq;
-	int ret;
+	int ret = 0;
 
 	guard(mutex)(&ts->cmd_lock);
-	if (ts->suspended) {
-		disable_irq(irq);
+	if (ts->gesturing) {
 		disable_irq_wake(irq);
-		ts->suspended = false;
-		ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
-		if (ret >= 0)
-			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
-	} else {
-		ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
+		disable_irq(irq);
+		if (READ_ONCE(ts->irq_deferred)) {
+			WRITE_ONCE(ts->irq_deferred, false);
+			/* Read the held report before changing its layout. */
+			tcm_i2c_report(ts);
+			enable_irq(irq);
+		}
 	}
-
-	if (ret < 0) {
-		ret = tcm_i2c_identify(ts);
-		if (!ret)
-			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
-		if (!ret)
-			ret = tcm_i2c_enable_touch(ts);
-	}
-	if (ret >= 0 && ts->report_mode &&
-	    tcm_i2c_set_dynamic(ts, TCM_DC_REPORT_RATE, ts->report_mode) < 0)
-		dev_warn(dev, "could not restore touch report mode\n");
+	WRITE_ONCE(ts->suspended, false);
+	if (!ts->gesturing || !ts->panel_off || !device_may_wakeup(dev))
+		ret = tcm_i2c_restore(ts);
 	enable_irq(irq);
-	return ret < 0 ? ret : 0;
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(tcm_i2c_pm_ops, tcm_i2c_suspend, tcm_i2c_resume);
@@ -1532,6 +1685,7 @@ static struct i2c_driver tcm_i2c_driver = {
 	},
 	.id_table = tcm_i2c_ids,
 	.probe = tcm_i2c_probe,
+	.remove = tcm_i2c_remove,
 };
 #endif /* CONFIG_I2C */
 
