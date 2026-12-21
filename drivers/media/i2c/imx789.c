@@ -2322,7 +2322,7 @@ static int imx789_set_ctrl(struct v4l2_ctrl *ctrl)
 					     ctrls);
 	struct v4l2_subdev_state *state =
 		v4l2_subdev_get_locked_active_state(&sensor->sd);
-	const struct v4l2_mbus_framefmt *fmt =
+	struct v4l2_mbus_framefmt *fmt =
 		v4l2_subdev_state_get_format(state, 0);
 	int ret;
 
@@ -2338,8 +2338,9 @@ static int imx789_set_ctrl(struct v4l2_ctrl *ctrl)
 			return ret;
 	}
 
-	if (!pm_runtime_get_if_in_use(sensor->dev))
-		return 0;
+	ret = pm_runtime_get_if_in_use(sensor->dev);
+	if (ret <= 0)
+		goto out;
 
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
@@ -2374,6 +2375,11 @@ static int imx789_set_ctrl(struct v4l2_ctrl *ctrl)
 	}
 
 	pm_runtime_put(sensor->dev);
+
+out:
+	/* Report the new Bayer order for cached flips as well as live ones. */
+	if (!ret && (ctrl->id == V4L2_CID_HFLIP || ctrl->id == V4L2_CID_VFLIP))
+		fmt->code = imx789_code(sensor);
 
 	return ret;
 }
@@ -2420,6 +2426,10 @@ static int imx789_set_pad_format(struct v4l2_subdev *sd,
 	struct imx789 *sensor = to_imx789(sd);
 	const struct imx789_mode *mode;
 	int ret;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    media_entity_is_streaming(&sd->entity))
+		return -EBUSY;
 
 	mode = v4l2_find_nearest_size(sensor->modes, sensor->num_modes,
 				      width, height, fmt->format.width,
@@ -2472,8 +2482,10 @@ static int imx789_get_selection(struct v4l2_subdev *sd,
 	case V4L2_SEL_TGT_CROP:
 		sel->r = *v4l2_subdev_state_get_crop(state, sel->pad);
 		return 0;
-	case V4L2_SEL_TGT_NATIVE_SIZE:
 	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r = to_imx789(sd)->modes[0].crop;
+		return 0;
+	case V4L2_SEL_TGT_NATIVE_SIZE:
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 		sel->r.left = 0;
 		sel->r.top = 0;
@@ -2925,20 +2937,26 @@ static int imx789_probe(struct i2c_client *client)
 	if (ret)
 		goto err_entity;
 
-	pm_runtime_set_active(dev);
+	ret = pm_runtime_set_active(dev);
+	if (ret)
+		goto err_cleanup;
+
+	pm_runtime_get_noresume(dev);
 	pm_runtime_enable(dev);
 
 	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
 	if (ret)
 		goto err_pm;
 
-	pm_runtime_idle(dev);
+	pm_runtime_put(dev);
 
 	return 0;
 
 err_pm:
 	pm_runtime_disable(dev);
+	pm_runtime_put_noidle(dev);
 	pm_runtime_set_suspended(dev);
+err_cleanup:
 	v4l2_subdev_cleanup(&sensor->sd);
 err_entity:
 	media_entity_cleanup(&sensor->sd.entity);
