@@ -21048,6 +21048,7 @@ S:	Odd Fixes
 F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
 F:	Documentation/devicetree/bindings/display/panel/samsung,amb670yf01.yaml
 F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
+F:	drivers/gpu/drm/panel/panel-samsung-amb670yf01.c
 
 ONEPLUS ALERT SLIDER DRIVER
 L:	linux-input@vger.kernel.org
@@ -21070,6 +21071,7 @@ F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade.dts
 F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonadep.dts
 F:	arch/arm64/configs/sm8350.config
 F:	devices/lemonade/
+F:	devices/lemonadep/
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
