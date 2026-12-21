@@ -102,6 +102,7 @@ enum qca_flags {
 	QCA_BT_OFF,
 	QCA_ROM_FW,
 	QCA_DEBUGFS_CREATED,
+	QCA_POWERING_OFF,
 };
 
 enum qca_capabilities {
@@ -508,7 +509,7 @@ static void qca_wq_awake_device(struct work_struct *work)
 
 	BT_DBG("hu %p wq awake device", hu);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+	if (test_bit(QCA_POWERING_OFF, &qca->flags))
 		return;
 
 	/* Vote for serial clock */
@@ -516,7 +517,7 @@ static void qca_wq_awake_device(struct work_struct *work)
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	if (test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -546,13 +547,13 @@ static void qca_wq_awake_rx(struct work_struct *work)
 
 	BT_DBG("hu %p wq awake rx", hu);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+	if (test_bit(QCA_POWERING_OFF, &qca->flags))
 		return;
 
 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_ON, hu);
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	if (test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -580,7 +581,7 @@ static void qca_wq_serial_rx_clock_vote_off(struct work_struct *work)
 
 	BT_DBG("hu %p rx clock vote off", hu);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+	if (test_bit(QCA_POWERING_OFF, &qca->flags))
 		return;
 
 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_OFF, hu);
@@ -594,7 +595,7 @@ static void qca_wq_serial_tx_clock_vote_off(struct work_struct *work)
 
 	BT_DBG("hu %p tx clock vote off", hu);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
+	if (test_bit(QCA_POWERING_OFF, &qca->flags))
 		return;
 
 	/* Run HCI tx handling unlocked */
@@ -617,7 +618,7 @@ static void hci_ibs_tx_idle_timeout(struct timer_list *t)
 	spin_lock_irqsave_nested(&qca->hci_ibs_lock,
 				 flags, SINGLE_DEPTH_NESTING);
 
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	if (test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -664,9 +665,9 @@ static void hci_ibs_wake_retrans_timeout(struct timer_list *t)
 	spin_lock_irqsave_nested(&qca->hci_ibs_lock,
 				 flags, SINGLE_DEPTH_NESTING);
 
-	/* Don't retransmit the HCI_IBS_WAKE_IND when suspending or IBS disabled. */
+	/* Don't retransmit the HCI_IBS_WAKE_IND when suspending or powering off. */
 	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
-	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	    test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -924,9 +925,9 @@ static void device_want_to_wakeup(struct hci_uart *hu)
 
 	qca->ibs_recv_wakes++;
 
-	/* Don't wake the rx up when suspending or IBS disabled. */
+	/* Don't wake the rx up when suspending or powering off. */
 	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
-	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	    test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -982,7 +983,7 @@ static void device_want_to_sleep(struct hci_uart *hu)
 		/* Update state */
 		qca->rx_ibs_state = HCI_IBS_RX_ASLEEP;
 		/* Vote off rx clock under workqueue */
-		if (!test_bit(QCA_IBS_DISABLED, &qca->flags))
+		if (!test_bit(QCA_POWERING_OFF, &qca->flags))
 			queue_work(qca->workqueue, &qca->ws_rx_vote_off);
 		break;
 
@@ -1015,9 +1016,9 @@ static void device_woke_up(struct hci_uart *hu)
 
 	qca->ibs_recv_wacks++;
 
-	/* Don't react to the wake-up-acknowledgment when suspending or IBS disabled. */
+	/* Don't react to the wake-up-acknowledgment when suspending or powering off. */
 	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
-	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	    test_bit(QCA_POWERING_OFF, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
 	}
@@ -2324,6 +2325,10 @@ retry:
 		goto out;
 
 	clear_bit(QCA_SSR_TRIGGERED, &qca->flags);
+	/* The controller may ask to wake the link while setup still runs with
+	 * IBS disabled, and sends nothing until it gets the acknowledgment.
+	 */
+	clear_bit(QCA_POWERING_OFF, &qca->flags);
 
 	switch (soc_type) {
 	case QCA_WCN3950:
@@ -2620,6 +2625,7 @@ static void qca_power_off(struct hci_uart *hu)
 	 */
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 	set_bit(QCA_IBS_DISABLED, &qca->flags);
+	set_bit(QCA_POWERING_OFF, &qca->flags);
 	qca_flush(hu);
 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 
