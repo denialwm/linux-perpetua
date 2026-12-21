@@ -189,6 +189,7 @@ struct qca_data {
 	struct dentry *debugfs_ibs_dir;
 	struct completion drop_ev_comp;
 	bool peri_probe_active;
+	bool peri_ibs_ack;
 	struct completion peri_probe_done;
 	u8 peri_probe_cmd;
 	struct pad4_peri_state peri;
@@ -925,9 +926,29 @@ static void device_want_to_wakeup(struct hci_uart *hu)
 	qca->ibs_recv_wakes++;
 
 	/* Don't wake the rx up when suspending or IBS disabled. */
-	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
-	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+	if (test_bit(QCA_SUSPENDING, &qca->flags)) {
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+		return;
+	}
+
+	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+		/*
+		 * Pad 4's WCN7860 Peri NVM enables IBS on the controller
+		 * during qca_setup() before qca_ibs_enable() runs, while
+		 * the UART clock is already kept on by qca_setup().
+		 * Acknowledge its wake indication directly without queueing
+		 * IBS work or timers so qca_power_off() teardown stays safe.
+		 */
+		if (!READ_ONCE(qca->peri_ibs_ack)) {
+			spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+			return;
+		}
+		if (send_hci_ibs_cmd(HCI_IBS_WAKE_ACK, hu) < 0)
+			BT_ERR("Failed to acknowledge device wake up");
+		else
+			qca->ibs_sent_wacks++;
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+		hci_uart_tx_wakeup(hu);
 		return;
 	}
 
@@ -2364,6 +2385,7 @@ retry:
 	}
 
 	if (soc_type == QCA_WCN7860 && pad4_peri_load_fw) {
+		WRITE_ONCE(qca->peri_ibs_ack, true);
 		ret = pad4_peri_load(hu, qca_baudrate);
 		if (ret) {
 			retries = MAX_INIT_RETRIES;
@@ -2380,6 +2402,7 @@ retry:
 			bt_dev_info(hdev, "Pad4 Peri post-Bluetooth-firmware checkpoint");
 			qca_pad4_read_peri_version(hu);
 		}
+		WRITE_ONCE(qca->peri_ibs_ack, false);
 		qca_ibs_enable(hu);
 		qca_debugfs_init(hdev);
 		hu->hdev->hw_error = qca_hw_error;
@@ -2402,6 +2425,7 @@ retry:
 	}
 
 out:
+	WRITE_ONCE(qca->peri_ibs_ack, false);
 	if (ret) {
 		qca_power_off(hu);
 
@@ -2597,6 +2621,7 @@ static void qca_power_off(struct hci_uart *hu)
 	 * state for the next power-on.
 	 */
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+	WRITE_ONCE(qca->peri_ibs_ack, false);
 	set_bit(QCA_IBS_DISABLED, &qca->flags);
 	qca_flush(hu);
 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
