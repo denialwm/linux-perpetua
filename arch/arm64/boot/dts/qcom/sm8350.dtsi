@@ -2242,10 +2242,10 @@
 			status = "disabled";
 		};
 
-		lpass_audiocc: clock-controller@3300000 {
-			compatible = "qcom,qcm6490-lpassaudiocc";
-			reg = <0 0x03300000 0 0x30000>,
-			      <0 0x032a9000 0 0x1000>;
+		lpass_audiocc: clock-controller@32a9000 {
+			compatible = "qcom,sm8350-lpassaudiocc";
+			reg = <0 0x032a9000 0 0x1000>;
+			#clock-cells = <1>;
 			#reset-cells = <1>;
 		};
 
@@ -3373,6 +3373,7 @@
 			clocks = <&rpmhcc RPMH_CXO_CLK>,
 				 <&rpmhcc RPMH_CXO_CLK_A>,
 				 <&sleep_clk>;
+			clock-names = "bi_tcxo", "bi_tcxo_ao", "sleep_clk";
 			power-domains = <&rpmhpd RPMHPD_MMCX>;
 			required-opps = <&rpmhpd_opp_low_svs>;
 			#clock-cells = <1>;
