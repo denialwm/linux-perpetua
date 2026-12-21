@@ -388,7 +388,8 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 {
 	int ret;
 
-	if (inst->state == IRIS_INST_OUTPUT_STREAMING)
+	if (inst->state == IRIS_INST_OUTPUT_STREAMING &&
+	    inst->core->iris_firmware_data == &iris_hfi_gen1_data)
 		iris_vdec_defer_returned_dpb_buffers(inst);
 
 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
@@ -500,8 +501,8 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	enum iris_inst_sub_state clear_sub_state = 0;
 	struct vb2_queue *dst_vq;
-	bool drc_active = false;
-	int ret, i;
+	bool requeue_dpb = false;
+	int ret;
 
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
 
@@ -509,7 +510,7 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
-		drc_active = true;
+		requeue_dpb = inst->core->iris_firmware_data == &iris_hfi_gen1_data;
 
 		if (inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
 			ret = hfi_ops->session_resume_drc(inst,
@@ -558,7 +559,7 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	}
 
 	ret = iris_inst_change_sub_state(inst, clear_sub_state, 0);
-	if (ret || !drc_active)
+	if (ret || !requeue_dpb)
 		return ret;
 
 	/*
@@ -567,8 +568,14 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	 * firmware's capture side, so wait for that to finish, then give the DPB
 	 * buffers back along with whatever was deferred during the pause.
 	 */
-	for (i = 0; i < 2 && inst->flush_responses_pending; i++)
-		iris_wait_for_session_response(inst, true);
+	if (inst->flush_responses_pending) {
+		reinit_completion(&inst->flush_completion);
+		ret = iris_wait_for_session_response(inst, true);
+		if (ret)
+			return ret;
+		if (inst->state == IRIS_INST_ERROR)
+			return -EIO;
+	}
 
 	iris_vdec_defer_returned_dpb_buffers(inst);
 	ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
