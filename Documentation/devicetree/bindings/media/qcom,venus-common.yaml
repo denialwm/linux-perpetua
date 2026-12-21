@@ -107,7 +107,9 @@ properties:
 
     properties:
       compatible:
-        const: qcom,sm8450-iris-cp-nonpixel
+        enum:
+          - qcom,sm8350-iris-cp-nonpixel
+          - qcom,sm8450-iris-cp-nonpixel
       iommus:
         maxItems: 1
       iommu-ranges:
