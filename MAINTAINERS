@@ -21054,6 +21054,11 @@ S:	Odd Fixes
 F:	Documentation/devicetree/bindings/input/oneplus,alert-slider.yaml
 F:	drivers/input/misc/oneplus-alert-slider.c
 
+ONEPLUS 9 PRO ULTRAWIDE FOCUS ASSEMBLY
+L:	linux-media@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/media/i2c/oneplus,lemonadep-uw-vcm.yaml
+
 ONEPLUS 9 PLATFORM SUPPORT
 L:	devicetree@vger.kernel.org
 L:	linux-arm-msm@vger.kernel.org
