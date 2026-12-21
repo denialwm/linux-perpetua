@@ -930,6 +930,11 @@
 	status = "okay";
 };
 
+&iris {
+	firmware-name = "qcom/sm8350/oneplus/lemonadep/vpu20_4v.mbn";
+	status = "okay";
+};
+
 &mdss {
 	memory-region = <&cont_splash_mem>;
 };
