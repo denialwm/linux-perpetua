@@ -664,6 +664,14 @@ struct param_id_tdm_lane_cfg {
 	uint16_t reserved;
 } __packed;
 
+#define PARAM_ID_HW_INTF_CLK_CFG		0x0800113C
+struct param_id_hw_intf_clk_cfg {
+	uint32_t clock_id;
+	uint32_t clock_freq;
+	uint32_t clock_attri;
+	uint32_t clock_root;
+} __packed;
+
 #define PORT_ID_I2S_INPUT		2
 #define PORT_ID_I2S_OUPUT		1
 #define I2S_STACK_SIZE			2048
@@ -1083,6 +1091,8 @@ struct audioreach_module {
 	uint32_t ch_fmt;
 	uint32_t rate;
 	uint32_t bit_depth;
+	uint32_t bits_per_sample;
+	uint32_t q_factor;
 
 	/* I2S module */
 	uint32_t hw_interface_idx;
@@ -1095,6 +1105,7 @@ struct audioreach_module {
 	/* Audio IF module (TDM/PCM/I2S) */
 	u32 slot_mask;
 	u32 active_lane_mask;
+	u32 hw_intf_clk_attri;
 	u32 frame_sync_rate;
 	u16 qaif_type;
 	u16 sync_src;

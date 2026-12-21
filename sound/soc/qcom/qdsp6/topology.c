@@ -676,6 +676,7 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 	uint32_t dst_mod_inst_id[AR_MAX_MOD_LINKS] = { 0, };
 	uint32_t dst_mod_ip_port_id[AR_MAX_MOD_LINKS] = { 0, };
 	uint32_t src_mod_inst_id = 0;
+	u32 bits_per_sample = 0, q_factor = 0;
 
 	int module_id = 0, instance_id = 0, tkn_count = 0;
 	const struct snd_soc_tplg_vendor_value_elem *mod_elem;
@@ -789,6 +790,12 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		case AR_TKN_U32_MODULE_DST_IN_PORT_ID7:
 			dst_mod_ip_port_id[7] = le32_to_cpu(mod_elem->value);
 			break;
+		case AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE:
+			bits_per_sample = le32_to_cpu(mod_elem->value);
+			break;
+		case AR_TKN_U32_MODULE_FMT_Q_FACTOR:
+			q_factor = le32_to_cpu(mod_elem->value);
+			break;
 		default:
 			break;
 
@@ -804,6 +811,8 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		mod->max_ip_port = max_ip_port;
 		mod->max_op_port = max_op_port;
 		mod->src_mod_inst_id = src_mod_inst_id;
+		mod->bits_per_sample = bits_per_sample;
+		mod->q_factor = q_factor;
 		for (pn = 0; pn < AR_MAX_MOD_LINKS; pn++) {
 			if (src_mod_op_port_id[pn] && dst_mod_inst_id[pn] &&
 			    dst_mod_ip_port_id[pn]) {
@@ -1087,6 +1096,9 @@ static int audioreach_widget_audio_if_module_load(struct audioreach_module *mod,
 			break;
 		case AR_TKN_U32_MODULE_ACTIVE_LANE_MASK:
 			mod->active_lane_mask = val;
+			break;
+		case AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI:
+			mod->hw_intf_clk_attri = val;
 			break;
 		case AR_TKN_U32_MODULE_FRAME_SYNC_RATE:
 			mod->frame_sync_rate = val;
