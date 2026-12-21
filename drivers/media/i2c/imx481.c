@@ -8,14 +8,17 @@
  * Adapted from the OnePlus 7T Pro (hotdog) mainline bring-up:
  * https://github.com/Sr-0w/hotdog-linux-bringup
  */
-#include <linux/unaligned.h>
-
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/firmware.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/unaligned.h>
 
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-fwnode.h>
@@ -39,6 +42,7 @@
 #define IMX481_EXPOSURE_OFFSET	18
 #define IMX481_EXPOSURE_STEP	1
 #define IMX481_EXPOSURE_DEFAULT	0x0dcc
+#define IMX481_EXPOSURE_19_2MHZ	0x0ddc
 
 /* Analog gain control */
 #define IMX481_REG_AGAIN	0x0204
@@ -51,14 +55,21 @@
 #define IMX481_REG_HOLD		0x0104
 
 /* Input clock rate */
-#define IMX481_INCLK_RATE	24000000
+#define IMX481_INCLK_24MHZ	24000000
+#define IMX481_INCLK_19_2MHZ	19200000
+
+/* The 19.2 MHz register table starts with the global settings. */
+#define IMX481_FW_INIT_REGS	206
+#define IMX481_FW_MODE_REGS	147
+#define IMX481_FW_NUM_REGS	(IMX481_FW_INIT_REGS + IMX481_FW_MODE_REGS)
 
 #define IMX481_VANA_MIN_UV	2850000
 #define IMX481_VANA_MAX_UV	2850000
 #define IMX481_VDIG_LOAD_UA	1100000
 
 /* CSI2 HW configuration */
-#define IMX481_LINK_FREQ	654000000
+#define IMX481_LINK_FREQ_24MHZ		654000000
+#define IMX481_LINK_FREQ_19_2MHZ	659200000
 #define IMX481_NUM_DATA_LANES	4
 
 #define IMX481_REG_MIN		0x00
@@ -118,10 +129,17 @@ struct imx481_mode {
  * @pad: Media pad. Only one pad supported
  * @reset_gpio: Sensor reset gpio
  * @vana_enable_gpio: Board analogue-rail gate gpio
+ * @vaf_enable_gpio: Lens power gate gpio
  * @inclk: Sensor input clock
  * @vana: Analogue regulator
  * @vdig: Digital regulator
  * @vio: I/O regulator
+ * @auxiliary: Additional module regulators
+ * @lens: Optional focus actuator
+ * @position: Last programmed lens position
+ * @far_code: Calibrated infinity position
+ * @near_code: Calibrated close focus position
+ * @lens_active: Actuator out of standby
  * @ctrl_handler: V4L2 control handler
  * @link_freq_ctrl: Pointer to link frequency control
  * @pclk_ctrl: Pointer to pixel clock control
@@ -130,7 +148,10 @@ struct imx481_mode {
  * @exp_ctrl: Pointer to exposure control
  * @again_ctrl: Pointer to analog gain control
  * @vblank: Vertical blanking in lines
- * @cur_mode: Pointer to current selected sensor mode
+ * @exposure_default: Default exposure in lines
+ * @link_freq: CSI-2 link frequency in Hz
+ * @init_regs: Global register settings
+ * @cur_mode: Sensor mode for the selected input clock
  * @mutex: Mutex for serializing sensor controls
  */
 struct imx481 {
@@ -140,11 +161,17 @@ struct imx481 {
 	struct media_pad pad;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *vana_enable_gpio;
+	struct gpio_desc *vaf_enable_gpio;
 	struct clk *inclk;
 	struct regulator *vana;
 	struct regulator *vdig;
 	struct regulator *vio;
 	struct regulator_bulk_data auxiliary[4];
+	struct i2c_client *lens;
+	u16 position;
+	u16 far_code;
+	u16 near_code;
+	bool lens_active;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl *link_freq_ctrl;
 	struct v4l2_ctrl *pclk_ctrl;
@@ -155,13 +182,12 @@ struct imx481 {
 		struct v4l2_ctrl *again_ctrl;
 	};
 	u32 vblank;
-	const struct imx481_mode *cur_mode;
+	u32 exposure_default;
+	s64 link_freq;
+	struct imx481_reg_list init_regs;
+	struct imx481_mode cur_mode;
 	/* Serializes controls and streaming state. */
 	struct mutex mutex;
-};
-
-static const s64 link_freq[] = {
-	IMX481_LINK_FREQ,
 };
 
 #include "imx481-coral-tables.h"
@@ -305,7 +331,7 @@ static int imx481_update_exp_gain(struct imx481 *imx481, u32 exposure, u32 gain)
 	u32 lpfr;
 	int ret;
 
-	lpfr = imx481->vblank + imx481->cur_mode->height;
+	lpfr = imx481->vblank + imx481->cur_mode.height;
 
 	dev_dbg(imx481->dev, "Set exp %u, analog gain %u, lpfr %u\n",
 		exposure, gain, lpfr);
@@ -330,11 +356,43 @@ error_release_group_hold:
 	return ret;
 }
 
+static int imx481_focus(struct imx481 *imx481, u16 target)
+{
+	int ret;
+
+	if (!imx481->lens_active) {
+		u8 wake[] = { 2, 0 };
+
+		ret = i2c_master_send(imx481->lens, wake, sizeof(wake));
+		if (ret != sizeof(wake))
+			return ret < 0 ? ret : -EIO;
+
+		imx481->lens_active = true;
+		usleep_range(5000, 6000);
+	}
+
+	while (imx481->position != target) {
+		int delta = clamp((int)target - imx481->position, -32, 32);
+		u16 next = imx481->position + delta;
+		u8 cmd[] = { 0, next >> 2, (next & 3) << 6 };
+
+		ret = i2c_master_send(imx481->lens, cmd, sizeof(cmd));
+		if (ret != sizeof(cmd))
+			return ret < 0 ? ret : -EIO;
+
+		imx481->position = next;
+		usleep_range(8000, 9000);
+	}
+
+	return 0;
+}
+
 /**
  * imx481_set_ctrl() - Set subdevice control
  * @ctrl: pointer to v4l2_ctrl structure
  *
  * Supported controls:
+ * - V4L2_CID_FOCUS_ABSOLUTE
  * - V4L2_CID_VBLANK
  * - cluster controls:
  *   - V4L2_CID_ANALOGUE_GAIN
@@ -351,19 +409,26 @@ static int imx481_set_ctrl(struct v4l2_ctrl *ctrl)
 	int ret;
 
 	switch (ctrl->id) {
+	case V4L2_CID_FOCUS_ABSOLUTE:
+		if (pm_runtime_get_if_in_use(imx481->dev) <= 0)
+			return 0;
+
+		ret = imx481_focus(imx481, ctrl->val);
+		pm_runtime_put(imx481->dev);
+		break;
 	case V4L2_CID_VBLANK:
 		imx481->vblank = imx481->vblank_ctrl->val;
 
 		dev_dbg(imx481->dev, "Received vblank %u, new lpfr %u\n",
 			imx481->vblank,
-			imx481->vblank + imx481->cur_mode->height);
+			imx481->vblank + imx481->cur_mode.height);
 
 		ret = __v4l2_ctrl_modify_range(imx481->exp_ctrl,
 					       IMX481_EXPOSURE_MIN,
 					       imx481->vblank +
-					       imx481->cur_mode->height -
+					       imx481->cur_mode.height -
 					       IMX481_EXPOSURE_OFFSET,
-					       1, IMX481_EXPOSURE_DEFAULT);
+					       1, imx481->exposure_default);
 		break;
 	case V4L2_CID_EXPOSURE:
 		/* Set controls only if sensor is in power on state */
@@ -483,7 +548,7 @@ static int imx481_get_pad_format(struct v4l2_subdev *sd,
 		framefmt = v4l2_subdev_state_get_format(sd_state, fmt->pad);
 		fmt->format = *framefmt;
 	} else {
-		imx481_fill_pad_format(imx481, imx481->cur_mode, fmt);
+		imx481_fill_pad_format(imx481, &imx481->cur_mode, fmt);
 	}
 
 	mutex_unlock(&imx481->mutex);
@@ -509,7 +574,7 @@ static int imx481_set_pad_format(struct v4l2_subdev *sd,
 
 	mutex_lock(&imx481->mutex);
 
-	mode = &supported_mode;
+	mode = &imx481->cur_mode;
 	imx481_fill_pad_format(imx481, mode, fmt);
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
@@ -519,8 +584,6 @@ static int imx481_set_pad_format(struct v4l2_subdev *sd,
 		*framefmt = fmt->format;
 	} else {
 		ret = imx481_update_controls(imx481, mode);
-		if (!ret)
-			imx481->cur_mode = mode;
 	}
 
 	mutex_unlock(&imx481->mutex);
@@ -561,7 +624,7 @@ static int imx481_init_state(struct v4l2_subdev *sd,
 	struct v4l2_subdev_format fmt = { 0 };
 
 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
-	imx481_fill_pad_format(imx481, &supported_mode, &fmt);
+	imx481_fill_pad_format(imx481, &imx481->cur_mode, &fmt);
 
 	return imx481_set_pad_format(sd, sd_state, &fmt);
 }
@@ -577,15 +640,15 @@ static int imx481_start_streaming(struct imx481 *imx481)
 	const struct imx481_reg_list *reg_list;
 	int ret;
 
-	ret = imx481_write_regs(imx481, imx481_init_regs,
-				ARRAY_SIZE(imx481_init_regs));
+	ret = imx481_write_regs(imx481, imx481->init_regs.regs,
+				imx481->init_regs.num_of_regs);
 	if (ret) {
 		dev_err(imx481->dev, "failed to write global registers\n");
 		return ret;
 	}
 
 	/* Write sensor mode registers */
-	reg_list = &imx481->cur_mode->reg_list;
+	reg_list = &imx481->cur_mode.reg_list;
 	ret = imx481_write_regs(imx481, reg_list->regs,
 				reg_list->num_of_regs);
 	if (ret) {
@@ -688,6 +751,103 @@ static int imx481_detect(struct imx481 *imx481)
 	return 0;
 }
 
+static int imx481_load_regs(struct imx481 *imx481)
+{
+	const struct firmware *fw __free(firmware) = NULL;
+	struct device *dev = imx481->dev;
+	struct imx481_reg *regs;
+	const char *name;
+	unsigned int i;
+	int ret;
+
+	ret = device_property_read_string(dev, "firmware-name", &name);
+	if (ret)
+		return dev_err_probe(dev, ret, "missing firmware-name\n");
+
+	ret = request_firmware(&fw, name, dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to load %s\n", name);
+
+	if (fw->size != IMX481_FW_NUM_REGS * 3)
+		return dev_err_probe(dev, -EINVAL, "invalid register table size %zu\n",
+				     fw->size);
+
+	regs = devm_kcalloc(dev, IMX481_FW_NUM_REGS, sizeof(*regs), GFP_KERNEL);
+	if (!regs)
+		return -ENOMEM;
+
+	for (i = 0; i < IMX481_FW_NUM_REGS; i++) {
+		const u8 *data = fw->data + i * 3;
+		u16 reg = get_unaligned_be16(data);
+
+		if (reg == IMX481_REG_MODE_SELECT)
+			return dev_err_probe(dev, -EINVAL, "invalid stream control in %s\n", name);
+
+		regs[i].address = reg;
+		regs[i].val = data[2];
+	}
+
+	imx481->init_regs.num_of_regs = IMX481_FW_INIT_REGS;
+	imx481->init_regs.regs = regs;
+	imx481->cur_mode.reg_list.num_of_regs = IMX481_FW_MODE_REGS;
+	imx481->cur_mode.reg_list.regs = regs + IMX481_FW_INIT_REGS;
+
+	return 0;
+}
+
+static int imx481_get_supplies(struct imx481 *imx481)
+{
+	struct device *dev = imx481->dev;
+	int ret;
+
+	imx481->vaf_enable_gpio = devm_gpiod_get_optional(dev, "vaf-enable", GPIOD_OUT_LOW);
+	if (IS_ERR(imx481->vaf_enable_gpio))
+		return dev_err_probe(dev, PTR_ERR(imx481->vaf_enable_gpio),
+				     "failed to get VAF enable GPIO\n");
+
+	if (imx481->vaf_enable_gpio) {
+		if (!imx481->vana_enable_gpio)
+			return dev_err_probe(dev, -EINVAL, "missing VANA enable GPIO\n");
+
+		/* The digital and I/O rails stay on between streams. */
+		ret = devm_regulator_get_enable(dev, "vdig");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VDIG\n");
+
+		ret = devm_regulator_get_enable(dev, "vio");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VIO\n");
+
+		return 0;
+	}
+
+	imx481->vana = devm_regulator_get(dev, "vana");
+	if (IS_ERR(imx481->vana))
+		return dev_err_probe(dev, PTR_ERR(imx481->vana),
+				     "failed to get VANA\n");
+
+	imx481->vdig = devm_regulator_get(dev, "vdig");
+	if (IS_ERR(imx481->vdig))
+		return dev_err_probe(dev, PTR_ERR(imx481->vdig),
+				     "failed to get VDIG\n");
+
+	imx481->vio = devm_regulator_get(dev, "vio");
+	if (IS_ERR(imx481->vio))
+		return dev_err_probe(dev, PTR_ERR(imx481->vio),
+				     "failed to get VIO\n");
+
+	imx481->auxiliary[0].supply = "vaf";
+	imx481->auxiliary[1].supply = "vextra0";
+	imx481->auxiliary[2].supply = "vextra1";
+	imx481->auxiliary[3].supply = "vextra2";
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(imx481->auxiliary),
+				      imx481->auxiliary);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get module supplies\n");
+
+	return 0;
+}
+
 /**
  * imx481_parse_hw_config() - Parse HW configuration and check if supported
  * @imx481: pointer to imx481 device
@@ -701,7 +861,7 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
 	struct fwnode_handle *ep;
-	unsigned long rate;
+	u32 rate;
 	unsigned int i;
 	int ret;
 
@@ -731,40 +891,44 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 		return PTR_ERR(imx481->inclk);
 	}
 
-	ret = clk_set_rate(imx481->inclk, IMX481_INCLK_RATE);
-	if (ret)
-		return dev_err_probe(imx481->dev, ret,
-				     "could not set 24 MHz input clock\n");
+	ret = device_property_read_u32(imx481->dev, "clock-frequency", &rate);
+	if (ret == -EINVAL)
+		rate = IMX481_INCLK_24MHZ;
+	else if (ret)
+		return ret;
 
-	rate = clk_get_rate(imx481->inclk);
-	if (rate != IMX481_INCLK_RATE) {
-		dev_err(imx481->dev, "inclk frequency mismatch\n");
-		return -EINVAL;
+	imx481->cur_mode = supported_mode;
+	switch (rate) {
+	case IMX481_INCLK_24MHZ:
+		imx481->link_freq = IMX481_LINK_FREQ_24MHZ;
+		imx481->exposure_default = IMX481_EXPOSURE_DEFAULT;
+		imx481->init_regs.num_of_regs = ARRAY_SIZE(imx481_init_regs);
+		imx481->init_regs.regs = imx481_init_regs;
+		break;
+	case IMX481_INCLK_19_2MHZ:
+		imx481->link_freq = IMX481_LINK_FREQ_19_2MHZ;
+		imx481->exposure_default = IMX481_EXPOSURE_19_2MHZ;
+		imx481->cur_mode.vblank = 70;
+		imx481->cur_mode.vblank_min = 70;
+		imx481->cur_mode.pclk = 550400000;
+		ret = imx481_load_regs(imx481);
+		if (ret)
+			return ret;
+		break;
+	default:
+		return dev_err_probe(imx481->dev, -EINVAL, "unsupported input clock %u\n", rate);
 	}
 
-	imx481->vana = devm_regulator_get(imx481->dev, "vana");
-	if (IS_ERR(imx481->vana))
-		return dev_err_probe(imx481->dev, PTR_ERR(imx481->vana),
-				     "failed to get VANA\n");
-
-	imx481->vdig = devm_regulator_get(imx481->dev, "vdig");
-	if (IS_ERR(imx481->vdig))
-		return dev_err_probe(imx481->dev, PTR_ERR(imx481->vdig),
-				     "failed to get VDIG\n");
-
-	imx481->vio = devm_regulator_get(imx481->dev, "vio");
-	if (IS_ERR(imx481->vio))
-		return dev_err_probe(imx481->dev, PTR_ERR(imx481->vio),
-				     "failed to get VIO\n");
-
-	imx481->auxiliary[0].supply = "vaf";
-	imx481->auxiliary[1].supply = "vextra0";
-	imx481->auxiliary[2].supply = "vextra1";
-	imx481->auxiliary[3].supply = "vextra2";
-	ret = devm_regulator_bulk_get(imx481->dev, ARRAY_SIZE(imx481->auxiliary),
-				      imx481->auxiliary);
+	ret = clk_set_rate(imx481->inclk, rate);
 	if (ret)
-		return dev_err_probe(imx481->dev, ret, "failed to get module supplies\n");
+		return dev_err_probe(imx481->dev, ret, "could not set input clock\n");
+
+	if (clk_get_rate(imx481->inclk) != rate)
+		return dev_err_probe(imx481->dev, -EINVAL, "inclk frequency mismatch\n");
+
+	ret = imx481_get_supplies(imx481);
+	if (ret)
+		return ret;
 
 	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
 	if (!ep)
@@ -796,7 +960,7 @@ static int imx481_parse_hw_config(struct imx481 *imx481)
 	}
 
 	for (i = 0; i < bus_cfg.nr_of_link_frequencies; i++)
-		if (bus_cfg.link_frequencies[i] == IMX481_LINK_FREQ)
+		if (bus_cfg.link_frequencies[i] == imx481->link_freq)
 			goto done_endpoint_free;
 
 	ret = -EINVAL;
@@ -829,6 +993,29 @@ static const struct v4l2_subdev_internal_ops imx481_internal_ops = {
 	.init_state = imx481_init_state,
 };
 
+static int imx481_power_on_gpios(struct imx481 *imx481)
+{
+	int ret;
+
+	gpiod_set_value_cansleep(imx481->vana_enable_gpio, 1);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(imx481->vaf_enable_gpio, 1);
+	usleep_range(3000, 4000);
+
+	ret = clk_prepare_enable(imx481->inclk);
+	if (ret) {
+		gpiod_set_value_cansleep(imx481->vaf_enable_gpio, 0);
+		gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
+		return ret;
+	}
+
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(imx481->reset_gpio, 0);
+	usleep_range(2000, 3000);
+
+	return 0;
+}
+
 /**
  * imx481_power_on() - Sensor power on sequence
  * @dev: pointer to i2c device
@@ -840,6 +1027,9 @@ static int imx481_power_on(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx481 *imx481 = to_imx481(sd);
 	int ret;
+
+	if (imx481->vaf_enable_gpio)
+		return imx481_power_on_gpios(imx481);
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(imx481->auxiliary), imx481->auxiliary);
 	if (ret)
@@ -911,7 +1101,25 @@ static int imx481_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx481 *imx481 = to_imx481(sd);
 
+	if (imx481->lens_active) {
+		u8 standby[] = { 2, 0x40 };
+
+		imx481_focus(imx481, 0);
+		i2c_master_send(imx481->lens, standby, sizeof(standby));
+		imx481->lens_active = false;
+		imx481->position = 0;
+	}
+
 	gpiod_set_value_cansleep(imx481->reset_gpio, 1);
+	if (imx481->vaf_enable_gpio) {
+		usleep_range(1000, 2000);
+		clk_disable_unprepare(imx481->inclk);
+		usleep_range(1000, 2000);
+		gpiod_set_value_cansleep(imx481->vaf_enable_gpio, 0);
+		gpiod_set_value_cansleep(imx481->vana_enable_gpio, 0);
+		return 0;
+	}
+
 	clk_disable_unprepare(imx481->inclk);
 	regulator_disable(imx481->vio);
 	regulator_disable(imx481->vdig);
@@ -933,17 +1141,22 @@ static int imx481_power_off(struct device *dev)
 static int imx481_init_controls(struct imx481 *imx481)
 {
 	struct v4l2_ctrl_handler *ctrl_hdlr = &imx481->ctrl_handler;
-	const struct imx481_mode *mode = imx481->cur_mode;
+	const struct imx481_mode *mode = &imx481->cur_mode;
 	struct v4l2_fwnode_device_properties props;
 	u32 lpfr;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 9);
 	if (ret)
 		return ret;
 
 	/* Serialize controls with sensor device */
 	ctrl_hdlr->lock = &imx481->mutex;
+
+	if (imx481->lens)
+		v4l2_ctrl_new_std(ctrl_hdlr, &imx481_ctrl_ops,
+				  V4L2_CID_FOCUS_ABSOLUTE, imx481->far_code,
+				  imx481->near_code, 1, imx481->far_code);
 
 	/* Initialize exposure and gain */
 	lpfr = mode->vblank + mode->height;
@@ -953,7 +1166,7 @@ static int imx481_init_controls(struct imx481 *imx481)
 					     IMX481_EXPOSURE_MIN,
 					     lpfr - IMX481_EXPOSURE_OFFSET,
 					     IMX481_EXPOSURE_STEP,
-					     IMX481_EXPOSURE_DEFAULT);
+					     imx481->exposure_default);
 
 	imx481->again_ctrl = v4l2_ctrl_new_std(ctrl_hdlr,
 					       &imx481_ctrl_ops,
@@ -982,10 +1195,8 @@ static int imx481_init_controls(struct imx481 *imx481)
 	imx481->link_freq_ctrl = v4l2_ctrl_new_int_menu(ctrl_hdlr,
 							&imx481_ctrl_ops,
 							V4L2_CID_LINK_FREQ,
-							ARRAY_SIZE(link_freq) -
-							1,
-							mode->link_freq_idx,
-							link_freq);
+							0, mode->link_freq_idx,
+							&imx481->link_freq);
 	if (imx481->link_freq_ctrl)
 		imx481->link_freq_ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -1022,6 +1233,43 @@ error_free_hdlr:
 	v4l2_ctrl_handler_free(ctrl_hdlr);
 
 	return ret;
+}
+
+/* The AK7374 shares its power sequence with the sensor. */
+static int imx481_find_lens(struct imx481 *imx481)
+{
+	u8 *data __free(kfree) = NULL;
+	struct i2c_client *client = v4l2_get_subdevdata(&imx481->sd);
+	struct device *dev = imx481->dev;
+	struct nvmem_cell *cell;
+	u16 near, far;
+	size_t len;
+
+	cell = devm_nvmem_cell_get(dev, "focus");
+	if (IS_ERR(cell))
+		return PTR_ERR(cell) == -EPROBE_DEFER ? -EPROBE_DEFER : 0;
+
+	data = nvmem_cell_read(cell, &len);
+	if (IS_ERR(data))
+		return PTR_ERR(data) == -EPROBE_DEFER ? -EPROBE_DEFER : 0;
+	if (len != 4)
+		return 0;
+
+	near = get_unaligned_le16(data);
+	far = get_unaligned_le16(data + 2);
+	if (!far || near <= far || near > 1023)
+		return 0;
+
+	imx481->lens = devm_i2c_new_dummy_device(dev, client->adapter, 0x0c);
+	if (IS_ERR(imx481->lens)) {
+		imx481->lens = NULL;
+		return 0;
+	}
+
+	imx481->far_code = far;
+	imx481->near_code = near;
+
+	return 0;
 }
 
 /**
@@ -1070,9 +1318,13 @@ static int imx481_probe(struct i2c_client *client)
 		goto error_power_off;
 	}
 
-	/* Set default mode to max resolution */
-	imx481->cur_mode = &supported_mode;
-	imx481->vblank = imx481->cur_mode->vblank;
+	if (imx481->vaf_enable_gpio) {
+		ret = imx481_find_lens(imx481);
+		if (ret)
+			goto error_power_off;
+	}
+
+	imx481->vblank = imx481->cur_mode.vblank;
 
 	ret = imx481_init_controls(imx481);
 	if (ret) {

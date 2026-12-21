@@ -304,6 +304,7 @@ config VIDEO_IMX355
 config VIDEO_IMX481
 	tristate "Sony IMX481 sensor support"
 	depends on I2C && VIDEO_DEV
+	select FW_LOADER
 	select MEDIA_CONTROLLER
 	select V4L2_FWNODE
 	select VIDEO_V4L2_SUBDEV_API
