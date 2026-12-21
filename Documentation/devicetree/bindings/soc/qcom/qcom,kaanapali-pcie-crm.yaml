@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,kaanapali-pcie-crm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Kaanapali PCIe CESTA resource manager
+
+maintainers:
+  - taygoth <taygoth@gmail.com>
+
+description:
+  The PCIe CESTA resource manager (CRM) takes per power state votes for the
+  clocks, rails and bandwidth of the PCIe controllers and applies them when
+  the PCIe state manager moves a controller between power states, with or
+  without the application processor running.
+
+properties:
+  compatible:
+    const: qcom,kaanapali-pcie-crm
+
+  reg:
+    items:
+      - description: Hardware driver vote banks
+      - description: Current state and level of each resource
+      - description: Common configuration
+
+  reg-names:
+    items:
+      - const: base
+      - const: crm_c
+      - const: common
+
+required:
+  - compatible
+  - reg
+  - reg-names
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        power-management@1d01000 {
+            compatible = "qcom,kaanapali-pcie-crm";
+            reg = <0x0 0x01d01000 0x0 0x2000>,
+                  <0x0 0x01d03800 0x0 0x2000>,
+                  <0x0 0x01d05e00 0x0 0x200>;
+            reg-names = "base",
+                        "crm_c",
+                        "common";
+        };
+    };
+...
