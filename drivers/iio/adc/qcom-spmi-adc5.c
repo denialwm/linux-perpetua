@@ -356,6 +356,12 @@ unlock:
 	return ret;
 }
 
+/* A late IRQ may report EOC with the next request still in progress. */
+static bool adc7_eoc(u8 status)
+{
+	return (status & ADC5_USR_STATUS1_REQ_STS_EOC_MASK) == ADC5_USR_STATUS1_EOC;
+}
+
 static int adc7_do_conversion(struct adc5_chip *adc,
 			struct adc5_channel_prop *prop,
 			struct iio_chan_spec const *chan,
@@ -384,7 +390,7 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 			ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
 			if (ret)
 				goto unlock;
-			if (status & ADC5_USR_STATUS1_EOC)
+			if ((status & ADC5_USR_STATUS1_CONV_FAULT) || adc7_eoc(status))
 				break;
 			if (time_after(jiffies, timeout)) {
 				ret = -ETIMEDOUT;
@@ -400,9 +406,11 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 		goto unlock;
 	}
 
-	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
-	if (ret)
-		goto unlock;
+	if (!adc->poll_eoc) {
+		ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
+		if (ret)
+			goto unlock;
+	}
 
 	if (status & ADC5_USR_STATUS1_CONV_FAULT) {
 		dev_err(adc->dev, "Unexpected conversion fault\n");
@@ -410,8 +418,9 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 		goto unlock;
 	}
 
-	if (!(status & ADC5_USR_STATUS1_EOC)) {
-		dev_err(adc->dev, "channel %#x EOC not set, status %#x\n", prop->channel, status);
+	if (!adc7_eoc(status)) {
+		dev_err_ratelimited(adc->dev, "channel %#x incomplete, status %#x\n",
+				    prop->channel, status);
 		ret = -EIO;
 		goto unlock;
 	}
