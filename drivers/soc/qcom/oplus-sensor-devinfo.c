@@ -16,10 +16,13 @@
  * Copyright (C) 2018-2020 Oplus.
  */
 
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/string.h>
 
@@ -77,6 +80,21 @@ struct sensor_info {
 };
 
 static_assert(sizeof(struct sensor_info) == 6792);
+
+/*
+ * Earlier firmware reserves space for just two sources per sensor type.
+ * Both the stride between sensors and the algorithm offset change.
+ */
+struct sensor_info_v1 {
+	s32 magic_num;
+	struct {
+		s32 sensor_id;
+		struct sensor_hw hw[2];
+	} s_vector[SENSORS_NUM];
+	struct sensor_algorithm a_vector[SENSOR_ALGO_NUM];
+};
+
+static_assert(sizeof(struct sensor_info_v1) == 4768);
 
 static void read_u32_into(struct device_node *np, const char *prop, s32 *out)
 {
@@ -275,11 +293,29 @@ static void parse_virtual(struct sensor_algorithm *algo, struct device_node *np)
 static int oplus_sensor_devinfo_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct sensor_info *info;
-	struct device_node *np;
+	struct sensor_info *info __free(kfree) = kzalloc_obj(*info);
+	struct sensor_info_v1 *v1;
+	void *smem;
 	int physical = 0, algos = 0;
 	size_t size = 0;
 	int ret;
+
+	if (!info)
+		return -ENOMEM;
+
+	if (of_property_present(dev->of_node, "vdd-supply")) {
+		ret = devm_regulator_get_enable(dev, "vdd");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable sensor supply\n");
+
+		/* Let the sensors power up before driving their I/O pins. */
+		usleep_range(10000, 11000);
+	}
+	if (of_property_present(dev->of_node, "vddio-supply")) {
+		ret = devm_regulator_get_enable(dev, "vddio");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable I/O supply\n");
+	}
 
 	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, sizeof(*info));
 	if (ret == -EPROBE_DEFER)
@@ -288,16 +324,14 @@ static int oplus_sensor_devinfo_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to allocate SMEM item %d\n",
 				     SMEM_SENSOR);
 
-	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, &size);
-	if (IS_ERR(info))
-		return dev_err_probe(dev, PTR_ERR(info), "failed to get SMEM item\n");
-	if (size < sizeof(*info))
-		return dev_err_probe(dev, -EINVAL, "SMEM item is %zu bytes, need %zu\n",
-				     size, sizeof(*info));
+	smem = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, &size);
+	if (IS_ERR(smem))
+		return dev_err_probe(dev, PTR_ERR(smem), "failed to get SMEM item\n");
+	v1 = size == sizeof(*v1) ? smem : NULL;
+	if (!v1 && size < sizeof(*info))
+		return dev_err_probe(dev, -EINVAL, "unexpected SMEM item size %zu\n", size);
 
-	memset(info, 0, sizeof(*info));
-
-	for_each_child_of_node(dev->of_node, np) {
+	for_each_available_child_of_node_scoped(dev->of_node, np) {
 		bool virt = of_property_read_bool(np, "is-virtual-sensor");
 		u32 type, index;
 
@@ -316,8 +350,23 @@ static int oplus_sensor_devinfo_probe(struct platform_device *pdev)
 		if (of_property_read_u32(np, "sensor-index", &index) ||
 		    index >= SOURCE_NUM)
 			continue;
+		if (v1 && index >= ARRAY_SIZE(v1->s_vector[type].hw))
+			return dev_err_probe(dev, -EINVAL, "%pOF: too many sensor sources\n", np);
 		parse_physical(&info->s_vector[type].hw[index], np);
 		physical++;
+	}
+
+	/* Publish only after checking every source against the firmware layout. */
+	if (v1) {
+		v1->magic_num = info->magic_num;
+		for (int i = 0; i < SENSORS_NUM; i++) {
+			v1->s_vector[i].sensor_id = info->s_vector[i].sensor_id;
+			memcpy(v1->s_vector[i].hw, info->s_vector[i].hw,
+			       sizeof(v1->s_vector[i].hw));
+		}
+		memcpy(v1->a_vector, info->a_vector, sizeof(v1->a_vector));
+	} else {
+		memcpy(smem, info, sizeof(*info));
 	}
 
 	dev_info(dev, "described %d sensors and %d algorithms to the SLPI\n",
