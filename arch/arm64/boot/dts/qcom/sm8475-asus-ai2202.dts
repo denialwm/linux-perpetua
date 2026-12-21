@@ -131,6 +131,17 @@
 		#sound-dai-cells = <1>;
 	};
 
+	fingerprint {
+		compatible = "goodix,gf3626";
+		reset-gpios = <&tlmm 71 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l3j_3p0>;
+		wakeup-source;
+
+		pinctrl-0 = <&fp_irq_default>, <&fp_reset_default>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-names = "default";
@@ -392,6 +403,23 @@
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <2800000>;
 			regulator-always-on;
+		};
+	};
+
+	regulators-3 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "j";
+
+		/*
+		 * Goodix GF3626 fingerprint sensor VDD.
+		 * pmic5_pldo502ln steps in 16 mV increments (2.992 V / 3.008 V);
+		 * 3.008 V causes a SoC reset, so cap below 3.008 V to keep 2.992 V.
+		 */
+		vreg_l3j_3p0: ldo3 {
+			regulator-name = "pm8010j_l3";
+			regulator-min-microvolt = <2992000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -728,6 +756,22 @@
 		gpios = <186 GPIO_ACTIVE_HIGH>;
 		output-low;
 		line-name = "panel-gpio186-low";
+	};
+
+	/* Goodix GF3626 fingerprint IRQ (GPIO 40) and reset (GPIO 71) */
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio71";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-down;
+		output-low;
 	};
 
 	/* Bluetooth UART (stock qupv3_se20 active state): CTS, RTS, TX, RX */
