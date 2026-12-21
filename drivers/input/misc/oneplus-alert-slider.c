@@ -17,7 +17,9 @@
 #include <linux/of_irq.h>
 #include <linux/module.h>
 #include <linux/pm.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 
 #define IST8801_REG_PERSINT		0x00
@@ -290,6 +292,17 @@ static int slider_probe(struct i2c_client *client)
 	spin_lock_init(&slider->lock);
 	INIT_DELAYED_WORK(&slider->work, slider_work);
 	i2c_set_clientdata(client, slider);
+
+	if (device_property_present(dev, "vdd-supply")) {
+		ret = devm_regulator_get_enable(dev, "vdd");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VDD\n");
+	}
+	if (device_property_present(dev, "vio-supply")) {
+		ret = devm_regulator_get_enable(dev, "vio");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VIO\n");
+	}
 
 	clients[0] = client;
 	clients[1] = devm_i2c_new_dummy_device(dev, client->adapter, client->addr - 1);
