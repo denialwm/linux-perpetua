@@ -22,6 +22,12 @@ properties:
   interrupts:
     maxItems: 1
 
+  awinic,motor-protection:
+    type: boolean
+    description:
+      The attached actuator requires the controller's motor protection
+      and automatic shutdown on a fault.
+
   awinic,boost-microvolt:
     description:
       Boost output voltage that drives the LRA, as set by the board's stock
