@@ -129,6 +129,25 @@
 		compatible = "oneplus,project-info";
 	};
 
+	vreg_ts_vcc_1p8: regulator-touch-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "touch_vcc_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 197 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	vreg_ts_vdd: regulator-touch-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch_vdd";
+		vin-supply = <&vreg_l3c_3p0>;
+		regulator-min-microvolt = <3008000>;
+		regulator-max-microvolt = <3008000>;
+		gpio = <&tlmm 31 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	reserved-memory {
 		/* ABL leaves MDSS scanning out from the stock splash region. */
 		cont_splash_mem: cont-splash@e4d00000 {
@@ -436,6 +455,30 @@
 	firmware-name = "qcom/sm8350/a660_zap.mdt";
 };
 
+&i2c4 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@4b {
+		compatible = "syna,s3908";
+		reg = <0x4b>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <23 IRQ_TYPE_LEVEL_LOW>;
+		wakeup-source;
+
+		panel = <&display_panel>;
+
+		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_ts_vdd>;
+		vdd-supply = <&vreg_ts_vcc_1p8>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active_state>, <&ts_reset_active_state>;
+	};
+};
+
 &i2c13 {
 	typec-mux@42 {
 		compatible = "fcs,fsa4480";
@@ -558,6 +601,20 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	ts_int_active_state: ts-int-active-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	ts_reset_active_state: ts-reset-active-state {
+		pins = "gpio22";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
 	};
 
 	qup_uart18_4pin: uart18-default-state {
