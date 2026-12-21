@@ -1773,6 +1773,7 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 		dev_err(dev, "failed to enable clock: %d\n", ret);
 		return ret;
 	}
+	enable_irq(ctrl->irq);
 
 	if (ctrl->clock_stop_not_supported || ctrl->no_clock_stop) {
 		reinit_completion(&ctrl->enumeration);
@@ -1856,6 +1857,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 		}
 	}
 
+	disable_irq(ctrl->irq);
 	clk_disable_unprepare(ctrl->hclk);
 
 	usleep_range(300, 305);
