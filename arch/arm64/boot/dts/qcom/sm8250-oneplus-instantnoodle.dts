@@ -1043,6 +1043,235 @@
 	status = "okay";
 };
 
+&camcc {
+	status = "okay";
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+
+	ports {
+		port@0 {
+			main_phy: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&main_sensor>;
+			};
+		};
+
+		port@1 {
+			csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_gc2375_ep>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+			clock-lanes = <7>;
+			data-lanes = <0 1 2 3>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+			remote-endpoint = <&cam_imx471_ep>;
+			};
+		};
+
+		port@3 {
+			csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&cam_imx481_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	eeprom@54 {
+		compatible = "atmel,24c64";
+		reg = <0x54>;
+		vcc-supply = <&vreg_l7f_1p8>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			main_focus: focus@24 {
+				reg = <0x24 4>;
+			};
+		};
+	};
+
+	lens_main: lens@72 {
+		compatible = "onnn,lc898217xc";
+		reg = <0x72>;
+		nvmem-cells = <&main_focus>;
+		nvmem-cell-names = "focus";
+		vdd-supply = <&vreg_l5f_2p8>;
+	};
+
+	camera@1a {
+		compatible = "sony,imx586";
+		reg = <0x1a>;
+		firmware-name = "qcom/sm8250/OnePlus/imx586.bin";
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-frequency = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_main_default>;
+		reset-gpios = <&tlmm 145 GPIO_ACTIVE_LOW>;
+		vana-supply = <&vreg_s5a_1p9>;
+		avdd-supply = <&cam_main_avdd_1p9>;
+		bob-supply = <&vreg_bob>;
+		avdd2-supply = <&cam_main_avdd2_2p85>;
+		vaf-supply = <&vreg_l5f_2p8>;
+		lens-focus = <&lens_main>;
+		vdig-supply = <&vreg_l1f_1p1>;
+		vcustom2-supply = <&vreg_l2f_1p1>;
+		vio-supply = <&vreg_l7f_1p8>;
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			main_sensor: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <421200000>;
+				remote-endpoint = <&main_phy>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	camera@17 {
+		compatible = "galaxycore,gc2375";
+		reg = <0x17>;
+		firmware-name = "qcom/sm8250/OnePlus/gc2375.bin";
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-frequency = <24000000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_macro_clk>;
+		reset-gpios = <&tlmm 144 GPIO_ACTIVE_HIGH>;
+		avdd-enable-gpios = <&tlmm 139 GPIO_ACTIVE_HIGH>;
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_gc2375_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <390000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vddl-supply = <&vreg_l7f_1p8>;
+		vdig-supply = <&vreg_l3f_1p05>;
+		vana-supply = <&cam_front_avdd_2p85>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 90 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_default>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			cam_imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <200000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+
+	cam_front: eeprom@54 {
+		compatible = "puya,p24c64f",
+			     "atmel,24c64";
+		reg = <0x54>;
+		vcc-supply = <&vreg_l7f_1p8>;
+		read-only;
+	};
+};
+
+&cci1_i2c1 {
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		vcc-supply = <&vreg_l7f_1p8>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			wide_focus: focus@24 {
+				reg = <0x24 4>;
+			};
+		};
+	};
+
+	camera@1a {
+		compatible = "sony,imx481";
+		reg = <0x1a>;
+		firmware-name = "qcom/sm8250/OnePlus/imx481.bin";
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-frequency = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_wide_clk &cam_sensor_rear_2_ana_default>;
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+		vdig-supply = <&vreg_l4f_1p05>;
+		vio-supply = <&vreg_l7f_1p8>;
+		vana-enable-gpios = <&pm8009_gpios 1 GPIO_ACTIVE_HIGH>;
+		vaf-enable-gpios = <&tlmm 159 GPIO_ACTIVE_HIGH>;
+		nvmem-cells = <&wide_focus>;
+		nvmem-cell-names = "focus";
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_imx481_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <659200000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
 &crypto {
 	status = "disabled";
 };
