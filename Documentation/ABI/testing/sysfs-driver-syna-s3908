@@ -1,0 +1,15 @@
+What:		/sys/bus/i2c/devices/.../report_rate_mode
+Date:		December 2026
+Contact:	linux-input@vger.kernel.org
+Description:
+		Read or set the requested S3908 I2C report-rate selector.
+		The initial value 0 leaves the firmware setting unchanged.
+		Writing 1, 2 or 3 requests a firmware profile. These are
+		controller selectors, not frequencies in Hz. The LE2120
+		stock driver associates selectors 1, 2 and 3 with display
+		modes of 60, 120 and 90 Hz respectively. Touch sampling
+		frequency is firmware-dependent.
+
+		Writing 0 restores the setting read before the first
+		override. The driver reapplies a nonzero request when
+		resuming. Reading the attribute does not access the bus.

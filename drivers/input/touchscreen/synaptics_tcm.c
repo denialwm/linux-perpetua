@@ -182,6 +182,8 @@ struct tcm_ts {
 	unsigned int report_cfg_size;
 	struct tcm_object objs[TCM_MAX_OBJECTS];
 	bool input_ready;
+	u16 default_report_mode;
+	u8 report_mode;
 
 	/* The message read before the current one, for desync reports */
 	u8 last_code;
@@ -1087,12 +1089,14 @@ static struct spi_driver tcm_driver = {
  */
 #define TCM_I2C_CHUNK			64
 #define TCM_CMD_ENABLE_REPORT		0x05
+#define TCM_CMD_GET_DYNAMIC_CONFIG	0x23
 #define TCM_CMD_SET_DYNAMIC_CONFIG	0x24
 #define TCM_CMD_SET_TOUCH_REPORT_CONFIG	0x26
 #define TCM_CMD_ENTER_DEEP_SLEEP	0x2c
 #define TCM_CMD_EXIT_DEEP_SLEEP		0x2d
 #define TCM_STATUS_BUSY			0x02
 #define TCM_DC_WAKEUP_GESTURE_MODE	0x09
+#define TCM_DC_REPORT_RATE		0xe6
 #define TCM_DC_GESTURE_MASK		0xfe
 #define TCM_TR_GESTURE_DOUBLE_TAP	0x10
 #define TCM_TR_GESTURE_INFO		0xc6
@@ -1198,6 +1202,12 @@ static int tcm_i2c_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 			continue;
 		if (ret < 0)
 			return ret;
+		/* A live rate change can interleave a contact or lift report. */
+		if (code == TCM_REPORT_TOUCH && len && payload[0] == TCM_DC_REPORT_RATE &&
+		    (cmd == TCM_CMD_GET_DYNAMIC_CONFIG || cmd == TCM_CMD_SET_DYNAMIC_CONFIG)) {
+			tcm_report_touch(ts, ts->rx, ret);
+			continue;
+		}
 		if (code == TCM_STATUS_OK ||
 		    (cmd == TCM_CMD_IDENTIFY && code == TCM_REPORT_IDENTIFY)) {
 			if (resp)
@@ -1309,6 +1319,7 @@ static int tcm_i2c_probe(struct i2c_client *client)
 	if (IS_ERR(ts))
 		return PTR_ERR(ts);
 
+	mutex_init(&ts->cmd_lock);
 	error = tcm_i2c_identify(ts);
 	if (error)
 		return dev_err_probe(dev, error, "device did not identify\n");
@@ -1356,12 +1367,78 @@ static int tcm_i2c_set_dynamic(struct tcm_ts *ts, u8 id, u16 value)
 			       NULL, 0);
 }
 
+/*
+ * The S3908 firmware uses selectors, not a linear frequency. Remember
+ * the initial selector so a temporary override can be undone without
+ * resetting the controller. Leave it alone until explicitly requested.
+ */
+static ssize_t report_rate_mode_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ts->report_mode));
+}
+
+static ssize_t report_rate_mode_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+	int irq = to_i2c_client(dev)->irq;
+	u8 id = TCM_DC_REPORT_RATE;
+	__le16 initial;
+	u8 mode;
+	int ret;
+
+	ret = kstrtou8(buf, 10, &mode);
+	if (ret)
+		return ret;
+	if (mode > 3)
+		return -EINVAL;
+
+	guard(mutex)(&ts->cmd_lock);
+	if (ts->report_mode == mode)
+		return count;
+
+	disable_irq(irq);
+	if (!ts->report_mode) {
+		ret = tcm_i2c_command(ts, TCM_CMD_GET_DYNAMIC_CONFIG, &id, 1,
+				      &initial, sizeof(initial));
+		if (ret < 0)
+			goto out;
+		if (ret != sizeof(initial)) {
+			ret = -EPROTO;
+			goto out;
+		}
+		ts->default_report_mode = le16_to_cpu(initial);
+		if (ts->default_report_mode > 3) {
+			ret = -EOPNOTSUPP;
+			goto out;
+		}
+	}
+	ret = tcm_i2c_set_dynamic(ts, id, mode ?: ts->default_report_mode);
+	if (ret >= 0)
+		WRITE_ONCE(ts->report_mode, mode);
+out:
+	enable_irq(irq);
+	return ret < 0 ? ret : count;
+}
+static DEVICE_ATTR_RW(report_rate_mode);
+
+static struct attribute *tcm_i2c_attrs[] = {
+	&dev_attr_report_rate_mode.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(tcm_i2c);
+
 static int tcm_i2c_suspend(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
 	int irq = to_i2c_client(dev)->irq;
 	int ret;
 
+	guard(mutex)(&ts->cmd_lock);
 	disable_irq(irq);
 	/* No lift reports arrive while the controller is asleep. */
 	input_mt_sync_frame(ts->input);
@@ -1412,6 +1489,7 @@ static int tcm_i2c_resume(struct device *dev)
 	int irq = to_i2c_client(dev)->irq;
 	int ret;
 
+	guard(mutex)(&ts->cmd_lock);
 	if (ts->suspended) {
 		disable_irq(irq);
 		disable_irq_wake(irq);
@@ -1430,6 +1508,9 @@ static int tcm_i2c_resume(struct device *dev)
 		if (!ret)
 			ret = tcm_i2c_enable_touch(ts);
 	}
+	if (ret >= 0 && ts->report_mode &&
+	    tcm_i2c_set_dynamic(ts, TCM_DC_REPORT_RATE, ts->report_mode) < 0)
+		dev_warn(dev, "could not restore touch report mode\n");
 	enable_irq(irq);
 	return ret < 0 ? ret : 0;
 }
@@ -1446,6 +1527,7 @@ static struct i2c_driver tcm_i2c_driver = {
 	.driver = {
 		.name = "synaptics-tcm-i2c",
 		.of_match_table = tcm_of_match,
+		.dev_groups = tcm_i2c_groups,
 		.pm = pm_sleep_ptr(&tcm_i2c_pm_ops),
 	},
 	.id_table = tcm_i2c_ids,
