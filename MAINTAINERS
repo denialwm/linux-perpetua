@@ -21059,6 +21059,7 @@ ONEPLUS 9 PRO ULTRAWIDE FOCUS ASSEMBLY
 L:	linux-media@vger.kernel.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/media/i2c/oneplus,lemonadep-uw-vcm.yaml
+F:	drivers/media/i2c/lemonadep-uw-vcm.c
 
 ONEPLUS 9 PLATFORM SUPPORT
 L:	devicetree@vger.kernel.org
