@@ -2834,19 +2834,38 @@ static const u8 sm8350_wls_prop_map[] = {
 };
 
 static int qcom_battmgr_wls_sm8350_update(struct qcom_battmgr *battmgr,
-					  enum power_supply_property psp)
+					  enum power_supply_property psp,
+					  struct qcom_battmgr_wireless *sample)
 {
 	unsigned int prop;
 	int ret;
 
-	if (psp >= ARRAY_SIZE(sm8350_wls_prop_map))
+	if ((unsigned int)psp >= ARRAY_SIZE(sm8350_wls_prop_map))
 		return -EINVAL;
 
 	prop = sm8350_wls_prop_map[psp];
+	if (prop == WLS_ONLINE && psp != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
 
-	mutex_lock(&battmgr->lock);
+	guard(mutex)(&battmgr->lock);
+	/*
+	 * OnePlus SM8350 reports USB input current on the wireless channel
+	 * even with the receiver offline. Sample presence and the requested
+	 * property together. Leave the cache alone on a failed request.
+	 */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8350 && prop != WLS_ONLINE) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET,
+						    WLS_ONLINE, 0);
+		if (ret)
+			return ret;
+		if (!battmgr->wireless.online) {
+			*sample = (struct qcom_battmgr_wireless) {};
+			return 0;
+		}
+	}
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET, prop, 0);
-	mutex_unlock(&battmgr->lock);
+	if (!ret)
+		*sample = battmgr->wireless;
 
 	return ret;
 }
@@ -2856,34 +2875,37 @@ static int qcom_battmgr_wls_get_property(struct power_supply *psy,
 					 union power_supply_propval *val)
 {
 	struct qcom_battmgr *battmgr = power_supply_get_drvdata(psy);
+	struct qcom_battmgr_wireless sample;
 	int ret;
 
 	if (!qcom_battmgr_service_wait(battmgr))
 		return -EAGAIN;
 
 	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
-	    battmgr->variant == QCOM_BATTMGR_X1E80100)
+	    battmgr->variant == QCOM_BATTMGR_X1E80100) {
 		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
-	else
-		ret = qcom_battmgr_wls_sm8350_update(battmgr, psp);
+		sample = battmgr->wireless;
+	} else {
+		ret = qcom_battmgr_wls_sm8350_update(battmgr, psp, &sample);
+	}
 	if (ret < 0)
 		return ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = battmgr->wireless.online;
+		val->intval = sample.online;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		val->intval = battmgr->wireless.voltage_now;
+		val->intval = sample.voltage_now;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-		val->intval = battmgr->wireless.voltage_max;
+		val->intval = sample.voltage_max;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		val->intval = battmgr->wireless.current_now;
+		val->intval = sample.current_now;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		val->intval = battmgr->wireless.current_max;
+		val->intval = sample.current_max;
 		break;
 	default:
 		return -EINVAL;
