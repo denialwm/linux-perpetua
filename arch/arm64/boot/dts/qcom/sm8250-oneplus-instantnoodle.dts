@@ -1510,6 +1510,28 @@
 	};
 };
 
+&pcie2 {
+	pinctrl-0 = <&pcie2_default_state &mdm2ap_default &ap2mdm_default>;
+	msi-parent = <&intc>;
+	vdda-supply = <&vreg_l9a_1p2>;
+	vddpe-3v3-supply = <&vreg_l11c_3p3>;
+	status = "okay";
+
+	pcie@0 {
+		modem@0 {
+			compatible = "pci17cb,306";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			firmware-name = "qcom/sdx55m/sbl1.mbn";
+		};
+	};
+};
+
+&pcie2_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
+
 &pm8009_gpios {
 	cam_sensor_rear_2_ana_default: cam-rear-2-ana-default-state {
 		pins = "gpio1";
