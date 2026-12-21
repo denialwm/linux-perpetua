@@ -269,7 +269,7 @@ static int iris_register_video_device(struct iris_core *core, enum domain_type t
 	struct video_device *vdev;
 	int ret;
 
-	if (type == ENCODER && core->iris_platform_data->isolated_arp && !core->arp_dev) {
+	if (type == ENCODER && iris_requires_arp_domain(core) && !core->arp_dev) {
 		dev_warn(core->dev, "no isolated ARP context, exposing decoder only\n");
 		return 0;
 	}
@@ -369,6 +369,7 @@ static int iris_arp_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id iris_arp_match[] = {
+	{ .compatible = "qcom,sm8350-iris-cp-nonpixel" },
 	{ .compatible = "qcom,sm8450-iris-cp-nonpixel" },
 	{ }
 };
@@ -391,10 +392,10 @@ static void iris_arp_remove(void *data)
 static struct device *iris_arp_init(struct device *parent)
 {
 	struct device_node *np __free(device_node) =
-		of_get_compatible_child(parent->of_node, iris_arp_match[0].compatible);
+		of_get_available_child_by_name(parent->of_node, "secure-non-pixel");
 	struct platform_device *pdev;
 
-	if (!np || !of_device_is_available(np))
+	if (!np || !of_match_node(iris_arp_match, np))
 		return NULL;
 
 	pdev = of_platform_device_create(np, NULL, parent);
@@ -463,7 +464,7 @@ static int iris_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	if (core->iris_platform_data->isolated_arp)
+	if (iris_requires_arp_domain(core))
 		core->arp_dev = iris_arp_init(dev);
 
 	/*
