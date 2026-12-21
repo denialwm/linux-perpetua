@@ -41,6 +41,60 @@
 		label = "gpio-keys";
 	};
 
+	oplus-sensor {
+		vdd-supply = <&vreg_l7c_3p0>;
+		vddio-supply = <&vreg_l2c_1p8>;
+
+		gsensor-0 {
+			sensor-name = <8>;
+			sensor-direction = <4>;
+			sensor-index = <0>;
+			sensor-type = <0>;
+		};
+
+		gsensor-1 {
+			sensor-name = <32>;
+			sensor-direction = <0>;
+			sensor-index = <1>;
+			sensor-type = <0>;
+			use-sois = <0>;
+		};
+
+		msensor-0 {
+			sensor-name = <1>;
+			sensor-direction = <1>;
+			sensor-index = <0>;
+			sensor-type = <2>;
+			parameter-number = <18>;
+			soft-mag-parameter = <10000 0 0 0 0 0
+					      0 0 10000 0 0 0
+					      0 0 0 0 10000 0>;
+		};
+
+		msensor-1 {
+			sensor-name = <2>;
+			sensor-direction = <1>;
+			sensor-index = <1>;
+			sensor-type = <2>;
+			parameter-number = <18>;
+			soft-mag-parameter = <9903 0 1192 0 710 1
+					      515 0 10360 0 4 1
+					      269 0 1488 1 11430 0>;
+		};
+
+		lsensor-0 {
+			sensor-name = <8>;
+			sensor-index = <0>;
+			sensor-type = <3>;
+			als-type = <1>;
+			is-unit-device = <0>;
+			is-als-dri = <0>;
+			als-factor = <1000>;
+			is-als-initialed = <0>;
+			als-buffer-length = <10>;
+		};
+	};
+
 	pmic-glink {
 		compatible = "oneplus,sm8350-pmic-glink", "qcom,sm8350-pmic-glink",
 			     "qcom,pmic-glink";
@@ -672,6 +726,11 @@
 
 &removed_mem {
 	reg = <0x0 0xd8800000 0x0 0x8e00000>;
+};
+
+&slpi {
+	firmware-name = "qcom/sm8350/slpi.mdt";
+	status = "okay";
 };
 
 &tlmm {
