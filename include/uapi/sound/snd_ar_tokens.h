@@ -160,6 +160,10 @@ enum ar_event_types {
  *
  * %AR_TKN_U32_MODULE_FMT_BIT_DEPTH:		bit depth
  *
+ * %AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE:	sample container size in bits
+ *
+ * %AR_TKN_U32_MODULE_FMT_Q_FACTOR:		PCM Q factor
+ *
  * %AR_TKN_U32_MODULE_SD_LINE_IDX:		I2S serial data line idx
  *						I2S_SD0 = 1,
  *						I2S_SD1 = 2,
@@ -237,6 +241,9 @@ enum ar_event_types {
  * %AR_TKN_U8_MODULE_INV_EXT_BIT_CLK:		Invert external bit clock
  *						AR_AUDIO_IF_CLK_NORMAL = 0,
  *						AR_AUDIO_IF_CLK_INVERTED = 1
+ *
+ * %AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI:	clock attribute of
+ *						PARAM_ID_HW_INTF_CLK_CFG; 0 omits the parameter
  *
  * %AR_TKN_DAI_INDEX:				dai index
  *
@@ -340,6 +347,9 @@ enum ar_event_types {
 #define AR_TKN_U16_MODULE_BIT_CLK_TYPE		274
 #define AR_TKN_U8_MODULE_INV_INT_BIT_CLK	275
 #define AR_TKN_U8_MODULE_INV_EXT_BIT_CLK	276
+#define AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE	279
+#define AR_TKN_U32_MODULE_FMT_Q_FACTOR		280
+#define AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI	281
 
 #define AR_AUDIO_IF_SYNC_SRC_EXTERNAL		0
 #define AR_AUDIO_IF_SYNC_SRC_INTERNAL		1

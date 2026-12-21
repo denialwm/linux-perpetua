@@ -204,6 +204,13 @@ struct apm_tdm_module_lane_cfg {
 
 #define APM_TDM_LANE_CFG_PSIZE ALIGN(sizeof(struct apm_tdm_module_lane_cfg), 8)
 
+struct apm_module_hw_intf_clk_cfg {
+	struct apm_module_param_data param_data;
+	struct param_id_hw_intf_clk_cfg cfg;
+} __packed;
+
+#define APM_HW_INTF_CLK_CFG_PSIZE ALIGN(sizeof(struct apm_module_hw_intf_clk_cfg), 8)
+
 struct apm_module_hw_ep_mf_cfg {
 	struct apm_module_param_data param_data;
 	struct param_id_hw_ep_mf mf;
@@ -1674,6 +1681,7 @@ static int audioreach_tdm_set_media_format(struct q6apm_graph *graph,
 					   const struct audioreach_module *module,
 					   const struct audioreach_module_config *cfg)
 {
+	struct apm_module_hw_intf_clk_cfg *clk_cfg;
 	struct apm_module_frame_size_factor_cfg *fs_cfg;
 	struct apm_module_param_data *param_data;
 	struct apm_tdm_module_intf_cfg *intf_cfg;
@@ -1683,7 +1691,8 @@ static int audioreach_tdm_set_media_format(struct q6apm_graph *graph,
 	int lc_sz = module->active_lane_mask ? APM_TDM_LANE_CFG_PSIZE : 0;
 	int ep_sz = APM_HW_EP_CFG_PSIZE;
 	int fs_sz = APM_FS_CFG_PSIZE;
-	int size = ic_sz + lc_sz + ep_sz + fs_sz;
+	int clk_sz = module->hw_intf_clk_attri ? APM_HW_INTF_CLK_CFG_PSIZE : 0;
+	int size = ic_sz + lc_sz + ep_sz + fs_sz + clk_sz;
 	void *p;
 
 	if (module->active_lane_mask > U16_MAX)
@@ -1755,6 +1764,16 @@ static int audioreach_tdm_set_media_format(struct q6apm_graph *graph,
 	param_data->param_id = PARAM_ID_HW_EP_FRAME_SIZE_FACTOR;
 	param_data->param_size = fs_sz - APM_MODULE_PARAM_DATA_SIZE;
 	fs_cfg->frame_size_factor = 1;
+
+	if (clk_sz) {
+		clk_cfg = p;
+		param_data = &clk_cfg->param_data;
+		param_data->module_instance_id = module->instance_id;
+		param_data->error_code = 0;
+		param_data->param_id = PARAM_ID_HW_INTF_CLK_CFG;
+		param_data->param_size = clk_sz - APM_MODULE_PARAM_DATA_SIZE;
+		clk_cfg->cfg.clock_attri = module->hw_intf_clk_attri;
+	}
 
 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
 }
@@ -1829,13 +1848,14 @@ static int audioreach_pcm_set_media_format(struct q6apm_graph *graph,
 	media_cfg->endianness = PCM_LITTLE_ENDIAN;
 	media_cfg->interleaved = module->interleave_type;
 	media_cfg->num_channels = mcfg->num_channels;
-	media_cfg->q_factor = mcfg->bit_width - 1;
+	media_cfg->q_factor = module->q_factor ?: mcfg->bit_width - 1;
 	/*
 	 * bit_width is the number of valid bits in a sample, bits_per_sample
 	 * the size of the container it is stored in. S24_LE keeps 24 valid
 	 * bits in a 32-bit container, so it is 24/32, not packed 24/24.
 	 */
-	media_cfg->bits_per_sample = mcfg->bit_width == 24 ? 32 : mcfg->bit_width;
+	media_cfg->bits_per_sample = module->bits_per_sample ?:
+		(mcfg->bit_width == 24 ? 32 : mcfg->bit_width);
 	/* Convert the physical mapping to a logical mapping of the channels */
 	for (i = 0, j = 0; i < AR_PCM_MAX_NUM_CHANNEL && j < mcfg->num_channels; i++) {
 		if (!mcfg->channel_map[i])
@@ -1994,8 +2014,9 @@ static int audioreach_shmem_set_media_format(struct q6apm_graph *graph,
 		cfg->bit_width = mcfg->bit_width;
 		cfg->alignment = PCM_LSB_ALIGNED;
 		/* S24_LE: 24 valid bits in a 32-bit container, see above */
-		cfg->bits_per_sample = mcfg->bit_width == 24 ? 32 : mcfg->bit_width;
-		cfg->q_factor = mcfg->bit_width - 1;
+		cfg->bits_per_sample = module->bits_per_sample ?:
+			(mcfg->bit_width == 24 ? 32 : mcfg->bit_width);
+		cfg->q_factor = module->q_factor ?: mcfg->bit_width - 1;
 		cfg->endianness = PCM_LITTLE_ENDIAN;
 		cfg->num_channels = mcfg->num_channels;
 		/* Convert the physical mapping to a logical mapping of the channels */
