@@ -23,6 +23,14 @@
 
 	chosen {
 		bootargs = "rdinit=/init panic=10 log_buf_len=2M";
+
+		fdt-handoff {
+			stock-compatible = "qcom,lahaina-mtp";
+			stock-model = "Qualcomm Technologies, Inc. Lahaina MTP lemonadep";
+			stock-bootargs = "androidboot.prjname=19815";
+			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
+		};
 	};
 
 	gpio-keys {
