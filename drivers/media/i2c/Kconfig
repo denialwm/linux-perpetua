@@ -1295,6 +1295,17 @@ config VIDEO_LC898217
 	  To compile this driver as a module, choose M here: the
 	  module will be called lc898217.
 
+config VIDEO_LEMONADEP_UW_VCM
+	tristate "OnePlus 9 Pro ultrawide lens voice coil support"
+	select V4L2_CCI_I2C
+	help
+	  Expose the 10-bit focus motor of the Sunny IMX766 module in the
+	  OnePlus 9 Pro. The module EEPROM selects LC898229 or AK7375C.
+	  Unknown modules remain usable as fixed-focus cameras.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called lemonadep-uw-vcm.
+
 config VIDEO_AK7375
 	tristate "AK7375 lens voice coil support"
 	help

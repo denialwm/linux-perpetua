@@ -18,6 +18,7 @@ obj-$(CONFIG_VIDEO_ADV7842) += adv7842.o
 obj-$(CONFIG_VIDEO_AK7375) += ak7375.o
 obj-$(CONFIG_VIDEO_LC898249) += lc898249.o
 obj-$(CONFIG_VIDEO_LC898217) += lc898217.o
+obj-$(CONFIG_VIDEO_LEMONADEP_UW_VCM) += lemonadep-uw-vcm.o
 obj-$(CONFIG_VIDEO_AK881X) += ak881x.o
 obj-$(CONFIG_VIDEO_ALVIUM_CSI2) += alvium-csi2.o
 obj-$(CONFIG_VIDEO_APTINA_PLL) += aptina-pll.o
