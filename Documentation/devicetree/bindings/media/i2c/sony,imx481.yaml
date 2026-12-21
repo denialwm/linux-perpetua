@@ -26,8 +26,22 @@ properties:
   clocks:
     maxItems: 1
 
+  power-domains:
+    maxItems: 1
+
   clock-frequency:
     description: Frequency of the input clock in Hz.
+
+  firmware-name:
+    description: Register settings for the IMX481 camera module.
+    maxItems: 1
+
+  nvmem-cells:
+    description: Macro and infinity positions as two little-endian 16-bit values.
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: focus
 
   vana-supply:
     description: Analogue power supply.
@@ -60,6 +74,10 @@ properties:
       the analogue rail through a GPIO instead of a regulator).
     maxItems: 1
 
+  vaf-enable-gpios:
+    description: Enables the autofocus actuator supply.
+    maxItems: 1
+
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base
     additionalProperties: false
@@ -87,11 +105,14 @@ required:
   - compatible
   - reg
   - clocks
-  - vana-supply
   - vdig-supply
   - vio-supply
   - reset-gpios
   - port
+
+anyOf:
+  - required: [ vana-supply ]
+  - required: [ vana-enable-gpios ]
 
 unevaluatedProperties: false
 
