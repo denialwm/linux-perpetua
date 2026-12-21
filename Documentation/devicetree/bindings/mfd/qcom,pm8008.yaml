@@ -96,9 +96,12 @@ required:
   - gpio-controller
   - "#gpio-cells"
   - gpio-ranges
-  - interrupt-controller
-  - "#interrupt-cells"
   - "#thermal-sensor-cells"
+
+dependentRequired:
+  interrupts: [ interrupt-controller, "#interrupt-cells" ]
+  interrupt-controller: [ "#interrupt-cells" ]
+  "#interrupt-cells": [ interrupt-controller ]
 
 additionalProperties: false
 
