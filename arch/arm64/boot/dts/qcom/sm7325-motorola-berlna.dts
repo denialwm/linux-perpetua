@@ -285,12 +285,15 @@
 };
 
 /*
- * Mainline reserves a fixed rmtfs carve-out at 0x9c900000 and hands it to the
- * modem via SCM. Downstream berlna allocates rmtfs dynamically, and the modem is
- * not started in stage 1, so keep the driver (and its SCM assign) out.
+ * The modem's file system buffer. Downstream berlna allocates it dynamically
+ * (qcom,rmtfs_sharedmem: 0x280000, client 1, qcom,vm-nav-path); mainline's
+ * fixed 0x280000 carve-out at 0x9c900000 overlaps no stock region, and rmtfs
+ * tells the modem where it is. vm-nav-path: shared with the modem and NAV, as
+ * on the edge 30 (dubai).
  */
 &rmtfs_mem {
-	status = "disabled";
+	qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>,
+		    <QCOM_SCM_VMID_NAV>;
 };
 
 /* The SCM's shared buffers, trusted-application images included. */
@@ -1025,6 +1028,23 @@
 
 &remoteproc_wpss {
 	firmware-name = "qcom/sm7325/motorola/berlna/wpss.mdt";
+	status = "okay";
+};
+
+/*
+ * Modem: the stock MPSS and IPA firmware from the booted slot's modem
+ * partition (image/modem.mdt, image/yupik_ipa_fws.mdt). mpss_mem matches stock
+ * mpss@8b800000 (0xf600000); the IPA loads its own GSI firmware into
+ * ipa_fw_mem, next to the stock ipa_gsi region reserved above. dmail's
+ * modem-setup starts the modem once rmtfs serves.
+ */
+&ipa {
+	firmware-name = "qcom/sm7325/motorola/berlna/yupik_ipa_fws.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm7325/motorola/berlna/modem.mdt";
 	status = "okay";
 };
 
