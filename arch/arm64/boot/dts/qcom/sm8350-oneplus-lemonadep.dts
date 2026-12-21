@@ -562,6 +562,11 @@
 	pinctrl-0 = <&aw8697_irq_default_state>;
 };
 
+&ipa {
+	firmware-name = "qcom/sm8350/ipa_fws.mdt";
+	status = "okay";
+};
+
 &mdss {
 	memory-region = <&cont_splash_mem>;
 };
@@ -590,6 +595,11 @@
 			};
 		};
 	};
+};
+
+&mpss {
+	firmware-name = "qcom/sm8350/modem.mdt";
+	status = "okay";
 };
 
 &pcie0 {
