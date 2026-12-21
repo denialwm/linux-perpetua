@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * OnePlus 9 Pro (LE2120)
+ *
+ * Copyright (c) 2023 Igalia S.L.
+ * Based on the OnePlus 9 series device tree by Nia Espera
+ * and the SM8350 lemonadep wiring in omnipha/linux-qualcomm-sm8350.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+#include "sm8350-oneplus-lemonade-common.dtsi"
+
+/ {
+	model = "OnePlus 9 Pro (LE2120)";
+	compatible = "oneplus,lemonadep", "qcom,sm8350";
+
+	aliases {
+		serial1 = &uart18;
+	};
+
+	chosen {
+		bootargs = "rdinit=/init panic=10 log_buf_len=2M";
+	};
+
+	gpio-keys {
+		label = "gpio-keys";
+	};
+
+	pmic-glink {
+		compatible = "oneplus,sm8350-pmic-glink", "qcom,sm8350-pmic-glink",
+			     "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		oneplus,fuel-gauge = <&fuel_gauge>;
+		orientation-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+			power-role = "sink";
+			data-role = "device";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_1_dwc3_hs>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+						remote-endpoint = <&fsa4480_sbu_mux>;
+					};
+				};
+			};
+		};
+	};
+
+	vreg_cam_front_vana: regulator-camera-front-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_vana";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 97 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+	};
+
+	vreg_cam_wide_avdd: regulator-camera-uw-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_uw_vana";
+		regulator-min-microvolt = <1860000>;
+		regulator-max-microvolt = <1860000>;
+		gpio = <&tlmm 195 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&pm8350c_s1>;
+	};
+
+	vreg_cam_wide_dvdd: regulator-camera-uw-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_uw_vdig";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		pinctrl-0 = <&cam_uw_vdig_default>;
+		pinctrl-names = "default";
+		gpio = <&pm8350c_gpios 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+	};
+
+	vreg_disp_avdd: regulator-panel-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "display_panel_avdd";
+		regulator-min-microvolt = <5500000>;
+		regulator-max-microvolt = <5500000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vreg_disp_vddr: regulator-panel-vddr {
+		compatible = "regulator-fixed";
+		regulator-name = "display_panel_vddr";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	project-info {
+		compatible = "oneplus,project-info";
+	};
+
+	reserved-memory {
+		/* ABL leaves MDSS scanning out from the stock splash region. */
+		cont_splash_mem: cont-splash@e4d00000 {
+			reg = <0x0 0xe4d00000 0x0 0x2300000>;
+			iommu-addresses = <&mdss 0x0 0xe4d00000 0x0 0x2300000>;
+			no-map;
+		};
+
+		/* Match the kernel log area shared with ColorOS. */
+		ramoops@e9700000 {
+			compatible = "ramoops";
+			reg = <0x0 0xe9700000 0x0 0x580000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x200000>;
+			pmsg-size = <0x200000>;
+		};
+	};
+};
+
+&adsp {
+	firmware-name = "qcom/sm8350/adsp.mdt";
+	status = "okay";
+};
+
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8350-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+		vdd-s11-supply = <&vph_pwr>;
+		vdd-s12-supply = <&vph_pwr>;
+
+		vdd-l1-l4-supply = <&vreg_s11b_0p95>;
+		vdd-l2-l7-supply = <&vreg_bob>;
+		vdd-l3-l5-supply = <&vreg_bob>;
+		vdd-l6-l9-l10-supply = <&vreg_s11b_0p95>;
+		vdd-l8-supply = <&vreg_s2c_0p8>;
+
+		pm8350_s10: smps10 {
+			regulator-name = "vreg_s10b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_s11b_0p95: smps11 {
+			regulator-name = "vreg_s11b_0p95";
+			regulator-min-microvolt = <952000>;
+			regulator-max-microvolt = <1000000>;
+		};
+
+		pm8350_s12: smps12 {
+			regulator-name = "vreg_s12b_1p25";
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1360000>;
+		};
+
+		pm8350_l1: ldo1 {
+			regulator-name = "vreg_l1b_0p88";
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <920000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l2: ldo2 {
+			regulator-name = "vreg_l2b_3p07";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l3b_0p9: ldo3 {
+			regulator-name = "vreg_l3b_0p9";
+			regulator-min-microvolt = <904000>;
+			regulator-max-microvolt = <904000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l5: ldo5 {
+			regulator-name = "vreg_l5b_0p88";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <888000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l6: ldo6 {
+			regulator-name = "vreg_l6b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1208000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l7: ldo7 {
+			regulator-name = "vreg_l7b_2p96";
+			regulator-min-microvolt = <2400000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l9: ldo9 {
+			regulator-name = "vreg_l9b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8350c-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+
+		vdd-l1-l12-supply = <&pm8350c_s1>;
+		vdd-l2-l8-supply = <&pm8350c_s1>;
+		vdd-l3-l4-l5-l7-l13-supply = <&vreg_bob>;
+		vdd-l6-l9-l11-supply = <&vreg_bob>;
+		vdd-l10-supply = <&pm8350_s12>;
+
+		vdd-bob-supply = <&vph_pwr>;
+
+		pm8350c_s1: smps1 {
+			regulator-name = "vreg_s1c_1p86";
+			regulator-min-microvolt = <1880000>;
+			regulator-max-microvolt = <1952000>;
+		};
+
+		vreg_s2c_0p8: smps2 {
+			regulator-name = "vreg_s2c_0p8";
+			regulator-min-microvolt = <640000>;
+			regulator-max-microvolt = <1000000>;
+		};
+
+		vreg_s10c_1p05: smps10 {
+			regulator-name = "vreg_s10c_1p05";
+			regulator-min-microvolt = <1048000>;
+			regulator-max-microvolt = <1128000>;
+		};
+
+		vreg_bob: bob {
+			regulator-name = "vreg_bob";
+			regulator-min-microvolt = <3288000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		pm8350c_l1: ldo1 {
+			regulator-name = "vreg_l1c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l2c_1p8: ldo2 {
+			regulator-name = "vreg_l2c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l3c_3p0: ldo3 {
+			regulator-name = "vreg_l3c_3p0";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l6c_1p8: ldo6 {
+			regulator-name = "vreg_l6c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7c_3p0: ldo7 {
+			regulator-name = "vreg_l7c_3p0";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Pixelworks Iris bridge in analog bypass. */
+		vreg_l8c_1p8: ldo8 {
+			regulator-name = "vreg_l8c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		vreg_l9c_2p8: ldo9 {
+			regulator-name = "vreg_l9c_2p8";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l10c_1p2: ldo10 {
+			regulator-name = "vreg_l10c_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l11c_3p0: ldo11 {
+			regulator-name = "vreg_l11c_3p0";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l12c_1p8: ldo12 {
+			regulator-name = "vreg_l12c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l13c_3p0: ldo13 {
+			regulator-name = "vreg_l13c_3p0";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pmr735a-rpmh-regulators";
+		qcom,pmic-id = "e";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-l7-bob-supply = <&vreg_bob>;
+
+		vreg_s2e_0p85: smps2 {
+			regulator-name = "vreg_s2e_0p85";
+			regulator-min-microvolt = <952000>;
+			regulator-max-microvolt = <976000>;
+		};
+
+		/* WLAN/BT RF antenna switch (wlan-ant-switch / bt-vdd-asd) */
+		vreg_l7e_2p8: ldo7 {
+			regulator-name = "vreg_l7e_2p8";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+	};
+};
+
+&camcc {
+	/* The full VFEs can request 720 MHz while streaming. */
+	required-opps = <&rpmhpd_opp_nom>;
+};
+
+&csiphy5_ep {
+	bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+};
+
+&cci0_i2c1 {
+	vbus-supply = <&vreg_l5i>;
+};
+
+&imx766 {
+	pinctrl-0 = <&cam_mclk1_active>;
+};
+
+&cci1_i2c1 {
+	vbus-supply = <&vreg_l5i>;
+};
+
+&imx471 {
+	pinctrl-0 = <&cam_mclk3_active>;
+};
+
+&cdsp {
+	firmware-name = "qcom/sm8350/cdsp.mdt";
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8350/a660_zap.mdt";
+};
+
+&i2c13 {
+	typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&pmic_glink_sbu>;
+			};
+		};
+	};
+};
+
+&pm8008i {
+	regulators {
+		vreg_l1i: ldo1 {
+			regulator-name = "pm8008i_l1";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		vreg_l2i: ldo2 {
+			regulator-name = "pm8008i_l2";
+			regulator-min-microvolt = <1056000>;
+			regulator-max-microvolt = <1056000>;
+		};
+
+		vreg_l3i: ldo3 {
+			regulator-name = "pm8008i_l3";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-always-on;
+		};
+
+		vreg_l4i: ldo4 {
+			regulator-name = "pm8008i_l4";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		vreg_l5i: ldo5 {
+			regulator-name = "pm8008i_l5";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_l6i: ldo6 {
+			regulator-name = "pm8008i_l6";
+			regulator-min-microvolt = <2696000>;
+			regulator-max-microvolt = <2904000>;
+		};
+
+		vreg_l7i: ldo7 {
+			regulator-name = "pm8008i_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+	};
+};
+
+&mdss {
+	memory-region = <&cont_splash_mem>;
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8350_l6>;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "samsung,amb670yf01";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l12c_1p8>;
+		vci-supply = <&vreg_l13c_3p0>;
+		vddr-supply = <&vreg_disp_vddr>;
+		avdd-supply = <&vreg_disp_avdd>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&mdp_vsync_state>, <&panel_reset_state>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&pm8350c_gpios {
+	cam_uw_vdig_default: cam-uw-vdig-default-state {
+		pins = "gpio3";
+		function = "normal";
+		input-disable;
+		output-low;
+		power-source = <0>;
+	};
+};
+
+&removed_mem {
+	reg = <0x0 0xd8800000 0x0 0x8e00000>;
+};
+
+&tlmm {
+	gpio-reserved-ranges = <52 8>;
+
+	mdp_vsync_state: mdp-vsync-state {
+		pins = "gpio82";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_reset_state: panel-reset-state {
+		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	qup_uart18_4pin: uart18-default-state {
+		cts-pins {
+			pins = "gpio68";
+			function = "qup18";
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio69";
+			function = "qup18";
+			bias-disable;
+		};
+
+		tx-pins {
+			pins = "gpio70";
+			function = "qup18";
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio71";
+			function = "qup18";
+			bias-disable;
+		};
+	};
+};
+
+&ufs_mem_hc {
+	vdd-hba-supply = <&pm8350_l9>;
+};
+
+&usb_1_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pmic_glink_hs_in>;
+};
+
+&wcn6855_pmu {
+	vddio-supply = <&pm8350_s10>;
+	vddaon-supply = <&vreg_s2e_0p85>;
+	vddpmu-supply = <&vreg_s11b_0p95>;
+	vddpmumx-supply = <&vreg_s2e_0p85>;
+	vddpmucx-supply = <&vreg_s11b_0p95>;
+	vddrfa0p95-supply = <&vreg_s11b_0p95>;
+	vddrfa1p3-supply = <&pm8350_s12>;
+	vddrfa1p9-supply = <&pm8350c_s1>;
+	vddpcie1p3-supply = <&pm8350_s12>;
+	vddpcie1p9-supply = <&pm8350c_s1>;
+};

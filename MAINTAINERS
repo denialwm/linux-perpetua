@@ -21067,6 +21067,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Odd Fixes
 F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade-common.dtsi
 F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade.dts
+F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonadep.dts
 F:	arch/arm64/configs/sm8350.config
 F:	devices/lemonade/
 
