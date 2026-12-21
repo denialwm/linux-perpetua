@@ -14,6 +14,8 @@
 #include <dt-bindings/iio/qcom,spmi-adc7-pm8350b.h>
 #include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
 #include <dt-bindings/iio/qcom,spmi-adc7-pmr735a.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 
 #include "sm8350-oneplus-lemonade-common.dtsi"
 
@@ -222,6 +224,78 @@
 			console-size = <0x40000>;
 			ftrace-size = <0x200000>;
 			pmsg-size = <0x200000>;
+		};
+	};
+
+	sound {
+		compatible = "qcom,sm8250-sndcard";
+		model = "OnePlus 9 Pro";
+
+		/* The TX macro receives the samples, the VA macro clocks the mics. */
+		audio-routing = "TX DMIC1", "MIC BIAS1",
+				"TX DMIC1", "VA DMIC01 CLK",
+				"TX DMIC3", "MIC BIAS3",
+				"TX DMIC3", "VA DMIC23 CLK",
+				"TX DMIC5", "MIC BIAS4",
+				"TX DMIC5", "VA DMIC45 CLK",
+				"VA DMIC1", "VA MIC BIAS1",
+				"VA DMIC3", "VA MIC BIAS3",
+				"VA DMIC5", "VA MIC BIAS4";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		va-dai-link {
+			link-name = "VA Capture";
+
+			cpu {
+				sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+			};
+
+			codec {
+				sound-dai = <&vamacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
 		};
 	};
 };
@@ -507,6 +581,24 @@
 &cdsp {
 	firmware-name = "qcom/sm8350/cdsp.mdt";
 	status = "okay";
+};
+
+&dmic01_active {
+	data-pins {
+		input-enable;
+	};
+};
+
+&dmic23_active {
+	data-pins {
+		input-enable;
+	};
+};
+
+&dmic45_active {
+	data-pins {
+		input-enable;
+	};
 };
 
 &gpu_zap_shader {
@@ -827,6 +919,11 @@
 	remote-endpoint = <&pmic_glink_hs_in>;
 };
 
+&vamacro {
+	/* The VA clocks supply the TX decimators for handset capture. */
+	qcom,dmic-sample-rate = <2400000>;
+};
+
 &wcn6855_pmu {
 	pinctrl-names = "default";
 	pinctrl-0 = <&wlan_en_state>, <&bt_en_state>;
@@ -840,4 +937,9 @@
 	vddrfa1p9-supply = <&pm8350c_s1>;
 	vddpcie1p3-supply = <&pm8350_s12>;
 	vddpcie1p9-supply = <&pm8350c_s1>;
+};
+
+&wcd938x {
+	compatible = "qcom,wcd9385-codec";
+	qcom,hphl-jack-type-normally-closed;
 };
