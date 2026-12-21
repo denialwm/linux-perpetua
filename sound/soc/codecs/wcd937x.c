@@ -796,9 +796,10 @@ static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
 						      WCD937X_DIGITAL_PDM_WD_CTL2,
 						      BIT(0), BIT(0));
 		else
+			/* Watchdog on with HOLD_OFF (BIT(4)), as downstream */
 			snd_soc_component_update_bits(component,
 						      WCD937X_DIGITAL_PDM_WD_CTL0,
-						      0x07, 0x03);
+						      0x17, 0x13);
 		if (!wcd937x->comp1_enable)
 			snd_soc_component_update_bits(component,
 						      WCD937X_ANA_EAR_COMPANDER_CTL,
@@ -842,7 +843,7 @@ static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
 		else
 			snd_soc_component_update_bits(component,
 						      WCD937X_DIGITAL_PDM_WD_CTL0,
-						      0x07, 0x00);
+						      0x17, 0x00);
 		break;
 	}
 
