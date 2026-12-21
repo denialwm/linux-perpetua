@@ -44,14 +44,17 @@ static int amb655uv01_fp_off_locked(struct amb655uv01_fp *fp)
 	bl_cmd[2] = brightness & 0xff;
 
 	dsi = ctx->dsi;
-	/* The 60 Hz off command is a long HS packet, even at two bytes. */
+	/* The off command is a long HS packet, even at two bytes. */
 	ret = dsi->host->ops->transfer(dsi->host, &(struct mipi_dsi_msg) {
 		.channel = dsi->channel,
 		.type = MIPI_DSI_DCS_LONG_WRITE,
 		.tx_buf = (const u8[]){ MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20 },
 		.tx_len = 2,
 	});
-	usleep_range(16000, 17000);
+	if (fp->ctx->high_refresh)
+		usleep_range(12000, 13000);
+	else
+		usleep_range(16000, 17000);
 	/* Restore DBV even if the panel did not acknowledge normal mode. */
 	if (mipi_dsi_dcs_write_buffer(dsi, bl_cmd, sizeof(bl_cmd)) < 0 || ret < 0) {
 		mod_delayed_work(system_dfl_wq, &fp->timeout,

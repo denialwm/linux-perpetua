@@ -21,6 +21,7 @@
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -28,6 +29,8 @@
 
 struct samsung_amb655uv01 {
 	struct drm_panel panel;
+	struct drm_connector *connector;
+	bool high_refresh;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
@@ -83,7 +86,7 @@ static int samsung_amb655uv01_on(struct samsung_amb655uv01 *ctx)
 
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	/* AMB655UV01 60 Hz command mode. The panel takes its PPS via DCS 0x9e. */
+	/* The panel takes its PPS via DCS 0x9e. */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9f, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9d, 0x01);
 	/* Keep the decoder in sync with MSM's rate control parameters.
@@ -146,7 +149,7 @@ static int samsung_amb655uv01_on(struct samsung_amb655uv01 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x3f);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, ctx->high_refresh ? 0x10 : 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf5, 0x85);
@@ -187,8 +190,12 @@ static int samsung_amb655uv01_off(struct samsung_amb655uv01 *ctx)
 static int samsung_amb655uv01_prepare(struct drm_panel *panel)
 {
 	struct samsung_amb655uv01 *ctx = to_samsung_amb655uv01(panel);
+	struct drm_connector *connector = ctx->connector;
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
+
+	ctx->high_refresh = connector && connector->state && connector->state->crtc &&
+		drm_mode_vrefresh(&connector->state->crtc->state->mode) == 90;
 
 	/* VDDIO must settle before VOUT and VDD are enabled. */
 	ret = regulator_enable(ctx->supplies[0].consumer);
@@ -262,20 +269,45 @@ static const struct drm_display_mode samsung_amb655uv01_modes[] = {
 		.width_mm = 70,
 		.height_mm = 151,
 		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+	}, {
+		/* At 90 Hz, 360 compressed pixels + 140 blank clocks keep
+		 * the same 108.8 MHz DSC pixel clock as the 60 Hz mode.
+		 */
+		.clock = 265472,
+		.hdisplay = 1080,
+		.hsync_start = 1080 + 108,
+		.hsync_end = 1080 + 108 + 24,
+		.htotal = 1080 + 108 + 24 + 8,
+		.vdisplay = 2400,
+		.vsync_start = 2400 + 8,
+		.vsync_end = 2400 + 8 + 4,
+		.vtotal = 2400 + 8 + 4 + 6,
+		.width_mm = 70,
+		.height_mm = 151,
+		.type = DRM_MODE_TYPE_DRIVER,
 	},
 };
 
 static int samsung_amb655uv01_get_modes(struct drm_panel *panel,
 					struct drm_connector *connector)
 {
-	int count = 0;
+	struct samsung_amb655uv01 *ctx = to_samsung_amb655uv01(panel);
+	const struct drm_display_mode *modes = samsung_amb655uv01_modes;
+	int i;
 
-	for (int i = 0; i < ARRAY_SIZE(samsung_amb655uv01_modes); i++) {
-		count += drm_connector_helper_get_modes_fixed(connector,
-						    &samsung_amb655uv01_modes[i]);
+	ctx->connector = connector;
+	for (i = 0; i < ARRAY_SIZE(samsung_amb655uv01_modes); i++) {
+		struct drm_display_mode *mode = drm_mode_duplicate(connector->dev, &modes[i]);
+
+		if (!mode)
+			break;
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
 	}
+	connector->display_info.width_mm = modes[0].width_mm;
+	connector->display_info.height_mm = modes[0].height_mm;
 
-	return count;
+	return i;
 }
 
 static const struct drm_panel_funcs samsung_amb655uv01_panel_funcs = {
