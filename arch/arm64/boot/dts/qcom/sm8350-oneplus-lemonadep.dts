@@ -547,6 +547,17 @@
 	vio-supply = <&pm8350_s10>;
 };
 
+&haptics {
+	awinic,f0-preset-decihertz = <1700>;
+	awinic,cont-drive-level = <60>;
+	awinic,cont-drive-level-overdrive = <90>;
+	awinic,cont-td = <0x9a>;
+	awinic,cont-zc-threshold = <0x0ff1>;
+	interrupts-extended = <&tlmm 14 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&aw8697_irq_default_state>;
+};
+
 &mdss {
 	memory-region = <&cont_splash_mem>;
 };
@@ -599,6 +610,13 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	aw8697_irq_default_state: aw8697-irq-default-state {
+		pins = "gpio14";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	panel_reset_state: panel-reset-state {
