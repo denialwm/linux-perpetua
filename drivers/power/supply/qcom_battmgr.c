@@ -13,6 +13,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/overflow.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/reboot.h>
@@ -41,6 +42,7 @@ enum qcom_battmgr_variant {
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
 	XIAOMI_BATTMGR_SM8350,
+	XIAOMI_BATTMGR_SM8475,
 };
 
 #define BATTMGR_BAT_STATUS		0x1
@@ -904,10 +906,12 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 	int ret;
 
 	/*
-	 * Xiaomi SM8350 ADSP firmware inserts BATT_CONSTANT_CURRENT at slot 12,
-	 * shifting BATT_TEMP (12) through BATT_POWER_AVG (23) up by one.
+	 * Xiaomi SM8350 and SM8475 ADSP firmware insert BATT_CONSTANT_CURRENT
+	 * at slot 12, shifting BATT_TEMP (12) through BATT_POWER_AVG (23) up
+	 * by one.
 	 */
-	if (battmgr->variant == XIAOMI_BATTMGR_SM8350 &&
+	if ((battmgr->variant == XIAOMI_BATTMGR_SM8350 ||
+	     battmgr->variant == XIAOMI_BATTMGR_SM8475) &&
 	    (opcode == BATTMGR_BAT_PROPERTY_GET ||
 	     opcode == BATTMGR_BAT_PROPERTY_SET) &&
 	    property >= BATT_TEMP && property <= BATT_POWER_AVG)
@@ -1407,6 +1411,9 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = battmgr->status.current_now;
+		/* Xiaomi SM8475 charger firmware uses positive current for discharge. */
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8475)
+			val->intval = -val->intval;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
 		val->intval = battmgr->status.power_now;
@@ -1436,7 +1443,16 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->status.capacity;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		val->intval = battmgr->info.charge_count;
+		if (battmgr->variant == XIAOMI_BATTMGR_SM8475) {
+			/* Xiaomi reports the counter in mAh. */
+			unsigned int counter = battmgr->info.charge_count;
+
+			if (check_mul_overflow(counter, MILLI, &counter))
+				return -ERANGE;
+			val->intval = counter;
+		} else {
+			val->intval = battmgr->info.charge_count;
+		}
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
@@ -3218,7 +3234,8 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 	switch (opcode) {
 	case BATTMGR_BAT_PROPERTY_GET:
 		property = le32_to_cpu(resp->intval.property);
-		if (battmgr->variant == XIAOMI_BATTMGR_SM8350 &&
+		if ((battmgr->variant == XIAOMI_BATTMGR_SM8350 ||
+		     battmgr->variant == XIAOMI_BATTMGR_SM8475) &&
 		    property > BATT_TEMP && property <= BATT_POWER_AVG + 1)
 			property -= 1;
 		if (property == BATT_MODEL_NAME) {
@@ -4982,6 +4999,7 @@ static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "qcom,x1e80100-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
 	{ .compatible = "oneplus,kaanapali-pmic-glink", .data = (void *)OPLUS_BATTMGR_KAANAPALI },
 	{ .compatible = "xiaomi,sm8350-pmic-glink", .data = (void *)XIAOMI_BATTMGR_SM8350 },
+	{ .compatible = "xiaomi,sm8475-pmic-glink", .data = (void *)XIAOMI_BATTMGR_SM8475 },
 	/* Unmatched devices falls back to QCOM_BATTMGR_SM8350 */
 	{}
 };
