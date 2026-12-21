@@ -1518,6 +1518,9 @@
 	status = "okay";
 
 	pcie@0 {
+		/* The factory configuration excludes L0s on the SDX55M link. */
+		aspm-no-l0s;
+
 		modem@0 {
 			compatible = "pci17cb,306";
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
