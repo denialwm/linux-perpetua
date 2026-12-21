@@ -394,13 +394,11 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
 	if (pkt->shdr.error_type == HFI_ERR_SESSION_UNSUPPORTED_STREAM) {
 		buf->flags = V4L2_BUF_FLAG_ERROR;
 
-		/*
-		 * Firmware also reports this when parsing one frame's header times
-		 * out, so only a stream that never decoded is really unsupported.
-		 */
-		if (inst->sequence_cap) {
-			dev_warn_ratelimited(inst->core->dev, "firmware rejected frame at %llu us\n",
-					     div_u64(m2m_buffer->vb.vb2_buf.timestamp, NSEC_PER_USEC));
+		/* A VP9 header timeout can reject a single frame mid-stream. */
+		if (inst->domain == DECODER && inst->codec == V4L2_PIX_FMT_VP9 &&
+		    inst->sequence_cap) {
+			dev_warn_ratelimited(inst->core->dev, "rejected VP9 frame at %llu us\n",
+					     div_u64(buf->timestamp, NSEC_PER_USEC));
 		} else {
 			iris_vb2_queue_error(inst);
 			iris_inst_change_state(inst, IRIS_INST_ERROR);
@@ -810,18 +808,18 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
 
 static void iris_hfi_gen1_flush_debug_queue(struct iris_core *core, u8 *packet)
 {
-	struct hfi_msg_sys_coverage_pkt *pkt;
+	struct hfi_msg_sys_debug_pkt *pkt = (void *)packet;
 
 	while (!iris_hfi_queue_dbg_read(core, packet)) {
-		pkt = (struct hfi_msg_sys_coverage_pkt *)packet;
+		int len;
 
-		if (pkt->hdr.pkt_type != HFI_MSG_SYS_COV) {
-			struct hfi_msg_sys_debug_pkt *pkt =
-				(struct hfi_msg_sys_debug_pkt *)packet;
+		if (pkt->hdr.pkt_type == HFI_MSG_SYS_COV ||
+		    pkt->hdr.size <= sizeof(*pkt) || pkt->hdr.size > IFACEQ_CORE_PKT_SIZE)
+			continue;
 
-			/* Messages start with a newline */
-			dev_warn_ratelimited(core->dev, "firmware: %s", pkt->msg_data + 1);
-		}
+		len = min_t(u32, pkt->msg_size, pkt->hdr.size - sizeof(*pkt));
+		if (len)
+			dev_dbg_ratelimited(core->dev, "firmware: %.*s", len, pkt->msg_data);
 	}
 }
 
