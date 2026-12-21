@@ -170,8 +170,10 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define NOTIF_OPLUS_TYPEC_STATE_CHANGE			0x55
 #define NOTIF_OPLUS_PLUGIN_IRQ				0x57
 #define NOTIF_OPLUS_APSD_DONE				0x58
+#define NOTIF_OPLUS_CP_MOS_DISABLE			0x64
 #define NOTIF_OPLUS_UFCS_DISABLE_MOS			0x73
 #define NOTIF_OPLUS_PD_SOURCECAP_DONE			0x79
+#define NOTIF_OPLUS_RELEASE_QOS				0x7b
 #define NOTIF_OPLUS_POWER_ROLE_STATUS			0x7d
 
 #define BATTMGR_OPLUS_PROPERTY_SET			0x300
@@ -2937,6 +2939,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 				schedule_work(&battmgr->oplus_cid_work);
 			return;
+		case NOTIF_OPLUS_CP_MOS_DISABLE:
+		case NOTIF_OPLUS_RELEASE_QOS:
 		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
 			return;
 		}
