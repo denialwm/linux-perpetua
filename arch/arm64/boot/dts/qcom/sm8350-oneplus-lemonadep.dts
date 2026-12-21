@@ -592,6 +592,11 @@
 	};
 };
 
+&pcie0 {
+	aspm-no-l0s;
+	max-link-speed = <2>;
+};
+
 &pm8350_temp_alarm {
 	io-channels = <&pmk8350_vadc PM8350_ADC7_DIE_TEMP(1)>;
 	io-channel-names = "thermal";
@@ -697,6 +702,22 @@
 		bias-pull-up;
 	};
 
+	wlan_en_state: wlan-en-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	bt_en_state: bt-en-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
 	qup_uart18_4pin: uart18-default-state {
 		cts-pins {
 			pins = "gpio68";
@@ -738,6 +759,8 @@
 };
 
 &wcn6855_pmu {
+	pinctrl-names = "default";
+	pinctrl-0 = <&wlan_en_state>, <&bt_en_state>;
 	vddio-supply = <&pm8350_s10>;
 	vddaon-supply = <&vreg_s2e_0p85>;
 	vddpmu-supply = <&vreg_s11b_0p95>;
