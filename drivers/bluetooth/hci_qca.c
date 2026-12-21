@@ -92,9 +92,13 @@ struct pad4_peri_state {
 #define QCA_CRASHBYTE_PACKET_LEN	1096
 #define QCA_MEMDUMP_BYTE		0xFB
 
+#define QCA_SET_BAUDRATE_OPCODE		0xfc48
+#define QCA_WCN6855_BAUDRATE_ACK	0x01
+
 enum qca_flags {
 	QCA_IBS_DISABLED,
 	QCA_DROP_VENDOR_EVENT,
+	QCA_WAIT_BAUDRATE_CC,
 	QCA_SUSPENDING,
 	QCA_MEMDUMP_COLLECTION,
 	QCA_HW_ERROR_EVENT,
@@ -190,6 +194,7 @@ struct qca_data {
 	unsigned long flags;
 	struct dentry *debugfs_ibs_dir;
 	struct completion drop_ev_comp;
+	u8 baudrate_status;
 	bool peri_probe_active;
 	struct completion peri_probe_done;
 	u8 peri_probe_cmd;
@@ -1377,10 +1382,51 @@ static int qca_controller_memdump_event(struct hci_dev *hdev,
 	return 0;
 }
 
+/*
+ * The baudrate command is queued directly on the UART. WCN6855 replies
+ * at the new speed, so its Command Complete belongs to the transport
+ * and must not race the HCI core's next firmware request.
+ */
+static bool qca_baudrate_complete(struct qca_data *qca, struct sk_buff *skb)
+{
+	const struct hci_event_hdr *hdr = hci_event_hdr(skb);
+	const struct hci_ev_cmd_complete *ev;
+
+	if (skb->len < sizeof(*hdr) + sizeof(*ev) + 1 ||
+	    hdr->evt != HCI_EV_CMD_COMPLETE ||
+	    skb->len != sizeof(*hdr) + hdr->plen)
+		return false;
+
+	ev = (void *)(hdr + 1);
+	if (le16_to_cpu(ev->opcode) != QCA_SET_BAUDRATE_OPCODE ||
+	    !test_and_clear_bit(QCA_WAIT_BAUDRATE_CC, &qca->flags))
+		return false;
+
+	qca->baudrate_status = skb->data[sizeof(*hdr) + sizeof(*ev)];
+	/*
+	 * WCN6855 (0x400c0110) replies 0e 04 01 48 fc 01 at the new
+	 * speed. Here the one-byte return value means success.
+	 * Only translate this exact return parameter for the pending
+	 * transport command. Keep other errors on the normal retry path.
+	 */
+	if (hdr->plen == sizeof(*ev) + 1 &&
+	    qca->baudrate_status == QCA_WCN6855_BAUDRATE_ACK)
+		qca->baudrate_status = 0;
+
+	complete(&qca->drop_ev_comp);
+	return true;
+}
+
 static int qca_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 {
 	struct hci_uart *hu = hci_get_drvdata(hdev);
 	struct qca_data *qca = hu->priv;
+
+	if (test_bit(QCA_WAIT_BAUDRATE_CC, &qca->flags) &&
+	    qca_baudrate_complete(qca, skb)) {
+		kfree_skb(skb);
+		return 0;
+	}
 
 	if (test_bit(QCA_DROP_VENDOR_EVENT, &qca->flags)) {
 		struct hci_event_hdr *hdr = (void *)skb->data;
@@ -1597,11 +1643,12 @@ static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
 	struct hci_uart *hu = hci_get_drvdata(hdev);
 	struct qca_data *qca = hu->priv;
 	struct sk_buff *skb;
-	u8 cmd[] = { 0x01, 0x48, 0xFC, 0x01, 0x00 };
+	u8 cmd[] = { HCI_COMMAND_PKT, 0, 0, 1, 0 };
 
 	if (baudrate > QCA_BAUDRATE_3200000)
 		return -EINVAL;
 
+	put_unaligned_le16(QCA_SET_BAUDRATE_OPCODE, cmd + 1);
 	cmd[4] = baudrate;
 
 	skb = bt_skb_alloc(sizeof(cmd), GFP_KERNEL);
@@ -1860,6 +1907,10 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
 			reinit_completion(&qca->drop_ev_comp);
 			set_bit(QCA_DROP_VENDOR_EVENT, &qca->flags);
 			break;
+		case QCA_WCN6855:
+			reinit_completion(&qca->drop_ev_comp);
+			set_bit(QCA_WAIT_BAUDRATE_CC, &qca->flags);
+			break;
 
 		default:
 			break;
@@ -1905,6 +1956,18 @@ error:
 			}
 
 			clear_bit(QCA_DROP_VENDOR_EVENT, &qca->flags);
+			break;
+		case QCA_WCN6855:
+			if (!ret) {
+				if (!wait_for_completion_timeout(&qca->drop_ev_comp,
+								 msecs_to_jiffies(100)))
+					ret = -ETIMEDOUT;
+				else
+					ret = -bt_to_errno(qca->baudrate_status);
+			}
+			clear_bit(QCA_WAIT_BAUDRATE_CC, &qca->flags);
+			if (ret)
+				bt_dev_err(hu->hdev, "Baudrate change failed (%d)", ret);
 			break;
 
 		default:
