@@ -22,6 +22,7 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
 #include "sm7325.dtsi"
 #include "pm7325.dtsi"
 #include "pmk8350.dtsi" /* PMK7325 */
@@ -1445,6 +1446,47 @@
 
 		codec {
 			sound-dai = <&wcd9370 1>, <&swr1 0>, <&lpass_tx_macro 0>;
+		};
+	};
+
+	/*
+	 * Modem calls: the DSP carries their speech between the modem and
+	 * the AFE ports, as stock's voicemmode1-call paths do; no data
+	 * passes this PCM. Last, so the media PCMs keep their numbers.
+	 */
+	voice-dai-link {
+		link-name = "VoiceMMode1";
+
+		cpu {
+			sound-dai = <&q6voicedai VOICEMMODE1>;
+		};
+	};
+};
+
+/* The ADSP's voice services, for modem calls */
+&remoteproc_adsp_glink {
+	apr {
+		q6mvm: service@9 {
+			compatible = "qcom,q6mvm";
+			reg = <APR_SVC_ADSP_MVM>;
+			qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+
+			q6voicedai: dais {
+				compatible = "qcom,q6voice-dais";
+				#sound-dai-cells = <1>;
+			};
+		};
+
+		q6cvs: service@a {
+			compatible = "qcom,q6cvs";
+			reg = <APR_SVC_ADSP_CVS>;
+			qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+		};
+
+		q6cvp: service@b {
+			compatible = "qcom,q6cvp";
+			reg = <APR_SVC_ADSP_CVP>;
+			qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 		};
 	};
 };
