@@ -542,6 +542,11 @@
 	};
 };
 
+&alert_slider {
+	vdd-supply = <&vreg_l7c_3p0>;
+	vio-supply = <&pm8350_s10>;
+};
+
 &mdss {
 	memory-region = <&cont_splash_mem>;
 };
