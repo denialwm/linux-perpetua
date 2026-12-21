@@ -184,8 +184,13 @@
 			no-map;
 		};
 
-		splash_region@ea600000 {
+		/*
+		 * Unmapped so simple-framebuffer can ioremap it. MDSS reads it at
+		 * iova == phys, as the bootloader left it.
+		 */
+		splash_mem: splash_region@ea600000 {
 			reg = <0x0 0xea600000 0x0 0x2300000>;
+			iommu-addresses = <&mdss 0x0 0xea600000 0x0 0x2300000>;
 			no-map;
 		};
 	};
@@ -1142,6 +1147,13 @@
 };
 
 &mdss {
+	/*
+	 * The bootloader leaves the display reading its splash through the
+	 * SMMU. Mapped from the moment the SMMU attaches MDSS; unmapped,
+	 * every fetch faulted until msm took over.
+	 */
+	memory-region = <&splash_mem>;
+
 	status = "okay";
 };
 
