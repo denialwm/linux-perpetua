@@ -25,6 +25,7 @@
 #define AW8697_SOFT_RESET		0xaa
 
 #define AW8697_REG_SYSST		0x01
+#define AW8697_SYSST_UVLS		BIT(5)
 #define AW8697_REG_SYSINT		0x02
 #define AW8697_SYSINT_BSTERRI		BIT(7)
 #define AW8697_SYSINT_OVI		BIT(6)
@@ -143,6 +144,7 @@ struct aw8697_data {
 	struct gpio_desc *reset_gpio;
 	u16 level;
 	u8 boost_code;
+	bool motor_protection;
 };
 
 static const struct regmap_config aw8697_regmap_config = {
@@ -222,6 +224,18 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 					    AW8697_SYSCTRL_PLAY_MODE_CONT));
 	if (err)
 		return err;
+
+	/* Wait for UVLO to clear after standby before arming protection. */
+	if (haptics->motor_protection) {
+		err = regmap_read_poll_timeout(haptics->regmap, AW8697_REG_SYSST,
+					       status, !(status & AW8697_SYSST_UVLS),
+					       200, 5000);
+		if (err) {
+			dev_warn_ratelimited(haptics->dev, "supply not ready: %d\n", err);
+			aw8697_set_standby(haptics);
+			return err;
+		}
+	}
 
 	/* Clear latched interrupts and unmask fault reporting while active. */
 	regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status);
@@ -442,22 +456,24 @@ static int aw8697_hw_init(struct aw8697_data *haptics)
 	if (err)
 		return err;
 
-	/* Disable motor protection shutdown (enabled by default after reset). */
-	err = regmap_update_bits(haptics->regmap, AW8697_REG_DETCTRL,
-				 AW8697_DETCTRL_PROTECT_NO_ACT,
-				 AW8697_DETCTRL_PROTECT_NO_ACT);
-	if (err)
-		return err;
+	if (!haptics->motor_protection) {
+		/* Disable motor protection shutdown (enabled by default after reset). */
+		err = regmap_update_bits(haptics->regmap, AW8697_REG_DETCTRL,
+					 AW8697_DETCTRL_PROTECT_NO_ACT,
+					 AW8697_DETCTRL_PROTECT_NO_ACT);
+		if (err)
+			return err;
 
-	err = regmap_update_bits(haptics->regmap, AW8697_REG_PWMPRC,
-				 AW8697_PWMPRC_PRC_EN, 0);
-	if (err)
-		return err;
+		err = regmap_update_bits(haptics->regmap, AW8697_REG_PWMPRC,
+					 AW8697_PWMPRC_PRC_EN, 0);
+		if (err)
+			return err;
 
-	err = regmap_update_bits(haptics->regmap, AW8697_REG_PRLVL,
-				 AW8697_PRLVL_PR_EN, 0);
-	if (err)
-		return err;
+		err = regmap_update_bits(haptics->regmap, AW8697_REG_PRLVL,
+					 AW8697_PRLVL_PR_EN, 0);
+		if (err)
+			return err;
+	}
 
 	err = regmap_write(haptics->regmap, AW8697_REG_BST_AUTO, 0x00);
 	if (err)
@@ -531,6 +547,7 @@ static int aw8697_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	haptics->dev = dev;
+	haptics->motor_protection = device_property_read_bool(dev, "awinic,motor-protection");
 
 	device_property_read_u32(dev, "awinic,boost-microvolt", &boost_uv);
 	boost_uv = clamp_t(u32, boost_uv, AW8697_BST_MIN_UV, AW8697_BST_MAX_UV);
