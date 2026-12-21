@@ -628,7 +628,7 @@ static int iris_create_internal_buffer(struct iris_inst *inst,
 	buffer->buffer_size = buffers->size;
 
 	if (buffer_type == BUF_ARP && inst->domain == ENCODER &&
-	    inst->core->iris_platform_data->isolated_arp) {
+	    iris_requires_arp_domain(inst->core)) {
 		ret = iris_arp_alloc(inst->core, buffer);
 	} else {
 		buffer->dma_attrs = DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING;
