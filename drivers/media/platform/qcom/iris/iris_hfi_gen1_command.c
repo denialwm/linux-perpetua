@@ -304,7 +304,7 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
  * are in nanoseconds, and some clients don't put times in them at all
  * (GStreamer's V4L2 encoders send the frame number in seconds), so passed
  * on as they are, frames look seconds apart and rate control stops
- * limiting the bitrate. With a constant frame rate rate control mode, send
+ * limiting the bitrate. In constant frame rate mode, send
  * timestamps spaced by the configured frame rate; otherwise send the
  * client's timestamp in microseconds. The client's own timestamp is put
  * back on the output buffer (iris_hfi_gen1_enc_client_ts()).
@@ -581,19 +581,7 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	case HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO: {
 		struct hfi_uncompressed_plane_actual_constraints_info *info = prop_data;
 
-		info->buffer_type = HFI_BUFFER_OUTPUT2;
-		info->num_planes = 2;
-		info->plane_format[0].stride_multiples = 128;
-		info->plane_format[0].max_stride = 8192;
-		info->plane_format[0].min_plane_buffer_height_multiple = 32;
-		info->plane_format[0].buffer_alignment = 256;
-		if (info->num_planes > 1) {
-			info->plane_format[1].stride_multiples = 128;
-			info->plane_format[1].max_stride = 8192;
-			info->plane_format[1].min_plane_buffer_height_multiple = 16;
-			info->plane_format[1].buffer_alignment = 256;
-		}
-
+		memcpy(info, pdata, sizeof(*info));
 		packet->shdr.hdr.size += sizeof(*info);
 		break;
 	}
@@ -693,11 +681,8 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	}
 	case HFI_PROPERTY_PARAM_VENC_H264_ENTROPY_CONTROL: {
 		struct hfi_h264_entropy_control *entropy = prop_data;
-		u32 *in = pdata;
 
-		entropy->entropy_mode = *in;
-		if (entropy->entropy_mode == HFI_H264_ENTROPY_CABAC)
-			entropy->cabac_model = HFI_H264_CABAC_MODEL_0;
+		memcpy(entropy, pdata, sizeof(*entropy));
 		packet->shdr.hdr.size += sizeof(*entropy);
 		break;
 	}
