@@ -103,10 +103,6 @@
 #define AW8697_CONT_CTRL_ZC_DETEC_EN	BIT(7)
 #define AW8697_CONT_CTRL_AUTO_BRK_EN	BIT(0)
 
-#define AW8697_REG_F_PRE_H		0x49
-#define AW8697_REG_F_PRE_L		0x4a
-#define AW8697_REG_TD_H			0x4b
-#define AW8697_REG_TD_L			0x4c
 #define AW8697_REG_TSET			0x4d
 #define AW8697_REG_TRIM_LRA		0x5b
 #define AW8697_REG_R_SPARE		0x5d
@@ -119,7 +115,6 @@
 #define AW8697_ADCTEST_VBAT_HW_COMP	BIT(6)
 
 #define AW8697_REG_ZC_THRSH_H		0x72
-#define AW8697_REG_ZC_THRSH_L		0x73
 #define AW8697_REG_BEMF_VTHH_H		0x74
 #define AW8697_REG_BEMF_VTHH_L		0x75
 #define AW8697_REG_BEMF_VTHL_H		0x76
@@ -127,8 +122,6 @@
 #define AW8697_REG_BEMF_NUM		0x78
 #define AW8697_BEMF_NUM_BRK_MASK	GENMASK(3, 0)
 #define AW8697_REG_TIME_NZC		0x7a
-#define AW8697_REG_DRV_LVL		0x7b
-#define AW8697_REG_DRV_LVL_OV		0x7c
 
 #define AW8697_CONT_TD_DEFAULT		0x00ef
 #define AW8697_CONT_ZC_THR_DEFAULT	0x08f8
@@ -155,6 +148,7 @@ struct aw8697_data {
 	u8 boost_code;
 	bool motor_protection;
 	bool scale_overdrive;
+	bool configured;
 };
 
 static const struct regmap_config aw8697_regmap_config = {
@@ -206,6 +200,53 @@ static u8 aw8697_level(u32 strength, u32 limit)
 		     DIV_ROUND_CLOSEST(strength * limit, U16_MAX));
 }
 
+static int aw8697_prepare_cont(struct aw8697_data *haptics)
+{
+	/* Auto-increment from CONT_CTRL through F_PRE, TD and TSET. */
+	const u8 settings[] = {
+		AW8697_CONT_CTRL_ZC_DETEC_EN | AW8697_CONT_CTRL_AUTO_BRK_EN,
+		haptics->f_pre >> 8, haptics->f_pre & 0xff,
+		haptics->cont_td >> 8, haptics->cont_td & 0xff, 0x1a,
+	};
+	const u8 threshold[] = { haptics->zc_thr >> 8, haptics->zc_thr & 0xff };
+	u8 readback[sizeof(settings)];
+	int err;
+
+	/* Verify that standby retained the setup before reusing it. */
+	if (haptics->configured) {
+		err = regmap_bulk_read(haptics->regmap, AW8697_REG_CONT_CTRL,
+				       readback, sizeof(readback));
+		if (err)
+			return err;
+		if (!memcmp(settings, readback, sizeof(settings)))
+			return 0;
+	}
+
+	err = regmap_update_bits(haptics->regmap, AW8697_REG_DATCTRL,
+				 AW8697_DATCTRL_FC_MASK | AW8697_DATCTRL_LPF_EN,
+				 FIELD_PREP(AW8697_DATCTRL_FC_MASK,
+					    AW8697_DATCTRL_FC_1000HZ) |
+				 AW8697_DATCTRL_LPF_EN);
+	if (err)
+		return err;
+
+	err = regmap_bulk_write(haptics->regmap, AW8697_REG_CONT_CTRL,
+				settings, sizeof(settings));
+	if (err)
+		return err;
+
+	err = regmap_bulk_write(haptics->regmap, AW8697_REG_ZC_THRSH_H,
+				threshold, sizeof(threshold));
+	if (err)
+		return err;
+
+	err = regmap_update_bits(haptics->regmap, AW8697_REG_BEMF_NUM,
+				 AW8697_BEMF_NUM_BRK_MASK, haptics->brk_num);
+	if (!err && haptics->scale_overdrive)
+		haptics->configured = true;
+	return err;
+}
+
 static int aw8697_check_startup(struct aw8697_data *haptics)
 {
 	const unsigned int faults = AW8697_SYSINT_FAULT_MASK;
@@ -254,7 +295,7 @@ static int aw8697_check_startup(struct aw8697_data *haptics)
 
 static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 {
-	u8 drv_lvl, drv_lvl_ov;
+	u8 drv_lvl, drv_lvl_ov, drive[3];
 	int err;
 
 	err = aw8697_stop(haptics);
@@ -290,69 +331,16 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 	if (err)
 		return err;
 
-	err = regmap_write(haptics->regmap, AW8697_REG_F_PRE_H,
-			   haptics->f_pre >> 8);
+	err = aw8697_prepare_cont(haptics);
 	if (err)
 		return err;
 
-	err = regmap_write(haptics->regmap, AW8697_REG_F_PRE_L,
-			   haptics->f_pre & 0xff);
-	if (err)
-		return err;
-
-	err = regmap_update_bits(haptics->regmap, AW8697_REG_DATCTRL,
-				 AW8697_DATCTRL_FC_MASK | AW8697_DATCTRL_LPF_EN,
-				 FIELD_PREP(AW8697_DATCTRL_FC_MASK,
-					    AW8697_DATCTRL_FC_1000HZ) |
-				 AW8697_DATCTRL_LPF_EN);
-	if (err)
-		return err;
-
-	/* Open-loop playback at F_PRE with GO-signal gating and auto-brake. */
-	err = regmap_write(haptics->regmap, AW8697_REG_CONT_CTRL,
-			   AW8697_CONT_CTRL_ZC_DETEC_EN |
-			   AW8697_CONT_CTRL_AUTO_BRK_EN);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_TD_H,
-			   haptics->cont_td >> 8);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_TD_L,
-			   haptics->cont_td & 0xff);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_TSET, 0x1a);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_ZC_THRSH_H,
-			   haptics->zc_thr >> 8);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_ZC_THRSH_L,
-			   haptics->zc_thr & 0xff);
-	if (err)
-		return err;
-
-	err = regmap_update_bits(haptics->regmap, AW8697_REG_BEMF_NUM,
-				 AW8697_BEMF_NUM_BRK_MASK, haptics->brk_num);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_TIME_NZC, 0x23);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_DRV_LVL, drv_lvl);
-	if (err)
-		return err;
-
-	err = regmap_write(haptics->regmap, AW8697_REG_DRV_LVL_OV, drv_lvl_ov);
+	/* TIME_NZC, DRV_LVL and DRV_LVL_OV are adjacent. */
+	drive[0] = 0x23;
+	drive[1] = drv_lvl;
+	drive[2] = drv_lvl_ov;
+	err = regmap_bulk_write(haptics->regmap, AW8697_REG_TIME_NZC,
+				drive, sizeof(drive));
 	if (err)
 		return err;
 
@@ -371,12 +359,16 @@ static void aw8697_play_work(struct work_struct *work)
 	u32 level = atomic_read(&haptics->request);
 	int err;
 
+	if (level == AW8697_FAULTED)
+		haptics->configured = false;
+
 	if (level && level != AW8697_FAULTED)
 		err = aw8697_play_cont(haptics, level);
 	else
 		err = aw8697_stop(haptics);
 
 	if (err) {
+		haptics->configured = false;
 		if (level)
 			atomic_cmpxchg(&haptics->request, level, AW8697_FAULTED);
 		aw8697_set_standby(haptics);
@@ -417,8 +409,10 @@ static void aw8697_close(struct input_dev *input)
 	struct aw8697_data *haptics = input_get_drvdata(input);
 
 	atomic_set(&haptics->request, 0);
-	cancel_work_sync(&haptics->play_work);
+	disable_work_sync(&haptics->play_work);
+	haptics->configured = false;
 	aw8697_stop(haptics);
+	enable_work(&haptics->play_work);
 }
 
 static int aw8697_offset_calibration(struct aw8697_data *haptics)
@@ -593,10 +587,12 @@ static irqreturn_t aw8697_irq(int irq, void *data)
 		/* Keep an already idle device available for the next request. */
 		int old = atomic_read(&haptics->request);
 
-		while (old && !atomic_try_cmpxchg(&haptics->request, &old,
-						  AW8697_FAULTED))
-			;
-		schedule_work(&haptics->play_work);
+		while (old) {
+			if (atomic_try_cmpxchg(&haptics->request, &old, AW8697_FAULTED)) {
+				schedule_work(&haptics->play_work);
+				break;
+			}
+		}
 	}
 
 	if (ret) {
@@ -753,6 +749,7 @@ static int aw8697_suspend(struct device *dev)
 
 	/* The force-feedback timer may still fire while I2C is suspended. */
 	disable_work_sync(&haptics->play_work);
+	haptics->configured = false;
 	atomic_set(&haptics->request, 0);
 	err = aw8697_stop(haptics);
 	if (err)
