@@ -1656,8 +1656,7 @@ void dpu_encoder_assign_crtc(struct drm_encoder *drm_enc, struct drm_crtc *crtc)
 }
 
 /**
- * dpu_encoder_toggle_vblank_for_crtc - Toggles vblank interrupts on or off if
- *	the encoder is assigned to the given crtc
+ * dpu_encoder_toggle_vblank_for_crtc - Balance a CRTC's vblank IRQ reference
  * @drm_enc:	encoder pointer
  * @crtc:	crtc pointer
  * @enable:	true if vblank should be enabled
@@ -1666,13 +1665,14 @@ void dpu_encoder_toggle_vblank_for_crtc(struct drm_encoder *drm_enc,
 					struct drm_crtc *crtc, bool enable)
 {
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	u32 mask = drm_crtc_mask(crtc);
 	unsigned long lock_flags;
 	int i;
 
 	trace_dpu_enc_vblank_cb(DRMID(drm_enc), enable);
 
 	spin_lock_irqsave(&dpu_enc->enc_spinlock, lock_flags);
-	if (dpu_enc->crtc != crtc) {
+	if (enable && dpu_enc->crtc != crtc) {
 		spin_unlock_irqrestore(&dpu_enc->enc_spinlock, lock_flags);
 		return;
 	}
@@ -1681,8 +1681,18 @@ void dpu_encoder_toggle_vblank_for_crtc(struct drm_encoder *drm_enc,
 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
 		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
 
-		if (phys->ops.control_vblank_irq)
-			phys->ops.control_vblank_irq(phys, enable);
+		/*
+		 * Only the ordered KMS worker touches vblank_crtcs. Remember
+		 * each successful request separately from the encoder's own
+		 * IRQ reference. The encoder may have moved to another CRTC
+		 * by the time a queued disable reaches us.
+		 */
+		if (!phys->ops.control_vblank_irq ||
+		    !!(phys->vblank_crtcs & mask) == enable)
+			continue;
+
+		if (!phys->ops.control_vblank_irq(phys, enable))
+			phys->vblank_crtcs ^= mask;
 	}
 }
 

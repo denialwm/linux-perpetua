@@ -1840,19 +1840,9 @@ int dpu_crtc_vblank(struct drm_crtc *crtc, bool en)
 	trace_dpu_crtc_vblank(DRMID(&dpu_crtc->base), en, dpu_crtc);
 
 	/*
-	 * Normally we would iterate through encoder_mask in crtc state to find
-	 * attached encoders. In this case, we might be disabling vblank _after_
-	 * encoder_mask has been cleared.
-	 *
-	 * Instead, we "assign" a crtc to the encoder in enable and clear it in
-	 * disable (which is also after encoder_mask is cleared). So instead of
-	 * using encoder mask, we'll ask the encoder to toggle itself iff it's
-	 * currently assigned to our crtc.
-	 *
-	 * Note also that this function cannot be called while crtc is disabled
-	 * since we use drm_crtc_vblank_on/off. So we don't need to worry
-	 * about the assigned crtcs being inconsistent with the current state
-	 * (which means no need to worry about modeset locks).
+	 * The ordered vblank worker can run after the encoder has been
+	 * unlinked. Visit all encoders so a disable can still drop the
+	 * reference the matching enable acquired on the original encoder.
 	 */
 	list_for_each_entry(enc, &crtc->dev->mode_config.encoder_list, head) {
 		trace_dpu_crtc_vblank_enable(DRMID(crtc), DRMID(enc), en,

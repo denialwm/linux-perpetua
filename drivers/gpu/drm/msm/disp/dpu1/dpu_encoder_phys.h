@@ -169,6 +169,7 @@ enum dpu_intr_idx {
  * @enc_spinlock:	Virtual-Encoder-Wide Spin Lock for IRQ purposes
  * @enable_state:	Enable state tracking
  * @vblank_refcount:	Reference count of vblank request
+ * @vblank_crtcs:	CRTC references held by the ordered vblank worker
  * @vsync_cnt:		Vsync count for the physical encoder
  * @underrun_cnt:	Underrun count for the physical encoder
  * @pending_kickoff_cnt:	Atomic counter tracking the number of kickoffs
@@ -202,6 +203,7 @@ struct dpu_encoder_phys {
 	spinlock_t *enc_spinlock;
 	enum dpu_enc_enable_state enable_state;
 	int vblank_refcount;
+	u32 vblank_crtcs;
 	atomic_t vsync_cnt;
 	atomic_t underrun_cnt;
 	atomic_t pending_ctlstart_cnt;
