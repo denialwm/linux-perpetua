@@ -150,6 +150,7 @@ struct aw8697_data {
 	u16 level;
 	u8 boost_code;
 	bool motor_protection;
+	bool scale_overdrive;
 };
 
 static const struct regmap_config aw8697_regmap_config = {
@@ -200,6 +201,12 @@ static int aw8697_stop(struct aw8697_data *haptics)
 	return aw8697_set_standby(haptics);
 }
 
+static u8 aw8697_level(u32 strength, u32 limit)
+{
+	return max_t(u32, AW8697_CONT_DRV_LVL_MIN,
+		     DIV_ROUND_CLOSEST(strength * limit, U16_MAX));
+}
+
 static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 {
 	unsigned int status;
@@ -210,11 +217,11 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 	if (err)
 		return err;
 
-	drv_lvl = clamp_t(unsigned int,
-			  DIV_ROUND_CLOSEST(level *
-					    haptics->drv_lvl_max, 0xffff),
-			  AW8697_CONT_DRV_LVL_MIN, haptics->drv_lvl_max);
-	drv_lvl_ov = max_t(u8, drv_lvl, haptics->drv_lvl_ov);
+	drv_lvl = aw8697_level(level, haptics->drv_lvl_max);
+	if (haptics->scale_overdrive)
+		drv_lvl_ov = aw8697_level(level, haptics->drv_lvl_ov);
+	else
+		drv_lvl_ov = max_t(u8, drv_lvl, haptics->drv_lvl_ov);
 
 	/*
 	 * Drive the LRA directly with the AW8697 hardware continuous resonant
@@ -342,7 +349,9 @@ static int aw8697_haptics_play(struct input_dev *dev, void *data,
 	u32 level;
 
 	level = effect->u.rumble.strong_magnitude;
-	if (!level)
+	if (haptics->scale_overdrive)
+		level = max_t(u32, level, effect->u.rumble.weak_magnitude);
+	else if (!level)
 		level = effect->u.rumble.weak_magnitude;
 
 	WRITE_ONCE(haptics->level, level);
@@ -611,6 +620,10 @@ static int aw8697_probe(struct i2c_client *client)
 	if (chip_id != AW8697_CHIP_ID && chip_id != AW8695_CHIP_ID)
 		return dev_err_probe(dev, -ENODEV,
 				     "unexpected chip ID 0x%02x\n", chip_id);
+
+	/* A higher startup limit would otherwise mask the gain on short clicks. */
+	haptics->scale_overdrive = chip_id == AW8697_CHIP_ID &&
+				   haptics->drv_lvl_ov > haptics->drv_lvl_max;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_ID, AW8697_SOFT_RESET);
 	if (err)
