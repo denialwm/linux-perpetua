@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/device-id/of.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -47,6 +48,12 @@ struct nt37705_desc {
 	unsigned long mode_flags;
 	/* Delay after DSC is turned on, in ms. */
 	unsigned int dsc_delay_ms;
+	/*
+	 * How long the probe's reset holds a panel the bootloader left on
+	 * before it starts again. Cut short, it takes commands but does not
+	 * leave sleep, and stays dark until the next power cycle.
+	 */
+	unsigned int boot_reset_ms;
 	u8 dsc_version_minor;
 	unsigned int bits_per_component;
 	unsigned int slice_width;
@@ -63,6 +70,8 @@ struct nt37705_panel {
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	/* When the probe asserted the reset; 0 after the first prepare. */
+	ktime_t boot_reset;
 	struct drm_connector *connector;
 };
 
@@ -495,6 +504,13 @@ static int nt37705_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	if (ctx->boot_reset) {
+		s64 held = ktime_ms_delta(ktime_get(), ctx->boot_reset);
+
+		if (held < ctx->desc->boot_reset_ms)
+			msleep(ctx->desc->boot_reset_ms - held);
+		ctx->boot_reset = 0;
+	}
 	ctx->desc->reset(ctx);
 
 	ret = ctx->desc->on(ctx, nt37705_mode(ctx));
@@ -749,6 +765,7 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
+	ctx->boot_reset = ktime_get();
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
@@ -827,6 +844,8 @@ static const struct nt37705_desc nt37705_vili_desc = {
 	.set_brightness = nt37705_vili_set_brightness,
 	.mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS,
 	.dsc_version_minor = 2,
+	/* 165 ms failed, 200 ms worked. */
+	.boot_reset_ms = 250,
 	.bits_per_component = 10,
 	.slice_width = 1080,
 	.brightness = 1024,
