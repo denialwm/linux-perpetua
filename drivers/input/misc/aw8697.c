@@ -5,6 +5,7 @@
  * Copyright (C) 2026 Denial OS
  */
 
+#include <linux/atomic.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
@@ -135,6 +136,9 @@
 #define AW8697_CONT_DRV_LVL_MAX		0x5a
 #define AW8697_CONT_DRV_LVL_OV_DEFAULT	0x3c
 
+/* Larger than any magnitude from the input core. */
+#define AW8697_FAULTED			BIT(16)
+
 struct aw8697_data {
 	struct work_struct play_work;
 	struct device *dev;
@@ -147,7 +151,7 @@ struct aw8697_data {
 	u8 brk_num;
 	u8 drv_lvl_max;
 	u8 drv_lvl_ov;
-	u16 level;
+	atomic_t request; /* Rumble magnitude or AW8697_FAULTED. */
 	u8 boost_code;
 	bool motor_protection;
 	bool scale_overdrive;
@@ -173,32 +177,27 @@ static int aw8697_wait_standby(struct aw8697_data *haptics)
 
 static int aw8697_set_standby(struct aw8697_data *haptics)
 {
-	int err;
+	int err, ret;
 
 	err = regmap_write(haptics->regmap, AW8697_REG_SYSINTM,
 			   AW8697_SYSINTM_ALL_OFF);
-	if (err)
-		return err;
-
-	return regmap_update_bits(haptics->regmap, AW8697_REG_SYSCTRL,
-				  AW8697_SYSCTRL_STANDBY,
-				  AW8697_SYSCTRL_STANDBY);
+	ret = regmap_update_bits(haptics->regmap, AW8697_REG_SYSCTRL,
+				 AW8697_SYSCTRL_STANDBY, AW8697_SYSCTRL_STANDBY);
+	return err ?: ret;
 }
 
 static int aw8697_stop(struct aw8697_data *haptics)
 {
-	int err;
+	int err, ret;
 
 	err = regmap_update_bits(haptics->regmap, AW8697_REG_GO,
 				 AW8697_GO_ENABLE, 0);
-	if (err)
-		return err;
+	if (!err)
+		err = aw8697_wait_standby(haptics);
 
-	err = aw8697_wait_standby(haptics);
-	if (err)
-		dev_warn(haptics->dev, "timed out waiting for standby\n");
-
-	return aw8697_set_standby(haptics);
+	/* Try standby even if the GO transaction or state poll failed. */
+	ret = aw8697_set_standby(haptics);
+	return err ?: ret;
 }
 
 static u8 aw8697_level(u32 strength, u32 limit)
@@ -207,9 +206,54 @@ static u8 aw8697_level(u32 strength, u32 limit)
 		     DIV_ROUND_CLOSEST(strength * limit, U16_MAX));
 }
 
+static int aw8697_check_startup(struct aw8697_data *haptics)
+{
+	const unsigned int faults = AW8697_SYSINT_FAULT_MASK;
+	unsigned int timeout = haptics->motor_protection ? 5000 : 2000;
+	unsigned int status;
+	int err;
+
+	/*
+	 * UVLS is asserted in standby. Clearing SYSINT during the
+	 * transition to active can immediately latch UVLI again. Wait
+	 * with GO clear and interrupts masked before the first clear.
+	 * SYSST and SYSINT share the same fault bit positions. Only
+	 * wait through UVLS alone, never through a second fault.
+	 */
+	err = regmap_read_poll_timeout(haptics->regmap, AW8697_REG_SYSST,
+				       status, (status & faults) != AW8697_SYSST_UVLS,
+				       200, timeout);
+	if (err)
+		return err;
+	if (status & faults)
+		return -EIO;
+
+	err = regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status);
+	if (err)
+		return err;
+
+	status &= faults;
+	if (!status)
+		return 0;
+	if (status != AW8697_SYSINT_UVLI)
+		return -EIO;
+
+	/* After clearing standby UVLI, reject any new live or latched fault. */
+	err = regmap_read(haptics->regmap, AW8697_REG_SYSST, &status);
+	if (err)
+		return err;
+	if (status & faults)
+		return -EIO;
+
+	err = regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status);
+	if (err)
+		return err;
+
+	return status & faults ? -EIO : 0;
+}
+
 static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 {
-	unsigned int status;
 	u8 drv_lvl, drv_lvl_ov;
 	int err;
 
@@ -237,20 +281,10 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 	if (err)
 		return err;
 
-	/* Wait for UVLO to clear after standby before arming protection. */
-	if (haptics->motor_protection) {
-		err = regmap_read_poll_timeout(haptics->regmap, AW8697_REG_SYSST,
-					       status, !(status & AW8697_SYSST_UVLS),
-					       200, 5000);
-		if (err) {
-			dev_warn_ratelimited(haptics->dev, "supply not ready: %d\n", err);
-			aw8697_set_standby(haptics);
-			return err;
-		}
-	}
-
 	/* Clear latched interrupts and unmask fault reporting while active. */
-	regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status);
+	err = aw8697_check_startup(haptics);
+	if (err)
+		return err;
 	err = regmap_write(haptics->regmap, AW8697_REG_SYSINTM,
 			   (u8)~AW8697_SYSINT_FAULT_MASK);
 	if (err)
@@ -322,6 +356,10 @@ static int aw8697_play_cont(struct aw8697_data *haptics, u32 level)
 	if (err)
 		return err;
 
+	/* A short effect can expire or fault while I2C setup is in flight. */
+	if (atomic_read(&haptics->request) != level)
+		return aw8697_stop(haptics);
+
 	return regmap_update_bits(haptics->regmap, AW8697_REG_GO,
 				  AW8697_GO_ENABLE, AW8697_GO_ENABLE);
 }
@@ -330,16 +368,20 @@ static void aw8697_play_work(struct work_struct *work)
 {
 	struct aw8697_data *haptics =
 		container_of(work, struct aw8697_data, play_work);
-	u32 level = READ_ONCE(haptics->level);
+	u32 level = atomic_read(&haptics->request);
 	int err;
 
-	if (level)
+	if (level && level != AW8697_FAULTED)
 		err = aw8697_play_cont(haptics, level);
 	else
 		err = aw8697_stop(haptics);
 
-	if (err)
-		dev_err(haptics->dev, "haptic update failed: %d\n", err);
+	if (err) {
+		if (level)
+			atomic_cmpxchg(&haptics->request, level, AW8697_FAULTED);
+		aw8697_set_standby(haptics);
+		dev_err_ratelimited(haptics->dev, "haptic update failed: %d\n", err);
+	}
 }
 
 static int aw8697_haptics_play(struct input_dev *dev, void *data,
@@ -354,7 +396,17 @@ static int aw8697_haptics_play(struct input_dev *dev, void *data,
 	else if (!level)
 		level = effect->u.rumble.weak_magnitude;
 
-	WRITE_ONCE(haptics->level, level);
+	/* A fault inhibits the rest of the effect, including level updates. */
+	if (level) {
+		int old = atomic_read(&haptics->request);
+
+		do {
+			if (old == AW8697_FAULTED)
+				return 0;
+		} while (!atomic_try_cmpxchg(&haptics->request, &old, level));
+	} else {
+		atomic_set(&haptics->request, 0);
+	}
 	schedule_work(&haptics->play_work);
 
 	return 0;
@@ -364,6 +416,7 @@ static void aw8697_close(struct input_dev *input)
 {
 	struct aw8697_data *haptics = input_get_drvdata(input);
 
+	atomic_set(&haptics->request, 0);
 	cancel_work_sync(&haptics->play_work);
 	aw8697_stop(haptics);
 }
@@ -530,9 +583,26 @@ static irqreturn_t aw8697_irq(int irq, void *data)
 {
 	struct aw8697_data *haptics = data;
 	unsigned int status;
+	int ret;
 
-	if (regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status) || !status)
+	ret = regmap_read(haptics->regmap, AW8697_REG_SYSINT, &status);
+	if (!ret && !status)
 		return IRQ_NONE;
+
+	if (ret || (status & AW8697_SYSINT_FAULT_MASK)) {
+		/* Keep an already idle device available for the next request. */
+		int old = atomic_read(&haptics->request);
+
+		while (old && !atomic_try_cmpxchg(&haptics->request, &old,
+						  AW8697_FAULTED))
+			;
+		schedule_work(&haptics->play_work);
+	}
+
+	if (ret) {
+		dev_err_ratelimited(haptics->dev, "cannot read fault status: %d\n", ret);
+		return IRQ_HANDLED;
+	}
 
 	if (status & AW8697_SYSINT_BSTERRI)
 		dev_warn_ratelimited(haptics->dev, "boost error\n");
@@ -635,6 +705,10 @@ static int aw8697_probe(struct i2c_client *client)
 	if (err)
 		return dev_err_probe(dev, err, "failed to initialize chip\n");
 
+	err = devm_work_autocancel(dev, &haptics->play_work, aw8697_play_work);
+	if (err)
+		return err;
+
 	if (client->irq > 0) {
 		err = devm_request_threaded_irq(dev, client->irq, NULL,
 						aw8697_irq, IRQF_ONESHOT,
@@ -643,10 +717,6 @@ static int aw8697_probe(struct i2c_client *client)
 			return dev_err_probe(dev, err,
 					     "failed to request IRQ\n");
 	}
-
-	err = devm_work_autocancel(dev, &haptics->play_work, aw8697_play_work);
-	if (err)
-		return err;
 
 	i2c_set_clientdata(client, haptics);
 
@@ -683,11 +753,20 @@ static int aw8697_suspend(struct device *dev)
 
 	/* The force-feedback timer may still fire while I2C is suspended. */
 	disable_work_sync(&haptics->play_work);
+	atomic_set(&haptics->request, 0);
 	err = aw8697_stop(haptics);
 	if (err)
 		enable_work(&haptics->play_work);
 
 	return err;
+}
+
+static void aw8697_shutdown(struct i2c_client *client)
+{
+	struct aw8697_data *haptics = i2c_get_clientdata(client);
+
+	disable_work_sync(&haptics->play_work);
+	aw8697_stop(haptics);
 }
 
 static int aw8697_resume(struct device *dev)
@@ -721,6 +800,7 @@ static struct i2c_driver aw8697_driver = {
 		.pm = pm_sleep_ptr(&aw8697_pm_ops),
 	},
 	.probe = aw8697_probe,
+	.shutdown = aw8697_shutdown,
 	.id_table = aw8697_id,
 };
 module_i2c_driver(aw8697_driver);
