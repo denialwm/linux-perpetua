@@ -45,7 +45,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "rdinit=/init panic=10 loglevel=3 log_buf_len=2M clk_ignore_unused pd_ignore_unused console=tty0 msm.separate_gpu_kms=1";
+		bootargs = "rdinit=/init panic=10 loglevel=3 log_buf_len=2M clk_ignore_unused pd_ignore_unused console=tty0 vt.global_cursor_default=0 systemd.show_status=error msm.separate_gpu_kms=1";
 
 		fdt-handoff {
 			stock-compatible = "qcom,yupik";
