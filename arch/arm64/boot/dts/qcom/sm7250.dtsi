@@ -601,6 +601,17 @@
 			interrupt-controller;
 			#interrupt-cells = <2>;
 		};
+
+		sleepstate_ap_to_adsp: sleepstate-ap-to-adsp {
+			qcom,entry-name = "sleepstate";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		sleepstate_adsp_to_ap: sleepstate-adsp-to-ap {
+			qcom,entry-name = "sleepstate_see";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
 	};
 
 	smp2p-cdsp {
@@ -662,6 +673,12 @@
 			interrupt-controller;
 			#interrupt-cells = <2>;
 		};
+	};
+
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		qcom,smem-states = <&sleepstate_ap_to_adsp 0>;
+		interrupts-extended = <&sleepstate_adsp_to_ap 0 IRQ_TYPE_EDGE_RISING>;
 	};
 
 	soc: soc@0 {
@@ -761,7 +778,7 @@
 
 			/*
 			 * Downstream qupv3_se5_4uart (wrapper 0, SE5), gpio38-41:
-			 * WCN3990 Bluetooth HCI. RX (gpio41) also wakes the host.
+			 * WCN3990 Bluetooth HCI. RX (gpio41) wakes the host.
 			 */
 			uart5: serial@894000 {
 				compatible = "qcom,geni-uart";
@@ -770,8 +787,7 @@
 				clocks = <&gcc GCC_QUPV3_WRAP0_S5_CLK>;
 				pinctrl-names = "default", "sleep";
 				pinctrl-0 = <&qup_uart5_default>;
-				/* Downstream sleep state is the same as default */
-				pinctrl-1 = <&qup_uart5_default>;
+				pinctrl-1 = <&qup_uart5_sleep>;
 				interrupts-extended = <&intc GIC_SPI 606 IRQ_TYPE_LEVEL_HIGH>,
 						      <&tlmm 41 IRQ_TYPE_EDGE_FALLING>;
 				interconnects = <&qup_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
@@ -974,8 +990,6 @@
 			/* No SS PHY described yet: run the controller HS-only */
 			qcom,select-utmi-as-pipe-clk;
 
-			snps,dis_u2_susphy_quirk;
-			snps,dis_enblslpm_quirk;
 			snps,dis-u1-entry-quirk;
 			snps,dis-u2-entry-quirk;
 			maximum-speed = "high-speed";
@@ -2106,6 +2120,36 @@
 				tx-pins {
 					pins = "gpio40";
 					function = "qup05";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+			};
+
+			qup_uart5_sleep: qup-uart5-sleep-state {
+				cts-pins {
+					pins = "gpio38";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-down;
+				};
+
+				rts-pins {
+					pins = "gpio39";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-down;
+				};
+
+				tx-pins {
+					pins = "gpio40";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-up;
+				};
+
+				rx-pins {
+					pins = "gpio41";
+					function = "gpio";
 					drive-strength = <2>;
 					bias-pull-up;
 				};
