@@ -627,6 +627,11 @@
 	status = "okay";
 };
 
+&cdsp {
+	firmware-name = "qcom/sm7250/google/barbet/cdsp/cdsp.mdt";
+	status = "okay";
+};
+
 &mpss {
 	firmware-name = "qcom/sm7250/google/barbet/modem/modem.mdt";
 	status = "okay";
