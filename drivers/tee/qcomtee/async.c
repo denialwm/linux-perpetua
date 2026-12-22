@@ -180,6 +180,13 @@ void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic)
 		if (qcomtee->single_release && !(oic->flags & QCOMTEE_OIC_FLAG_BUSY))
 			goto out;
 
+		/*
+		 * The legacy QTEE writes one message and leaves the rest of the
+		 * buffer as it was: the end of a callback response, there.
+		 */
+		if (qcomtee_legacy)
+			goto out;
+
 		/* Next async message. */
 		used += qcomtee_msg_offset_align(consumed);
 	}
