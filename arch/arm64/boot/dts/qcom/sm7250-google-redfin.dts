@@ -407,6 +407,12 @@
 };
 
 &pm7250b_gpios {
+	drv2624_rst: drv2624-rst-state {
+		pins = "gpio1";
+		function = "normal";
+		output-low;
+	};
+
 	panel_reset_default: panel-reset-default-state {
 		pins = "gpio5";
 		function = "normal";
@@ -1008,6 +1014,30 @@
 &i2c9 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	drv2624@5a {
+		compatible = "ti,drv2624";
+		reg = <0x5a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&drv2624_rst>;
+		reset-gpios = <&pm7250b_gpios 1 GPIO_ACTIVE_HIGH>;
+		ti,rated-voltage = /bits/ 8 <109>;
+		ti,odclamp-voltage = /bits/ 8 <161>;
+		ti,actuator = <1>;
+		ti,smart-loop = <1>;
+		ti,lra-frequency = <172>;
+		ti,ol-lra-frequency = <155>;
+		ti,bemf-factor = <150>;
+		ti,bemf-gain = <0>;
+		ti,loop-gain = <0>;
+		ti,voltage-comp = <18>;
+		ti,blanking-time = <2>;
+		ti,idiss-time = <2>;
+		ti,zc-det-time = <0>;
+		ti,lra-wave-shape = <1>;
+		ti,waveform-interval = <1>;
+		ti,fb-brake-factor = <0>;
+	};
 
 	slg51000: pmic@75 {
 		compatible = "dlg,slg51000";
