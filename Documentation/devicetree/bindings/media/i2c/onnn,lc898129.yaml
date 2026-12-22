@@ -29,10 +29,30 @@ properties:
   vdd-supply:
     description: Logic supply, where the board switches it.
 
+  vio-supply:
+    description: Optional I/O supply rail.
+
+  onnn,focus-max:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 4095
+    minimum: 1
+    maximum: 4095
+    description:
+      Largest accepted focus target value of the fitted controller/firmware.
+
+  onnn,focus-reversed:
+    type: boolean
+    description:
+      Set when a larger focus target moves the lens away from the sensor.
+
+  ois-gyro:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Gyro whose auxiliary SPI interface feeds the OIS control loop.
+
 required:
   - compatible
   - reg
-  - vaf-supply
 
 additionalProperties: false
 
@@ -48,7 +68,7 @@ examples:
 
             vaf-supply = <&cam_vaf>;
             vdd-supply = <&vreg_cam_1p8>;
+            onnn,focus-max = <1023>;
         };
     };
-
 ...
