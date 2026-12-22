@@ -402,6 +402,7 @@ Code  Seq#    Include File                                             Comments
                                                                        <mailto:aherrman@de.ibm.com>
 0xE5  00-3F  linux/fuse.h
 0xEA  00-0F  uapi/linux/st21nfc.h                                      ST21NFC NFC controller
+0xEB  01     uapi/linux/st54j_se.h                                     ST54J embedded Secure Element
 0xEC  00-01  linux/platform_data/cros_ec_chardev.h                     ChromeOS EC driver
 0xEE  00-09  uapi/linux/pfrut.h                                        Platform Firmware Runtime Update and Telemetry
 0xEF  00-0F  uapi/linux/ntfs.h                                         NTFS

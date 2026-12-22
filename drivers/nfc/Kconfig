@@ -73,6 +73,13 @@ config NFC_ST21NFC
 	  Say Y here to enable the ST21NFC NCI transport driver. It exposes
 	  the raw NCI stream and reset/polarity controls through /dev/st21nfc.
 
+config NFC_ST54J_SE
+	tristate "STMicroelectronics ST54J embedded Secure Element"
+	depends on SPI
+	help
+	  Say Y here to enable the ST54J eSE SPI transport driver, exposing
+	  /dev/st54j_se and the reset ioctl.
+
 source "drivers/nfc/st21nfca/Kconfig"
 source "drivers/nfc/st-nci/Kconfig"
 
