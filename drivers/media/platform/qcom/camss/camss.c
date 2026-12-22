@@ -6263,7 +6263,8 @@ static int camss_configure_pd(struct camss *camss)
 	 * That one domain is TITAN_TOP where the CCI shares it.
 	 */
 	if (camss->genpd_num == 1) {
-		camss_follow_genpd(camss, dev);
+		if (!camss->res->icc_drop_on_suspend)
+			camss_follow_genpd(camss, dev);
 		return 0;
 	}
 
@@ -6314,7 +6315,8 @@ static int camss_configure_pd(struct camss *camss)
 		goto fail_pm;
 	}
 
-	camss_follow_genpd(camss, camss->genpd);
+	if (!camss->res->icc_drop_on_suspend)
+		camss_follow_genpd(camss, camss->genpd);
 
 	return 0;
 
@@ -6783,6 +6785,34 @@ static const struct camss_resources sm6350_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_sm6350),
 };
 
+static const struct resources_icc icc_res_sm7250[] = {
+	{
+		.name = "cam_ahb",
+		.icc_bw_tbl.avg = 38400,
+		.icc_bw_tbl.peak = 76800,
+	},
+	{
+		.name = "cam_hf_0_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+	{
+		.name = "cam_hf_1_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+	{
+		.name = "cam_sf_0_mnoc",
+		.icc_bw_tbl.avg = 0,
+		.icc_bw_tbl.peak = 2097152,
+	},
+	{
+		.name = "cam_sf_icp_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+};
+
 static const struct camss_subdev_resources csiphy_res_sm7250[] = {
 	/* CSIPHY0 */
 	{
@@ -6979,12 +7009,13 @@ static const struct camss_resources sm7250_resources = {
 	.csiphy_res = csiphy_res_sm7250,
 	.csid_res = csid_res_sm7250,
 	.vfe_res = vfe_res_sm7250,
-	.icc_res = NULL,
-	.icc_path_num = 0,
+	.icc_res = icc_res_sm7250,
+	.icc_path_num = ARRAY_SIZE(icc_res_sm7250),
 	.csiphy_num = ARRAY_SIZE(csiphy_res_sm7250),
 	.csid_num = ARRAY_SIZE(csid_res_sm7250),
 	.vfe_num = ARRAY_SIZE(vfe_res_sm7250),
 	.csid_vfe_paired = true,
+	.icc_drop_on_suspend = true,
 };
 
 static const struct camss_resources sm8250_resources = {
