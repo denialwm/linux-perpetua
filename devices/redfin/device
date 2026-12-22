@@ -1,0 +1,7 @@
+# Google Pixel 5
+name='Google Pixel 5'
+vendor=qcom
+soc=sm7250
+# A version 3 boot image with the kernel and generic ramdisk; vendor_boot
+# and dtbo stay as the device's stock images.
+boot=android-gki

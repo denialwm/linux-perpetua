@@ -1,0 +1,19 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# All six are inherited from shared SM7250 sources or repo schemas, not
+# redfin board data:
+# - the /memory placeholder shape is the stock Pixel bootloader node shape
+#   (also present on barbet), and fdt-handoff replaces its reg with the
+#   bootloader's usable memory at boot;
+# - chosen/fdt-handoff is the repo's own binding, not yet referenced by the
+#   upstream chosen.yaml schema;
+# - sm7250-gcc clock-names/power-domains, pm8150 PON cells and syscon
+#   simple-mfd come from sm7250.dtsi / pm8150.dtsi and fail the same way on
+#   barbet with dtschema 2026.12.
+/ (google,redfin): False schema does not allow {'device_type': ['memory'], 'reg': [[0, 2147483648, 0, 0]]}
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+clock-controller@100000 (qcom,sm7250-gcc): Unevaluated properties are not allowed ('clock-names', 'power-domains' were unexpected)
+pmic@0 (qcom,pm8150): pon@800: False schema does not allow [0]
+pon@800 (qcom,pm8998-pon): False schema does not allow [0]
+syscon@146ab000 (syscon): compatible: ['syscon', 'simple-mfd'] is too short
