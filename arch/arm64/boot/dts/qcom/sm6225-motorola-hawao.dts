@@ -276,6 +276,20 @@
 		};
 	};
 
+	/*
+	 * Stock khaje-hawao-fps-overlay: an Egis ET528 or a Chipone sensor on
+	 * the same wiring, its SPI bus owned by TrustZone.
+	 */
+	fingerprint {
+		compatible = "egistec,et528";
+		reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp>;
+
+		pinctrl-0 = <&fp_irq_default>, <&fp_reset_default>;
+		pinctrl-names = "default";
+	};
+
 	/* Stock ext-vibrator-ldo: gpio25 enables the motor's LDO, fed by vph */
 	vibrator {
 		compatible = "gpio-vibrator";
@@ -310,6 +324,17 @@
 		motorola,carrier = "reteu";
 		motorola,radio = "EUAPEM";
 		motorola,hwrev = <0xc000>;
+	};
+
+	/* Stock et528 fp-gpio-vcc-enable: gpio108 switches the sensor's supply */
+	vreg_fp: regulator-fp {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp";
+		gpio = <&tlmm 108 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vph_pwr>;
+		pinctrl-0 = <&fp_vdd_en_default>;
+		pinctrl-names = "default";
 	};
 
 	/* The battery rail, which feeds what has no regulator of its own */
@@ -441,6 +466,29 @@
 			drive-strength = <2>;
 			bias-pull-up;
 		};
+	};
+
+	/* Stock fingerfp_irq_active, fingerfp_rst_*, fingerfp_vcc_* */
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio83";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio104";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	fp_vdd_en_default: fp-vdd-en-default-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	vib_en_default: vib-en-default-state {
