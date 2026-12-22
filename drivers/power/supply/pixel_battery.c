@@ -269,6 +269,7 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	b->desc.properties = b->props;
 	b->desc.num_properties = b->nprops;
 	b->desc.get_property = pixel_battery_get_property;
+	b->desc.external_power_changed = power_supply_changed;
 
 	cfg.drv_data = b;
 	cfg.fwnode = dev_fwnode(dev);
@@ -278,13 +279,12 @@ static int pixel_battery_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(psy),
 				     "cannot register battery supply\n");
 
-	if (device_property_present(dev, "monitored-battery")) {
+	b->batinfo = psy->battery_info;
+	if (device_property_present(dev, "monitored-battery") && !b->batinfo)
+		return dev_err_probe(dev, -EINVAL, "cannot read battery data\n");
+	if (b->batinfo) {
 		int i, tables = 0;
 
-		ret = power_supply_get_battery_info(psy, &b->batinfo);
-		if (ret)
-			return dev_err_probe(dev, ret,
-					     "cannot read battery data\n");
 		for (i = 0; i < POWER_SUPPLY_OCV_TEMP_MAX; i++)
 			if (b->batinfo->ocv_table[i])
 				tables++;
