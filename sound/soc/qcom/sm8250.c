@@ -183,6 +183,28 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 
 }
 
+/*
+ * Handset, headset and multi-mic paths can share a TX port. The TX
+ * macro returns the decimator bitmap in the first slot. The AFE maps
+ * three channels to DEC0..2, so only use this mode for that exact set.
+ */
+static bool sm8250_three_mics_active(struct snd_soc_pcm_runtime *rtd)
+{
+	unsigned int tx[SDW_MAX_PORTS], rx[SDW_MAX_PORTS];
+	struct snd_soc_dai *dai;
+	int i;
+
+	for_each_rtd_codec_dais(rtd, i, dai) {
+		unsigned int ntx = 0, nrx = 0;
+
+		if (!snd_soc_dai_get_channel_map(dai, &ntx, tx, &nrx, rx) &&
+		    ntx == 3 && tx[0] == GENMASK(2, 0))
+			return true;
+	}
+
+	return false;
+}
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -217,7 +239,10 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	}
 
 	rate->min = rate->max = 48000;
-	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
+	if (cpu_dai && cpu_dai->id == TX_CODEC_DMA_TX_3 &&
+	    params_channels(params) == 3 && sm8250_three_mics_active(rtd))
+		channels->min = channels->max = 3;
+	else if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
 		channels->min = channels->max = 1;
 	else
 		channels->min = channels->max = 2;
