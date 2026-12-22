@@ -11,6 +11,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
+#include <linux/input/s6sy79x.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/limits.h>
@@ -35,6 +36,7 @@
 /* commands */
 #define S6SY79X_CMD_SENSE_ON		0x10
 #define S6SY79X_CMD_SW_RESET		0x12
+#define S6SY79X_CMD_WAKEUP_GESTURE_MODE	0x39
 #define S6SY79X_READ_FIRMWARE_INTEGRITY	0x21
 #define S6SY79X_READ_DEVICE_ID		0x22
 #define S6SY79X_CMD_SET_TOUCHFUNCTION	0x30
@@ -45,6 +47,7 @@
 #define S6SY79X_CMD_STATE_MANAGE_ON	0x8E
 #define S6SY79X_READ_TS_STATUS		0xAF
 #define S6SY79X_CMD_CHANGE_SYSMODE	0xD7
+#define S6SY79X_CMD_SET_POWER_MODE	0xE4
 
 /* system modes and state manager values */
 #define S6SY79X_SYSTEM_MODE_SLEEP	6
@@ -58,6 +61,13 @@
 #define S6SY79X_DEFAULT_SETFUNC		(S6SY79X_BIT_SETFUNC_TOUCH | \
 					 S6SY79X_BIT_SETFUNC_PALM | \
 					 S6SY79X_BIT_SETFUNC_WET)
+
+#define S6SY79X_POWER_MODE_TOUCH	0
+#define S6SY79X_POWER_MODE_LOWPOWER	1
+#define S6SY79X_WAKEUP_GESTURE_MASK	0x22
+#define S6SY79X_GESTURE_DOUBLE_TAP	0x01
+/* Redfin firmware reports its AOD double tap with gesture_id 0x0e. */
+#define S6SY79X_GESTURE_DOUBLE_TAP_AOD	0x0e
 
 /* event types */
 #define S6SY79X_EVENT_COORDINATE	0
@@ -93,7 +103,21 @@ struct s6sy79x {
 	u8 rx_buf[S6SY79X_BUFFER_SIZE];
 	bool slot_active[S6SY79X_MAX_FINGERS];
 	int touch_count;
+	bool gesture_mode;
+	bool display_on;
+	bool suspend_gesture;
+	bool suspend_sleep;
+	bool suspended;
 };
+
+static DEFINE_MUTEX(s6sy79x_lock);
+static struct s6sy79x *s6sy79x_ts;
+
+static int s6sy79x_write(struct s6sy79x *ts, u8 cmd, const u8 *data,
+			 size_t len);
+static int s6sy79x_power_mode(struct s6sy79x *ts, u8 mode);
+static int s6sy79x_enter_gesture_mode(struct s6sy79x *ts);
+static void s6sy79x_exit_gesture_mode(struct s6sy79x *ts);
 
 static int s6sy79x_spi_delay_us(u8 cmd)
 {
@@ -311,10 +335,21 @@ static void s6sy79x_handle_events(struct s6sy79x *ts, const u8 *events,
 
 		switch (eid) {
 		case S6SY79X_EVENT_COORDINATE:
-			s6sy79x_report_coordinate(ts, ev);
+			if (!ts->gesture_mode)
+				s6sy79x_report_coordinate(ts, ev);
 			break;
 		case S6SY79X_EVENT_STATUS:
-			dev_dbg(&ts->spi->dev, "status event: %8ph\n", ev);
+			if (!ts->gesture_mode)
+				dev_dbg(&ts->spi->dev, "status event: %8ph\n", ev);
+			break;
+		case S6SY79X_EVENT_GESTURE:
+			if (ts->gesture_mode &&
+			    ((ev[0] >> 2) & 0xF) == 0 &&
+			    (ev[1] == S6SY79X_GESTURE_DOUBLE_TAP ||
+			     ev[1] == S6SY79X_GESTURE_DOUBLE_TAP_AOD)) {
+				input_report_key(ts->input, KEY_WAKEUP, 1);
+				input_report_key(ts->input, KEY_WAKEUP, 0);
+			}
 			break;
 		default:
 			break;
@@ -337,6 +372,9 @@ static irqreturn_t s6sy79x_irq_thread(int irq, void *data)
 	u8 events[S6SY79X_MAX_EVENTS][S6SY79X_EVENT_SIZE] = { { 0 } };
 	u8 left;
 	int ret;
+
+	if (ts->suspended)
+		return IRQ_HANDLED;
 
 	ret = s6sy79x_read(ts, S6SY79X_READ_ONE_EVENT, events[0],
 			   S6SY79X_EVENT_SIZE);
@@ -417,6 +455,84 @@ static int s6sy79x_enable_sensing(struct s6sy79x *ts)
 	return s6sy79x_write(ts, S6SY79X_CMD_SENSE_ON, NULL, 0);
 }
 
+static int s6sy79x_power_mode(struct s6sy79x *ts, u8 mode)
+{
+	int ret;
+
+	ret = s6sy79x_write(ts, S6SY79X_CMD_SET_POWER_MODE, &mode,
+			    sizeof(mode));
+	if (ret)
+		return ret;
+
+	msleep(50);
+	s6sy79x_write(ts, S6SY79X_CMD_CLEAR_EVENT_STACK, NULL, 0);
+	s6sy79x_release_touches(ts);
+	return 0;
+}
+
+static int s6sy79x_enter_gesture_mode(struct s6sy79x *ts)
+{
+	u8 gesture = S6SY79X_WAKEUP_GESTURE_MASK;
+	int ret;
+
+	if (ts->gesture_mode)
+		return 0;
+
+	ret = s6sy79x_write(ts, S6SY79X_CMD_WAKEUP_GESTURE_MODE,
+			    &gesture, sizeof(gesture));
+	if (ret) {
+		dev_warn(&ts->spi->dev, "failed to set gesture mask: %d\n", ret);
+		return ret;
+	}
+
+	ret = s6sy79x_power_mode(ts, S6SY79X_POWER_MODE_LOWPOWER);
+	if (ret) {
+		dev_warn(&ts->spi->dev, "failed to enter gesture mode: %d\n",
+			 ret);
+		return ret;
+	}
+
+	ts->gesture_mode = true;
+	dev_dbg(&ts->spi->dev, "entered low-power gesture mode\n");
+	return 0;
+}
+
+static void s6sy79x_exit_gesture_mode(struct s6sy79x *ts)
+{
+	int ret;
+
+	if (!ts->gesture_mode)
+		return;
+
+	ret = s6sy79x_power_mode(ts, S6SY79X_POWER_MODE_TOUCH);
+	if (ret)
+		dev_warn(&ts->spi->dev, "failed to exit gesture mode: %d\n",
+			 ret);
+	else
+		dev_dbg(&ts->spi->dev, "exited low-power gesture mode\n");
+
+	ts->gesture_mode = false;
+}
+
+void s6sy79x_set_display(bool on)
+{
+	struct s6sy79x *ts;
+
+	mutex_lock(&s6sy79x_lock);
+	ts = s6sy79x_ts;
+	if (ts) {
+		ts->display_on = on;
+		if (on) {
+			if (!ts->suspend_gesture)
+				s6sy79x_exit_gesture_mode(ts);
+		} else {
+			s6sy79x_enter_gesture_mode(ts);
+		}
+	}
+	mutex_unlock(&s6sy79x_lock);
+}
+EXPORT_SYMBOL_GPL(s6sy79x_set_display);
+
 static int s6sy79x_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
@@ -457,6 +573,7 @@ static int s6sy79x_probe(struct spi_device *spi)
 	ts->input->dev.parent = dev;
 	input_set_capability(ts->input, EV_KEY, BTN_TOUCH);
 	input_set_capability(ts->input, EV_KEY, BTN_TOOL_FINGER);
+	input_set_capability(ts->input, EV_KEY, KEY_WAKEUP);
 	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, 1079, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, 2339, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
@@ -505,8 +622,26 @@ static int s6sy79x_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request interrupt\n");
 
+	ret = device_init_wakeup(dev, true);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot enable wakeup\n");
+
+	ts->display_on = true;
+	mutex_lock(&s6sy79x_lock);
+	s6sy79x_ts = ts;
+	mutex_unlock(&s6sy79x_lock);
 	dev_dbg(dev, "probed\n");
 	return 0;
+}
+
+static void s6sy79x_remove(struct spi_device *spi)
+{
+	struct s6sy79x *ts = spi_get_drvdata(spi);
+
+	mutex_lock(&s6sy79x_lock);
+	if (s6sy79x_ts == ts)
+		s6sy79x_ts = NULL;
+	mutex_unlock(&s6sy79x_lock);
 }
 
 static int s6sy79x_suspend(struct device *dev)
@@ -515,7 +650,44 @@ static int s6sy79x_suspend(struct device *dev)
 	const u8 manage_off = S6SY79X_STATE_MANAGE_OFF;
 	const u8 sysmode[2] = { S6SY79X_SYSTEM_MODE_SLEEP,
 				S6SY79X_MODE_STATE_STOP };
+	/*
+	 * Keep the touch controller in low-power gesture mode and use its
+	 * IRQ as a system wake source so double-tap also works after the
+	 * panel and system suspend.
+	 */
+	bool was_gesture = ts->gesture_mode;
 	int ret;
+
+	ret = s6sy79x_enter_gesture_mode(ts);
+	if (!ret) {
+		if (!was_gesture) {
+			/*
+			 * The controller emits readiness status events for a few
+			 * seconds after entering LPM. Let them arrive before the
+			 * system suspends so they do not wake it immediately, and
+			 * drain the event stack before arming the wake IRQ.
+			 */
+			msleep(4000);
+			s6sy79x_write(ts, S6SY79X_CMD_CLEAR_EVENT_STACK, NULL, 0);
+			s6sy79x_release_touches(ts);
+		}
+		ts->suspended = true;
+		ret = enable_irq_wake(ts->spi->irq);
+		if (!ret) {
+			ts->suspend_gesture = true;
+			ts->suspend_sleep = false;
+			return 0;
+		}
+		dev_warn(dev, "cannot enable touch wake IRQ: %d\n", ret);
+		ts->suspended = false;
+		s6sy79x_exit_gesture_mode(ts);
+	} else {
+		dev_warn(dev, "gesture mode failed during suspend: %d\n", ret);
+	}
+
+	/* Fallback: sleep the controller and stop the interrupt thread. */
+	ts->suspend_gesture = false;
+	ts->suspend_sleep = true;
 
 	/*
 	 * Stop the interrupt thread and keep the SPI bus idle before the
@@ -539,6 +711,7 @@ static int s6sy79x_suspend(struct device *dev)
 
 	s6sy79x_write(ts, S6SY79X_CMD_CLEAR_EVENT_STACK, NULL, 0);
 	s6sy79x_release_touches(ts);
+	ts->gesture_mode = false;
 
 	return 0;
 }
@@ -547,6 +720,19 @@ static int s6sy79x_resume(struct device *dev)
 {
 	struct s6sy79x *ts = dev_get_drvdata(dev);
 	int ret;
+
+	if (ts->suspend_gesture) {
+		ts->suspend_gesture = false;
+		ts->suspended = false;
+		disable_irq_wake(ts->spi->irq);
+		if (ts->display_on)
+			s6sy79x_exit_gesture_mode(ts);
+		return 0;
+	}
+
+	if (!ts->suspend_sleep)
+		return 0;
+	ts->suspend_sleep = false;
 
 	ret = s6sy79x_write(ts, S6SY79X_CMD_SW_RESET, NULL, 0);
 	if (!ret) {
@@ -565,6 +751,7 @@ static int s6sy79x_resume(struct device *dev)
 	else
 		s6sy79x_write(ts, S6SY79X_CMD_CLEAR_EVENT_STACK, NULL, 0);
 
+	ts->gesture_mode = false;
 	enable_irq(ts->spi->irq);
 
 	return 0;
@@ -586,6 +773,7 @@ static struct spi_driver s6sy79x_driver = {
 		.pm = pm_sleep_ptr(&s6sy79x_pm_ops),
 	},
 	.probe = s6sy79x_probe,
+	.remove = s6sy79x_remove,
 };
 module_spi_driver(s6sy79x_driver);
 
