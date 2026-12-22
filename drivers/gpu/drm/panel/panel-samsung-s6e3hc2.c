@@ -8,14 +8,18 @@
  * dsi-panel-s6e3hc2-dvt-dsc-1080p-cmd.dtsi (the DVT variant named by the
  * bootloader's msm_drm.dsi_display0 argument) and lito-redfin-display.dtsi.
  *
- * The panel runs at the stock 90 Hz timing (timing@1); HBM, dimming and
- * partial update are not implemented yet.
+ * The panel runs at the stock 90 Hz timing (timing@1), with the stock DVT
+ * brightness mapping and HBM mode: normal brightness spans panel levels
+ * 4-0x3ff for user levels 1-730, and user levels 731-1023 enable HBM at
+ * panel brightness 0x3ff. Range changes update the write-control register
+ * (DCS 0x53) as stock does; the panel keeps its init-time 8-frame dimming.
  */
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc.h>
@@ -33,7 +37,21 @@ struct s6e3hc2_panel {
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	/* Protects backlight updates and the HBM range state. */
+	struct mutex bl_lock;
+	int hbm_range;
 };
+
+#define S6E3HC2_BL_MIN			4
+#define S6E3HC2_BL_MAX			0x3ff
+#define S6E3HC2_HBM_THRESHOLD		731
+#define S6E3HC2_RANGE_NORMAL		0
+#define S6E3HC2_RANGE_HIGH		1
+
+#define S6E3HC2_WRCTRL_DIMMING		BIT(3)
+#define S6E3HC2_WRCTRL_FRAME_RATE_90	BIT(4)
+#define S6E3HC2_WRCTRL_BCTRL		BIT(5)
+#define S6E3HC2_WRCTRL_HBM		(BIT(7) | BIT(6))
 
 static inline
 struct s6e3hc2_panel *to_s6e3hc2_panel(struct drm_panel *panel)
@@ -74,6 +92,8 @@ static int s6e3hc2_panel_prepare(struct drm_panel *panel)
 	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
+
+	ctx->hbm_range = -1;
 
 	/* write ctl 90 Hz (stock timing@1) */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x38);
@@ -193,21 +213,56 @@ static int s6e3hc2_panel_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	struct s6e3hc2_panel *ctx = mipi_dsi_get_drvdata(dsi);
-	int err;
+	int brightness, range, err;
+	u32 level;
+	u8 wctrl;
 
 	if (!ctx->panel.prepared)
 		return 0;
 
+	brightness = backlight_get_brightness(bl);
+	range = brightness >= S6E3HC2_HBM_THRESHOLD ? S6E3HC2_RANGE_HIGH :
+							       S6E3HC2_RANGE_NORMAL;
+
+	mutex_lock(&ctx->bl_lock);
+
+	if (range != ctx->hbm_range) {
+		struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+		wctrl = S6E3HC2_WRCTRL_BCTRL |
+			S6E3HC2_WRCTRL_DIMMING |
+			S6E3HC2_WRCTRL_FRAME_RATE_90;
+		if (range == S6E3HC2_RANGE_HIGH)
+			wctrl |= S6E3HC2_WRCTRL_HBM;
+
+		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x53, wctrl);
+		err = dsi_ctx.accum_err;
+		if (err)
+			goto out;
+
+		ctx->hbm_range = range;
+	}
+
+	if (brightness <= 0) {
+		level = 0;
+	} else if (range == S6E3HC2_RANGE_HIGH) {
+		level = S6E3HC2_BL_MAX;
+	} else {
+		level = S6E3HC2_BL_MIN +
+			DIV_ROUND_CLOSEST((brightness - 1) *
+					  (S6E3HC2_BL_MAX - S6E3HC2_BL_MIN),
+					  S6E3HC2_HBM_THRESHOLD - 2);
+	}
+
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
-	err = mipi_dsi_dcs_set_display_brightness_large(dsi,
-							backlight_get_brightness(bl));
-	if (err < 0)
-		return err;
-
+	err = mipi_dsi_dcs_set_display_brightness_large(dsi, level);
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	return 0;
+out:
+	mutex_unlock(&ctx->bl_lock);
+	return err;
 }
 
 static const struct backlight_ops s6e3hc2_panel_bl_ops = {
@@ -245,6 +300,9 @@ static int s6e3hc2_panel_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
+
+	mutex_init(&ctx->bl_lock);
+	ctx->hbm_range = -1;
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
