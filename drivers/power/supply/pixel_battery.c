@@ -41,7 +41,11 @@
 #define QG_BURST_AVG_HOLD_FOR_READ_BIT	BIT(0)
 #define QG_LAST_BURST_AVG_I_DATA0_REG	0xc6
 
-#define PIXEL_BATTERY_MAX_PROPS		24
+/* PM7250B QG SDAM: learned full capacity, 2-byte mAh at offset 0x68. */
+#define QG_SDAM_BASE			0xb100
+#define QG_SDAM_LEARNED_CAPACITY_OFFSET	0x68
+
+#define PIXEL_BATTERY_MAX_PROPS		26
 #define PIXEL_BATTERY_GPN_LEN		10
 #define PIXEL_BATTERY_MINF_LEN		32
 #define PIXEL_BATTERY_CNTB_BINS		8
@@ -59,6 +63,8 @@ struct pixel_battery {
 	int nprops;
 	u32 qg_base;
 	u32 qg_na_per_lsb;
+	int learned_capacity_uah;
+	int charge_full_uah;
 	u32 min_uv;
 	u32 max_uv;
 	bool have_eeprom;
@@ -154,12 +160,36 @@ static int pixel_battery_status(int *status)
 	return ret;
 }
 
+static void pixel_battery_read_learned_capacity(struct pixel_battery *b)
+{
+	u8 data[2];
+	s16 cc_mah;
+	int ret;
+
+	if (!b->regmap)
+		return;
+
+	ret = regmap_bulk_read(b->regmap,
+			       QG_SDAM_BASE + QG_SDAM_LEARNED_CAPACITY_OFFSET,
+			       data, sizeof(data));
+	if (ret)
+		return;
+
+	cc_mah = (s16)((u16)data[0] | ((u16)data[1] << 8));
+	if (cc_mah > 0 && cc_mah <= S16_MAX)
+		b->learned_capacity_uah = cc_mah * 1000;
+}
+
 static int pixel_battery_charge_full(struct pixel_battery *b, int *uah)
 {
-	if (!b->info || b->info->charge_full_design_uah <= 0)
+	int full = b->charge_full_uah;
+
+	if (full <= 0 && b->info)
+		full = b->info->charge_full_design_uah;
+	if (full <= 0)
 		return -ENODATA;
 
-	*uah = b->info->charge_full_design_uah;
+	*uah = full;
 	return 0;
 }
 
@@ -219,6 +249,40 @@ static int pixel_battery_energy_now(struct pixel_battery *b, int *uwh)
 		uv = 0;
 
 	*uwh = div_u64((u64)now * uv, 1000000);
+	return 0;
+}
+
+static int pixel_battery_state_of_health(struct pixel_battery *b, int *percent)
+{
+	int design, full;
+
+	if (!b->batinfo || b->batinfo->charge_full_design_uah <= 0)
+		return -ENODATA;
+
+	design = b->batinfo->charge_full_design_uah;
+	full = b->charge_full_uah > 0 ? b->charge_full_uah : design;
+	*percent = clamp_t(int, DIV_ROUND_CLOSEST(full * 100, design), 0, 100);
+	return 0;
+}
+
+static int pixel_battery_capacity_level(struct pixel_battery *b, int *level)
+{
+	int cap, ret;
+
+	ret = pixel_battery_capacity(b, &cap);
+	if (ret)
+		return ret;
+
+	if (cap >= 95)
+		*level = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
+	else if (cap >= 70)
+		*level = POWER_SUPPLY_CAPACITY_LEVEL_HIGH;
+	else if (cap >= 30)
+		*level = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+	else if (cap >= 10)
+		*level = POWER_SUPPLY_CAPACITY_LEVEL_LOW;
+	else
+		*level = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
 	return 0;
 }
 
@@ -354,6 +418,10 @@ static int pixel_battery_get_property(struct power_supply *psy,
 		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		return pixel_battery_capacity(b, &val->intval);
+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+		return pixel_battery_capacity_level(b, &val->intval);
+	case POWER_SUPPLY_PROP_STATE_OF_HEALTH:
+		return pixel_battery_state_of_health(b, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
 		return pixel_battery_charge_full(b, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
@@ -612,6 +680,7 @@ static int pixel_battery_probe(struct platform_device *pdev)
 		b->max_uv = 4350000;
 
 	pixel_battery_read_eeprom(dev, b);
+	pixel_battery_read_learned_capacity(b);
 
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_PRESENT;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_TECHNOLOGY;
@@ -639,6 +708,8 @@ static int pixel_battery_probe(struct platform_device *pdev)
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_ENERGY_NOW;
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN;
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_CAPACITY_LEVEL;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_STATE_OF_HEALTH;
 		if (b->regmap) {
 			b->props[b->nprops++] = POWER_SUPPLY_PROP_TIME_TO_FULL_NOW;
 			b->props[b->nprops++] = POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW;
@@ -688,12 +759,17 @@ static int pixel_battery_probe(struct platform_device *pdev)
 		for (i = 0; i < POWER_SUPPLY_OCV_TEMP_MAX; i++)
 			if (b->info->ocv_table[i])
 				tables++;
+		b->charge_full_uah = b->info->charge_full_design_uah;
+		if (b->learned_capacity_uah > 0 &&
+		    b->learned_capacity_uah <= b->info->charge_full_design_uah)
+			b->charge_full_uah = b->learned_capacity_uah;
 		dev_info(dev,
-			 "battery profile: %s %d OCV tables, %d uAh design, %d-%d uV\n",
+			 "battery profile: %s %d OCV tables, %d uAh design, %d-%d uV, learned %d uAh, full %d uAh\n",
 			 b->info == &b->sel_info ? "COS" : "LSN",
 			 tables, b->info->charge_full_design_uah,
 			 b->info->voltage_min_design_uv,
-			 b->info->voltage_max_design_uv);
+			 b->info->voltage_max_design_uv,
+			 b->learned_capacity_uah, b->charge_full_uah);
 	}
 
 	return 0;
