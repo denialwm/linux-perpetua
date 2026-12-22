@@ -1363,3 +1363,13 @@ config BATTERY_BARBET
 	help
 	  Say Y to report the Pixel 5a battery voltage and a voltage-derived
 	  state of charge from the PM7250B VADC.
+
+config BATTERY_GOOGLE_PIXEL
+	tristate "Google Pixel 5 battery gauge"
+	depends on IIO
+	depends on SPMI
+	help
+	  Say Y to report the Pixel 5 battery voltage, temperature, state
+	  of charge, current, charge, energy and health from the PM7250B
+	  VADC/QG, the simple-battery OCV tables and the optional battery
+	  pack EEPROM.
