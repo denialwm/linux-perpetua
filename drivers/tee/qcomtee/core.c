@@ -12,7 +12,30 @@
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
 
+#include <asm/cacheflush.h>
+
 #include "qcomtee.h"
+
+/* QTEE takes the legacy smcinvoke, see qcom_scm_qtee_is_legacy(). */
+bool qcomtee_legacy;
+
+/* Write the buffer back for QTEE to read, and drop its cached lines. */
+static void qcomtee_buffer_to_qtee(struct qcomtee_buffer *buf)
+{
+	unsigned long start = (unsigned long)buf->addr;
+
+	if (qcomtee_legacy)
+		dcache_clean_inval_poc(start, start + buf->size);
+}
+
+/* Drop the lines the CPU may have fetched while QTEE wrote the buffer. */
+static void qcomtee_buffer_from_qtee(struct qcomtee_buffer *buf)
+{
+	unsigned long start = (unsigned long)buf->addr;
+
+	if (qcomtee_legacy)
+		dcache_inval_poc(start, start + buf->size);
+}
 
 /* QTEE root object. */
 struct qcomtee_object qcomtee_object_root = {
@@ -690,6 +713,8 @@ qcomtee_object_invoke_ctx_invoke(struct qcomtee_object_invoke_ctx *oic,
 
 	tee_shm_get_pa(oic->out_shm, 0, &out_msg_paddr);
 	tee_shm_get_pa(oic->in_shm, 0, &in_msg_paddr);
+	qcomtee_buffer_to_qtee(&oic->in_msg);
+	qcomtee_buffer_to_qtee(&oic->out_msg);
 	if (!(oic->flags & QCOMTEE_OIC_FLAG_BUSY))
 		ret = qcom_scm_qtee_invoke_smc(in_msg_paddr, oic->in_msg.size,
 					       out_msg_paddr, oic->out_msg.size,
@@ -699,6 +724,8 @@ qcomtee_object_invoke_ctx_invoke(struct qcomtee_object_invoke_ctx *oic,
 						      oic->out_msg.size,
 						      &res, res_type);
 
+	qcomtee_buffer_from_qtee(&oic->in_msg);
+	qcomtee_buffer_from_qtee(&oic->out_msg);
 	if (ret)
 		pr_err("QTEE returned with %d.\n", ret);
 	else
@@ -745,6 +772,7 @@ int qcomtee_object_do_invoke_internal(struct qcomtee_object_invoke_ctx *oic,
 				      struct qcomtee_arg *u, int *result)
 {
 	struct qcomtee_msg_callback *cb_msg;
+	bool memobjs_held = false;
 	struct qcomtee_object *qto;
 	int i, ret, errno;
 	u64 res_type;
@@ -766,6 +794,15 @@ int qcomtee_object_do_invoke_internal(struct qcomtee_object_invoke_ctx *oic,
 
 	/* Use input message buffer in 'oic'. */
 	cb_msg = oic->out_msg.addr;
+
+	/* Hold the memory objects QTEE may read or write until it returns. */
+	qcomtee_arg_for_each_input_object(i, u) {
+		if (is_qcomtee_memobj_object(u[i].o)) {
+			qcomtee_object_get(u[i].o);
+			qcomtee_mem_object_to_qtee(u[i].o);
+		}
+	}
+	memobjs_held = true;
 
 	while (1) {
 		if (oic->flags & QCOMTEE_OIC_FLAG_BUSY) {
@@ -842,6 +879,14 @@ int qcomtee_object_do_invoke_internal(struct qcomtee_object_invoke_ctx *oic,
 
 	qcomtee_fetch_async_reqs(oic);
 out:
+	if (memobjs_held) {
+		qcomtee_arg_for_each_input_object(i, u) {
+			if (is_qcomtee_memobj_object(u[i].o)) {
+				qcomtee_mem_object_from_qtee(u[i].o);
+				qcomtee_object_put(u[i].o);
+			}
+		}
+	}
 	qcomtee_msg_buffers_free(oic);
 
 	return ret;
