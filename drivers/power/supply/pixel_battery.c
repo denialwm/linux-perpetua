@@ -20,6 +20,7 @@
 #include <linux/bitops.h>
 #include <linux/iio/consumer.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
@@ -40,7 +41,7 @@
 #define QG_BURST_AVG_HOLD_FOR_READ_BIT	BIT(0)
 #define QG_LAST_BURST_AVG_I_DATA0_REG	0xc6
 
-#define PIXEL_BATTERY_MAX_PROPS		17
+#define PIXEL_BATTERY_MAX_PROPS		24
 #define PIXEL_BATTERY_GPN_LEN		10
 #define PIXEL_BATTERY_MINF_LEN		32
 #define PIXEL_BATTERY_CNTB_BINS		8
@@ -135,12 +136,174 @@ static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
 	return 0;
 }
 
+static int pixel_battery_status(int *status)
+{
+	struct power_supply *chg;
+	union power_supply_propval val;
+	int ret;
+
+	chg = power_supply_get_by_name("pm7250b-usb");
+	if (!chg) {
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+	ret = power_supply_get_property(chg, POWER_SUPPLY_PROP_STATUS, &val);
+	power_supply_put(chg);
+	if (!ret)
+		*status = val.intval;
+	return ret;
+}
+
+static int pixel_battery_charge_full(struct pixel_battery *b, int *uah)
+{
+	if (!b->info || b->info->charge_full_design_uah <= 0)
+		return -ENODATA;
+
+	*uah = b->info->charge_full_design_uah;
+	return 0;
+}
+
+static int pixel_battery_charge_now(struct pixel_battery *b, int *uah)
+{
+	int cap, full, ret;
+
+	ret = pixel_battery_charge_full(b, &full);
+	if (ret)
+		return ret;
+	ret = pixel_battery_capacity(b, &cap);
+	if (ret)
+		return ret;
+
+	*uah = div_u64((u64)full * cap, 100);
+	return 0;
+}
+
+static int pixel_battery_energy_full(struct pixel_battery *b, int *uwh)
+{
+	int full, ret;
+
+	ret = pixel_battery_charge_full(b, &full);
+	if (ret)
+		return ret;
+	if (!b->info || b->info->voltage_max_design_uv <= 0)
+		return -ENODATA;
+
+	*uwh = div_u64((u64)full * b->info->voltage_max_design_uv,
+		       1000000);
+	return 0;
+}
+
+static int pixel_battery_energy_full_design(struct pixel_battery *b,
+					    int *uwh)
+{
+	if (!b->info || b->info->charge_full_design_uah <= 0 ||
+	    b->info->voltage_max_design_uv <= 0)
+		return -ENODATA;
+
+	*uwh = div_u64((u64)b->info->charge_full_design_uah *
+		       b->info->voltage_max_design_uv, 1000000);
+	return 0;
+}
+
+static int pixel_battery_energy_now(struct pixel_battery *b, int *uwh)
+{
+	int now, uv, ret;
+
+	ret = pixel_battery_charge_now(b, &now);
+	if (ret)
+		return ret;
+	ret = pixel_battery_voltage(b, &uv);
+	if (ret)
+		return ret;
+	if (uv < 0)
+		uv = 0;
+
+	*uwh = div_u64((u64)now * uv, 1000000);
+	return 0;
+}
+
+static int pixel_battery_power_now(struct pixel_battery *b, int *uw)
+{
+	int current_ua, uv, ret;
+
+	if (!b->regmap)
+		return -ENODATA;
+	ret = pixel_battery_current(b, &current_ua);
+	if (ret)
+		return ret;
+	ret = pixel_battery_voltage(b, &uv);
+	if (ret)
+		return ret;
+
+	*uw = (int)div_s64((s64)current_ua * uv, 1000000);
+	return 0;
+}
+
+static int pixel_battery_time_to_full(struct pixel_battery *b, int *seconds)
+{
+	int status, cap, full, current_ua, ret;
+	u64 remaining, value;
+
+	*seconds = 0;
+	if (!b->regmap)
+		return -ENODATA;
+	ret = pixel_battery_status(&status);
+	if (ret)
+		return ret;
+	if (status != POWER_SUPPLY_STATUS_CHARGING)
+		return 0;
+	ret = pixel_battery_current(b, &current_ua);
+	if (ret)
+		return ret;
+	if (current_ua <= 0)
+		return 0;
+	ret = pixel_battery_charge_full(b, &full);
+	if (ret)
+		return ret;
+	ret = pixel_battery_capacity(b, &cap);
+	if (ret)
+		return ret;
+	if (cap >= 100)
+		return 0;
+
+	remaining = full - div_u64((u64)full * cap, 100);
+	value = div_u64(remaining * 3600, current_ua);
+	*seconds = min_t(u64, value, INT_MAX);
+	return 0;
+}
+
+static int pixel_battery_time_to_empty(struct pixel_battery *b, int *seconds)
+{
+	int status, now, current_ua, ret;
+	u64 value;
+
+	*seconds = 0;
+	if (!b->regmap)
+		return -ENODATA;
+	ret = pixel_battery_status(&status);
+	if (ret)
+		return ret;
+	if (status != POWER_SUPPLY_STATUS_DISCHARGING)
+		return 0;
+	ret = pixel_battery_current(b, &current_ua);
+	if (ret)
+		return ret;
+	if (current_ua >= 0)
+		return 0;
+	ret = pixel_battery_charge_now(b, &now);
+	if (ret)
+		return ret;
+
+	value = div_u64((u64)now * 3600, -current_ua);
+	*seconds = min_t(u64, value, INT_MAX);
+	return 0;
+}
+
 static int pixel_battery_get_property(struct power_supply *psy,
 				      enum power_supply_property psp,
 				      union power_supply_propval *val)
 {
 	struct pixel_battery *b = power_supply_get_drvdata(psy);
-	struct power_supply *chg;
 	int temp_mc, ret;
 
 	switch (psp) {
@@ -191,6 +354,22 @@ static int pixel_battery_get_property(struct power_supply *psy,
 		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		return pixel_battery_capacity(b, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		return pixel_battery_charge_full(b, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		return pixel_battery_charge_now(b, &val->intval);
+	case POWER_SUPPLY_PROP_ENERGY_FULL:
+		return pixel_battery_energy_full(b, &val->intval);
+	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
+		return pixel_battery_energy_full_design(b, &val->intval);
+	case POWER_SUPPLY_PROP_ENERGY_NOW:
+		return pixel_battery_energy_now(b, &val->intval);
+	case POWER_SUPPLY_PROP_POWER_NOW:
+		return pixel_battery_power_now(b, &val->intval);
+	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
+		return pixel_battery_time_to_full(b, &val->intval);
+	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
+		return pixel_battery_time_to_empty(b, &val->intval);
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
 		if (!b->have_eeprom)
 			return -ENODATA;
@@ -222,14 +401,7 @@ static int pixel_battery_get_property(struct power_supply *psy,
 		val->intval = b->batinfo->voltage_min_design_uv;
 		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
-		chg = power_supply_get_by_name("pm7250b-usb");
-		if (!chg) {
-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-			return 0;
-		}
-		ret = power_supply_get_property(chg, POWER_SUPPLY_PROP_STATUS, val);
-		power_supply_put(chg);
-		return ret;
+		return pixel_battery_status(&val->intval);
 	default:
 		return -EINVAL;
 	}
@@ -445,8 +617,10 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_TECHNOLOGY;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_STATUS;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_NOW;
-	if (b->regmap)
+	if (b->regmap) {
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_CURRENT_NOW;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_POWER_NOW;
+	}
 	if (b->temp)
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_TEMP;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_HEALTH;
@@ -458,8 +632,17 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	}
 	if (device_property_present(dev, "monitored-battery")) {
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_CHARGE_FULL;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_CHARGE_NOW;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_ENERGY_FULL;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_ENERGY_NOW;
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN;
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN;
+		if (b->regmap) {
+			b->props[b->nprops++] = POWER_SUPPLY_PROP_TIME_TO_FULL_NOW;
+			b->props[b->nprops++] = POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW;
+		}
 	}
 
 	b->desc.name = "battery";
