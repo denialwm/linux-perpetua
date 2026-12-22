@@ -55,6 +55,14 @@ struct camss_cdm {
 	void *ring;
 	dma_addr_t ring_dma;
 
+	/*
+	 * The clocks follow CAMSS use (camss_cdm_clk_get/put), while the
+	 * runtime PM hold taken at probe keeps TITAN_TOP powered.
+	 */
+	struct mutex clk_lock;
+	unsigned int clk_users;
+	bool clks_on;
+
 	spinlock_t lock;
 	unsigned int slot;
 	u8 tag;
@@ -222,24 +230,32 @@ static int __maybe_unused camss_cdm_runtime_resume(struct device *dev)
 	struct camss_cdm *cdm = dev_get_drvdata(dev);
 	int ret;
 
+	mutex_lock(&cdm->clk_lock);
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(cdm->clks), cdm->clks);
 	if (ret)
-		return ret;
+		goto unlock;
 
 	ret = camss_cdm_reset(cdm);
 	if (ret) {
 		clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
-		return ret;
+		goto unlock;
 	}
+	cdm->clks_on = true;
+unlock:
+	mutex_unlock(&cdm->clk_lock);
 
-	return 0;
+	return ret;
 }
 
 static int __maybe_unused camss_cdm_runtime_suspend(struct device *dev)
 {
 	struct camss_cdm *cdm = dev_get_drvdata(dev);
 
-	clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
+	mutex_lock(&cdm->clk_lock);
+	if (cdm->clks_on)
+		clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
+	cdm->clks_on = false;
+	mutex_unlock(&cdm->clk_lock);
 
 	return 0;
 }
@@ -271,6 +287,7 @@ static int camss_cdm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to get clocks\n");
 
 	spin_lock_init(&cdm->lock);
+	mutex_init(&cdm->clk_lock);
 
 	/*
 	 * The CDM BL base register carries only the low 24 bits of the
@@ -324,6 +341,18 @@ static int camss_cdm_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	/*
+	 * The hold needs only the power domain. The clocks (and the XO
+	 * vote under them) stay off until CAMSS powers up; gating a clock
+	 * keeps the state the domain hold protects.
+	 */
+	mutex_lock(&cdm->clk_lock);
+	if (!cdm->clk_users && cdm->clks_on) {
+		clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
+		cdm->clks_on = false;
+	}
+	mutex_unlock(&cdm->clk_lock);
+
 	dev_dbg(dev, "CDM ready\n");
 	return 0;
 }
@@ -359,6 +388,45 @@ static struct platform_driver camss_cdm_driver = {
 	},
 };
 module_platform_driver(camss_cdm_driver);
+
+/*
+ * Enable the CDM's clocks (the CPAS AHB, CAMNOC and camera AXI clocks the
+ * CSIPHY, CSID and VFE registers sit behind) while CAMSS is powered.
+ */
+int camss_cdm_clk_get(struct camss_cdm *cdm)
+{
+	int ret = 0;
+
+	if (!cdm)
+		return 0;
+
+	mutex_lock(&cdm->clk_lock);
+	if (!cdm->clk_users && !cdm->clks_on) {
+		ret = clk_bulk_prepare_enable(ARRAY_SIZE(cdm->clks), cdm->clks);
+		if (!ret)
+			cdm->clks_on = true;
+	}
+	if (!ret)
+		cdm->clk_users++;
+	mutex_unlock(&cdm->clk_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(camss_cdm_clk_get);
+
+void camss_cdm_clk_put(struct camss_cdm *cdm)
+{
+	if (!cdm)
+		return;
+
+	mutex_lock(&cdm->clk_lock);
+	if (!WARN_ON(!cdm->clk_users) && !--cdm->clk_users && cdm->clks_on) {
+		clk_bulk_disable_unprepare(ARRAY_SIZE(cdm->clks), cdm->clks);
+		cdm->clks_on = false;
+	}
+	mutex_unlock(&cdm->clk_lock);
+}
+EXPORT_SYMBOL_GPL(camss_cdm_clk_put);
 
 /*
  * Hold the CDM (clocks and power domain) while CAMSS streams.

@@ -33,6 +33,8 @@ int camss_cdm_write(struct camss_cdm *cdm, u32 base, const u32 *pairs,
 /*
  * Hold the CDM clocks and power domain while CAMSS streams.
  */
+int camss_cdm_clk_get(struct camss_cdm *cdm);
+void camss_cdm_clk_put(struct camss_cdm *cdm);
 int camss_cdm_pm_get(struct camss_cdm *cdm);
 void camss_cdm_pm_put(struct camss_cdm *cdm);
 
@@ -56,6 +58,15 @@ static inline int camss_cdm_write(struct camss_cdm *cdm, u32 base,
 				  u32 commit_reg, u32 commit_val)
 {
 	return -ENODEV;
+}
+
+static inline int camss_cdm_clk_get(struct camss_cdm *cdm)
+{
+	return 0;
+}
+
+static inline void camss_cdm_clk_put(struct camss_cdm *cdm)
+{
 }
 
 static inline int camss_cdm_pm_get(struct camss_cdm *cdm)
