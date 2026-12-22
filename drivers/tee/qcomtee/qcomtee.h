@@ -41,6 +41,8 @@ struct qcomtee {
 	bool single_release;
 };
 
+extern bool qcomtee_legacy;
+
 void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic);
 struct qcomtee_object *qcomtee_idx_erase(struct qcomtee_object_invoke_ctx *oic,
 					 u32 idx);
@@ -169,6 +171,9 @@ int qcomtee_memobj_param_to_object(struct qcomtee_object **object,
 int qcomtee_memobj_param_from_object(struct tee_param *param,
 				     struct qcomtee_object *object,
 				     struct tee_context *ctx);
+
+void qcomtee_mem_object_to_qtee(struct qcomtee_object *object);
+void qcomtee_mem_object_from_qtee(struct qcomtee_object *object);
 
 /**
  * qcomtee_mem_object_map() - Map a memory object.
