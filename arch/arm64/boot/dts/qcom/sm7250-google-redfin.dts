@@ -449,6 +449,26 @@
 	status = "okay";
 };
 
+&mpss {
+	firmware-name = "qcom/sm7250/google/redfin/modem/modem.mdt";
+	status = "okay";
+};
+
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
+	vdd-1.8-xo-supply = <&vreg_l14a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l10c_3p3>;
+	vdd-3.3-ch1-supply = <&vreg_l11c_3p3>;
+	firmware-name = "redfin";
+	status = "okay";
+};
+
+&ipa {
+	firmware-name = "qcom/sm7250/google/redfin/ipa_fws.mdt";
+	status = "okay";
+};
+
 &gmu {
 	status = "okay";
 };
@@ -1275,6 +1295,7 @@
 			bias-pull-up;
 		};
 	};
+
 };
 
 /*
@@ -1283,9 +1304,9 @@
  * phone's own vendor partition.
  */
 &uart5 {
-	status = "disabled";
+	status = "okay";
 	pinctrl-0 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
-	pinctrl-1 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
+	pinctrl-1 = <&qup_uart5_sleep>;
 
 	bluetooth: bluetooth {
 		/*
