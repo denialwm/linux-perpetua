@@ -135,6 +135,8 @@ struct camss_cdm;
 
 struct camss {
 	struct camss_cdm *cdm;
+	/* CAMSS holds the CDM clocks while it is runtime active. */
+	bool cdm_clk_held;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;

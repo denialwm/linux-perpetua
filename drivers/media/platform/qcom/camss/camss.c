@@ -7157,22 +7157,45 @@ static const struct of_device_id camss_dt_match[] = {
 
 MODULE_DEVICE_TABLE(of, camss_dt_match);
 
+static void camss_cdm_clk_release(struct camss *camss)
+{
+	if (camss->cdm_clk_held) {
+		camss_cdm_clk_put(camss->cdm);
+		camss->cdm_clk_held = false;
+	}
+}
+
 static int __maybe_unused camss_runtime_suspend(struct device *dev)
 {
 	struct camss *camss = dev_get_drvdata(dev);
+	int ret = 0;
 
 	/* camss_genpd_notify() drops the votes with TITAN_TOP. */
-	if (camss->icc_follows_genpd)
-		return 0;
+	if (!camss->icc_follows_genpd)
+		ret = camss_icc_set(camss, false);
 
-	return camss_icc_set(camss, false);
+	camss_cdm_clk_release(camss);
+
+	return ret;
 }
 
 static int __maybe_unused camss_runtime_resume(struct device *dev)
 {
 	struct camss *camss = dev_get_drvdata(dev);
+	int ret;
 
-	return camss_icc_set(camss, true);
+	if (!IS_ERR_OR_NULL(camss->cdm) && !camss->cdm_clk_held) {
+		ret = camss_cdm_clk_get(camss->cdm);
+		if (ret)
+			return ret;
+		camss->cdm_clk_held = true;
+	}
+
+	ret = camss_icc_set(camss, true);
+	if (ret)
+		camss_cdm_clk_release(camss);
+
+	return ret;
 }
 
 static const struct dev_pm_ops camss_pm_ops = {

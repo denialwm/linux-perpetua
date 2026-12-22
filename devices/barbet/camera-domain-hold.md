@@ -7,8 +7,15 @@ image addresses (`drivers/media/platform/qcom/camss/camss-cdm.c`).
 
 The CDM takes a runtime PM reference at probe and keeps it until the driver
 is removed. That keeps `titan_top_gdsc` on from boot, so `pm_genpd_summary`
-shows it `on` at idle. The cost is the idle power of the camera domain and the
-clocks the CDM holds, all the time, including when no camera is open.
+shows it `on` at idle. The cost is the idle leakage of the powered camera
+domain, all the time, including when no camera is open.
+
+The hold is the power domain only. The CDM's clocks (the GCC camera AHB and
+AXI clocks, CPAS AHB and CAMNOC, and so `cam_cc_pll0` and the XO vote under
+them) are gated once probe is done and run only while the CAMSS device is
+runtime active (`camss_cdm_clk_get()`/`camss_cdm_clk_put()` from CAMSS's
+runtime PM). Gating a clock keeps the state the domain hold protects: the
+IMX363 streams the same, before and after s2idle, with no SMMU faults.
 
 With the hold the rear cameras stream. Without it every frame is black.
 
