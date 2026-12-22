@@ -8,9 +8,15 @@ title: Qualcomm PM7250B switch-mode battery charger
 
 description: |
   The charger block of the PM7250B. The driver reports the charging state and
-  lets userspace stop and resume battery charging; it never touches current
-  or voltage limits. When the hardware drives the charge-enable pin instead
-  of the command register, charging can only be reported.
+  lets userspace stop and resume battery charging. With a monitored-battery
+  profile and the charge tables it implements the multi-step CV charging
+  algorithm: the temperature selects a CC row, the battery voltage picks a
+  float voltage tier, the charge type drives taper voltage stepping with
+  IR-drop compensation and tier switching is debounced by current. A cooling
+  device applies the thermal mitigation current steps, and an optional second
+  cooling device limits the wireless DCIN input current. When the hardware
+  drives the charge-enable pin instead of the command register, charging can
+  only be reported.
 
 maintainers:
   - Bronson <bronsonmathews@gmail.com>
@@ -36,9 +42,121 @@ properties:
   power-supplies:
     maxItems: 1
     description: |
-      The fuel gauge the charge limit is read from. When it names a supply,
-      the driver also implements a laptop style charge limit with
-      charge_control_start_threshold and charge_control_end_threshold.
+      The fuel gauge the charge limit and charging policy read from. When it
+      names a supply, the driver also implements a laptop style charge limit
+      with charge_control_start_threshold and charge_control_end_threshold.
+
+  monitored-battery:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Simple-battery profile providing the battery design capacity used to
+      scale the google,chg-cc-limits table.
+
+  "#cooling-cells":
+    const: 2
+    description: Cooling device applying the google,thermal-mitigation steps.
+
+  google,chg-temp-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Ascending battery temperature zone edges in tenths of a degree Celsius.
+      Charging is stopped outside the first and last edge.
+
+  google,chg-cv-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Ascending float voltage tiers in microvolts for the multi-step charging
+      table.
+
+  google,chg-cc-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Charge current table indexed by temperature zone and voltage tier, with
+      (temp-limits - 1) rows and one value per voltage tier. Each value is a
+      percentage of the battery C-rate (100 = design capacity per hour).
+
+  qcom,qg-base:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Offset of the PM7250B QG RRADC peripheral whose battery voltage
+      register provides the charger-side voltage for IR-drop compensation.
+
+  google,fv-uv-resolution:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Float voltage step and IR-drop compensation resolution in uV.
+    default: 10000
+
+  google,fv-uv-margin-dpct:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Maximum float voltage margin over the tier voltage, in per-thousand of
+      the tier voltage (1020 = 102 percent).
+    default: 1020
+
+  google,cv-range-accuracy:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Distance to the tier voltage treated as steady taper, in uV.
+      Defaults to half of google,fv-uv-resolution.
+
+  google,cv-otv-margin:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Voltage over the tier that triggers a pullback, in uV.
+    default: 110000
+
+  google,cv-debounce-cnt:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Debounce polls after a taper voltage raise.
+    default: 3
+
+  google,cv-tier-ov-cnt:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Number of over-voltage polls before raising again.
+    default: 1
+
+  google,cv-tier-switch-cnt:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Debounce polls below the next tier current before switching.
+    default: 3
+
+  google,cv-update-interval:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Poll interval in milliseconds while stepping the CV tier.
+    default: 2000
+
+  google,zero-ibat-offset:
+    $ref: /schemas/types.yaml#/definitions/int32
+    description: Battery current threshold marking a load/discharge state, in uA.
+    default: 0
+
+  google,wlc-psy-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    default: wireless
+    description: Name of the wireless power supply.
+
+  google,wlc-charger:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Cooling device node (with #cooling-cells) used to limit the wireless
+      DCIN input current.
+
+  google,wlc-thermal-mitigation:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Positive descending wireless DCIN input current limits in uA for
+      cooling device states 1..N; state N+1 disables the wireless input.
+
+  google,therm-wlc-overrides-fcc:
+    type: boolean
+    description: |
+      Do not apply the wired thermal FCC steps while the wireless supply is
+      online; use the wireless DCIN input current limit instead.
+
+  google,thermal-mitigation:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Positive descending charge current limits in microamps for cooling
+      device states 1..N; state N+1 disables charging.
 
 required:
   - compatible
