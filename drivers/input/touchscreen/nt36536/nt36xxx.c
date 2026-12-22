@@ -1717,7 +1717,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	 */
 	if (ts->is_panel_follower && !ts->nt36532) {
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		ts->panel_follower_registered =
+			!drm_panel_add_follower(&client->dev, &ts->panel_follower);
 	}
 #endif
 
