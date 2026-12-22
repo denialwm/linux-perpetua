@@ -11,13 +11,19 @@
  * With google,qgauge, battery current is read from the QG burst-average
  * registers. The QG current sign is inverted to the power supply class
  * convention: positive while charging, negative while discharging.
+ *
+ * When the pack EEPROM cells are present, the driver reads the battery Google
+ * part number and cell type to select the R3 LSN or COS OCV profile, and
+ * reports the pack model name, serial number, EEPROM cycle count and health.
  */
 
 #include <linux/bitops.h>
 #include <linux/iio/consumer.h>
+#include <linux/kernel.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -25,6 +31,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/spmi.h>
+#include <linux/string.h>
 
 /* QG RRADC registers, offsets from the QG peripheral base (DT "reg"). */
 #define QG_PERPH_SUBTYPE_REG		0x05
@@ -33,13 +40,19 @@
 #define QG_BURST_AVG_HOLD_FOR_READ_BIT	BIT(0)
 #define QG_LAST_BURST_AVG_I_DATA0_REG	0xc6
 
-#define PIXEL_BATTERY_MAX_PROPS		12
+#define PIXEL_BATTERY_MAX_PROPS		17
+#define PIXEL_BATTERY_GPN_LEN		10
+#define PIXEL_BATTERY_MINF_LEN		32
+#define PIXEL_BATTERY_CNTB_BINS		8
+#define PIXEL_BATTERY_CELL_COS		2
 
 struct pixel_battery {
 	struct iio_channel *vbat;
 	struct iio_channel *temp;
 	struct regmap *regmap;
 	struct power_supply_battery_info *batinfo;
+	struct power_supply_battery_info sel_info;
+	struct power_supply_battery_info *info;
 	struct power_supply_desc desc;
 	enum power_supply_property props[PIXEL_BATTERY_MAX_PROPS];
 	int nprops;
@@ -47,6 +60,12 @@ struct pixel_battery {
 	u32 qg_na_per_lsb;
 	u32 min_uv;
 	u32 max_uv;
+	bool have_eeprom;
+	u8 gpn[PIXEL_BATTERY_GPN_LEN + 1];
+	u8 cell_type;
+	char model_name[PIXEL_BATTERY_GPN_LEN + 2];
+	char serial[PIXEL_BATTERY_MINF_LEN + 1];
+	int cycle_count;
 };
 
 static int pixel_battery_voltage(struct pixel_battery *b, int *uv)
@@ -85,20 +104,21 @@ static int pixel_battery_temp(struct pixel_battery *b, int *temp_mc)
 
 static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
 {
+	struct power_supply_battery_info *info = b->info;
 	int uv, temp_mc, temp_c = 25, cap, ret;
 
 	ret = pixel_battery_voltage(b, &uv);
 	if (ret)
 		return ret;
 
-	if (b->batinfo && b->batinfo->ocv_table[0]) {
+	if (info && info->ocv_table[0]) {
 		if (b->temp) {
 			ret = pixel_battery_temp(b, &temp_mc);
 			if (!ret)
 				temp_c = temp_mc / 1000;
 		}
 
-		cap = power_supply_batinfo_ocv2cap(b->batinfo, uv, temp_c);
+		cap = power_supply_batinfo_ocv2cap(info, uv, temp_c);
 		if (cap >= 0) {
 			*percent = clamp(cap, 0, 100);
 			return 0;
@@ -150,8 +170,42 @@ static int pixel_battery_get_property(struct power_supply *psy,
 		/* power supply class reports temperature in tenths of C */
 		val->intval = temp_mc / 100;
 		return 0;
+	case POWER_SUPPLY_PROP_HEALTH:
+		if (!b->temp) {
+			val->intval = POWER_SUPPLY_HEALTH_UNKNOWN;
+			return 0;
+		}
+		ret = pixel_battery_temp(b, &temp_mc);
+		if (ret)
+			return ret;
+		if (temp_mc < 0)
+			val->intval = POWER_SUPPLY_HEALTH_COLD;
+		else if (temp_mc < 10000)
+			val->intval = POWER_SUPPLY_HEALTH_COOL;
+		else if (temp_mc <= 45000)
+			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		else if (temp_mc <= 55000)
+			val->intval = POWER_SUPPLY_HEALTH_WARM;
+		else
+			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		return pixel_battery_capacity(b, &val->intval);
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+		if (!b->have_eeprom)
+			return -ENODATA;
+		val->intval = b->cycle_count;
+		return 0;
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		if (!b->have_eeprom)
+			return -ENODATA;
+		val->strval = b->model_name;
+		return 0;
+	case POWER_SUPPLY_PROP_SERIAL_NUMBER:
+		if (!b->have_eeprom)
+			return -ENODATA;
+		val->strval = b->serial;
+		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (!b->batinfo || b->batinfo->charge_full_design_uah < 0)
 			return -ENODATA;
@@ -212,13 +266,149 @@ static int pixel_battery_get_qgauge(struct device *dev, struct pixel_battery *b)
 	return 0;
 }
 
+static int pixel_battery_read_eeprom(struct device *dev, struct pixel_battery *b)
+{
+	struct nvmem_cell *cell;
+	void *data;
+	size_t len;
+	u64 cycles = 0;
+	int i, ret;
+	u8 cell_type;
+
+	cell = devm_nvmem_cell_get(dev, "gpn");
+	if (IS_ERR(cell)) {
+		if (PTR_ERR(cell) != -ENOENT && PTR_ERR(cell) != -ENODEV)
+			dev_dbg(dev, "cannot get GPN cell: %ld\n", PTR_ERR(cell));
+		return 0;
+	}
+
+	data = nvmem_cell_read(cell, &len);
+	if (IS_ERR(data))
+		return 0;
+	if (len != PIXEL_BATTERY_GPN_LEN) {
+		kfree(data);
+		dev_warn(dev, "unexpected GPN length %zu\n", len);
+		return 0;
+	}
+	memcpy(b->gpn, data, PIXEL_BATTERY_GPN_LEN);
+	b->gpn[PIXEL_BATTERY_GPN_LEN] = '\0';
+	kfree(data);
+
+	ret = nvmem_cell_read_u8(dev, "cell", &cell_type);
+	if (ret) {
+		dev_warn(dev, "cannot read battery cell type: %d\n", ret);
+		return 0;
+	}
+	b->cell_type = cell_type;
+
+	cell = devm_nvmem_cell_get(dev, "minf");
+	if (!IS_ERR(cell)) {
+		data = nvmem_cell_read(cell, &len);
+		if (!IS_ERR(data)) {
+			size_t n = min_t(size_t, len, PIXEL_BATTERY_MINF_LEN);
+			size_t j;
+
+			for (j = 0; j < n; j++) {
+				u8 c = ((u8 *)data)[j];
+
+				if (c < 0x20 || c > 0x7e)
+					break;
+			}
+			memcpy(b->serial, data, j);
+			b->serial[j] = '\0';
+			kfree(data);
+		}
+	}
+
+	cell = devm_nvmem_cell_get(dev, "cntb");
+	if (!IS_ERR(cell)) {
+		data = nvmem_cell_read(cell, &len);
+		if (!IS_ERR(data)) {
+			u8 *cntb = data;
+
+			for (i = 0; i < PIXEL_BATTERY_CNTB_BINS &&
+				    2 * i + 1 < len; i++)
+				cycles += cntb[2 * i] |
+					  ((u16)cntb[2 * i + 1] << 8);
+			b->cycle_count = div_u64(cycles, 100);
+			kfree(data);
+		}
+	}
+
+	for (i = 0; i < PIXEL_BATTERY_GPN_LEN; i++)
+		if (b->gpn[i] < 0x20 || b->gpn[i] > 0x7e)
+			b->gpn[i] = '?';
+	memcpy(b->model_name, b->gpn, PIXEL_BATTERY_GPN_LEN);
+	b->model_name[PIXEL_BATTERY_GPN_LEN] = '0' + b->cell_type % 10;
+	b->model_name[PIXEL_BATTERY_GPN_LEN + 1] = '\0';
+
+	b->have_eeprom = true;
+	dev_info(dev, "battery pack: GPN %s cell %u serial %s cycle count %d\n",
+		 b->gpn, b->cell_type, b->serial, b->cycle_count);
+	return 0;
+}
+
+static int pixel_battery_parse_ocv(struct device *dev, struct device_node *np,
+				   struct power_supply_battery_info *info)
+{
+	u32 temps[POWER_SUPPLY_OCV_TEMP_MAX];
+	int n, i, j, ret, proplen;
+
+	n = of_property_count_u32_elems(np, "ocv-capacity-celsius");
+	if (n <= 0 || n > POWER_SUPPLY_OCV_TEMP_MAX)
+		return -EINVAL;
+	ret = of_property_read_u32_array(np, "ocv-capacity-celsius", temps, n);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < POWER_SUPPLY_OCV_TEMP_MAX; i++) {
+		info->ocv_table[i] = NULL;
+		info->ocv_table_size[i] = -EINVAL;
+		info->ocv_temp[i] = 0;
+	}
+	for (i = 0; i < n; i++)
+		info->ocv_temp[i] = temps[i];
+
+	for (i = 0; i < n; i++) {
+		struct power_supply_battery_ocv_table *table;
+		u32 *propdata;
+		char propname[32];
+
+		snprintf(propname, sizeof(propname), "ocv-capacity-table-%d", i);
+		proplen = of_property_count_u32_elems(np, propname);
+		if (proplen <= 0 || proplen % 2)
+			return -EINVAL;
+		propdata = devm_kcalloc(dev, proplen, sizeof(*propdata),
+					GFP_KERNEL);
+		if (!propdata)
+			return -ENOMEM;
+		ret = of_property_read_u32_array(np, propname, propdata, proplen);
+		if (ret)
+			return ret;
+
+		table = devm_kcalloc(dev, proplen / 2, sizeof(*table),
+				     GFP_KERNEL);
+		if (!table)
+			return -ENOMEM;
+		for (j = 0; j < proplen / 2; j++) {
+			table[j].ocv = propdata[2 * j];
+			table[j].capacity = propdata[2 * j + 1];
+		}
+		info->ocv_table[i] = table;
+		info->ocv_table_size[i] = proplen / 2;
+	}
+
+	return 0;
+}
+
 static int pixel_battery_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct power_supply_config cfg = {};
 	struct pixel_battery *b;
 	struct power_supply *psy;
-	int ret;
+	struct device_node *cos_np;
+	int i, ret, tables = 0;
 
 	b = devm_kzalloc(dev, sizeof(*b), GFP_KERNEL);
 	if (!b)
@@ -249,6 +439,8 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	if (device_property_read_u32(dev, "voltage-max-microvolt", &b->max_uv))
 		b->max_uv = 4350000;
 
+	pixel_battery_read_eeprom(dev, b);
+
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_PRESENT;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_TECHNOLOGY;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_STATUS;
@@ -257,7 +449,13 @@ static int pixel_battery_probe(struct platform_device *pdev)
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_CURRENT_NOW;
 	if (b->temp)
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_TEMP;
+	b->props[b->nprops++] = POWER_SUPPLY_PROP_HEALTH;
 	b->props[b->nprops++] = POWER_SUPPLY_PROP_CAPACITY;
+	if (b->have_eeprom) {
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_CYCLE_COUNT;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_MODEL_NAME;
+		b->props[b->nprops++] = POWER_SUPPLY_PROP_SERIAL_NUMBER;
+	}
 	if (device_property_present(dev, "monitored-battery")) {
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN;
 		b->props[b->nprops++] = POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN;
@@ -282,17 +480,37 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	b->batinfo = psy->battery_info;
 	if (device_property_present(dev, "monitored-battery") && !b->batinfo)
 		return dev_err_probe(dev, -EINVAL, "cannot read battery data\n");
-	if (b->batinfo) {
-		int i, tables = 0;
+	b->info = b->batinfo;
 
+	if (b->batinfo && b->have_eeprom &&
+	    b->cell_type == PIXEL_BATTERY_CELL_COS) {
+		cos_np = of_parse_phandle(dev->of_node, "qcom,cos-battery", 0);
+		if (cos_np) {
+			b->sel_info = *b->batinfo;
+			ret = pixel_battery_parse_ocv(dev, cos_np, &b->sel_info);
+			of_node_put(cos_np);
+			if (!ret)
+				b->info = &b->sel_info;
+			else
+				dev_warn(dev,
+					 "cannot read COS profile: %d, keeping default\n",
+					 ret);
+		} else {
+			dev_warn(dev, "COS pack without qcom,cos-battery profile\n");
+		}
+	}
+
+	if (b->info) {
+		tables = 0;
 		for (i = 0; i < POWER_SUPPLY_OCV_TEMP_MAX; i++)
-			if (b->batinfo->ocv_table[i])
+			if (b->info->ocv_table[i])
 				tables++;
 		dev_info(dev,
-			 "battery profile: %d OCV tables, %d uAh design, %d-%d uV\n",
-			 tables, b->batinfo->charge_full_design_uah,
-			 b->batinfo->voltage_min_design_uv,
-			 b->batinfo->voltage_max_design_uv);
+			 "battery profile: %s %d OCV tables, %d uAh design, %d-%d uV\n",
+			 b->info == &b->sel_info ? "COS" : "LSN",
+			 tables, b->info->charge_full_design_uah,
+			 b->info->voltage_min_design_uv,
+			 b->info->voltage_max_design_uv);
 	}
 
 	return 0;
