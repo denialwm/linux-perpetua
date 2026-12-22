@@ -24,6 +24,7 @@
 
 struct sm8250_snd_data {
 	bool is_barbet;
+	bool is_redfin;
 	/*
 	 * Barbet's ADSP clocks: the LPASS core votes and the TDM bit clock
 	 * of each port, held only while a stream runs, so the ADSP sleeps
@@ -206,7 +207,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					  cpu_dai->id == PRIMARY_MI2S_TX))
 		format = SNDRV_PCM_FORMAT_S24_LE;
 
-	if (cpu_dai && cpu_dai->id == TERTIARY_TDM_RX_0) {
+	if (cpu_dai && (cpu_dai->id == TERTIARY_TDM_RX_0 ||
+			(data->is_redfin && cpu_dai->id == QUINARY_TDM_RX_0))) {
 		rate->min = 48000;
 		rate->max = 48000;
 		channels->min = 2;
@@ -217,7 +219,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	}
 
 	rate->min = rate->max = 48000;
-	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
+	if ((data->is_barbet || data->is_redfin) && cpu_dai &&
+	    cpu_dai->id == PRIMARY_TDM_TX_0)
 		channels->min = channels->max = 1;
 	else
 		channels->min = channels->max = 2;
@@ -226,7 +229,7 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet || data->is_hawao)
+	if (data->is_barbet || data->is_redfin || data->is_hawao)
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -236,7 +239,7 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 static struct clk *sm8250_barbet_tdm_clk(struct sm8250_snd_data *data,
 					  int id)
 {
-	if (!data->is_barbet)
+	if (!data->is_barbet && !data->is_redfin)
 		return NULL;
 	if (id == PRIMARY_TDM_TX_0)
 		return data->pri_tdm_clk;
@@ -395,7 +398,7 @@ static int __sm8250_snd_startup(struct snd_pcm_substream *substream)
 		unsigned int tx_slots[] = { 0 };
 		int ret;
 
-		if (!data->is_barbet)
+		if (!data->is_barbet && !data->is_redfin)
 			break;
 
 		ret = snd_soc_dai_set_sysclk(cpu_dai, tdm_pri_clk_id, tdm_clk_rate,
@@ -483,6 +486,40 @@ err_tert_tdm:
 		int ret;
 		int i;
 
+		if (data->is_redfin) {
+			ret = snd_soc_dai_set_sysclk(cpu_dai, quin_clk_id,
+						     quin_rate,
+						     SNDRV_PCM_STREAM_PLAYBACK);
+			if (ret)
+				return ret;
+			ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, quin_mask,
+						       quin_slots,
+						       tdm_slot_width);
+			if (ret)
+				return ret;
+			ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, 2,
+							  rx_slots);
+			if (ret)
+				return ret;
+			snd_soc_dai_set_fmt(cpu_dai, fmt);
+			codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF |
+					 SND_SOC_DAIFMT_DSP_A;
+			for_each_rtd_codec_dais(rtd, i, codec_dai) {
+				unsigned int slot = i;
+
+				ret = snd_soc_dai_set_fmt(codec_dai,
+							  codec_dai_fmt);
+				if (ret)
+					return ret;
+				ret = snd_soc_dai_set_channel_map(codec_dai, 0,
+								  NULL, 1,
+								  &slot);
+				if (ret && ret != -ENOTSUPP)
+					return ret;
+			}
+			break;
+		}
+
 		if (!data->is_barbet)
 			break;
 
@@ -545,10 +582,12 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai;
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	unsigned int bclk_rate;
 	int i, ret;
 
-	if (cpu_dai->id != TERTIARY_TDM_RX_0)
+	if (cpu_dai->id != TERTIARY_TDM_RX_0 &&
+	    !(data->is_redfin && cpu_dai->id == QUINARY_TDM_RX_0))
 		return 0;
 
 	bclk_rate = tdm_slots * tdm_slot_width * params_rate(params);
@@ -616,13 +655,13 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 		break;
 	/* Barbet's TDM clocks, set in startup: a held clock keeps the ADSP up */
 	case PRIMARY_TDM_TX_0:
-		if (data->is_barbet) {
+		if (data->is_barbet || data->is_redfin) {
 			clk_id = tdm_pri_clk_id;
 			dir = SNDRV_PCM_STREAM_CAPTURE;
 		}
 		break;
 	case QUINARY_TDM_RX_0:
-		if (data->is_barbet)
+		if (data->is_barbet || data->is_redfin)
 			clk_id = quin_clk_id;
 		break;
 	default:
@@ -659,6 +698,7 @@ static const struct snd_soc_ops sm8250_be_ops = {
 static int sm8250_fe_startup(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	const struct snd_soc_pcm_stream *cpu_stream =
@@ -669,7 +709,7 @@ static int sm8250_fe_startup(struct snd_pcm_substream *substream)
 	 * Only front ends that carry samples: a voice call's (q6voice) moves
 	 * none and offers 8 kHz alone, and pinned to 32 kHz it cannot open.
 	 */
-	if (data->is_barbet &&
+	if ((data->is_barbet || data->is_redfin) &&
 	    substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
 	    cpu_stream->rate_max >= 32000) {
 		runtime->hw.rates = SNDRV_PCM_RATE_32000;
@@ -696,7 +736,7 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 			link->exit = sm8250_snd_exit;
 			link->be_hw_params_fixup = sm8250_be_hw_params_fixup;
 			link->ops = &sm8250_be_ops;
-		} else if (data->is_barbet && !link->ops) {
+		} else if ((data->is_barbet || data->is_redfin) && !link->ops) {
 			link->ops = &sm8250_fe_ops;
 		}
 		/*
@@ -754,13 +794,15 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 	data->is_barbet = of_device_is_compatible(dev->of_node,
 						"google,barbet-sndcard");
+	data->is_redfin = of_device_is_compatible(dev->of_node,
+						"google,redfin-sndcard");
 	data->is_hawao = of_device_is_compatible(dev->of_node,
 					       "motorola,hawao-sndcard");
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
 
-	if (data->is_barbet) {
+	if (data->is_barbet || data->is_redfin) {
 		ret = sm8250_get_barbet_clocks(dev, data);
 		if (ret)
 			return ret;
@@ -787,6 +829,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 static const struct of_device_id snd_sm8250_dt_match[] = {
 	{ .compatible = "google,barbet-sndcard", .data = "sm7250" },
+	{ .compatible = "google,redfin-sndcard", .data = "sm7250" },
 	{ .compatible = "motorola,berlna-sndcard", .data = "sm7325" },
 	{ .compatible = "fairphone,fp4-sndcard", .data = "sm7225" },
 	{ .compatible = "fairphone,fp5-sndcard", .data = "qcm6490" },
