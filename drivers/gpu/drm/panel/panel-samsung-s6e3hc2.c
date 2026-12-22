@@ -8,8 +8,8 @@
  * dsi-panel-s6e3hc2-dvt-dsc-1080p-cmd.dtsi (the DVT variant named by the
  * bootloader's msm_drm.dsi_display0 argument) and lito-redfin-display.dtsi.
  *
- * Only the 60 Hz timing is exposed for now; the panel's HBM, dimming and
- * 90 Hz timing-switch commands are not implemented.
+ * The panel runs at the stock 90 Hz timing (timing@1); HBM, dimming and
+ * partial update are not implemented yet.
  */
 
 #include <linux/backlight.h>
@@ -75,8 +75,8 @@ static int s6e3hc2_panel_prepare(struct drm_panel *panel)
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
-	/* write ctl 60 Hz */
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x28);
+	/* write ctl 90 Hz (stock timing@1) */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x38);
 	/* TE on */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0x00);
 
@@ -152,11 +152,11 @@ static int s6e3hc2_panel_unprepare(struct drm_panel *panel)
 }
 
 /*
- * The 60 Hz timing@0 of the DVT panel node: h porch 32/12/16,
+ * The 90 Hz timing@1 of the DVT panel node: h porch 32/12/16,
  * v porch 12/4/16; 1080x2340, 63x137 mm.
  */
 static const struct drm_display_mode s6e3hc2_panel_mode = {
-	.clock = (1080 + 32 + 12 + 16) * (2340 + 12 + 4 + 16) * 60 / 1000,
+	.clock = (1080 + 32 + 12 + 16) * (2340 + 12 + 4 + 16) * 90 / 1000,
 
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 32,
