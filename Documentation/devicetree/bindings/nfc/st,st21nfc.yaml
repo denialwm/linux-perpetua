@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/nfc/st,st21nfc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: STMicroelectronics ST21NFC NFC controller
+
+description: |
+  The ST21NFC is a NCI NFC controller with an I2C host interface and a
+  dedicated wake-up interrupt line.
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+properties:
+  compatible:
+    const: st,st21nfc
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    description: Active-low reset GPIO
+    maxItems: 1
+
+  irq-gpios:
+    description: Wake-up interrupt GPIO
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - irq-gpios
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        nfc@8 {
+            compatible = "st,st21nfc";
+            reg = <0x8>;
+            interrupt-parent = <&tlmm>;
+            interrupts = <34 IRQ_TYPE_EDGE_RISING>;
+            reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+            irq-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+        };
+    };
+...
