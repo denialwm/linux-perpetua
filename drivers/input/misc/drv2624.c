@@ -176,6 +176,7 @@ static int drv2624_probe(struct i2c_client *client)
 	h = devm_kzalloc(&client->dev, sizeof(*h), GFP_KERNEL);
 	if (!h)
 		return -ENOMEM;
+	i2c_set_clientdata(client, h);
 
 	h->regmap = devm_regmap_init_i2c(client, &drv2624_regmap_config);
 	if (IS_ERR(h->regmap))
