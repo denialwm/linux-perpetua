@@ -47,7 +47,7 @@
 	};
 
 	chosen {
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig fw_devlink.sync_state=timeout";
 		stdout-path = "serial0:115200n8";
 
 		/*
