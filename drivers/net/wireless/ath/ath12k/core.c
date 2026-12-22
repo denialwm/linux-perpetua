@@ -1061,6 +1061,9 @@ static int ath12k_core_start(struct ath12k_base *ab)
 				ath12k_err(ab, "failed to disable dbs: %d\n", ret);
 				goto err_reo_cleanup;
 			}
+		} else if (ab->hw_params->disable_async_sbs) {
+			/* Failure only leaves the firmware default in place. */
+			ath12k_wmi_disable_async_sbs(ab);
 		}
 	}
 
