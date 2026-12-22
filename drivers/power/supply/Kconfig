@@ -1308,6 +1308,15 @@ config CHARGER_QCOM_SMB2
 	  adds support for the SMB2 switch mode battery charger found
 	  in PMI8998 and related PMICs.
 
+config CHARGER_IDT_P9382
+	tristate "IDT P9382/P9221 wireless power receiver"
+	depends on I2C
+	help
+	  Say Y here to enable support for the IDT P9382 and P9221
+	  Qi wireless power receivers. The driver reports the receiver
+	  state and output measurements through the "wireless" power
+	  supply.
+
 config CHARGER_QCOM_PM7250B
 	tristate "Qualcomm PM7250B charger status and charge control"
 	depends on MFD_SPMI_PMIC
