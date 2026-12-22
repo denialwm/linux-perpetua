@@ -648,8 +648,6 @@ patternProperties:
     description: Fingerprint Cards AB
   "^fsl,.*":
     description: Freescale Semiconductor
-  "^fsl,.*":
-    description: Freescale Semiconductor
   "^fujitsu,.*":
     description: Fujitsu Ltd.
   "^fxtec,.*":
