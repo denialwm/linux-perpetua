@@ -83,6 +83,8 @@
 #define BQ27Z561_FLAG_FDC	BIT(4) /* Battery fully discharged */
 #define BQ27Z561_FLAG_FC	BIT(5) /* Battery fully charged */
 #define BQ27Z561_FLAG_DIS_CH	BIT(6) /* Battery is discharging */
+#define BQ28Z610_FLAG_OTA	BIT(12) /* Overtemperature alarm */
+#define BQ28Z610_FLAG_OCA	BIT(15) /* Overcharged alarm */
 
 /* control register params */
 #define BQ27XXX_SEALED			0x20
@@ -1792,6 +1794,8 @@ static int bq27xxx_battery_read_time(struct bq27xxx_device_info *di, u8 reg,
  */
 static bool bq27xxx_battery_overtemp(struct bq27xxx_device_info *di, u16 flags)
 {
+	if (di->chip == BQ28Z610)
+		return flags & BQ28Z610_FLAG_OTA;
 	if (di->opts & BQ27XXX_O_OTDC)
 		return flags & (BQ27XXX_FLAG_OTC | BQ27XXX_FLAG_OTD);
         if (di->opts & BQ27XXX_O_UTOT)
@@ -1846,6 +1850,9 @@ static int bq27xxx_battery_read_health(struct bq27xxx_device_info *di,
 		health = POWER_SUPPLY_HEALTH_OVERHEAT;
 	else if (unlikely(bq27xxx_battery_undertemp(di, di->cache.flags)))
 		health = POWER_SUPPLY_HEALTH_COLD;
+	else if (di->chip == BQ28Z610 && (di->cache.flags & BQ28Z610_FLAG_OCA))
+		/* Overcharge does not necessarily mean overvoltage. */
+		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
 	else if (unlikely(bq27xxx_battery_dead(di, di->cache.flags)))
 		health = POWER_SUPPLY_HEALTH_DEAD;
 	else if (unlikely(bq27xxx_battery_capacity_inaccurate(di, di->cache.flags)))
