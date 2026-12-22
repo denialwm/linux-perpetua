@@ -543,6 +543,16 @@ config TOUCHSCREEN_IPROC
 	  To compile this driver as a module, choose M here: the
 	  module will be called bcm_iproc_tsc.
 
+config TOUCHSCREEN_S6SY79X
+	tristate "Samsung S6SY79X SPI touchscreen driver"
+	depends on SPI
+	help
+	  Say Y if you have the Samsung S6SY79X touchscreen controller using
+	  the SEC SPI protocol.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s6sy79x.
+
 config TOUCHSCREEN_S6SY761
 	tristate "Samsung S6SY761 Touchscreen driver"
 	depends on I2C
