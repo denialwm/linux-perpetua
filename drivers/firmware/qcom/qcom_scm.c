@@ -2852,6 +2852,21 @@ int qcom_scm_qtee_callback_response(phys_addr_t buf, size_t buf_size,
 }
 EXPORT_SYMBOL(qcom_scm_qtee_callback_response);
 
+/**
+ * qcom_scm_qtee_is_legacy() - Does QTEE take the legacy smcinvoke command?
+ *
+ * Such a QTEE is older, and does not snoop the CPU caches: its callers must
+ * clean the buffers they share with it before an invocation and invalidate
+ * them after.
+ *
+ * Return: true if the legacy command invokes QTEE objects.
+ */
+bool qcom_scm_qtee_is_legacy(void)
+{
+	return qcom_scm_qtee_invoke_cmd == QCOM_SCM_SMCINVOKE_INVOKE_LEGACY;
+}
+EXPORT_SYMBOL(qcom_scm_qtee_is_legacy);
+
 static void qcom_scm_gunyah_wdt_free(void *data)
 {
 	struct platform_device *gunyah_wdt_dev = data;
