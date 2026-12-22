@@ -1,0 +1,12 @@
+What:		/sys/bus/i2c/devices/<bus>-<address>/cell_voltages
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Root-only readout of cell 1 and cell 2 voltages in microvolts
+		from a single BQ28Z610 DAStatus1 report. The two decimal
+		integers are separated by a space. The order is the physical
+		channel order, irrespective of which cell reads higher.
+
+		Reading this attribute sends the DAStatus1 query to the gauge.
+		The regular power supply poll does not issue this query.
+		A missing cell or invalid response fails the whole read.

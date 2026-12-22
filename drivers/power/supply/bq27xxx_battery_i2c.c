@@ -25,12 +25,11 @@ static irqreturn_t bq27xxx_battery_irq_handler_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
-				    bool single)
+static int bq27xxx_battery_i2c_read_bytes(struct bq27xxx_device_info *di, u8 reg,
+					  u8 *data, u16 len)
 {
 	struct i2c_client *client = to_i2c_client(di->dev);
 	struct i2c_msg msg[2];
-	u8 data[2];
 	int ret;
 	int retry = 0;
 
@@ -44,10 +43,7 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
 	msg[1].addr = client->addr;
 	msg[1].flags = I2C_M_RD;
 	msg[1].buf = data;
-	if (single)
-		msg[1].len = 1;
-	else
-		msg[1].len = 2;
+	msg[1].len = len;
 
 	do {
 		ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
@@ -65,12 +61,20 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
 	if (ret != ARRAY_SIZE(msg))
 		return -EIO;
 
-	if (!single)
-		ret = get_unaligned_le16(data);
-	else
-		ret = data[0];
+	return 0;
+}
 
-	return ret;
+static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
+				    bool single)
+{
+	u8 data[2];
+	int ret;
+
+	ret = bq27xxx_battery_i2c_read_bytes(di, reg, data, single ? 1 : 2);
+	if (ret)
+		return ret;
+
+	return single ? data[0] : get_unaligned_le16(data);
 }
 
 static int bq27xxx_battery_i2c_write(struct bq27xxx_device_info *di, u8 reg,
@@ -104,6 +108,64 @@ static int bq27xxx_battery_i2c_write(struct bq27xxx_device_info *di, u8 reg,
 		return -EINVAL;
 	return 0;
 }
+
+/* BQ28Z610 Technical Reference Manual, sections 12.1.28 and 12.2.37. */
+#define BQ28Z610_ALT_MAC	0x3e
+#define BQ28Z610_DA_STATUS1	0x0071
+
+static ssize_t cell_voltages_show(struct device *dev, struct device_attribute *attr,
+				  char *buf)
+{
+	struct bq27xxx_device_info *di = dev_get_drvdata(dev);
+	u8 block[36], sum = 0;
+	u16 cell1, cell2;
+	int i, ret;
+
+	guard(mutex)(&di->lock);
+	if (di->removed)
+		return -ENODEV;
+
+	/*
+	 * Select the read-only DAStatus1 report and keep the MAC window
+	 * locked until both cells and the trailer have been read.
+	 */
+	ret = bq27xxx_battery_i2c_write(di, BQ28Z610_ALT_MAC, BQ28Z610_DA_STATUS1, false);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1500);
+
+	/* Echo, 32 data bytes, checksum and length exceed the SMBus limit. */
+	ret = bq27xxx_battery_i2c_read_bytes(di, BQ28Z610_ALT_MAC, block, sizeof(block));
+	if (ret)
+		return ret;
+	if (get_unaligned_le16(block) != BQ28Z610_DA_STATUS1 ||
+	    block[sizeof(block) - 1] != sizeof(block))
+		return -EBADMSG;
+
+	/* The checksum complements the sum of the command and data. */
+	for (i = 0; i < sizeof(block) - 1; i++)
+		sum += block[i];
+	if (sum != 0xff)
+		return -EBADMSG;
+
+	cell1 = get_unaligned_le16(&block[2]);
+	cell2 = get_unaligned_le16(&block[4]);
+	/* Each differential VC input has a 0 to 5 V measurement range. */
+	if (!cell1 || !cell2 || cell1 > 5000 || cell2 > 5000)
+		return -ENODATA;
+
+	return sysfs_emit(buf, "%u %u\n", cell1 * 1000U, cell2 * 1000U);
+}
+static DEVICE_ATTR_ADMIN_RO(cell_voltages);
+
+static struct attribute *bq28z610_attrs[] = {
+	&dev_attr_cell_voltages.attr,
+	NULL
+};
+
+static const struct attribute_group bq28z610_group = {
+	.attrs = bq28z610_attrs,
+};
 
 static int bq27xxx_battery_i2c_bulk_read(struct bq27xxx_device_info *di, u8 reg,
 					 u8 *data, int len)
@@ -212,6 +274,12 @@ static int bq27xxx_battery_i2c_probe(struct i2c_client *client)
 			bq27xxx_battery_teardown(di);
 			return ret;
 		}
+	}
+
+	if (di->chip == BQ28Z610 && i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
+		ret = devm_device_add_group(di->dev, &bq28z610_group);
+		if (ret)
+			dev_warn(di->dev, "cannot expose cell voltages: %d\n", ret);
 	}
 
 	return 0;
