@@ -91,6 +91,18 @@ properties:
   iommus:
     maxItems: 1
 
+  interconnects:
+    minItems: 5
+    maxItems: 5
+
+  interconnect-names:
+    items:
+      - const: cam_ahb
+      - const: cam_hf_0_mnoc
+      - const: cam_hf_1_mnoc
+      - const: cam_sf_0_mnoc
+      - const: cam_sf_icp_mnoc
+
   power-domains:
     items:
       - description:
@@ -211,6 +223,8 @@ required:
   - clock-names
   - interrupts
   - interrupt-names
+  - interconnects
+  - interconnect-names
   - iommus
   - power-domains
   - power-domain-names
@@ -221,6 +235,8 @@ examples:
   - |
     #include <dt-bindings/clock/qcom,camcc-sm7250.h>
     #include <dt-bindings/clock/qcom,sm7250-gcc.h>
+    #include <dt-bindings/interconnect/qcom,icc.h>
+    #include <dt-bindings/interconnect/qcom,sm7250-rpmh.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
 
     soc {
@@ -318,6 +334,22 @@ examples:
                               "vfe_lite";
 
             iommus = <&apps_smmu 0x800 0x5e0>;
+
+            interconnects = <&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ALWAYS
+                             &config_noc SLAVE_CAMERA_CFG QCOM_ICC_TAG_ALWAYS>,
+                            <&mmss_noc MASTER_CAMNOC_HF0 QCOM_ICC_TAG_ALWAYS
+                             &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>,
+                            <&mmss_noc MASTER_CAMNOC_HF1 QCOM_ICC_TAG_ALWAYS
+                             &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>,
+                            <&mmss_noc MASTER_CAMNOC_SF QCOM_ICC_TAG_ALWAYS
+                             &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>,
+                            <&mmss_noc MASTER_CAMNOC_ICP QCOM_ICC_TAG_ALWAYS
+                             &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ALWAYS>;
+            interconnect-names = "cam_ahb",
+                                 "cam_hf_0_mnoc",
+                                 "cam_hf_1_mnoc",
+                                 "cam_sf_0_mnoc",
+                                 "cam_sf_icp_mnoc";
 
             power-domains = <&camcc IFE_0_GDSC>,
                             <&camcc IFE_1_GDSC>,
