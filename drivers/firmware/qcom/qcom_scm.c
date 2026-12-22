@@ -2737,6 +2737,12 @@ static int qcom_scm_qseecom_init(struct qcom_scm *scm)
 
 #endif /* CONFIG_QCOM_QSEECOM */
 
+/*
+ * The smcinvoke command QTEE takes: older QTEEs, such as SM6225's, only have
+ * the legacy one, which downstream's smcinvoke used before the current one.
+ */
+static u32 qcom_scm_qtee_invoke_cmd = QCOM_SCM_SMCINVOKE_INVOKE;
+
 /**
  * qcom_scm_qtee_invoke_smc() - Invoke a QTEE object.
  * @inbuf: start address of memory area used for inbound buffer.
@@ -2757,7 +2763,7 @@ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
 {
 	struct qcom_scm_desc desc = {
 		.svc = QCOM_SCM_SVC_SMCINVOKE,
-		.cmd = QCOM_SCM_SMCINVOKE_INVOKE,
+		.cmd = qcom_scm_qtee_invoke_cmd,
 		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
 		.args[0] = inbuf,
 		.args[1] = inbuf_size,
@@ -2915,8 +2921,14 @@ static void qcom_scm_qtee_init(struct qcom_scm *scm)
 	 * handler. If it is not supported, -EIO is returned.
 	 */
 	ret = qcom_scm_qtee_invoke_smc(0, 0, 0, 0, &result, &response_type);
-	if (ret == -EIO)
-		return;
+	if (ret == -EIO) {
+		qcom_scm_qtee_invoke_cmd = QCOM_SCM_SMCINVOKE_INVOKE_LEGACY;
+		ret = qcom_scm_qtee_invoke_smc(0, 0, 0, 0, &result,
+					       &response_type);
+		if (ret == -EIO)
+			return;
+		dev_info(scm->dev, "qtee: legacy smcinvoke\n");
+	}
 
 	/* Setup QTEE interface device. */
 	qtee_dev = platform_device_register_data(scm->dev, "qcomtee",
