@@ -536,6 +536,7 @@ struct wcd934x_codec {
 	int rate;
 	u32 version;
 	u32 hph_mode;
+	/* id of the capture DAI that owns the port, 0 (AIF1_PB) if none does */
 	u32 tx_port_value[WCD934X_TX_MAX];
 	u32 rx_port_value[WCD934X_RX_MAX];
 	int sido_input_src;
@@ -3766,11 +3767,12 @@ static int slim_tx_mixer_get(struct snd_kcontrol *kc,
 	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kc);
 	struct device *dev = snd_soc_dapm_to_dev(dapm);
 	struct wcd934x_codec *wcd = dev_get_drvdata(dev);
+	struct snd_soc_dapm_widget *widget = snd_soc_dapm_kcontrol_to_widget(kc);
 	struct soc_mixer_control *mixer =
 			(struct soc_mixer_control *)kc->private_value;
 	int port_id = mixer->shift;
 
-	ucontrol->value.integer.value[0] = wcd->tx_port_value[port_id];
+	ucontrol->value.integer.value[0] = wcd->tx_port_value[port_id] == widget->shift;
 
 	return 0;
 }
@@ -3789,8 +3791,8 @@ static int slim_tx_mixer_put(struct snd_kcontrol *kc,
 	int dai_id = widget->shift;
 	int port_id = mixer->shift;
 
-	/* only add to the list if value not set */
-	if (enable == wcd->tx_port_value[port_id])
+	/* only add to the list if the port is not in this DAI's list already */
+	if (enable == (wcd->tx_port_value[port_id] == dai_id))
 		return 0;
 
 	if (enable) {
@@ -3815,7 +3817,7 @@ static int slim_tx_mixer_put(struct snd_kcontrol *kc,
 			return 0;
 	 }
 
-	wcd->tx_port_value[port_id] = enable;
+	wcd->tx_port_value[port_id] = enable ? dai_id : 0;
 	snd_soc_dapm_mixer_update_power(widget->dapm, kc, enable, update);
 
 	return 1;
