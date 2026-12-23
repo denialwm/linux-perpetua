@@ -1256,6 +1256,7 @@
 		port {
 			uw_out: endpoint {
 				remote-endpoint = <&csis2_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <774144000>;
 			};
@@ -1409,6 +1410,7 @@
 		port {
 			front_out: endpoint {
 				remote-endpoint = <&csis0_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				data-lanes = <1 2 3 4>;
 				/* 1665 Mbps per lane */
 				link-frequencies = /bits/ 64 <832512000>;
