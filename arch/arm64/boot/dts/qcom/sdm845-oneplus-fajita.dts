@@ -12,6 +12,21 @@
 	compatible = "oneplus,fajita", "qcom,sdm845";
 	qcom,board-id = <8 0 18801 41>;
 
+	chosen {
+		bootargs = "rdinit=/init panic=0 clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			/*
+			 * The bootloader passes the tree appended to the boot
+			 * image's kernel. The project number in its boot
+			 * arguments is the 6T's.
+			 */
+			stock-compatible = "oneplus,fajita";
+			stock-bootargs = "androidboot.project_name=18801";
+			keep-initrd;
+		};
+	};
+
 	battery: battery {
 		compatible = "simple-battery";
 
