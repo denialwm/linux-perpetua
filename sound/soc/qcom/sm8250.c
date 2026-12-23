@@ -634,9 +634,17 @@ static int sm8250_fe_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	const struct snd_soc_pcm_stream *cpu_stream =
+		snd_soc_dai_get_pcm_stream(snd_soc_rtd_to_cpu(rtd, 0),
+					   substream->stream);
 
+	/*
+	 * Only front ends that carry samples: a voice call's (q6voice) moves
+	 * none and offers 8 kHz alone, and pinned to 32 kHz it cannot open.
+	 */
 	if (data->is_barbet &&
-	    substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+	    substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
+	    cpu_stream->rate_max >= 32000) {
 		runtime->hw.rates = SNDRV_PCM_RATE_32000;
 		runtime->hw.rate_min = 32000;
 		runtime->hw.rate_max = 32000;
