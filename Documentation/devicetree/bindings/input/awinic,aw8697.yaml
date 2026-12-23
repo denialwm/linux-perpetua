@@ -4,14 +4,16 @@
 $id: http://devicetree.org/schemas/input/awinic,aw8697.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Awinic AW8697 LRA Haptic IC
+title: Awinic AW8695 and AW8697 LRA Haptic ICs
 
 maintainers:
   - Denial OS <dev@denialwm.org>
 
 properties:
   compatible:
-    const: awinic,aw8697
+    enum:
+      - awinic,aw8695
+      - awinic,aw8697
 
   reg:
     maxItems: 1
@@ -35,6 +37,39 @@ properties:
     minimum: 6000000
     maximum: 9875000
     multipleOf: 125000
+
+  awinic,f0-preset-decihertz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Resonant frequency of the motor, in 0.1 Hz, that the continuous
+      drive starts from.
+    minimum: 500
+    maximum: 4000
+
+  awinic,cont-drive-level:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Continuous-drive output level register value.
+    maximum: 0x7f
+
+  awinic,cont-drive-level-overdrive:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Continuous-drive overdrive level register value.
+    maximum: 0x7f
+
+  awinic,cont-td:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Continuous-drive half-period register value.
+    maximum: 0xffff
+
+  awinic,cont-zc-threshold:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Continuous-drive zero-cross threshold register value.
+    maximum: 0xffff
+
+  awinic,cont-brake-periods:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Brake periods after continuous drive.
+    maximum: 15
 
 required:
   - compatible
