@@ -17,7 +17,7 @@
 
 	chosen {
 		/* The first boot has no USB or serial: messages go to the screen. */
-		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 panic=0";
 
 		fdt-handoff {
 			/*
