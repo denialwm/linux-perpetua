@@ -615,7 +615,7 @@ static const struct imx371_link_freq_config link_freq_configs_24[] = {
 static const struct imx371_mode supported_modes[] = {
 	{
 		.width = IMX371_PIXEL_ARRAY_WIDTH,
-		.height = IMX371_PIXEL_ARRAY_HEIGHT,
+		.height = 3456,
 		.vts_def = IMX371_VTS_30FPS,
 		.vts_min = IMX371_VTS_30FPS,
 		.reg_list = {
