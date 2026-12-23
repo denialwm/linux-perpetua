@@ -148,6 +148,15 @@ properties:
       Whether to skip executing an SCM call that reassigns the memory
       region ownership.
 
+  qcom,msa-secure-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Size in bytes of the secure region at the start of the MSA memory. The
+      firmware uses the rest as a non-secure region. If present, the memory is
+      assigned to the firmware before the modem that runs it is started,
+      instead of when the firmware asks for it. On SDM845 assigning memory
+      while the modem runs can hang the SoC.
+
   qcom,no-msa-ready-indicator:
     type: boolean
     description:
