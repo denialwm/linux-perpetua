@@ -1057,6 +1057,16 @@ config DRM_PANEL_SAMSUNG_AMS643AG01
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMS643AG01 1080x2400 AMOLED command-mode DSI panel.
 
+config DRM_PANEL_SAMSUNG_AMS667XX01
+	tristate "Samsung AMS667XX01 panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y or M here if you want to enable support for the Samsung
+	  AMS667XX01 FHD Plus (2400x1080@120Hz) CMD mode panel, such as the
+	  one found in the POCO F3 smartphone.
+
 config DRM_PANEL_SAMSUNG_S6E88A0_AMS427AP24
 	tristate "Samsung AMS427AP24 panel with S6E88A0 controller"
 	depends on GPIOLIB && OF && REGULATOR
