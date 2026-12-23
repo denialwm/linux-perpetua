@@ -245,6 +245,15 @@
 	qcom,micbias4-microvolt = <1800000>;
 };
 
+/*
+ * Powering the CPU cluster down from cpuidle hangs the SoC until the watchdog
+ * bites, within minutes of load. Ask for a residency that no idle period
+ * reaches: suspend-to-idle does not look at it and still powers it down.
+ */
+&cluster_sleep_0 {
+	min-residency-us = <0xffffffff>;
+};
+
 &apps_rsc {
 	regulators-0 {
 		cam_vio_1p8: lvs1 {
