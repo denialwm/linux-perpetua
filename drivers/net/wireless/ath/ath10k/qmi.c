@@ -90,7 +90,7 @@ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
 	int ret;
 	int i;
 
-	if (qmi->msa_fixed_perm)
+	if (qmi->msa_fixed_perm || qmi->msa_early_perm)
 		return 0;
 
 	for (i = 0; i < qmi->nr_mem_region; i++) {
@@ -111,11 +111,65 @@ static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
 {
 	int i;
 
-	if (qmi->msa_fixed_perm)
+	if (qmi->msa_fixed_perm || qmi->msa_early_perm)
 		return;
 
 	for (i = 0; i < qmi->nr_mem_region; i++)
 		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
+}
+
+/*
+ * On SDM845 changing the owner of memory while the modem runs sometimes hangs
+ * the whole SoC. Hand the MSA memory over before the modem is started, and
+ * leave it with the firmware when the modem restarts.
+ */
+static void ath10k_qmi_early_msa_permissions(struct ath10k_qmi *qmi)
+{
+	struct ath10k *ar = qmi->ar;
+	u32 secure_size;
+
+	if (qmi->msa_fixed_perm ||
+	    of_property_read_u32(ar->dev->of_node, "qcom,msa-secure-size",
+				 &secure_size))
+		return;
+
+	if (!secure_size || !PAGE_ALIGNED(secure_size) ||
+	    secure_size >= ar->msa.mem_size) {
+		ath10k_warn(ar, "invalid msa secure size 0x%x\n", secure_size);
+		return;
+	}
+
+	qmi->mem_region[0].addr = ar->msa.paddr;
+	qmi->mem_region[0].size = secure_size;
+	qmi->mem_region[0].secure = true;
+	qmi->mem_region[1].addr = ar->msa.paddr + secure_size;
+	qmi->mem_region[1].size = ar->msa.mem_size - secure_size;
+	qmi->mem_region[1].secure = false;
+	qmi->nr_mem_region = 2;
+
+	if (!ath10k_qmi_setup_msa_permissions(qmi))
+		qmi->msa_early_perm = true;
+}
+
+/* Taking the memory back now could hang the SoC: refuse other regions */
+static int ath10k_qmi_check_early_msa(struct ath10k_qmi *qmi,
+				      const struct wlfw_msa_info_resp_msg_v01 *resp)
+{
+	bool match = resp->mem_region_info_len == qmi->nr_mem_region;
+	int i;
+
+	if (!qmi->msa_early_perm)
+		return 0;
+
+	for (i = 0; match && i < qmi->nr_mem_region; i++)
+		match = resp->mem_region_info[i].region_addr == qmi->mem_region[i].addr &&
+			resp->mem_region_info[i].size == qmi->mem_region[i].size &&
+			!!resp->mem_region_info[i].secure_flag == qmi->mem_region[i].secure;
+	if (match)
+		return 0;
+
+	ath10k_err(qmi->ar, "qcom,msa-secure-size does not match the firmware\n");
+	return -EINVAL;
 }
 
 static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
@@ -162,6 +216,10 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
 		ret = -EINVAL;
 		goto out;
 	}
+
+	ret = ath10k_qmi_check_early_msa(qmi, &resp);
+	if (ret)
+		goto out;
 
 	max_mapped_addr = ar->msa.paddr + ar->msa.mem_size;
 	qmi->nr_mem_region = resp.mem_region_info_len;
@@ -1111,6 +1169,8 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
 	INIT_LIST_HEAD(&qmi->event_list);
 	spin_lock_init(&qmi->event_lock);
 	INIT_WORK(&qmi->event_work, ath10k_qmi_driver_event_work);
+
+	ath10k_qmi_early_msa_permissions(qmi);
 
 	ret = qmi_add_lookup(&qmi->qmi_hdl, QMI_SERVICE_ID_WLFW,
 			     WLFW_SERVICE_VERS_V01, 0);
