@@ -93,6 +93,15 @@ patternProperties:
           - shutdown
           - reboot
 
+      critical-holdoff-ms:
+        description:
+          Ignore the critical trip until this many milliseconds after boot,
+          for a sensor that reads garbage until firmware outside the OS has
+          set it up. If the zone is still past the critical trip when the
+          hold-off ends, the critical action is taken then. Needs a nonzero
+          polling-delay and no critical-action.
+        maximum: 60000
+
       thermal-sensors:
         $ref: /schemas/types.yaml#/definitions/phandle-array
         maxItems: 1
@@ -247,6 +256,15 @@ patternProperties:
 
     required:
       - thermal-sensors
+
+    dependentSchemas:
+      critical-holdoff-ms:
+        properties:
+          polling-delay:
+            minimum: 1
+          critical-action: false
+        required:
+          - polling-delay
 
     additionalProperties: false
 
