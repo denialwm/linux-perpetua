@@ -85,9 +85,24 @@ patternProperties:
         maximum: 1280000
         multipleOf: 10000
 
+      qcom,torch-ires-12p5ma:
+        type: boolean
+        description:
+          Drive the torch at the 12.5 mA current resolution of flash mode
+          instead of 5 mA, for LEDs that stay dark at the finer one. Needs
+          two channels, so that every step is a whole 25 mA.
+
     required:
       - led-sources
       - led-max-microamp
+
+    dependentSchemas:
+      qcom,torch-ires-12p5ma:
+        properties:
+          led-sources:
+            minItems: 2
+          led-max-microamp:
+            minimum: 25000
 
 required:
   - compatible
