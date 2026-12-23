@@ -162,6 +162,15 @@
 	monitored-battery = <&battery>;
 };
 
+/*
+ * No driver binds to the crypto engine. While it waits for one, the clock
+ * controller keeps every power domain on that the bootloader left on, and CX
+ * with them, also in suspend.
+ */
+&crypto {
+	status = "disabled";
+};
+
 &display_panel {
 	compatible = "samsung,sofef00-ams628nw01", "samsung,sofef00";
 
