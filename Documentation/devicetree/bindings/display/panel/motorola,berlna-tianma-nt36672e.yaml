@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/motorola,berlna-tianma-nt36672e.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Tianma NT36672E DSC panel of the Motorola edge 2021
+
+maintainers:
+  - CJNG20u <186763274+CJNG20u@users.noreply.github.com>
+
+description:
+  The 1080x2460 DSC video mode panel of the Motorola edge 2021 (berlna),
+  a Tianma module with a Novatek NT36672E driver IC. The bootloader powers
+  it and sets its bias; the OS takes it over. The backlight is a separate
+  WLED.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: motorola,berlna-tianma-nt36672e
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel
+
+  vddi-supply: true
+  port: true
+  reset-gpios: true
+  backlight: true
+
+required:
+  - compatible
+  - reg
+  - vddi-supply
+  - reset-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "motorola,berlna-tianma-nt36672e";
+            reg = <0>;
+            backlight = <&backlight>;
+            reset-gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
+            vddi-supply = <&vreg_l12c_1p8>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+...
