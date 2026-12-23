@@ -1211,6 +1211,13 @@ static int aoc_voice_tune(struct gs101_aoc_audio *aoc)
 	u32 vol_len;
 	int ret;
 
+	/*
+	 * Cheetah routes calls in Ambient mode without the speech processor.
+	 * Do not send it the telephony parameters or volume table.
+	 */
+	if (aoc->dsp_mode == 0 && of_machine_is_compatible("google,gs201-cheetah"))
+		return 0;
+
 	ring = gs101_aoc_ring_get(aoc->rpdev, "audio_bulk_tx");
 	if (IS_ERR(ring))
 		return PTR_ERR(ring);
