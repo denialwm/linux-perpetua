@@ -1001,6 +1001,16 @@ config VIDEO_S5K3P9
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3p9.
 
+config VIDEO_S5K3T2
+	tristate "Samsung S5K3T2 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for Samsung S5K3T2 20MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3t2.
+
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"
 	help
