@@ -18,6 +18,7 @@
 
 #include <linux/firmware.h>
 #include <linux/gpio.h>
+#include <crypto/sha2.h>
 
 #include "nt36xxx.h"
 
@@ -222,7 +223,13 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			bin_map[list].BIN_addr = byte_to_word(&fwdata[0 + list*12]);
 			bin_map[list].SRAM_addr = byte_to_word(&fwdata[4 + list*12]);
 			bin_map[list].size = byte_to_word(&fwdata[8 + list*12]);
-			if (ts->hw_crc)
+			/*
+			 * The NT36675 checks a CRC over big-endian words, which
+			 * Crc32() does not compute: take the header's values.
+			 */
+			if (ts->hw_crc && ts->nt36675)
+				bin_map[list].crc = byte_to_word(&fwdata[0x18 + list * 4]);
+			else if (ts->hw_crc)
 				bin_map[list].crc = Crc32((const u32 *)&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				//bin_map[list].crc = byte_to_word(&fwdata[0x18 + list*4]);
 			else { //ts->hw_crc
@@ -339,6 +346,28 @@ Description:
 return:
 	Executive outcomes. 0---succeed. -1,-22---failed.
 *******************************************************/
+/* novatek_ts-NT36675-21061805-603a-berlna.bin, the Tianma production image */
+static const uint8_t nt36675_fw_sha256[SHA256_DIGEST_SIZE] = {
+	0xd7, 0xff, 0x2f, 0xcb, 0x35, 0xed, 0xa5, 0x1e,
+	0xa8, 0x2f, 0x17, 0x57, 0x04, 0x65, 0x93, 0x45,
+	0x5b, 0xc3, 0x8f, 0xd7, 0x33, 0xa3, 0x3a, 0xcc,
+	0x6a, 0x2f, 0x98, 0x75, 0x22, 0x39, 0xc5, 0x38,
+};
+
+/*
+ * The parser and download trust the image's own offsets. On the NT36675 they
+ * only ever see the image they were run with.
+ */
+static bool nvt_firmware_trusted(void)
+{
+	uint8_t digest[SHA256_DIGEST_SIZE];
+
+	if (!ts->nt36675)
+		return true;
+	sha256(fw_entry->data, fw_entry->size, digest);
+	return !memcmp(digest, nt36675_fw_sha256, sizeof(digest));
+}
+
 static int32_t update_firmware_request(const char *filename)
 {
 	uint8_t retry = 0;
@@ -355,6 +384,12 @@ static int32_t update_firmware_request(const char *filename)
 		if (ret) {
 			NVT_ERR("firmware load failed, ret=%d\n", ret);
 			goto request_fail;
+		}
+
+		if (!nvt_firmware_trusted()) {
+			NVT_ERR("not the known NT36675 firmware image\n");
+			ret = -EINVAL;
+			goto invalid;
 		}
 
 		// check FW need to write size
@@ -621,6 +656,24 @@ static void nvt_set_bld_hw_crc(void)
 			ts->mmap->G_DLM_CHECKSUM_ADDR, bin_map[1].crc);
 }
 
+/* NT36675: have the bootloader check ILM and DLM against the reg bank. */
+static int32_t nvt_bld_crc_enable(void)
+{
+	uint8_t buf[4] = {0};
+
+	if (nvt_set_page(ts->mmap->BLD_CRC_EN_ADDR))
+		return -EIO;
+
+	buf[0] = ts->mmap->BLD_CRC_EN_ADDR & 0x7F;
+	buf[1] = 0xFF;
+	if (CTP_SPI_READ(ts->client, buf, 2))
+		return -EIO;
+
+	buf[0] = ts->mmap->BLD_CRC_EN_ADDR & 0x7F;
+	buf[1] |= 0x80;
+	return CTP_SPI_WRITE(ts->client, buf, 2);
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen read BLD hw crc info function.
@@ -709,7 +762,8 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		nvt_bootloader_reset();
 
 		/* set ilm & dlm reg bank */
-		nvt_set_bld_hw_crc();
+		if (!ts->nt36675)
+			nvt_set_bld_hw_crc();
 
 		/* Start to write firmware process */
 		if (cascade_2nd_header_info) {
@@ -733,6 +787,14 @@ static int32_t nvt_download_firmware_hw_crc(void)
 				NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 				goto fail;
 			}
+		}
+
+		/* The NT36675 takes the reg bank after the download, as stock does. */
+		if (ts->nt36675) {
+			nvt_set_bld_hw_crc();
+			ret = nvt_bld_crc_enable();
+			if (ret)
+				goto fail;
 		}
 
 		/* clear fw reset status & enable fw crc check */

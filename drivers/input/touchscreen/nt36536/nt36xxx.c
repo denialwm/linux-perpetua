@@ -27,6 +27,7 @@
 #include <linux/property.h>
 #include <uapi/linux/sched/types.h>
 #include "nt36xxx.h"
+#include "nt36xxx_report.h"
 
 #if defined(CONFIG_DRM_PANEL)
 #include <drm/drm_panel.h>
@@ -44,9 +45,12 @@ extern void Boot_Update_Firmware(struct work_struct *work);
 #if defined(CONFIG_DRM_PANEL)
 static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs;
 static struct drm_panel_follower_funcs nt36xxx_nt36532_panel_follower_funcs;
+static struct drm_panel_follower_funcs nt36xxx_nt36675_panel_follower_funcs;
+static void nvt_nt36675_queue_bringup(struct nvt_ts_data *ts_core);
 #endif
 static void release_touch_event(void);
 static void release_pen_event(void);
+static void nvt_set_touch_awake_state(struct nvt_ts_data *ts_core, bool awake);
 
 uint32_t ENG_RST_ADDR  = 0x7FFF80;
 uint32_t SPI_RD_FAST_ADDR = 0;	//read from dtsi
@@ -86,15 +90,12 @@ static void nvt_irq_enable(bool enable)
 		return;
 
 	if (enable) {
-		if (!ts->irq_enabled) {
+		/* Publish first: the handler must see it once unmasked. */
+		if (!xchg(&ts->irq_enabled, true))
 			enable_irq(ts->client->irq);
-			ts->irq_enabled = true;
-		}
 	} else {
-		if (ts->irq_enabled) {
+		if (xchg(&ts->irq_enabled, false))
 			disable_irq(ts->client->irq);
-			ts->irq_enabled = false;
-		}
 	}
 }
 
@@ -887,6 +888,8 @@ static int32_t nvt_parse_dt(struct device *dev)
 	ts->nt36532 = of_property_read_bool(np, "novatek,nt36532");
 	NVT_LOG("novatek,nt36532=%d\n", ts->nt36532);
 
+	ts->nt36675 = of_device_is_compatible(np, "novatek,nt36675-spi");
+
 	ts->pen_max_pressure = PEN_PRESSURE_MAX;
 	of_property_read_u32(np, "novatek,pen-max-pressure",
 			     &ts->pen_max_pressure);
@@ -1097,6 +1100,40 @@ static void nvt_pen_uplink_frame(const uint8_t *d)
 	kobject_uevent(&ts->client->dev.kobj, KOBJ_CHANGE);
 }
 
+/* The NT36675 packs 12-bit coordinates and closes the report with a checksum. */
+static void nvt_report_nt36675(const uint8_t *buf)
+{
+	struct nvt_contact contacts[TOUCH_MAX_FINGER_NUM];
+	uint8_t pressed[TOUCH_MAX_FINGER_NUM] = { 0 };
+	unsigned int i, n;
+
+	n = nvt_report_contacts(buf, ts->max_touch_num, ts->prop.max_x,
+				ts->prop.max_y, contacts, pressed);
+
+	for (i = 0; i < n; i++) {
+		input_mt_slot(ts->input_dev, contacts[i].slot);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, true);
+		touchscreen_report_pos(ts->input_dev, &ts->prop,
+				       contacts[i].x, contacts[i].y, true);
+		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR,
+				 contacts[i].major);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE,
+				 min_t(u32, contacts[i].pressure, TOUCH_FORCE_NUM));
+	}
+
+	for (i = 0; i < ts->max_touch_num; i++) {
+		if (pressed[i])
+			continue;
+		input_mt_slot(ts->input_dev, i);
+		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+	}
+
+	input_report_key(ts->input_dev, BTN_TOUCH, n > 0);
+	input_sync(ts->input_dev);
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen work function.
@@ -1107,7 +1144,7 @@ return:
 static irqreturn_t nvt_ts_work_func(int irq, void *data)
 {
 	int32_t ret = -1;
-	uint8_t point_data[POINT_DATA_LEN + 1 + DUMMY_BYTES];
+	uint8_t point_data[POINT_DATA_LEN + 1 + DUMMY_BYTES] = { 0 };
 	uint8_t fw_state[7];
 	uint8_t *state;
 	uint32_t position = 0;
@@ -1144,19 +1181,24 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		}
 	}
 
+	if (ts->nt36675 && !READ_ONCE(ts->touch_awake) && !ts->gesture)
+		goto XFER_ERROR;
+
 	if (ts->nt36532) {
 		/* Leave the page register at the event buffer; other helpers change it. */
 		nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 	}
 
 	point_data[0] = 0x00;
-	ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
+	ret = CTP_SPI_READ(ts->client, point_data,
+			   ts->nt36675 ? NVT_PACKED_REPORT_LEN + 1 :
+					 POINT_DATA_LEN + 1);
 	if (ret < 0) {
 		NVT_ERR("CTP_SPI_READ failed.(%d)\n", ret);
 		goto XFER_ERROR;
 	}
 
-	if (ts->nt36532) {
+	if (ts->nt36532 || ts->nt36675) {
 		state = point_data;
 	} else {
 		fw_state[0] = 0x00;
@@ -1172,6 +1214,22 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	/* ESD protect by WDT */
 	if (nvt_wdt_fw_recovery(state)) {
 		NVT_ERR("Recover for fw reset, %02X\n", state[1]);
+#if defined(CONFIG_DRM_PANEL)
+		/*
+		 * Not from here: the bring-up loads, verifies and fails
+		 * closed. With the panel off it waits for the next prepare.
+		 */
+		if (ts->nt36675 && ts->is_panel_follower) {
+			release_touch_event();
+			nvt_set_touch_awake_state(ts, false);
+			ts->gesture = false;
+			/* Masked until a bring-up succeeds; no waiting on ourselves. */
+			if (xchg(&ts->irq_enabled, false))
+				disable_irq_nosync(ts->client->irq);
+			nvt_nt36675_queue_bringup(ts);
+			goto XFER_ERROR;
+		}
+#endif
 		if (state[1] == 0xFE) {
 			nvt_sw_reset_idle();
 		}
@@ -1202,6 +1260,12 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	if (nvt_fw_recovery(state))
 		goto XFER_ERROR;
 
+	if (ts->nt36675 &&
+	    !nvt_report_checksum_ok(point_data, NVT_PACKED_REPORT_LEN)) {
+		dev_warn_ratelimited(&ts->client->dev, "bad report checksum\n");
+		goto XFER_ERROR;
+	}
+
 	if (ts->gesture) {
 		if ((point_data[1] >> 3) == NVT_GESTURE_DOUBLE_TAP) {
 			pm_wakeup_event(&ts->client->dev, 500);
@@ -1221,6 +1285,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	if ((point_data[1] >> 3) == NVT_PEN_PROTO_ID) {
 		if (ts->pen_opp)
 			nvt_pen_uplink_frame(point_data);
+		goto XFER_ERROR;
+	}
+
+	if (ts->nt36675) {
+		nvt_report_nt36675(point_data);
 		goto XFER_ERROR;
 	}
 
@@ -1418,7 +1487,8 @@ static int32_t nvt_ts_check_chip_ver_trim(struct nvt_ts_hw_reg_addr_info hw_regs
 		buf[4] = 0x00;
 		buf[5] = 0x00;
 		buf[6] = 0x00;
-		CTP_SPI_WRITE(ts->client, buf, 7);
+		if (!ts->nt36675)
+			CTP_SPI_WRITE(ts->client, buf, 7);
 
 		buf[0] = ts->chip_ver_trim_addr & 0x7F;
 		buf[1] = 0x00;
@@ -1509,6 +1579,14 @@ static int32_t nvt_ts_check_chip_ver_trim_loop(void) {
 		hw_reg_addr_info_legacy_w_isp
 	};
 
+	/* Only the reset register the NT36675 has: nothing else is written. */
+	if (ts->nt36675) {
+		ret = nvt_ts_check_chip_ver_trim(hw_reg_addr_info_nt36675);
+		if (ret)
+			ret = nvt_ts_check_chip_ver_trim(hw_reg_addr_info_old_w_isp);
+		return ret;
+	}
+
     for (i = 0; i < (sizeof(hw_regs_table) / sizeof(struct nvt_ts_hw_reg_addr_info)); i++) {
         //---check chip version trim---
         ret = nvt_ts_check_chip_ver_trim(hw_regs_table[i]);
@@ -1543,6 +1621,16 @@ static void nvt_ts_set_default_chip_id(void)
 static bool nvt_nt36532_follower(struct nvt_ts_data *ts_core)
 {
 	return ts_core->is_panel_follower && ts_core->nt36532;
+}
+
+/*
+ * Followers that touch the controller only while the panel is prepared, keep
+ * the interrupt off until firmware runs and stay suspended when it does not.
+ */
+static bool nvt_strict_follower(struct nvt_ts_data *ts_core)
+{
+	return nvt_nt36532_follower(ts_core) ||
+	       (ts_core->is_panel_follower && ts_core->nt36675);
 }
 
 static bool nvt_panel_resume_allowed(struct nvt_ts_data *ts_core)
@@ -1711,18 +1799,34 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ts->is_panel_follower = drm_is_panel_follower(&client->dev);
 
 #if defined(CONFIG_DRM_PANEL)
+	/* Defer before any input device is registered. */
+	if (ts->nt36675 && ts->is_panel_follower) {
+		struct device_node *np = of_parse_phandle(client->dev.of_node,
+							  "panel", 0);
+		struct drm_panel *panel = of_drm_find_panel(np);
+
+		of_node_put(np);
+		if (IS_ERR(panel)) {
+			ret = PTR_ERR(panel);
+			goto err_panelwait_failed;
+		}
+		drm_panel_put(panel);
+	}
+#endif
+
+#if defined(CONFIG_DRM_PANEL)
 	/*
 	 * Generic followers register early so panel callbacks can observe the
 	 * panel while probe waits for it, as before.
 	 */
-	if (ts->is_panel_follower && !ts->nt36532) {
+	if (ts->is_panel_follower && !ts->nt36532 && !ts->nt36675) {
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
 		ts->panel_follower_registered =
 			!drm_panel_add_follower(&client->dev, &ts->panel_follower);
 	}
 #endif
 
-	if (!nvt_nt36532_follower(ts)) {
+	if (!nvt_strict_follower(ts)) {
 		//---eng reset before TP_RESX high
 		nvt_eng_reset();
 		gpiod_set_value_cansleep(ts->reset_gpio, 0);
@@ -1750,7 +1854,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	 */
 	if (nvt_nt36532_follower(ts)) {
 		nvt_ts_set_default_chip_id();
-	} else {
+	} else if (!nvt_strict_follower(ts)) {
 		//---check chip version trim---
 		ret = nvt_ts_check_chip_ver_trim_loop();
 		if (ret) {
@@ -1902,27 +2006,27 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	//---set int-pin & request irq---
 	client->irq = gpio_to_irq(ts->irq_gpio);
-	if (nvt_nt36532_follower(ts) && client->irq < 0) {
+	if (nvt_strict_follower(ts) && client->irq < 0) {
 		ret = client->irq;
 		NVT_ERR("gpio_to_irq failed. ret=%d\n", ret);
 		goto err_int_request_failed;
 	}
 	if (client->irq) {
 		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
-		ts->irq_enabled = !nvt_nt36532_follower(ts);
+		ts->irq_enabled = !nvt_strict_follower(ts);
 		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
 				ts->int_trigger_type | IRQF_ONESHOT |
-				(nvt_nt36532_follower(ts) ? IRQF_NO_AUTOEN : 0),
+				(nvt_strict_follower(ts) ? IRQF_NO_AUTOEN : 0),
 				NVT_SPI_NAME, ts);
 		if (ret != 0) {
 			NVT_ERR("request irq failed. ret=%d\n", ret);
 			goto err_int_request_failed;
 		}
 		ts->irq_requested = true;
-		if (!nvt_nt36532_follower(ts))
+		if (!nvt_strict_follower(ts))
 			nvt_irq_enable(false);
 		NVT_LOG("request irq %d %s\n", client->irq,
-			nvt_nt36532_follower(ts) ?
+			nvt_strict_follower(ts) ?
 			"disabled until firmware is ready" :
 			"using legacy cold-boot sequencing");
 	}
@@ -1941,7 +2045,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 	INIT_DELAYED_WORK(&ts->nvt_fwu_work, Boot_Update_Firmware);
 	// please make sure boot update start after display reset(RESX) sequence
-	if (!nvt_nt36532_follower(ts))
+	if (!nvt_strict_follower(ts))
 		queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, 0);
 #endif
 
@@ -1955,7 +2059,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	INIT_WORK(&ts->resume_work, nvt_resume_work);
 
-	if (nvt_nt36532_follower(ts)) {
+	if (nvt_strict_follower(ts)) {
 		/*
 		 * Register only after every callback-visible resource exists.
 		 * If the panel object is not registered yet, this is the sole
@@ -1963,7 +2067,9 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		 * write or reset.
 		 */
 #if defined(CONFIG_DRM_PANEL)
-		ts->panel_follower.funcs = &nt36xxx_nt36532_panel_follower_funcs;
+		ts->panel_follower.funcs = ts->nt36675 ?
+			&nt36xxx_nt36675_panel_follower_funcs :
+			&nt36xxx_nt36532_panel_follower_funcs;
 		ret = drm_panel_add_follower(&client->dev,
 					     &ts->panel_follower);
 		if (ret) {
@@ -1995,6 +2101,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	return 0;
 
 err_register_panel_follower_failed:
+	if (ts->event_wq)
+		destroy_workqueue(ts->event_wq);
 err_alloc_work_thread_failed:
 #if BOOT_UPDATE_FIRMWARE
 	if (nvt_fwu_wq) {
@@ -2074,6 +2182,8 @@ static void nvt_ts_remove(struct spi_device *client)
 
 	nvt_unregister_panel_follower(ts);
 	nvt_irq_enable(false);
+	if (ts->nt36675)
+		device_init_wakeup(&client->dev, false);
 	cancel_delayed_work_sync(&ts->pen_out_work);
 	nvt_destroy_workqueues(ts);
 	if (ts->irq_requested) {
@@ -2210,7 +2320,7 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
-	bool nt36532 = nvt_nt36532_follower(ts);
+	bool strict = nvt_strict_follower(ts);
 	bool hold_wake = ts->dev_pm_suspend;
 	int32_t ret = 0;
 
@@ -2224,7 +2334,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 		return 0;
 	}
 
-	if (nt36532 && !nvt_panel_resume_allowed(ts)) {
+	if (strict && !nvt_panel_resume_allowed(ts)) {
 		NVT_LOG("panel is not ready for touch resume\n");
 		return -EHOSTDOWN;
 	}
@@ -2236,7 +2346,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 		pm_stay_awake(dev);
 
 	mutex_lock(&ts->lock);
-	if (nt36532 && !nvt_panel_is_on(ts)) {
+	if (strict && !nvt_panel_is_on(ts)) {
 		ret = -EHOSTDOWN;
 		goto resume_fail;
 	}
@@ -2246,7 +2356,24 @@ static int32_t nvt_ts_resume(struct device *dev)
 	ts->resume_count++;
 	NVT_LOG("resume #%u start\n", ts->resume_count);
 
-	if (nt36532) {
+	/*
+	 * The NT36675 is identified at its first bring-up, when the panel is
+	 * up. Only its own memory map will do: the download depends on it.
+	 */
+	if (ts->nt36675 && ts->mmap != &NT36675_memory_map) {
+		nvt_eng_reset();
+		msleep(10);
+		ret = nvt_ts_check_chip_ver_trim_loop();
+		if (!ret && ts->mmap != &NT36675_memory_map)
+			ret = -ENODEV;
+		if (ret) {
+			ts->mmap = NULL;
+			NVT_ERR("chip is not identified\n");
+			goto resume_fail;
+		}
+	}
+
+	if (strict) {
 		/*
 		 * The panel has already reset and initialized the shared TDDI.
 		 * The follower may only use the HW-CRC download path, which is
@@ -2291,7 +2418,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	mutex_unlock(&ts->lock);
 
-	if (!nt36532)
+	if (!strict || ts->nt36675)
 		nvt_irq_enable(true);
 
 	NVT_LOG("resume #%u complete\n", ts->resume_count);
@@ -2395,6 +2522,37 @@ static int nt36532_panel_unpreparing(struct drm_panel_follower *follower)
 		return 0;
 	return nvt_ts_suspend(&ts->client->dev);
 }
+
+/* Queued under the lock, so that system suspend's flush covers it. */
+static void nvt_nt36675_queue_bringup(struct nvt_ts_data *ts_core)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ts_core->lifecycle_lock, flags);
+	if (ts_core->resources_ready && ts_core->panel_on &&
+	    !ts_core->stopping && !ts_core->pm_blocked)
+		queue_work(ts_core->event_wq, &ts_core->resume_work);
+	spin_unlock_irqrestore(&ts_core->lifecycle_lock, flags);
+}
+
+/*
+ * Only a panel that prepared successfully is touched: an enable notification
+ * also follows a failed prepare.
+ */
+static int nt36675_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
+
+	nt36532_panel_prepared(follower);
+	nvt_nt36675_queue_bringup(ts);
+	return 0;
+}
+
+static struct drm_panel_follower_funcs nt36xxx_nt36675_panel_follower_funcs = {
+	.panel_prepared = nt36675_panel_prepared,
+	.panel_disabling = nt36532_panel_disabling,
+	.panel_unpreparing = nt36532_panel_unpreparing,
+};
 
 static struct drm_panel_follower_funcs nt36xxx_nt36532_panel_follower_funcs = {
 	.panel_prepared = nt36532_panel_prepared,
@@ -2656,6 +2814,8 @@ __ATTRIBUTE_GROUPS(nvt);
 
 static const struct spi_device_id nvt_ts_id[] = {
 	{ NVT_SPI_NAME, 0 },
+	/* The SPI modalias of novatek,nt36675-spi, for module autoloading */
+	{ "nt36675-spi", 0 },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, nvt_ts_id);
@@ -2663,6 +2823,7 @@ MODULE_DEVICE_TABLE(spi, nvt_ts_id);
 #ifdef CONFIG_OF
 static struct of_device_id nvt_match_table[] = {
 	{ .compatible = "novatek,NVT-ts-spi",},
+	{ .compatible = "novatek,nt36675-spi",},
 	{ },
 };
 MODULE_DEVICE_TABLE(of, nvt_match_table);
@@ -2672,6 +2833,11 @@ MODULE_DEVICE_TABLE(of, nvt_match_table);
 static int nvt_pm_suspend(struct device *dev)
 {
 	NVT_LOG("system enters into pm_suspend");
+	if (ts->nt36675) {
+		spin_lock_irq(&ts->lifecycle_lock);
+		ts->pm_blocked = true;
+		spin_unlock_irq(&ts->lifecycle_lock);
+	}
 	if (ts->event_wq)
 		flush_workqueue(ts->event_wq);
 	ts->dev_pm_suspend = true;
@@ -2691,6 +2857,15 @@ static int nvt_pm_resume(struct device *dev)
 	}
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);
+#if defined(CONFIG_DRM_PANEL)
+	/* Run a bring-up that was asked for, or failed, while blocked. */
+	if (ts->nt36675 && ts->is_panel_follower) {
+		spin_lock_irq(&ts->lifecycle_lock);
+		ts->pm_blocked = false;
+		spin_unlock_irq(&ts->lifecycle_lock);
+		nvt_nt36675_queue_bringup(ts);
+	}
+#endif
 	NVT_LOG("system resume from pm_suspend2");
 	return 0;
 }
