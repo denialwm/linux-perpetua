@@ -463,8 +463,8 @@ enum venus_inst_modes {
  * @drain_active:	Drain sequence is in progress
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
- * @eos_va:	kernel cookie of the buffer used to signal decoder EOS
- * @eos_da:	device address of the buffer used to signal decoder EOS
+ * @eos_va:	kernel cookie of the buffer used to signal EOS
+ * @eos_da:	device address of the buffer used to signal EOS
  */
 struct venus_inst {
 	struct list_head list;
