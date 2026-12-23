@@ -696,6 +696,14 @@ config SND_SOC_AW88166
 	  digital Smart K audio amplifier with sound quality
 	  enhancement algorithms and speaker protection.
 
+config SND_SOC_AW882XX_1852
+	tristate "Awinic AW882xx (product ID 0x1852) amplifier"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  The Awinic smart amplifier with product ID 0x1852, as in the
+	  Motorola edge 2021, driven with the board's register list.
+
 config SND_SOC_AW88261
 	tristate "Soc Audio for awinic aw88261"
 	depends on I2C
