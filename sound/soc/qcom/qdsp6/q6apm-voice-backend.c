@@ -43,6 +43,13 @@ void q6apm_voice_backend_trigger(struct snd_pcm_substream *stream, int cmd)
 	if (!stream)
 		return;
 	rtd = snd_soc_substream_to_rtd(stream);
+	if (cmd == SNDRV_PCM_TRIGGER_STOP) {
+		for_each_rtd_codec_dais(rtd, i, dai) {
+			if (dai->driver->ops &&
+			    dai->driver->ops->mute_unmute_on_trigger)
+				snd_soc_dai_digital_mute(dai, 1, stream->stream);
+		}
+	}
 	snd_pcm_stream_lock_irq(stream);
 	for_each_rtd_codec_dais(rtd, i, dai) {
 		if (!dai->driver->ops || !dai->driver->ops->trigger)
@@ -52,6 +59,13 @@ void q6apm_voice_backend_trigger(struct snd_pcm_substream *stream, int cmd)
 			dev_warn(dai->dev, "voice trigger %d failed: %d\n", cmd, ret);
 	}
 	snd_pcm_stream_unlock_irq(stream);
+	if (cmd == SNDRV_PCM_TRIGGER_START) {
+		for_each_rtd_codec_dais(rtd, i, dai) {
+			if (dai->driver->ops &&
+			    dai->driver->ops->mute_unmute_on_trigger)
+				snd_soc_dai_digital_mute(dai, 0, stream->stream);
+		}
+	}
 }
 
 int q6apm_voice_backend_open(struct snd_soc_component *component,
