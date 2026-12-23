@@ -4,9 +4,11 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
@@ -20,6 +22,8 @@
 #include "helpers.h"
 #include "venc.h"
 #include "pm_helpers.h"
+
+#define VENC_EOS_BUF_SIZE	SZ_4K
 
 #define NUM_B_FRAMES_MAX	4
 
@@ -546,9 +550,26 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 		if (!(inst->streamon_out && inst->streamon_cap))
 			goto unlock;
 
+		/*
+		 * Firmware may validate the address of the EOS buffer, so hand
+		 * it a real one rather than a made-up address.
+		 */
+		if (!inst->eos_va) {
+			inst->eos_va = dma_alloc_attrs(inst->core->dev,
+						       VENC_EOS_BUF_SIZE,
+						       &inst->eos_da,
+						       GFP_KERNEL,
+						       DMA_ATTR_NO_KERNEL_MAPPING);
+			if (!inst->eos_va) {
+				ret = -ENOMEM;
+				goto unlock;
+			}
+		}
+
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
-		fdata.device_addr = 0xdeadb000;
+		fdata.device_addr = inst->eos_da;
+		fdata.alloc_len = VENC_EOS_BUF_SIZE;
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
@@ -1538,6 +1559,9 @@ static int venc_close(struct file *file)
 
 	venc_pm_get(inst);
 	venus_close_common(inst, file);
+	if (inst->eos_va)
+		dma_free_attrs(inst->core->dev, VENC_EOS_BUF_SIZE, inst->eos_va,
+			       inst->eos_da, DMA_ATTR_NO_KERNEL_MAPPING);
 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
 	venc_pm_put(inst, false);
 
