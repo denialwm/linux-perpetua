@@ -513,6 +513,8 @@ patternProperties:
     description: eGalax_eMPIA Technology Inc
   "^efinix,.*":
     description: Efinix, Inc.
+  "^egistec,.*":
+    description: Egis Technology Inc.
   "^egnite,.*":
     description: egnite GmbH
   "^einfochips,.*":
