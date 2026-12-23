@@ -387,7 +387,7 @@ static void qcom_pcie_clear_aspm_l0s(struct dw_pcie *pci)
 	u16 offset;
 	u32 val;
 
-	if (!pcie->cfg->no_l0s)
+	if (!pcie->cfg->no_l0s && !of_property_read_bool(pci->dev->of_node, "aspm-no-l0s"))
 		return;
 
 	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
