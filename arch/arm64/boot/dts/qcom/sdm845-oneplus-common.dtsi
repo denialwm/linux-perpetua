@@ -1422,7 +1422,8 @@
 
 	rear_cam_actuator: actuator@72 {
 		compatible = "onnn,lc898217xc";
-		reg = <0x72>;
+		reg = <0x72>, <0x0c>;
+		reg-names = "lc898217", "sa3103";
 		vana-supply = <&main_cam_vaf>;
 		vdd-supply = <&cam_vio_1p8>;
 	};
@@ -1464,7 +1465,8 @@
 
 	sub_cam_actuator: actuator@74 {
 		compatible = "onnn,lc898217xc";
-		reg = <0x74>;
+		reg = <0x74>, <0x0d>;
+		reg-names = "lc898217", "sa3103";
 		vana-supply = <&sub_cam_vaf>;
 		vdd-supply = <&cam_vio_1p8>;
 	};
