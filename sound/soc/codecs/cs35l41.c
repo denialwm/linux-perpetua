@@ -981,11 +981,33 @@ static void cs35l41_component_remove(struct snd_soc_component *component)
 	wm_adsp2_component_remove(&cs35l41->dsp, component);
 }
 
+static void cs35l41_pcm_shutdown(struct snd_pcm_substream *substream,
+				 struct snd_soc_dai *dai)
+{
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(dai->component);
+
+	/*
+	 * Under DPCM, BE cpu_dai shutdown can stop BCLK before DAPM's
+	 * STREAM_STOP POST_PMD runs. Clear GLOBAL_EN while BCLK is active so
+	 * PDN_DONE finishes without timing out.
+	 */
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+	    !snd_soc_dai_stream_active(dai, SNDRV_PCM_STREAM_PLAYBACK)) {
+		cs35l41_global_enable(cs35l41->dev, cs35l41->regmap,
+				      cs35l41->hw_cfg.bst_type, 0,
+				      &cs35l41->dsp.cs_dsp);
+		regmap_multi_reg_write_bypassed(cs35l41->regmap,
+						cs35l41_pdn_patch,
+						ARRAY_SIZE(cs35l41_pdn_patch));
+	}
+}
+
 static const struct snd_soc_dai_ops cs35l41_ops = {
 	.set_fmt = cs35l41_set_dai_fmt,
 	.hw_params = cs35l41_pcm_hw_params,
 	.set_sysclk = cs35l41_dai_set_sysclk,
 	.set_channel_map = cs35l41_set_channel_map,
+	.shutdown = cs35l41_pcm_shutdown,
 };
 
 #define CS35L41_RATES (		    \
