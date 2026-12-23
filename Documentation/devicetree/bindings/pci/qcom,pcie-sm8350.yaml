@@ -18,6 +18,8 @@ properties:
   compatible:
     const: qcom,pcie-sm8350
 
+  aspm-no-l0s: true
+
   reg:
     minItems: 5
     maxItems: 6
