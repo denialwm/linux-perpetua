@@ -1,0 +1,7 @@
+# Xiaomi Redmi K40 / POCO F3 / Mi 11X
+name='Xiaomi Redmi K40'
+vendor=qcom
+soc=sm8250
+# The bootloader uses a version 2 image with the kernel, ramdisk and DTB,
+# which devices/boot/android-v2 writes.
+boot=android-v2

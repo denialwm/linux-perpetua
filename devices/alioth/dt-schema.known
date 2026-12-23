@@ -1,0 +1,10 @@
+# Findings of dt-validate from upstream/external bindings that cannot be fixed
+# in the alioth tree alone:
+# - chosen: fdt-handoff is Perpetua's required bootloader handoff child
+#   (documented separately in arm/fdt-handoff.yaml).
+# - bluetooth: hci_qca consumes swctrl-gpios and vddasd-supply, but the
+#   upstream qualcomm-bluetooth schema does not list them yet.
+# - s5k5e9: upstream has drivers/media/i2c/s5k5e9.c without a YAML binding.
+/soc@0/cci@ac4f000/i2c-bus@1/s5k5e9@2d: failed to match any schema with compatible: ['samsung,s5k5e9']
+bluetooth (qcom,qca6390-bt): Unevaluated properties are not allowed ('swctrl-gpios', 'vddasd-supply' were unexpected)
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

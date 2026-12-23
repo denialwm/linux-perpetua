@@ -22684,6 +22684,19 @@ F:	drivers/firmware/qcom/qcom_pas.h
 F:	drivers/firmware/qcom/qcom_pas_tee.c
 F:	include/linux/firmware/qcom/qcom_pas.h
 
+QUALCOMM SM8250 XIAOMI ALIOTH (POCO F3 / REDMI K40)
+M:	phxinyang <phxinyang@users.noreply.github.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ams667xx01.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/focaltech,ft8756.yaml
+F:	Documentation/devicetree/bindings/power/supply/qcom,pm8150b-charger.yaml
+F:	Documentation/devicetree/bindings/power/supply/qcom,pm8150b-fg.yaml
+F:	arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth.dts
+F:	drivers/gpu/drm/panel/panel-samsung-ams667xx01.c
+F:	drivers/input/touchscreen/ft8756.c
+F:	drivers/power/supply/qcom_fg.c
+F:	drivers/power/supply/qcom_pm8150b_charger.c
+
 QUALCOMM SMB CHARGER DRIVER
 M:	Casey Connolly <casey.connolly@linaro.org>
 L:	linux-arm-msm@vger.kernel.org
