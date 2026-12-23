@@ -1,5 +1,3 @@
-# novatek,nt36532 is documented by PR #223; remove this once it lands.
-touchscreen@0 (novatek,NVT-ts-spi): Unevaluated properties are not allowed ('novatek,nt36532' was unexpected)
 # Generic dtschema chosen.yaml rejects Perpetua's required child even on
 # the unchanged OnePlus 12R. The child has its own arm/fdt-handoff.yaml.
 # Recheck when the upstream chosen schema accepts the child.
