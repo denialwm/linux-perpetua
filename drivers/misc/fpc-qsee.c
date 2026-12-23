@@ -624,7 +624,7 @@ err_cmd:
 	misc_deregister(&d->cmd_misc);
 err_started:
 	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
+		qcom_scm_qseecom_app_shutdown(d->app_id, NULL, NULL);
 err_listener:
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
 		if (d->lst_registered[i])
@@ -647,7 +647,7 @@ static void fpc_remove(struct platform_device *pdev)
 	misc_deregister(&d->lst_misc);
 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
 	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
+		qcom_scm_qseecom_app_shutdown(d->app_id, NULL, NULL);
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
 		if (d->lst_registered[i])
 			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);

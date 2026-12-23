@@ -2498,6 +2498,82 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
 
+/* Make an app-manager call with what TZ needs to verify an image. */
+static int qcom_scm_qseecom_app_mgr_call(const struct qcom_scm_desc *desc,
+					 struct qcom_scm_qseecom_resp *res,
+					 qcom_scm_qseecom_listener_cb cb, void *ctx)
+{
+	int ret;
+
+	ret = qcom_scm_clk_enable();
+	if (ret)
+		return ret;
+	ret = qcom_scm_bw_enable();
+	if (ret) {
+		qcom_scm_clk_disable();
+		return ret;
+	}
+
+	mutex_lock(&qcom_scm_qseecom_send_lock);
+	ret = qcom_scm_qseecom_call_listeners(desc, res, cb, ctx);
+	mutex_unlock(&qcom_scm_qseecom_send_lock);
+
+	qcom_scm_bw_disable();
+	qcom_scm_clk_disable();
+
+	return ret;
+}
+
+/**
+ * qcom_scm_qseecom_app_start_phys() - Start a trusted application from an
+ * image the caller already shares with the secure world.
+ * @phys:    the .mdt followed by the .bNN segment files, in tzmem that goes on
+ *           for at least a page past the image
+ * @mdt_len: size of the .mdt part
+ * @img_len: total size
+ * @app_id:  the started application's ID (for qcom_scm_qseecom_app_send())
+ * @cb:      serves the listener requests the application makes while it
+ *           starts (may be NULL), as for qcom_scm_qseecom_app_send_cb()
+ * @ctx:     passed to @cb
+ *
+ * For a TZ that takes an image from any memory, such as SM6225's.
+ * qcom_scm_qseecom_app_start() is for those that want their own heap. The
+ * memory may be freed once this returns.
+ *
+ * Return: zero on success, -EIO if the secure world refused it.
+ */
+int qcom_scm_qseecom_app_start_phys(phys_addr_t phys, size_t mdt_len, size_t img_len,
+				    u32 *app_id, qcom_scm_qseecom_listener_cb cb,
+				    void *ctx)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	int ret;
+
+	if (!img_len || mdt_len > img_len || img_len > U32_MAX)
+		return -EINVAL;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_START;
+	desc.arginfo = QCOM_SCM_ARGS(3);
+	desc.args[0] = mdt_len;
+	desc.args[1] = img_len;
+	desc.args[2] = phys;
+
+	ret = qcom_scm_qseecom_app_mgr_call(&desc, &res, cb, ctx);
+	if (ret)
+		return ret;
+	if (res.result != QSEECOM_RESULT_SUCCESS) {
+		dev_err(__scm->dev, "qseecom: app refused (result %#llx type %#llx data %#llx)\n",
+			res.result, res.resp_type, res.data);
+		return -EIO;
+	}
+	*app_id = res.data;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start_phys);
+
 /*
  * Load a QSEE image that the boot chain did not load: TZ reads the split ELF
  * from the buffer - the .mdt (ELF and program headers, @mdt_len bytes)
@@ -2525,8 +2601,6 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
 int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx)
 {
-	struct qcom_scm_qseecom_resp res = {};
-	struct qcom_scm_desc desc = {};
 	phys_addr_t phys;
 	void *buf;
 	int ret;
@@ -2545,51 +2619,24 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 		return -ENOMEM;
 	}
 
-	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
-	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
-	desc.cmd = QSEECOM_TZ_CMD_APP_START;
-	desc.arginfo = QCOM_SCM_ARGS(3);
-	desc.args[0] = mdt_len;
-	desc.args[1] = img_len;
-	desc.args[2] = phys;
-
-	ret = qcom_scm_clk_enable();
-	if (ret)
-		goto out_free;
-	ret = qcom_scm_bw_enable();
-	if (ret) {
-		qcom_scm_clk_disable();
-		goto out_free;
-	}
-
-	mutex_lock(&qcom_scm_qseecom_send_lock);
-	ret = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
-	mutex_unlock(&qcom_scm_qseecom_send_lock);
-
-	qcom_scm_bw_disable();
-	qcom_scm_clk_disable();
-out_free:
+	ret = qcom_scm_qseecom_app_start_phys(phys, mdt_len, img_len, app_id, cb, ctx);
 	qcom_tzmem_free(buf);
-	if (ret)
-		return ret;
-	if (res.result != QSEECOM_RESULT_SUCCESS) {
-		dev_err(__scm->dev, "qseecom: app refused (result %#llx type %#llx data %#llx)\n",
-			res.result, res.resp_type, res.data);
-		return -EIO;
-	}
-	*app_id = res.data;
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
 
 /**
  * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started
- * with qcom_scm_qseecom_app_start().
+ * with qcom_scm_qseecom_app_start() or qcom_scm_qseecom_app_start_phys().
  * @app_id: its ID
+ * @cb:     serves the listener requests the application makes while it
+ *          stops (may be NULL), as for qcom_scm_qseecom_app_send_cb()
+ * @ctx:    passed to @cb
  *
  * Return: zero on success.
  */
-int qcom_scm_qseecom_app_shutdown(u32 app_id)
+int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
+				  void *ctx)
 {
 	struct qcom_scm_desc desc = {};
 	struct qcom_scm_qseecom_resp res = {};
@@ -2601,9 +2648,7 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id)
 	desc.arginfo = QCOM_SCM_ARGS(1);
 	desc.args[0] = app_id;
 
-	mutex_lock(&qcom_scm_qseecom_send_lock);
-	ret = qcom_scm_qseecom_call(&desc, &res);
-	mutex_unlock(&qcom_scm_qseecom_send_lock);
+	ret = qcom_scm_qseecom_app_mgr_call(&desc, &res, cb, ctx);
 	if (ret)
 		return ret;
 	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
