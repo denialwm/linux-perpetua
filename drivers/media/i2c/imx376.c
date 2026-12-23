@@ -1358,7 +1358,7 @@ static int imx376_probe(struct i2c_client *client)
 	struct v4l2_fwnode_endpoint ep = {
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
-	int ret;
+	int ret, tries;
 	u32 val = 0;
 
 	imx376 = devm_kzalloc(&client->dev, sizeof(*imx376), GFP_KERNEL);
@@ -1448,13 +1448,23 @@ static int imx376_probe(struct i2c_client *client)
 	/* Initialize subdev */
 	v4l2_i2c_subdev_init(&imx376->sd, client, &imx376_subdev_ops);
 
-	/* Will be powered off via pm_runtime_idle */
-	ret = imx376_power_on(&client->dev);
-	if (ret)
-		goto error_endpoint_free;
+	/*
+	 * Will be powered off via pm_runtime_idle. Now and then the first read
+	 * after the power-up times out: power the sensor up again.
+	 */
+	for (tries = 3; tries; tries--) {
+		ret = imx376_power_on(&client->dev);
+		if (ret)
+			goto error_endpoint_free;
 
-	/* Check module identity */
-	ret = imx376_identify_module(imx376);
+		/* Check module identity */
+		ret = imx376_identify_module(imx376);
+		if (ret != -ETIMEDOUT || tries == 1)
+			break;
+
+		imx376_power_off(&client->dev);
+		usleep_range(5000, 6000);
+	}
 	if (ret)
 		goto error_identify;
 
