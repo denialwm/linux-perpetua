@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Userspace character device interface for preloaded Qualcomm QSEECOM
- * trusted applications and listener callbacks.
+ * Userspace character device interface for Qualcomm QSEECOM trusted
+ * applications and listener callbacks. Apps come preloaded by the
+ * bootloader, or as signed images userspace loads through this device.
  */
 
 #include <linux/capability.h>
@@ -13,6 +14,7 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -50,11 +52,24 @@ struct qcom_qseecom_file {
 	/* Protects listener registration state for this file */
 	struct mutex lock;
 	struct qcom_qseecom_listener *listener;
+	/* Apps loaded through this file, under qseecom_apps_lock */
+	struct list_head apps;
 };
 
 static struct qcom_tzmem_pool *qseecom_pool;
 static DEFINE_MUTEX(qseecom_listeners_lock);
 static LIST_HEAD(qseecom_listeners);
+
+/*
+ * Apps loaded through this device. Only they may be unloaded through it:
+ * the bootloader's own, such as keymaster, stay.
+ */
+struct qcom_qseecom_loaded_app {
+	struct list_head node;
+	u32 app_id;
+};
+
+static DEFINE_MUTEX(qseecom_apps_lock);
 
 static void qseecom_listener_free(struct kref *kref)
 {
@@ -149,6 +164,7 @@ static int qseecom_app_open(struct inode *inode, struct file *file)
 		return -ENOMEM;
 
 	mutex_init(&priv->lock);
+	INIT_LIST_HEAD(&priv->apps);
 	file->private_data = priv;
 	return 0;
 }
@@ -156,11 +172,25 @@ static int qseecom_app_open(struct inode *inode, struct file *file)
 static int qseecom_app_release(struct inode *inode, struct file *file)
 {
 	struct qcom_qseecom_file *priv = file->private_data;
+	struct qcom_qseecom_loaded_app *app, *tmp;
 	struct qcom_qseecom_listener *l;
 	unsigned long flags;
 
 	if (!priv)
 		return 0;
+
+	/* Nothing else can find these apps again, so they go with the file */
+	mutex_lock(&qseecom_apps_lock);
+	list_for_each_entry_safe(app, tmp, &priv->apps, node) {
+		if (qcom_scm_qseecom_app_shutdown(app->app_id,
+						  qseecom_dispatch_listener,
+						  NULL))
+			pr_warn("qseecom_app: app %u stays loaded\n",
+				app->app_id);
+		list_del(&app->node);
+		kfree(app);
+	}
+	mutex_unlock(&qseecom_apps_lock);
 
 	l = priv->listener;
 	if (l) {
@@ -257,6 +287,124 @@ static long qseecom_ioc_send(void __user *argp)
 out:
 	memzero_explicit(buf, total);
 	qcom_tzmem_free(buf);
+	return ret;
+}
+
+struct qseecom_img {
+	struct qcom_tzmem_pool *pool;
+	void *virt;
+	phys_addr_t phys;
+};
+
+/*
+ * TZ refuses to start an app (-EINVAL) when the memory shared with it ends
+ * with the image's last page: it wants at least one page more. Share the
+ * length of the metadata again, and a page, past the image. Downstream never
+ * meets this, as it shares the whole of its 16 MiB TA heap.
+ */
+static int qseecom_img_alloc(struct qseecom_img *im, size_t mdt_len,
+			     size_t img_len)
+{
+	size_t size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
+	struct qcom_tzmem_pool_config cfg = {
+		.policy		= QCOM_TZMEM_POLICY_STATIC,
+		.initial_size	= size,
+	};
+
+	im->pool = qcom_tzmem_pool_new(&cfg);
+	if (IS_ERR(im->pool))
+		return PTR_ERR(im->pool);
+
+	im->virt = qcom_tzmem_alloc(im->pool, size, GFP_KERNEL);
+	if (!im->virt) {
+		qcom_tzmem_pool_free(im->pool);
+		return -ENOMEM;
+	}
+	im->phys = qcom_tzmem_to_phys(im->virt);
+
+	return 0;
+}
+
+static void qseecom_img_free(struct qseecom_img *im)
+{
+	qcom_tzmem_free(im->virt);
+	qcom_tzmem_pool_free(im->pool);
+}
+
+static long qseecom_ioc_load_app(struct qcom_qseecom_file *priv,
+				 void __user *argp)
+{
+	struct qcom_qseecom_loaded_app *app;
+	struct qcom_qseecom_load ld;
+	struct qseecom_img im;
+	int ret;
+
+	if (copy_from_user(&ld, argp, sizeof(ld)))
+		return -EFAULT;
+	if (ld.reserved || !ld.mdt_len || ld.mdt_len > ld.img_len ||
+	    ld.img_len > QCOM_QSEECOM_MAX_APP_IMG)
+		return -EINVAL;
+
+	app = kzalloc_obj(*app);
+	if (!app)
+		return -ENOMEM;
+
+	ret = qseecom_img_alloc(&im, ld.mdt_len, ld.img_len);
+	if (ret)
+		goto out_free_app;
+
+	if (copy_from_user(im.virt, u64_to_user_ptr(ld.img_ptr), ld.img_len)) {
+		ret = -EFAULT;
+		goto out_free_img;
+	}
+
+	mutex_lock(&qseecom_apps_lock);
+	ret = qcom_scm_qseecom_app_start_phys(im.phys, ld.mdt_len, ld.img_len,
+					      &ld.app_id,
+					      qseecom_dispatch_listener, NULL);
+	if (!ret) {
+		app->app_id = ld.app_id;
+		list_add_tail(&app->node, &priv->apps);
+		app = NULL;
+	}
+	mutex_unlock(&qseecom_apps_lock);
+
+	if (!ret && copy_to_user(argp, &ld, sizeof(ld)))
+		ret = -EFAULT;
+
+out_free_img:
+	qseecom_img_free(&im);
+out_free_app:
+	kfree(app);
+	return ret;
+}
+
+static long qseecom_ioc_unload_app(struct qcom_qseecom_file *priv,
+				   void __user *argp)
+{
+	struct qcom_qseecom_loaded_app *app;
+	u32 app_id;
+	int ret = -ENOENT;
+
+	if (copy_from_user(&app_id, argp, sizeof(app_id)))
+		return -EFAULT;
+
+	mutex_lock(&qseecom_apps_lock);
+	list_for_each_entry(app, &priv->apps, node) {
+		if (app->app_id != app_id)
+			continue;
+
+		ret = qcom_scm_qseecom_app_shutdown(app_id,
+						    qseecom_dispatch_listener,
+						    NULL);
+		if (!ret) {
+			list_del(&app->node);
+			kfree(app);
+		}
+		break;
+	}
+	mutex_unlock(&qseecom_apps_lock);
+
 	return ret;
 }
 
@@ -465,6 +613,10 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_listener_wait(priv, argp);
 	case QCOM_QSEECOM_IOC_LISTENER_REPLY:
 		return qseecom_ioc_listener_reply(priv, argp);
+	case QCOM_QSEECOM_IOC_LOAD_APP:
+		return qseecom_ioc_load_app(priv, argp);
+	case QCOM_QSEECOM_IOC_UNLOAD_APP:
+		return qseecom_ioc_unload_app(priv, argp);
 	default:
 		return -ENOTTY;
 	}
