@@ -225,6 +225,13 @@ struct asm_data_cmd_write_v2 {
 	u32 flags;
 } __packed;
 
+struct asm_data_event_write_done_v2 {
+	u32 buf_addr_lsw;
+	u32 buf_addr_msw;
+	u32 mem_map_handle;
+	u32 status;
+};
+
 struct asm_stream_cmd_open_write_v3 {
 	uint32_t mode_flags;
 	uint16_t sink_endpointype;
@@ -678,22 +685,32 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 	case ASM_DATA_EVENT_WRITE_DONE_V2:
 		client_event = ASM_CLIENT_EVENT_DATA_WRITE_DONE;
 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
+			const struct asm_data_event_write_done_v2 *done = data->payload;
+			u32 token = hdr->token & ASM_WRITE_TOKEN_MASK;
 			phys_addr_t phys;
-			int token = hdr->token & ASM_WRITE_TOKEN_MASK;
 
 			guard(spinlock_irqsave)(&ac->lock);
-
-			port =  &ac->port[SNDRV_PCM_STREAM_PLAYBACK];
-
+			port = &ac->port[SNDRV_PCM_STREAM_PLAYBACK];
 			if (!port->buf) {
 				ret = 0;
 				goto done;
 			}
+			if (!done || data->payload_size < (int)sizeof(*done) ||
+			    token >= port->num_periods) {
+				ret = -EINVAL;
+				goto done;
+			}
+			/* WRITE_DONE carries its status after the address and map handle. */
+			if (done->status) {
+				dev_dbg_ratelimited(ac->dev, "DSP write failed: %#x\n",
+						    done->status);
+				ret = -EIO;
+				goto done;
+			}
 
 			phys = port->buf[token].phys;
-
-			if (lower_32_bits(phys) != result->opcode ||
-			    upper_32_bits(phys) != result->status) {
+			if (lower_32_bits(phys) != done->buf_addr_lsw ||
+			    upper_32_bits(phys) != done->buf_addr_msw) {
 				dev_err(ac->dev, "Expected addr %pa\n",
 					&port->buf[token].phys);
 				ret = -EINVAL;
@@ -705,19 +722,28 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 	case ASM_DATA_EVENT_READ_DONE_V2:
 		client_event = ASM_CLIENT_EVENT_DATA_READ_DONE;
 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
-			struct asm_data_cmd_read_v2_done *done = data->payload;
+			const struct asm_data_cmd_read_v2_done *done = data->payload;
 			phys_addr_t phys;
 
 			guard(spinlock_irqsave)(&ac->lock);
-			port =  &ac->port[SNDRV_PCM_STREAM_CAPTURE];
+			port = &ac->port[SNDRV_PCM_STREAM_CAPTURE];
 			if (!port->buf) {
 				ret = 0;
 				goto done;
 			}
+			if (!done || data->payload_size < (int)sizeof(*done) ||
+			    hdr->token >= port->num_periods) {
+				ret = -EINVAL;
+				goto done;
+			}
+			if (done->status) {
+				dev_dbg_ratelimited(ac->dev, "DSP read failed: %#x\n",
+						    done->status);
+				ret = -EIO;
+				goto done;
+			}
 
 			phys = port->buf[hdr->token].phys;
-			atomic_set(&port->hw_ptr, hdr->token + 1);
-
 			if (upper_32_bits(phys) != done->buf_addr_msw ||
 			    lower_32_bits(phys) != done->buf_addr_lsw) {
 				dev_err(ac->dev, "Expected addr %pa %08x-%08x\n",
@@ -727,8 +753,9 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 				ret = -EINVAL;
 				goto done;
 			}
+			/* A polling client can observe the pointer before the callback. */
+			atomic_set(&port->hw_ptr, hdr->token + 1);
 		}
-
 		break;
 	case ASM_DATA_EVENT_RENDERED_EOS:
 		client_event = ASM_CLIENT_EVENT_CMD_EOS_DONE;
