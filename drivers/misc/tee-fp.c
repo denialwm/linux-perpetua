@@ -33,6 +33,7 @@
 
 struct tee_fp_data {
 	unsigned int settle_us;
+	unsigned int reset_us; /* Reset held asserted; 10 ms when zero. */
 	bool retain_in_suspend;
 };
 
@@ -40,6 +41,7 @@ struct tee_fp {
 	struct device *dev;
 	struct miscdevice misc;
 	unsigned int settle_us; /* After reset is released. */
+	unsigned int reset_us; /* While reset is asserted. */
 	bool retain_in_suspend;
 	struct mutex lock; /* Serializes control, close and removal. */
 	struct kref ref;
@@ -61,9 +63,9 @@ static void tee_fp_free(struct kref *ref)
 
 static void tee_fp_reset(struct tee_fp *fp)
 {
-	/* Physical low for 10 ms, then high while the sensor settles. */
+	/* Physical low, then high while the sensor settles. */
 	gpiod_set_value_cansleep(fp->reset, 1);
-	usleep_range(10000, 10100);
+	usleep_range(fp->reset_us, fp->reset_us + 100);
 	gpiod_set_value_cansleep(fp->reset, 0);
 	usleep_range(fp->settle_us, fp->settle_us + 1000);
 	fp->reset_sequence++;
@@ -266,6 +268,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 	init_waitqueue_head(&fp->wait);
 	atomic_set(&fp->sequence, 0);
 	fp->settle_us = data->settle_us;
+	fp->reset_us = data->reset_us ?: 10000;
 	fp->retain_in_suspend = data->retain_in_suspend;
 	fp->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(fp->reset)) {
@@ -394,11 +397,18 @@ static const struct tee_fp_data tee_fp_10ms_data = {
 	.settle_us = 10000,
 };
 
+/* Motorola's ets_fps_mmi: reset low 30 ms, then 20 ms before use. */
+static const struct tee_fp_data tee_fp_egis_data = {
+	.settle_us = 20000,
+	.reset_us = 30000,
+};
+
 static const struct of_device_id tee_fp_of_match[] = {
 	/*
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
+	{ .compatible = "egistec,et516", .data = &tee_fp_egis_data },
 	{ .compatible = "fpc,fpc1542", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },
