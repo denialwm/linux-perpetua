@@ -77,6 +77,8 @@ struct nvt_ts_mem_map {
 	uint32_t DMA_CRC_EN_ADDR;
 	uint32_t BLD_ILM_DLM_CRC_ADDR;
 	uint32_t DMA_CRC_FLAG_ADDR;
+	/* NT36675: bit 7 enables the bootloader CRC check */
+	uint32_t BLD_CRC_EN_ADDR;
 };
 
 struct nvt_ts_hw_info {
@@ -113,6 +115,13 @@ static const struct nvt_ts_hw_reg_addr_info hw_reg_addr_info = {
 
 static const struct nvt_ts_hw_reg_addr_info hw_reg_addr_info_old_w_isp = {
     .chip_ver_trim_addr = 0x3F004,
+    .swrst_sif_addr = 0x3F0FE,
+    .crc_err_flag_addr = 0x3F135,
+};
+
+/* The pair Motorola's NT36675 driver uses. */
+static const struct nvt_ts_hw_reg_addr_info hw_reg_addr_info_nt36675 = {
+    .chip_ver_trim_addr = 0x1F64E,
     .swrst_sif_addr = 0x3F0FE,
     .crc_err_flag_addr = 0x3F135,
 };
@@ -534,6 +543,7 @@ static const struct nvt_ts_mem_map NT36675_memory_map = {
 	.DMA_CRC_EN_ADDR          = 0x3F136,
 	.BLD_ILM_DLM_CRC_ADDR     = 0x3F133,
 	.DMA_CRC_FLAG_ADDR        = 0x3F134,
+	.BLD_CRC_EN_ADDR          = 0x3F30E,
 };
 
 static const struct nvt_ts_mem_map NT36672A_memory_map = {

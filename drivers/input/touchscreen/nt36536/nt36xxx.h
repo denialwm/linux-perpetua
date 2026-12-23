@@ -135,6 +135,9 @@ struct nvt_ts_data {
 	bool is_panel_follower;
 	/* DT marks the controller as an NT36532 that uses the liuqin follower path. */
 	bool nt36532;
+	/* Motorola NT36675 (novatek,nt36675-spi) */
+	bool nt36675;
+	bool pm_blocked;	/* NT36675: no bring-up; under lifecycle_lock */
 	bool resources_ready;
 	bool stopping;
 	bool touch_awake;
