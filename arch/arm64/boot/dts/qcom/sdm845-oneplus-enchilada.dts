@@ -584,3 +584,7 @@
 		};
 	};
 };
+
+&wifi {
+	qcom,msa-secure-size = <0x4000>;
+};
