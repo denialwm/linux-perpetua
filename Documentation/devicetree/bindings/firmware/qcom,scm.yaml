@@ -123,7 +123,6 @@ properties:
       images; the SCM grows its memory pool to cover it.
     items:
       - const: qseecom
-    maxItems: 1
 
   qcom,sdi-enabled:
     description:
@@ -257,13 +256,17 @@ allOf:
       properties:
         interrupts: false
   - if:
-      not:
-        properties:
-          compatible:
-            contains:
-              enum:
-                - qcom,scm-sa8255p
-                - qcom,scm-sa8775p
+      allOf:
+        - not:
+            properties:
+              compatible:
+                contains:
+                  enum:
+                    - qcom,scm-sa8255p
+                    - qcom,scm-sa8775p
+        - not:
+            required:
+              - memory-region-names
     then:
       properties:
         memory-region: false
