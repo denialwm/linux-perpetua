@@ -3224,7 +3224,9 @@ static int wcd938x_populate_dt_data(struct wcd938x_priv *wcd938x, struct device 
 					     "us-euro swap Control GPIO not found\n");
 	}
 
-	cfg->swap_gnd_mic = wcd938x_swap_gnd_mic;
+	/* Only a board with a US/Euro switch can swap GND and MIC. */
+	if (wcd938x->us_euro_mux || wcd938x->us_euro_gpio)
+		cfg->swap_gnd_mic = wcd938x_swap_gnd_mic;
 
 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(wcd938x_supplies),
 					     wcd938x_supplies);

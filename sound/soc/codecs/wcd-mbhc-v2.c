@@ -1163,7 +1163,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	enum wcd_mbhc_plug_type plug_type = MBHC_PLUG_TYPE_INVALID;
 	unsigned long timeout;
 	int pt_gnd_mic_swap_cnt = 0;
-	int output_mv, cross_conn, hs_threshold, try = 0, micbias_mv;
+	int output_mv, cross_conn = 0, hs_threshold, try = 0, micbias_mv;
 	bool is_spl_hs = false;
 	bool is_pa_on;
 	int ret;
@@ -1185,11 +1185,17 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	/* Mask ADC COMPLETE interrupt */
 	disable_irq_nosync(mbhc->intr_ids->mbhc_hs_ins_intr);
 
-	/* Check for cross connection */
-	do {
-		cross_conn = wcd_check_cross_conn(mbhc);
-		try++;
-	} while (try < mbhc->swap_thr);
+	/*
+	 * Check for cross connection, only where the board can swap GND and
+	 * MIC: without a switch the verdict could only hide the plug, which
+	 * then reports nothing at all.
+	 */
+	if (mbhc->cfg->swap_gnd_mic) {
+		do {
+			cross_conn = wcd_check_cross_conn(mbhc);
+			try++;
+		} while (try < mbhc->swap_thr);
+	}
 
 	if (cross_conn > 0) {
 		plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
@@ -1252,7 +1258,8 @@ correct_plug_type:
 			}
 		}
 
-		if ((output_mv <= hs_threshold) && !is_pa_on) {
+		if ((output_mv <= hs_threshold) && !is_pa_on &&
+		    mbhc->cfg->swap_gnd_mic) {
 			/* Check for cross connection*/
 			cross_conn = wcd_check_cross_conn(mbhc);
 			if (cross_conn > 0) { /* cross-connection */
