@@ -17,14 +17,18 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - qcom,pm8941-wled
-      - qcom,pmi8950-wled
-      - qcom,pmi8994-wled
-      - qcom,pmi8998-wled
-      - qcom,pm660l-wled
-      - qcom,pm6150l-wled
-      - qcom,pm8150l-wled
+    oneOf:
+      - enum:
+          - qcom,pm8941-wled
+          - qcom,pmi8950-wled
+          - qcom,pmi8994-wled
+          - qcom,pmi8998-wled
+          - qcom,pm660l-wled
+          - qcom,pm6150l-wled
+          - qcom,pm8150l-wled
+      - items:
+          - const: qcom,pm7325b-wled
+          - const: qcom,pm8150l-wled
 
   reg:
     minItems: 1
@@ -96,10 +100,8 @@ properties:
 
   qcom,ovp-millivolt:
     description: |
-      Over-voltage protection limit. This property is for WLED4 only.
+      Over-voltage protection limit, for WLED4 and WLED5.
     $ref: /schemas/types.yaml#/definitions/uint32
-    minimum: 17800
-    maximum: 31100
 
   qcom,num-strings:
     description: |
@@ -197,26 +199,62 @@ allOf:
         reg:
           minItems: 2
 
-        qcom,current-boost-limit:
-          enum: [ 105, 280, 450, 620, 970, 1150, 1300, 1500 ]
-          default: 970
-
         qcom,switching-freq:
           default: 800
 
         qcom,num-strings:
           enum: [ 1, 2, 3, 4 ]
 
-        interrupts:
-          minItems: 2
-
-        interrupt-names:
-          minItems: 2
   - if:
       properties:
         compatible:
           contains:
             enum:
+              - qcom,pmi8950-wled
+              - qcom,pmi8994-wled
+              - qcom,pmi8998-wled
+              - qcom,pm660l-wled
+
+    then:
+      properties:
+        qcom,current-boost-limit:
+          enum: [ 105, 280, 450, 620, 970, 1150, 1300, 1500 ]
+          default: 970
+
+        interrupts:
+          minItems: 2
+
+        interrupt-names:
+          minItems: 2
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,pm6150l-wled
+              - qcom,pm8150l-wled
+
+    then:
+      properties:
+        qcom,current-boost-limit:
+          enum: [ 525, 700, 875, 1050, 1225, 1400, 1575, 1750 ]
+
+        qcom,ovp-millivolt:
+          enum: [ 38500, 37000, 35500, 34000, 32500, 31000, 29500, 28000,
+                  26500, 25000, 23500, 22000, 20500, 19000, 17500, 16000 ]
+
+        interrupts:
+          minItems: 1
+
+        interrupt-names:
+          minItems: 1
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,pm6150l-wled
               - qcom,pm8150l-wled
 
     then:
@@ -253,7 +291,16 @@ allOf:
           enum: [ 17800, 19400, 29500, 31000 ]
           default: 29500
 
-    else:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,pm8941-wled
+              - qcom,pmi8998-wled
+              - qcom,pm660l-wled
+
+    then:
       properties:
         qcom,ovp-millivolt:
           enum: [ 18100, 19600, 29600, 31100 ]
