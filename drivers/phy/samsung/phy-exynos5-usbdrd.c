@@ -509,6 +509,7 @@ struct exynos5_usbdrd_phy_drvdata {
  * @regulators: regulators for phy
  * @sw: TypeC orientation switch handle
  * @orientation: TypeC connector orientation - normal or flipped
+ * @orientation_known: TypeC connector orientation has been reported
  * @pipe3_ready: the PIPE3 phy is initialized, its lanes muxed for
  *		 @pipe3_orientation
  * @pipe3_orientation: TypeC connector orientation the PIPE3 lanes are muxed
@@ -536,6 +537,7 @@ struct exynos5_usbdrd_phy {
 
 	struct typec_switch_dev *sw;
 	enum typec_orientation orientation;
+	bool orientation_known;
 	bool pipe3_ready;
 	enum typec_orientation pipe3_orientation;
 };
@@ -1582,7 +1584,11 @@ static int exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 	reg |= FIELD_PREP(LINKCTRL_BUS_FILTER_BYPASS, 0xf);
 	writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
 
-	if (!phy_drd->sw) {
+	/*
+	 * Until the Type-C switch reports an orientation, force VBUS valid so
+	 * the controller can initialize before the TCPC driver has probed.
+	 */
+	if (!phy_drd->sw || !phy_drd->orientation_known) {
 		reg = readl(regs_base + EXYNOS850_DRD_UTMI);
 		reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
 		writel(reg, regs_base + EXYNOS850_DRD_UTMI);
@@ -1922,6 +1928,7 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 		}
 
 		phy_drd->orientation = orientation;
+		phy_drd->orientation_known = true;
 
 		/*
 		 * The PIPE3 phy muxes the SuperSpeed lanes at init. When it was
