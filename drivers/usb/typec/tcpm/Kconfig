@@ -75,6 +75,16 @@ config TYPEC_FUSB302
 	  Type-C Port Controller Manager to provide USB PD and USB
 	  Type-C functionalities.
 
+config TYPEC_SM5714
+	tristate "Silicon Mitus SM5714 USB Type-C and PD driver"
+	depends on I2C
+	depends on CHARGER_SM5714
+	select REGMAP_I2C
+	help
+	  The USB Type-C block of the Silicon Mitus SM5714, which works with
+	  Type-C Port Controller Manager to provide USB PD and USB Type-C
+	  functionalities, as in the Samsung Galaxy Tab S9 Ultra.
+
 config TYPEC_WCOVE
 	tristate "Intel WhiskeyCove PMIC USB Type-C PHY driver"
 	depends on ACPI
