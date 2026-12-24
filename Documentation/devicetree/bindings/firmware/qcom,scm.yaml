@@ -258,12 +258,8 @@ allOf:
         interrupts: false
   - if:
       not:
-        properties:
-          compatible:
-            contains:
-              enum:
-                - qcom,scm-sa8255p
-                - qcom,scm-sa8775p
+        required:
+          - memory-region-names
     then:
       properties:
         memory-region: false
