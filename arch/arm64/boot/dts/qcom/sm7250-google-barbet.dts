@@ -815,6 +815,10 @@
 		reset-gpios = <&pm7250b_gpios 1 GPIO_ACTIVE_HIGH>;
 		ti,rated-voltage = /bits/ 8 <109>;
 		ti,odclamp-voltage = /bits/ 8 <161>;
+		/* As stock: open loop at 155 Hz, drive time for 172 Hz */
+		ti,lra-frequency-hz = <172>;
+		ti,ol-lra-frequency-hz = <155>;
+		ti,open-loop;
 	};
 
 	speaker_amp: tas256x@4c {
