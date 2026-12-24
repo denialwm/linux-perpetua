@@ -52,15 +52,16 @@ properties:
 
   clocks:
     minItems: 1
-    maxItems: 2
+    maxItems: 3
 
   clock-names:
     items:
       enum:
         - cam
         - int
+        - mif
     minItems: 1
-    maxItems: 2
+    maxItems: 3
 
   phys:
     maxItems: 1
@@ -138,8 +139,8 @@ examples:
         interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>,
                      <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
         interrupt-names = "link", "wdma";
-        clocks = <&acpm_ipc 1>, <&acpm_ipc 2>;
-        clock-names = "cam", "int";
+        clocks = <&acpm_ipc 10>, <&acpm_ipc 1>, <&acpm_ipc 0>;
+        clock-names = "cam", "int", "mif";
         phys = <&csis_dcphy 1>;
         google,csis-link = <1>;
         google,wdma-context = <0>;
