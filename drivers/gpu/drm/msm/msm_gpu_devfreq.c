@@ -568,10 +568,15 @@ void msm_devfreq_active(struct msm_gpu *gpu)
 	 * If we've been idle for a significant fraction of a polling
 	 * interval, then we won't meet the threshold of busyness for
 	 * the governor to ramp up the freq.. so give some boost
+	 *
+	 * Not on top of a minimum clock someone holds: that already is the
+	 * clock to start from, and a late frame raises it at its deadline.
+	 * Doubling it sent every lone frame, a key press or a cursor's blink,
+	 * to the top OPP for a polling window.
 	 */
-	if (idle_time > msm_devfreq_profile.polling_ms) {
+	if (idle_time > msm_devfreq_profile.polling_ms &&
+	    !dev_pm_qos_read_value(&gpu->pdev->dev, DEV_PM_QOS_MIN_FREQUENCY))
 		msm_devfreq_boost(gpu, 2);
-	}
 }
 
 
