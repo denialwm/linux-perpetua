@@ -41,6 +41,9 @@
 
 &camcc {
 	compatible = "qcom,sm8475-camcc";
+
+	interconnects = <&mmss_noc MASTER_CAMNOC_HF QCOM_ICC_TAG_ALWAYS
+			 &mmss_noc SLAVE_MNOC_HF_MEM_NOC QCOM_ICC_TAG_ALWAYS>;
 };
 
 &dispcc {
