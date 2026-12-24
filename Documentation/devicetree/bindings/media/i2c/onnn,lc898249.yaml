@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/onnn,lc898249.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: onsemi LC898249 and LC898262 voice coil lens actuators
+
+maintainers:
+  - Zenfone 9 mainline port <zf9-mainline@localhost>
+
+description:
+  Closed-loop voice coil motor drivers for camera autofocus, controlled over
+  I2C. The lens target is a 10-bit position.
+
+properties:
+  compatible:
+    enum:
+      - onnn,lc898249
+      - onnn,lc898262
+
+  reg:
+    maxItems: 1
+
+  vdd-supply:
+    description: Voice coil driver supply.
+
+  vio-supply:
+    description: I2C interface supply, which also powers the bus pull-ups.
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+  - vio-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        lens@72 {
+            compatible = "onnn,lc898262";
+            reg = <0x72>;
+            vdd-supply = <&vreg_cam_vaf>;
+            vio-supply = <&vreg_cam_io>;
+        };
+    };
+...

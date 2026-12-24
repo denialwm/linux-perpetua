@@ -399,6 +399,13 @@ config VIDEO_IMX586
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx586.
 
+config VIDEO_IMX663
+	tristate "Sony IMX663 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX663 camera.
+
+
 config VIDEO_IMX709
 	tristate "Sony IMX709 sensor support"
 	depends on GPIOLIB
@@ -1216,6 +1223,15 @@ config VIDEO_AD5820
 	help
 	  This is a driver for the AD5820 camera lens voice coil.
 	  It is used for example in Nokia N900 (RX-51).
+
+config VIDEO_LC898249
+	tristate "onsemi LC898249/LC898262 lens voice coil support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	help
+	  This is a driver for the onsemi LC898249 and LC898262 VCM lens
+	  actuators.
 
 config VIDEO_LC898217
 	tristate "ON Semiconductor LC898217/LC898217XC lens voice coil support"
