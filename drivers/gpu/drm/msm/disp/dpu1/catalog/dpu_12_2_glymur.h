@@ -204,18 +204,22 @@ static const struct dpu_dspp_cfg glymur_dspp[] = {
 		.name = "dspp_0", .id = DSPP_0,
 		.base = 0x54000, .len = 0x1800,
 		.sblk = &sm8750_dspp_sblk,
+		.ltm_base = 0x69300,
 	}, {
 		.name = "dspp_1", .id = DSPP_1,
 		.base = 0x56000, .len = 0x1800,
 		.sblk = &sm8750_dspp_sblk,
+		.ltm_base = 0x6a300,
 	}, {
 		.name = "dspp_2", .id = DSPP_2,
 		.base = 0x58000, .len = 0x1800,
 		.sblk = &sm8750_dspp_sblk,
+		.ltm_base = 0x6b300,
 	}, {
 		.name = "dspp_3", .id = DSPP_3,
 		.base = 0x5a000, .len = 0x1800,
 		.sblk = &sm8750_dspp_sblk,
+		.ltm_base = 0x6c300,
 	}, {
 		.name = "dspp_4", .id = DSPP_4,
 		.base = 0x5c000, .len = 0x1800,

@@ -36,6 +36,18 @@
 #define GC_C1_INDEX_OFF 0x10
 #define GC_C2_INDEX_OFF 0x18
 
+/* DSPP_LTM (offsets relative to ltm_base) */
+#define LTM_MODE_OFF		0x04
+#define LTM_VLUT_ADDR_OFF	0x38
+#define LTM_VLUT_DATA_OFF	0x3c
+#define LTM_VLUT_SWAP_OFF	0x5c
+#define LTM_ROI_X_OFF		0xb0
+#define LTM_ROI_Y_OFF		0xb4
+
+#define LTM_MODE_EN		BIT(0)
+#define LTM_MODE_VLUT_EN	BIT(1)
+#define LTM_VLUT_SWAP_EN	BIT(0)
+
 static void dpu_setup_dspp_pcc(struct dpu_hw_dspp *ctx,
 		struct dpu_hw_pcc_cfg *cfg)
 {
@@ -115,6 +127,43 @@ static void dpu_setup_dspp_gc(struct dpu_hw_dspp *ctx,
 	DPU_REG_WRITE(&ctx->hw, base, reg);
 }
 
+static void dpu_setup_dspp_ltm(struct dpu_hw_dspp *ctx,
+			       const struct dpu_hw_ltm_cfg *cfg)
+{
+	u32 row, col, val, x_end, y_end;
+
+	if (!ctx || !ctx->ltm_hw.blk_addr)
+		return;
+
+	if (!cfg) {
+		DRM_DEBUG_DRIVER("disable ltm feature\n");
+		DPU_REG_WRITE(&ctx->ltm_hw, LTM_MODE_OFF, 0);
+		return;
+	}
+
+	x_end = cfg->width ? cfg->width - 1 : 0;
+	y_end = cfg->height ? cfg->height - 1 : 0;
+	DPU_REG_WRITE(&ctx->ltm_hw, LTM_ROI_X_OFF, x_end << 16);
+	DPU_REG_WRITE(&ctx->ltm_hw, LTM_ROI_Y_OFF, y_end << 16);
+
+	for (row = 0; row < DPU_LTM_VLUT_ROWS; row++) {
+		for (col = 0; col < DPU_LTM_VLUT_COLS; col++) {
+			u32 addr = ((row & 0x1f) << 8) | (col & 0xff);
+
+			DPU_REG_WRITE(&ctx->ltm_hw, LTM_VLUT_ADDR_OFF, addr);
+			DPU_REG_WRITE(&ctx->ltm_hw, LTM_VLUT_DATA_OFF,
+				      cfg->vlut[row * DPU_LTM_VLUT_COLS + col]);
+		}
+	}
+
+	val = DPU_REG_READ(&ctx->ltm_hw, LTM_VLUT_SWAP_OFF);
+	DPU_REG_WRITE(&ctx->ltm_hw, LTM_VLUT_SWAP_OFF, val | LTM_VLUT_SWAP_EN);
+
+	/* Enable VLUT-only mode; keep histogram DMA (BIT(2)) disabled */
+	DPU_REG_WRITE(&ctx->ltm_hw, LTM_MODE_OFF,
+		      LTM_MODE_EN | LTM_MODE_VLUT_EN);
+}
+
 /**
  * dpu_hw_dspp_init() - Initializes the DSPP hw driver object.
  * should be called once before accessing every DSPP.
@@ -146,6 +195,11 @@ struct dpu_hw_dspp *dpu_hw_dspp_init(struct drm_device *dev,
 		c->ops.setup_pcc = dpu_setup_dspp_pcc;
 	if (c->cap->sblk->gc.base)
 		c->ops.setup_gc = dpu_setup_dspp_gc;
+	if (cfg->ltm_base) {
+		c->ltm_hw.blk_addr = addr + cfg->ltm_base;
+		c->ltm_hw.log_mask = DPU_DBG_MASK_DSPP;
+		c->ops.setup_ltm = dpu_setup_dspp_ltm;
+	}
 
 	return c;
 }
