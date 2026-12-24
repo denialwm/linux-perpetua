@@ -1267,6 +1267,9 @@ struct qmp_phy_cfg {
 
 	/* true, if PCS block has no separate SW_RESET register */
 	bool no_pcs_sw_reset;
+
+	/* true, if the TX lines are pulled down while the PHY has no power */
+	bool has_tx_pull_down;
 };
 
 struct qmp_ufs {
@@ -1877,6 +1880,7 @@ static const struct qmp_phy_cfg sm8550_ufsphy_cfg = {
 	.vreg_list		= sm8550_ufsphy_vreg_l,
 	.num_vregs		= ARRAY_SIZE(sm8550_ufsphy_vreg_l),
 	.regs			= ufsphy_v6_regs_layout,
+	.has_tx_pull_down	= true,
 };
 
 static const struct qmp_phy_cfg sm8650_ufsphy_cfg = {
@@ -2140,6 +2144,28 @@ static void qmp_ufs_init_registers(struct qmp_ufs *qmp, const struct qmp_phy_cfg
 		qmp_ufs_init_all(qmp, &cfg->tbls_hs_b);
 }
 
+/*
+ * With this bit the receiver pulls the TX lines down. The vendor's driver sets
+ * it before the analog supplies go, and clears it when the clocks are back.
+ */
+static void qmp_ufs_tx_pull_down(struct qmp_ufs *qmp, bool enable)
+{
+	const struct qmp_phy_cfg *cfg = qmp->cfg;
+
+	if (!cfg->has_tx_pull_down)
+		return;
+
+	if (enable) {
+		qphy_setbits(qmp->rx, QSERDES_UFS_V6_RX_INTERFACE_MODE, BIT(6));
+		if (cfg->lanes >= 2)
+			qphy_setbits(qmp->rx2, QSERDES_UFS_V6_RX_INTERFACE_MODE, BIT(6));
+	} else {
+		qphy_clrbits(qmp->rx, QSERDES_UFS_V6_RX_INTERFACE_MODE, BIT(6));
+		if (cfg->lanes >= 2)
+			qphy_clrbits(qmp->rx2, QSERDES_UFS_V6_RX_INTERFACE_MODE, BIT(6));
+	}
+}
+
 static int qmp_ufs_power_on(struct phy *phy)
 {
 	struct qmp_ufs *qmp = phy_get_drvdata(phy);
@@ -2157,6 +2183,7 @@ static int qmp_ufs_power_on(struct phy *phy)
 	if (ret)
 		goto err_disable_regulators;
 
+	qmp_ufs_tx_pull_down(qmp, false);
 	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
 	return 0;
 
@@ -2210,6 +2237,7 @@ static int qmp_ufs_power_off(struct phy *phy)
 	/* Put PHY into POWER DOWN state: active low */
 	qphy_clrbits(qmp->pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
 			SW_PWRDN);
+	qmp_ufs_tx_pull_down(qmp, true);
 
 	clk_bulk_disable_unprepare(qmp->num_clks, qmp->clks);
 
