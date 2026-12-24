@@ -14,6 +14,7 @@
  */
 #include <linux/atomic.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/freezer.h>
 #include <linux/fs.h>
@@ -33,6 +34,7 @@
 
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
+#include <linux/soc/qcom/mdt_loader.h>
 
 #include <uapi/linux/fpc_qsee.h>
 
@@ -53,14 +55,27 @@
 #define FPC_TRANSFER_SIZE	64
 #define FPC_TIMEOUT_MS		2000
 
+struct fpc_qsee_variant {
+	bool split_firmware;
+	bool req_len_from_user;
+	bool status_from_rsp;
+	bool cycle_vdd;
+	u32 build_info_size_word;
+	u32 build_info_data_offset;
+};
+
 struct fpc_qsee {
 	struct device *dev;
+	const struct fpc_qsee_variant *variant;
 	struct miscdevice cmd_misc;
 	struct miscdevice lst_misc;
 	struct gpio_desc *reset;
 	struct gpio_desc *irq;
 	struct regulator *vdd;
 	bool vdd_on;
+	bool powered;
+	struct mutex power_lock;
+	unsigned int cmd_users;
 	int irq_num;
 
 	struct mutex cmd_lock;		/* one command page at a time */
@@ -99,10 +114,64 @@ struct fpc_qsee {
 	bool started;
 };
 
+static int fpc_vdd_enable(struct fpc_qsee *d)
+{
+	int ret;
+
+	if (!d->vdd || d->vdd_on)
+		return 0;
+	ret = regulator_enable(d->vdd);
+	if (ret)
+		return ret;
+	d->vdd_on = true;
+	return 0;
+}
+
+static void fpc_vdd_disable(struct fpc_qsee *d)
+{
+	if (!d->vdd || !d->vdd_on)
+		return;
+	regulator_disable(d->vdd);
+	d->vdd_on = false;
+}
+
+static int fpc_start_ta(struct fpc_qsee *d);
+static void fpc_stop_ta(struct fpc_qsee *d);
+
 static int fpc_cmd_open(struct inode *inode, struct file *file)
 {
 	struct fpc_qsee *d = container_of(file->private_data, struct fpc_qsee, cmd_misc);
+	int ret = 0;
 
+	if (d->variant->cycle_vdd) {
+		mutex_lock(&d->power_lock);
+		if (!d->cmd_users) {
+			ret = fpc_vdd_enable(d);
+			if (!ret) {
+				/* Match the sensor power-up sequence: assert reset,
+				 * release it, then let the sensor settle.
+				 */
+				gpiod_set_value_cansleep(d->reset, 1);
+				usleep_range(10000, 12000);
+				gpiod_set_value_cansleep(d->reset, 0);
+				msleep(20);
+				d->powered = true;
+			}
+			if (!ret && !d->started) {
+				ret = fpc_start_ta(d);
+				if (ret) {
+					gpiod_set_value_cansleep(d->reset, 1);
+					fpc_vdd_disable(d);
+					d->powered = false;
+				}
+			}
+		}
+		if (!ret)
+			d->cmd_users++;
+		mutex_unlock(&d->power_lock);
+		if (ret)
+			return ret;
+	}
 	file->private_data = d;
 	atomic_inc(&d->open_count);
 	return 0;
@@ -112,8 +181,23 @@ static int fpc_cmd_release(struct inode *inode, struct file *file)
 {
 	struct fpc_qsee *d = file->private_data;
 
-	/* Leave the sensor held in reset; the next operation releases it. */
-	gpiod_set_value_cansleep(d->reset, 1);
+	if (d->variant->cycle_vdd) {
+		mutex_lock(&d->power_lock);
+		if (d->cmd_users && !--d->cmd_users) {
+			/* Drop the TA session so a failed command cannot leave
+			 * state behind for the next opener, then leave the
+			 * sensor held in reset and unpowered.
+			 */
+			fpc_stop_ta(d);
+			gpiod_set_value_cansleep(d->reset, 1);
+			fpc_vdd_disable(d);
+			d->powered = false;
+		}
+		mutex_unlock(&d->power_lock);
+	} else {
+		/* Leave the sensor held in reset; the next operation releases it. */
+		gpiod_set_value_cansleep(d->reset, 1);
+	}
 	if (atomic_dec_and_test(&d->open_count))
 		wake_up_all(&d->open_wq);
 	return 0;
@@ -171,7 +255,7 @@ static int fpc_pm_notify(struct notifier_block *nb, unsigned long action, void *
 }
 
 static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void *out,
-			size_t out_len)
+			size_t out_len, s32 *ta_status)
 {
 	phys_addr_t phys;
 	int ret;
@@ -191,13 +275,17 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void 
 		mutex_unlock(&d->cmd_lock);
 		return -EINVAL;
 	}
-	d->req[0] = FPC_QSEE_PAGE_SIZE;
+	d->req[0] = d->variant->req_len_from_user ? in_len : FPC_QSEE_PAGE_SIZE;
 	d->req[1] = (u32)phys;
 	ret = qcom_scm_qseecom_app_send_cb(d->app_id, d->req, FPC_TRANSFER_SIZE,
 					   d->rsp, FPC_TRANSFER_SIZE,
 					   fpc_listener_serve, d);
-	if (!ret)
+	if (!ret) {
+		if (ta_status)
+			*ta_status = d->variant->status_from_rsp ? (s32)d->rsp[0] :
+				(s32)d->sh[2];
 		memcpy(out, d->sh, out_len);
+	}
 	mutex_unlock(&d->cmd_lock);
 	return ret;
 }
@@ -205,15 +293,23 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void 
 static void fpc_build_info(struct fpc_qsee *d)
 {
 	u32 *page = kzalloc(FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+	u32 length;
+	s32 status;
 
 	if (!page)
 		return;
 	page[0] = 0x0c;
 	page[1] = 0x01;
-	page[4] = 1024;
-	if (!fpc_transfer(d, page, FPC_QSEE_PAGE_SIZE, page, FPC_QSEE_PAGE_SIZE) &&
-	    !page[2])
-		dev_info(d->dev, "build info: %.*s\n", 200, (char *)page + 20);
+	page[d->variant->build_info_size_word] = 1024;
+	if (!fpc_transfer(d, page, FPC_QSEE_PAGE_SIZE, page, FPC_QSEE_PAGE_SIZE,
+			  &status)) {
+		length = page[d->variant->build_info_size_word];
+		if (length > 200)
+			length = 200;
+		if (!status)
+			dev_info(d->dev, "build info: %.*s\n", length,
+				 (char *)page + d->variant->build_info_data_offset);
+	}
 	kfree(page);
 }
 
@@ -225,6 +321,7 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 	switch (cmd) {
 	case FPC_QSEE_IOC_CMD: {
 		struct fpc_qsee_cmd *c;
+		s32 status = 0;
 		int ret;
 
 		c = memdup_user(argp, sizeof(*c));
@@ -234,8 +331,9 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 			kfree(c);
 			return -EINVAL;
 		}
-		ret = fpc_transfer(d, c->data, c->size, c->data, FPC_QSEE_PAGE_SIZE);
-		c->status = ret ? ret : (s32)((u32 *)c->data)[0];
+		ret = fpc_transfer(d, c->data, c->size, c->data,
+				   FPC_QSEE_PAGE_SIZE, &status);
+		c->status = ret ? ret : status;
 		if (!ret && copy_to_user(argp, c, sizeof(*c)))
 			ret = -EFAULT;
 		kfree(c);
@@ -248,8 +346,8 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		if (copy_from_user(&q, argp, sizeof(q)))
 			return -EFAULT;
 		if (!q.timeout_ms) {
+			q.pending = d->irq_seen ? 1 : 0;
 			d->irq_seen = false;
-			q.pending = 0;
 			return copy_to_user(argp, &q, sizeof(q)) ? -EFAULT : 0;
 		}
 		/* A finger already on the sensor raises no new edge. */
@@ -258,6 +356,8 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		left = wait_event_interruptible_timeout(d->irq_wq, d->irq_seen,
 						      msecs_to_jiffies(q.timeout_ms));
 		q.pending = d->irq_seen ? 1 : 0;
+		if (left > 0)
+			d->irq_seen = false;
 		if (copy_to_user(argp, &q, sizeof(q)))
 			return -EFAULT;
 		return left < 0 ? left : 0;
@@ -483,6 +583,115 @@ static void fpc_free_buffers(struct fpc_qsee *d)
 	}
 }
 
+static int fpc_listener_setup(struct fpc_qsee *d);
+
+static int fpc_start_ta(struct fpc_qsee *d)
+{
+	const char *firmware;
+	const struct firmware *fw;
+	void *image = NULL;
+	ssize_t image_len;
+	int ret;
+
+	if (d->started)
+		return 0;
+
+	ret = device_property_read_string(d->dev, "firmware-name", &firmware);
+	if (ret)
+		return ret;
+
+	if (!d->pool) {
+		struct qcom_tzmem_pool_config cfg = {
+			.policy = QCOM_TZMEM_POLICY_STATIC,
+			.initial_size = 1024 * 1024,
+			.max_size = 1024 * 1024,
+		};
+
+		d->pool = qcom_tzmem_pool_new(&cfg);
+		if (IS_ERR(d->pool)) {
+			ret = PTR_ERR(d->pool);
+			d->pool = NULL;
+			goto err;
+		}
+	}
+
+	/*
+	 * Register the host services before the application starts, the order
+	 * the listener was first verified in: the TA asks for them as soon as
+	 * it touches its database.  The command buffers come after them, so
+	 * the GPFS buffer keeps the pool base.
+	 */
+	ret = fpc_listener_setup(d);
+	if (ret)
+		goto err_listener;
+
+	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+	if (!d->req || !d->rsp || !d->sh) {
+		ret = -ENOMEM;
+		goto err_listener;
+	}
+
+	ret = request_firmware(&fw, firmware, d->dev);
+	if (ret) {
+		dev_err_probe(d->dev, ret, "cannot load %s\n", firmware);
+		goto err_listener;
+	}
+	if (!d->variant->split_firmware) {
+		ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size,
+						 &d->app_id,
+						 fpc_listener_serve, d);
+	} else {
+		image_len = qcom_mdt_get_image_size(fw);
+		if (image_len < 0) {
+			ret = image_len;
+		} else {
+			image = kvzalloc(image_len, GFP_KERNEL);
+			if (!image) {
+				ret = -ENOMEM;
+			} else {
+				image_len = qcom_mdt_read_image(d->dev, fw,
+								firmware, image,
+								image_len);
+				if (image_len < 0)
+					ret = image_len;
+				else
+					ret = qcom_scm_qseecom_app_start(image,
+									 fw->size,
+									 image_len,
+									 &d->app_id,
+									 fpc_listener_serve,
+									 d);
+			}
+		}
+	}
+	kvfree(image);
+	release_firmware(fw);
+	if (ret) {
+		dev_err_probe(d->dev, ret, "cannot start %s\n", firmware);
+		goto err_listener;
+	}
+	d->started = true;
+	dev_info(d->dev, "%s started, app id %u\n", firmware, d->app_id);
+	fpc_build_info(d);
+	return 0;
+
+err_listener:
+	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
+		if (d->lst_registered[i]) {
+			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
+			d->lst_registered[i] = false;
+		}
+	fpc_free_buffers(d);
+err:
+	if (d->pool) {
+		qcom_tzmem_pool_free(d->pool);
+		d->pool = NULL;
+	}
+	return ret;
+}
+
 static int fpc_listener_setup(struct fpc_qsee *d)
 {
 	/*
@@ -549,21 +758,46 @@ err:
 	fpc_free_buffers(d);
 	return ret;
 }
+static ssize_t power_state_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct miscdevice *misc = dev_get_drvdata(dev);
+	struct fpc_qsee *d = container_of(misc, struct fpc_qsee, cmd_misc);
+	bool powered;
+
+	mutex_lock(&d->power_lock);
+	powered = d->powered;
+	mutex_unlock(&d->power_lock);
+
+	return sysfs_emit(buf, "%s\n", powered ? "on" : "off");
+}
+static DEVICE_ATTR_RO(power_state);
+
+static struct attribute *fpc_qsee_attrs[] = {
+	&dev_attr_power_state.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(fpc_qsee);
 
 static int fpc_probe(struct platform_device *pdev)
 {
 	struct fpc_qsee *d;
-	const char *firmware;
-	const struct firmware *fw;
+	const struct fpc_qsee_variant *variant;
 	int ret;
+
+	variant = device_get_match_data(&pdev->dev);
+	if (!variant)
+		return -EINVAL;
 
 	d = devm_kzalloc(&pdev->dev, sizeof(*d), GFP_KERNEL);
 	if (!d)
 		return -ENOMEM;
 	d->dev = &pdev->dev;
+	d->variant = variant;
 	platform_set_drvdata(pdev, d);
 	mutex_init(&d->cmd_lock);
 	mutex_init(&d->lst_lock);
+	mutex_init(&d->power_lock);
 	init_completion(&d->lst_done);
 	init_waitqueue_head(&d->irq_wq);
 	init_waitqueue_head(&d->lst_wq);
@@ -595,72 +829,19 @@ static int fpc_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, PTR_ERR(d->vdd),
 					     "cannot get vdd\n");
 		d->vdd = NULL;
-	} else {
+	} else if (!d->variant->cycle_vdd) {
 		ret = regulator_enable(d->vdd);
 		if (ret)
 			return dev_err_probe(&pdev->dev, ret, "cannot enable vdd\n");
 		d->vdd_on = true;
+		d->powered = true;
 	}
-
-	ret = device_property_read_string(&pdev->dev, "firmware-name", &firmware);
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret, "no firmware-name\n");
-
-	{
-		struct qcom_tzmem_pool_config cfg = {
-			.policy = QCOM_TZMEM_POLICY_STATIC,
-			.initial_size = 1024 * 1024,
-			.max_size = 1024 * 1024,
-		};
-
-		d->pool = devm_qcom_tzmem_pool_new(&pdev->dev, &cfg);
-		if (IS_ERR(d->pool)) {
-			ret = PTR_ERR(d->pool);
-			goto err_pool;
-		}
-	}
-
-	/*
-	 * Register the host services before the application starts, the order
-	 * the listener was first verified in: the TA asks for them as soon as
-	 * it touches its database.  The command buffers come after them, so
-	 * the GPFS buffer keeps the pool base.
-	 */
-	ret = fpc_listener_setup(d);
-	if (ret) {
-		dev_err_probe(&pdev->dev, ret, "cannot register listener %#x\n",
-			      FPC_FS_LISTENER_ID);
-		goto err_pool;
-	}
-
-	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
-	if (!d->req || !d->rsp || !d->sh) {
-		ret = -ENOMEM;
-		goto err_listener;
-	}
-
-	ret = request_firmware(&fw, firmware, &pdev->dev);
-	if (ret) {
-		dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
-		goto err_listener;
-	}
-	ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size, &d->app_id,
-					 fpc_listener_serve, d);
-	release_firmware(fw);
-	if (ret) {
-		dev_err_probe(&pdev->dev, ret, "cannot start %s\n", firmware);
-		goto err_listener;
-	}
-	d->started = true;
-	dev_info(&pdev->dev, "%s started, app id %u\n", firmware, d->app_id);
-	fpc_build_info(d);
 
 	d->cmd_misc = (struct miscdevice) {
 		.minor = MISC_DYNAMIC_MINOR,
 		.name = "fpc_qsee",
 		.fops = &fpc_cmd_fops,
+		.groups = fpc_qsee_groups,
 		.mode = 0600,
 	};
 	d->lst_misc = (struct miscdevice) {
@@ -672,31 +853,47 @@ static int fpc_probe(struct platform_device *pdev)
 	d->pm_nb.notifier_call = fpc_pm_notify;
 	ret = register_pm_notifier(&d->pm_nb);
 	if (ret)
-		goto err_started;
+		goto err_pool;
 	ret = misc_register(&d->cmd_misc);
 	if (ret)
 		goto err_pm;
 	ret = misc_register(&d->lst_misc);
 	if (ret)
 		goto err_cmd;
+
+	if (!d->variant->cycle_vdd) {
+		ret = fpc_start_ta(d);
+		if (ret)
+			goto err_lst;
+	}
 	return 0;
 
+err_lst:
+	misc_deregister(&d->lst_misc);
 err_cmd:
 	misc_deregister(&d->cmd_misc);
 err_pm:
 	unregister_pm_notifier(&d->pm_nb);
-err_started:
+err_pool:
+	fpc_vdd_disable(d);
+	return ret;
+}
+
+static void fpc_stop_ta(struct fpc_qsee *d)
+{
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
-err_listener:
+	d->started = false;
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
-		if (d->lst_registered[i])
+		if (d->lst_registered[i]) {
 			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
-err_pool:
+			d->lst_registered[i] = false;
+		}
 	fpc_free_buffers(d);
-	if (d->vdd_on)
-		regulator_disable(d->vdd);
-	return ret;
+	if (d->pool) {
+		qcom_tzmem_pool_free(d->pool);
+		d->pool = NULL;
+	}
 }
 
 static void fpc_remove(struct platform_device *pdev)
@@ -710,18 +907,27 @@ static void fpc_remove(struct platform_device *pdev)
 	misc_deregister(&d->lst_misc);
 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
 	unregister_pm_notifier(&d->pm_nb);
-	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
-	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
-		if (d->lst_registered[i])
-			qcom_scm_qseecom_listener_unregister(d->lst_id[i]);
-	fpc_free_buffers(d);
-	if (d->vdd_on)
-		regulator_disable(d->vdd);
+	fpc_stop_ta(d);
+	fpc_vdd_disable(d);
 }
 
+static const struct fpc_qsee_variant fpc1020_variant = {
+	.build_info_size_word = 4,
+	.build_info_data_offset = 20,
+};
+
+static const struct fpc_qsee_variant fpc1264_variant = {
+	.split_firmware = true,
+	.req_len_from_user = true,
+	.status_from_rsp = true,
+	.cycle_vdd = true,
+	.build_info_size_word = 5,
+	.build_info_data_offset = 24,
+};
+
 static const struct of_device_id fpc_of_match[] = {
-	{ .compatible = "fpc,fpc1020" },
+	{ .compatible = "fpc,fpc1020", .data = &fpc1020_variant },
+	{ .compatible = "fpc,fpc1264", .data = &fpc1264_variant },
 	{}
 };
 MODULE_DEVICE_TABLE(of, fpc_of_match);
@@ -737,5 +943,5 @@ static struct platform_driver fpc_driver = {
 module_platform_driver(fpc_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("FPC1020 QSEECOM trusted-application loader and client");
+MODULE_DESCRIPTION("FPC1020/FPC1264 QSEECOM trusted-application loader and client");
 MODULE_AUTHOR("Bronson Mathews");
