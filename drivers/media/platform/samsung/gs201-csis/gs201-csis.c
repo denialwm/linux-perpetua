@@ -140,6 +140,8 @@ struct gs201_csis {
 	void __iomem *wdma;
 	void __iomem *ebuf_regs;	/* optional, shared */
 	struct phy *phy;
+	struct clk *mif_clk;
+	unsigned long mif_rest;
 	struct clk *cam_clk;		/* optional: ACPM CAM DVFS domain */
 	struct clk *int_clk;		/* optional: ACPM INT (bus) DVFS domain */
 	unsigned long cam_rate_old;
@@ -1174,6 +1176,18 @@ static void gs201_csis_return_all(struct gs201_csis *csis,
 	spin_unlock_irqrestore(&csis->slock, flags);
 }
 
+/* At 1352 MHz WDMA can hit LASTADDR before completing a frame. */
+#define CSIS_MIF_HZ 2028000000UL
+
+/* Dropping the floor alone can leave ACPM at the capture rate. */
+static void gs201_csis_mif_release(struct gs201_csis *csis)
+{
+	clk_set_min_rate(csis->mif_clk, 0);
+	if (csis->mif_rest && csis->mif_rest < CSIS_MIF_HZ &&
+	    clk_get_rate(csis->mif_clk) == CSIS_MIF_HZ)
+		clk_set_rate(csis->mif_clk, csis->mif_rest);
+}
+
 static int gs201_csis_start_streaming(struct vb2_queue *vq, unsigned int count)
 {
 	struct gs201_csis *csis = vb2_get_drv_priv(vq);
@@ -1201,6 +1215,12 @@ static int gs201_csis_start_streaming(struct vb2_queue *vq, unsigned int count)
 	if (ret)
 		goto err_pipeline;
 
+	csis->mif_rest = clk_get_rate(csis->mif_clk);
+	ret = clk_set_min_rate(csis->mif_clk, CSIS_MIF_HZ);
+	if (ret) {
+		gs201_csis_unroute(csis);
+		goto err_pipeline;
+	}
 	gs201_csis_dvfs_vote(csis, csis->int_clk, "INT", CSIS_INT_KHZ, &csis->int_rate_old);
 	gs201_csis_wdma_start(csis);
 
@@ -1212,6 +1232,7 @@ static int gs201_csis_start_streaming(struct vb2_queue *vq, unsigned int count)
 
 err_wdma:
 	gs201_csis_wdma_stop(csis);
+	gs201_csis_mif_release(csis);
 	gs201_csis_dvfs_restore(csis->int_clk, &csis->int_rate_old);
 	gs201_csis_unroute(csis);
 err_pipeline:
@@ -1253,6 +1274,7 @@ static void gs201_csis_stop_streaming(struct vb2_queue *vq)
 	spin_unlock_irqrestore(&csis->slock, flags);
 	v4l2_subdev_disable_streams(&csis->sd, CSIS_PAD_SOURCE, BIT(0));
 	gs201_csis_wdma_stop(csis);
+	gs201_csis_mif_release(csis);
 	gs201_csis_dvfs_restore(csis->int_clk, &csis->int_rate_old);
 	gs201_csis_unroute(csis);
 	video_device_pipeline_stop(&csis->vdev);
@@ -1679,6 +1701,9 @@ static int gs201_csis_probe(struct platform_device *pdev)
 			return -ENOMEM;
 	}
 
+	csis->mif_clk = devm_clk_get_optional(dev, "mif");
+	if (IS_ERR(csis->mif_clk))
+		return dev_err_probe(dev, PTR_ERR(csis->mif_clk), "MIF clock\n");
 	csis->cam_clk = devm_clk_get_optional(dev, "cam");
 	if (IS_ERR(csis->cam_clk))
 		return dev_err_probe(dev, PTR_ERR(csis->cam_clk), "CAM clock\n");
