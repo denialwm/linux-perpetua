@@ -522,6 +522,25 @@
 	status = "okay";
 };
 
+&gpu {
+	status = "okay";
+};
+
+&gpu_opp_table {
+	/* The highest step of this SM8550-AC in the stock table. */
+	opp-719000000 {
+		opp-hz = /bits/ 64 <719000000>;
+		opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
+		opp-peak-kBps = <16500000>;
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+};
+
+&gpu_zap_shader {
+	/* The firmware must have Samsung's signature. */
+	firmware-name = "qcom/a740_zap.mdt";
+};
+
 &hwfence_shbuf {
 	/* Samsung's firmware takes more than the reference one. */
 	reg = <0x0 0xe6440000 0x0 0x2dd000>;
