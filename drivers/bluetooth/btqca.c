@@ -20,6 +20,9 @@ MODULE_PARM_DESC(pad4_factory_nvm, "Use exact-factory new NVM transport format o
 
 #include "pad4_nvm_format.h"
 
+/* The address a QCA controller's ROM reports when nothing set one. */
+#define QCA_BDADDR_DEFAULT (&(bdaddr_t) {{ 0xad, 0x5a, 0x00, 0x00, 0x00, 0x00 }})
+
 int qca_read_soc_version(struct hci_dev *hdev, struct qca_btsoc_version *ver,
 			 enum qca_btsoc_type soc_type)
 {
@@ -732,8 +735,15 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 		return -EIO;
 	}
 
+	/*
+	 * An unprovisioned controller reports the address in its NVM file,
+	 * or the ROM's own default when it has not loaded one or ignores
+	 * it: the Pixel 5a's WCN3990 NVM holds 39:98:00:00:5a:ad, yet the
+	 * controller reports 00:00:00:00:5a:ad. Neither is the device's.
+	 */
 	bda = (struct hci_rp_read_bd_addr *)skb->data;
-	if (!bacmp(&bda->bdaddr, &config->bdaddr))
+	if (!bacmp(&bda->bdaddr, &config->bdaddr) ||
+	    !bacmp(&bda->bdaddr, QCA_BDADDR_DEFAULT))
 		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 
 	kfree_skb(skb);
@@ -891,6 +901,14 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	if (err < 0) {
 		bt_dev_err(hdev, "QCA Failed to request file: %s (%d)",
 			   config.fwname, err);
+		/*
+		 * Without a patch the controller runs on its ROM (see
+		 * qca_setup()), and on the ROM's address: ask for the
+		 * device's own here too, or whoever reads the address before
+		 * the next setup with firmware keeps the default.
+		 */
+		if (err == -ENOENT || err == -EAGAIN)
+			qca_check_bdaddr(hdev, &config);
 		return err;
 	}
 
