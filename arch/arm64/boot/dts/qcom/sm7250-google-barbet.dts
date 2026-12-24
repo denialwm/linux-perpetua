@@ -181,6 +181,18 @@
 		#sound-dai-cells = <1>;
 	};
 
+	/* The main camera's focus coil supply, CAMERA_REAR_VCM_EN on PM7250B GPIO 11 */
+	cam_vaf: regulator-cam-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vaf";
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+		gpio = <&pm7250b_gpios 11 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&cam_vaf_en>;
+		pinctrl-names = "default";
+	};
+
 	vph_pwr: regulator-vph-pwr {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -598,6 +610,13 @@
 		pins = "gpio8", "gpio12";
 		function = "normal";
 		bias-high-impedance;
+	};
+
+	cam_vaf_en: cam-vaf-en-state {
+		pins = "gpio11";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
 	};
 
 	drv2624_rst: drv2624-rst-state {
@@ -1753,6 +1772,8 @@
 		vdig-supply = <&slg51000_ldo6>;
 		vif-supply = <&slg51000_ldo7>;
 
+		lens-focus = <&imx363_lens>;
+
 		port {
 			imx363_ep: endpoint {
 				clock-lanes = <0>;
@@ -1761,6 +1782,18 @@
 				remote-endpoint = <&csiphy0_ep>;
 			};
 		};
+	};
+
+	/*
+	 * The module's LC898129 drives the focus coil (and the stabilisation,
+	 * left to its own program). Its logic runs from the module's custom
+	 * rail, which stays on.
+	 */
+	imx363_lens: camera-lens@3b {
+		compatible = "onnn,lc898129";
+		reg = <0x3b>;
+		vaf-supply = <&cam_vaf>;
+		vdd-supply = <&slg51000_ldo4>;
 	};
 };
 
