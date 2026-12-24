@@ -787,7 +787,13 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 	    evt != PSY_EVENT_PROP_CHANGED)
 		return NOTIFY_OK;
 
-	chg->tcpm_psy = psy;
+	if (chg->has_tcpm) {
+		if (psy != chg->tcpm_psy)
+			return NOTIFY_OK;
+	} else {
+		chg->tcpm_psy = psy;
+	}
+
 	scoped_guard(mutex, &chg->retry_lock)
 		chg->psy_work_retry_cnt = 0;
 
@@ -869,7 +875,14 @@ static int max77759_charger_probe(struct platform_device *pdev)
 				     "Failed to initialize max77759 charger\n");
 
 	chg->has_tcpm = max77759_has_tcpm_supplier(dev);
-	if (!chg->has_tcpm) {
+	if (chg->has_tcpm) {
+		chg->tcpm_psy = devm_power_supply_get_by_reference(dev, "power-supplies");
+		if (IS_ERR(chg->tcpm_psy))
+			return dev_err_probe(dev, PTR_ERR(chg->tcpm_psy),
+					     "Failed to get TCPM supply\n");
+		if (!chg->tcpm_psy)
+			return -EPROBE_DEFER;
+	} else {
 		ret = devm_add_action_or_reset(dev,
 					       max77759_charger_leave_charging,
 					       chg);
@@ -907,7 +920,15 @@ static int max77759_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "Failed to add devm action to unregister psy notifier\n");
 
-	return max77759_init_irqhandler(chg);
+	ret = max77759_init_irqhandler(chg);
+	if (ret)
+		return ret;
+
+	/* A cable present at boot can be reported before notifier registration. */
+	if (chg->has_tcpm)
+		schedule_delayed_work(&chg->psy_work, 0);
+
+	return 0;
 }
 
 static const struct platform_device_id max77759_charger_id[] = {
