@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/nfc/st,st54j-nfc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: STMicroelectronics ST54J NFC controller
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+description:
+  The NFC controller of the ST54J, an ST21NFCD core packaged with a secure
+  element. It exchanges NCI 2.0 packets on I2C without a link layer, unlike
+  the ST21NFCB/C described by st,st-nci.yaml. The secure element has its
+  own SPI link and is not described here.
+
+properties:
+  compatible:
+    const: st,st54j-nfc
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description:
+      Rises when the controller has a packet to read.
+
+  reset-gpios:
+    maxItems: 1
+    description:
+      The controller's reset input; it is held in reset while the line is
+      inactive.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        nfc@8 {
+            compatible = "st,st54j-nfc";
+            reg = <0x08>;
+            interrupts-extended = <&tlmm 34 IRQ_TYPE_EDGE_RISING>;
+            reset-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+        };
+    };
