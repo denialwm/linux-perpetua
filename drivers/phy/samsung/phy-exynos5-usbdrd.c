@@ -1561,6 +1561,8 @@ static int exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 		reg |= CLKRST_PHY20_SW_POR_SEL;
 		reg |= CLKRST_PHY_RESET_SEL;
 	}
+	/* Bootloader firmware can leave the link PCLK mux selected. */
+	reg &= ~CLKRST_LINK_PCLK_SEL;
 	reg |= CLKRST_PHY_SW_RST;
 	writel(reg, regs_base + EXYNOS850_DRD_CLKRST);
 
