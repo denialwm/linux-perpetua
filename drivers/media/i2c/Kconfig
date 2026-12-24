@@ -151,6 +151,16 @@ config VIDEO_HI556
 	  To compile this driver as a module, choose M here: the
 	  module will be called hi556.
 
+config VIDEO_HI1337
+	tristate "Hynix Hi-1337 sensor support"
+	help
+	  This is a Video4Linux2 sensor driver for the Hynix
+	  Hi-1337 camera, for the modules of the Samsung Galaxy
+	  Tab S9 Ultra.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hi1337.
+
 config VIDEO_HI1634Q
 	tristate "Hynix Hi-1634Q sensor support"
 	select V4L2_CCI_I2C
