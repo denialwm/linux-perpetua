@@ -430,6 +430,44 @@ static int asus_kbd_fn_lock_set(struct asus_drvdata *drvdata, bool enabled)
 	return 0;
 }
 
+static ssize_t fn_lock_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct hid_device *hdev = to_hid_device(dev);
+	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	return sysfs_emit(buf, "%u\n", drvdata->fn_lock);
+}
+
+static ssize_t fn_lock_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct hid_device *hdev = to_hid_device(dev);
+	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	ret = asus_kbd_fn_lock_set(drvdata, val);
+	if (ret)
+		return ret;
+
+	return count;
+}
+static DEVICE_ATTR_RW(fn_lock);
+
+static struct attribute *asus_fn_lock_attrs[] = {
+	&dev_attr_fn_lock.attr,
+	NULL
+};
+
+static const struct attribute_group asus_fn_lock_attr_group = {
+	.attrs = asus_fn_lock_attrs,
+};
+
 static int asus_kbd_wmi_fan_send(struct asus_drvdata *drvdata, u8 *report_data,
 				 size_t report_size)
 {
@@ -1641,6 +1679,12 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	    (asus_has_report_id(hdev, FEATURE_KBD_REPORT_ID)) &&
 		(asus_kbd_register_leds(hdev)))
 		hid_warn(hdev, "Failed to initialize backlight.\n");
+
+	if (drvdata->quirks & QUIRK_HID_FN_LOCK) {
+		ret = devm_device_add_group(&hdev->dev, &asus_fn_lock_attr_group);
+		if (ret)
+			hid_warn(hdev, "Failed to create fn_lock sysfs attribute: %d\n", ret);
+	}
 
 	/*
 	 * For ROG keyboards, skip rename for consistency and ->input check as
