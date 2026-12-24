@@ -14,6 +14,7 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/overflow.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/reboot.h>
@@ -169,8 +170,10 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define NOTIF_OPLUS_TYPEC_STATE_CHANGE			0x55
 #define NOTIF_OPLUS_PLUGIN_IRQ				0x57
 #define NOTIF_OPLUS_APSD_DONE				0x58
+#define NOTIF_OPLUS_CP_MOS_DISABLE			0x64
 #define NOTIF_OPLUS_UFCS_DISABLE_MOS			0x73
 #define NOTIF_OPLUS_PD_SOURCECAP_DONE			0x79
+#define NOTIF_OPLUS_RELEASE_QOS				0x7b
 #define NOTIF_OPLUS_POWER_ROLE_STATUS			0x7d
 
 #define BATTMGR_OPLUS_PROPERTY_SET			0x300
@@ -2936,6 +2939,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 				schedule_work(&battmgr->oplus_cid_work);
 			return;
+		case NOTIF_OPLUS_CP_MOS_DISABLE:
+		case NOTIF_OPLUS_RELEASE_QOS:
 		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
 			return;
 		}
@@ -3468,6 +3473,20 @@ static bool qcom_battmgr_expected(struct qcom_battmgr *battmgr,
 
 	return len >= sizeof(resp->hdr) + sizeof(resp->intval.property) &&
 	       le32_to_cpu(resp->intval.property) == battmgr->pending_property;
+}
+
+static bool qcom_battmgr_is_charger_notification(const void *data, size_t len, void *priv)
+{
+	const struct qcom_battmgr_message *msg = data;
+	unsigned int notification;
+
+	if (le32_to_cpu(msg->hdr.opcode) != BATTMGR_NOTIFICATION ||
+	    len != sizeof(msg->hdr) + sizeof(msg->notification))
+		return false;
+
+	notification = le32_to_cpu(msg->notification) & 0xff;
+
+	return notification == NOTIF_USB_PROPERTY || notification == NOTIF_WLS_PROPERTY;
 }
 
 static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
@@ -5446,6 +5465,13 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		ret = devm_add_action(dev, qcom_battmgr_asus_resume_usb_input, battmgr);
 		if (ret)
 			return ret;
+	}
+
+	if (battmgr->variant != QCOM_BATTMGR_SC8280XP &&
+	    battmgr->variant != QCOM_BATTMGR_X1E80100) {
+		device_set_wakeup_capable(dev, true);
+		pmic_glink_client_set_wakeup_filter(battmgr->client,
+						    qcom_battmgr_is_charger_notification);
 	}
 
 	pmic_glink_client_register(battmgr->client);

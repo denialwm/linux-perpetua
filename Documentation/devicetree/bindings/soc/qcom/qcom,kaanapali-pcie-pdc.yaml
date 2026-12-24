@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,kaanapali-pcie-pdc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Kaanapali PCIe power domain controller
+
+maintainers:
+  - taygoth <taygoth@gmail.com>
+
+description:
+  The PCIe power domain controller routes the CLKREQ# line of a PCIe
+  controller to the PCIe state manager, so that an endpoint can bring the
+  link out of L1.2 while the application processor is power collapsed.
+
+properties:
+  compatible:
+    items:
+      - const: qcom,kaanapali-pcie-pdc
+      - const: syscon
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        system-controller@b370000 {
+            compatible = "qcom,kaanapali-pcie-pdc", "syscon";
+            reg = <0x0 0x0b370000 0x0 0x10000>;
+        };
+    };
+...

@@ -25,6 +25,7 @@
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/pinctrl/pinconf.h>
 #include <linux/pinctrl/pinmux.h>
+#include <linux/pinctrl/qcom-wake.h>
 
 #include <linux/soc/qcom/irq.h>
 
@@ -1600,6 +1601,36 @@ SIMPLE_DEV_PM_OPS(msm_pinctrl_dev_pm_ops, msm_pinctrl_suspend,
 		  msm_pinctrl_resume);
 
 EXPORT_SYMBOL(msm_pinctrl_dev_pm_ops);
+
+int msm_pin_wake(struct device *dev, unsigned int pin, bool enable)
+{
+	struct msm_pinctrl *pctrl = dev_get_drvdata(dev);
+	const struct msm_pingroup *g;
+	unsigned long flags;
+	u32 val;
+
+	if (!pctrl || pin >= pctrl->soc->ngpios)
+		return -EINVAL;
+	g = &pctrl->soc->groups[pin];
+	if (!g->intr_wakeup_present_bit)
+		return -EOPNOTSUPP;
+
+	raw_spin_lock_irqsave(&pctrl->lock, flags);
+	val = msm_readl_intr_cfg(pctrl, g);
+	if (!(val & BIT(g->intr_wakeup_present_bit))) {
+		raw_spin_unlock_irqrestore(&pctrl->lock, flags);
+		return -EOPNOTSUPP;
+	}
+	if (enable)
+		val |= BIT(g->intr_wakeup_enable_bit);
+	else
+		val &= ~BIT(g->intr_wakeup_enable_bit);
+	msm_writel_intr_cfg(val, pctrl, g);
+	raw_spin_unlock_irqrestore(&pctrl->lock, flags);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(msm_pin_wake);
 
 int msm_pinctrl_probe(struct platform_device *pdev,
 		      const struct msm_pinctrl_soc_data *soc_data)

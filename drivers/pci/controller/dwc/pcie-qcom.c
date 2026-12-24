@@ -20,16 +20,21 @@
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/init.h>
+#include <linux/mfd/syscon.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/of_pci.h>
 #include <linux/pci.h>
 #include <linux/pci-ecam.h>
 #include <linux/pci-pwrctrl.h>
+#include <linux/pinctrl/qcom-wake.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/platform_device.h>
 #include <linux/phy/pcie.h>
 #include <linux/phy/phy.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/rpmsg.h>
@@ -39,6 +44,7 @@
 
 #include "../../pci.h"
 #include "../pci-host-common.h"
+#include "pcie-qcom-crm.h"
 #include "pcie-designware.h"
 #include "pcie-qcom-common.h"
 
@@ -57,6 +63,7 @@
 #define PARF_AXI_MSTR_WR_ADDR_HALT_V2		0x1a8
 #define PARF_Q2A_FLUSH				0x1ac
 #define PARF_LTSSM				0x1b0
+#define PARF_L1SUB_AHB_CLK_MAX_TIMER		0x180
 #define PARF_INT_ALL_STATUS			0x224
 #define PARF_INT_ALL_CLEAR			0x228
 #define PARF_INT_ALL_MASK			0x22c
@@ -73,6 +80,7 @@
 #define PARF_DEVICE_TYPE			0x1000
 #define PARF_BDF_TO_SID_TABLE_N			0x2000
 #define PARF_BDF_TO_SID_CFG			0x2c00
+#define PARF_CESTA_CFG				0x2c48
 
 /* ELBI registers */
 #define ELBI_SYS_CTRL				0x04
@@ -88,6 +96,26 @@
 #define PARF_DEBUG_CNT_PM_LINKST_IN_L0S		0xc10
 #define PARF_DEBUG_CNT_AUX_CLK_IN_L1SUB_L1	0xc84
 #define PARF_DEBUG_CNT_AUX_CLK_IN_L1SUB_L2	0xc88
+
+/* PARF_L1SUB_AHB_CLK_MAX_TIMER register fields */
+#define L1SUB_TIMER_RESET			BIT(31)
+#define L1SUB_TIMER_COUNT			GENMASK(30, 0)
+
+/* PARF_CESTA_CFG register fields */
+#define CESTA_CLKREQ_SEL			BIT(0)
+#define CESTA_L1SUB_TIMEOUT_EN			BIT(3)
+
+/* PCIe state manager (pcie_sm) registers */
+#define CESTA_SM_BRANCH				0x1000
+#define CESTA_SM_PWR_CTRL			0x1040
+#define CESTA_SM_PWR_MASK			0x1048
+#define CESTA_SM_START				0x1090
+
+/* PCIe PDC registers */
+#define PCIE_PDC_IRQ_CFG(n)			(0x110 + 4 * (n))
+#define PCIE_PDC_EDGE_FALLING			0x2
+#define PCIE_PDC_IRQ_ENABLE			BIT(3)
+#define PCIE_PDC_IRQ_SELECT			0x4800
 
 /* PARF_SYS_CTRL register fields */
 #define MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN	BIT(29)
@@ -276,9 +304,11 @@ struct qcom_pcie_ops {
   * @override_no_snoop: Override NO_SNOOP attribute in TLP to enable cache
   * snooping
   * @firmware_managed: Set if the Root Complex is firmware managed
+  * @cesta: PCIe state manager program, if the SoC has one
   */
 struct qcom_pcie_cfg {
 	const struct qcom_pcie_ops *ops;
+	const struct qcom_cesta_data *cesta;
 	bool override_no_snoop;
 	bool firmware_managed;
 	bool no_l0s;
@@ -294,6 +324,53 @@ struct qcom_pcie_port {
 	struct phy *phy;
 	u32 l1ss_t_power_on;
 	struct list_head perst;
+};
+
+/**
+ * struct qcom_cesta_data - PCIe state manager (CESTA) program
+ * @seq: sequencer instructions
+ * @branch: branch table
+ * @clkreq_pin: TLMM pin of the RC0 CLKREQ# line
+ * @pdc_mux: PCIe PDC input the CLKREQ# pin is routed to
+ * @pdc_irq: PCIe PDC interrupt the input raises
+ * @l1ss_timeout_us: L1.2 residency after which CESTA leaves ST1
+ * @max_link_speed: fastest link speed CESTA may hold the link at
+ */
+struct qcom_cesta_data {
+	u32 seq[13];
+	u32 branch[7];
+	u32 clkreq_pin;
+	u32 pdc_mux;
+	u32 pdc_irq;
+	u32 l1ss_timeout_us;
+	u32 max_link_speed;
+};
+
+/**
+ * struct qcom_cesta - PCIe state manager state
+ * @data: SoC program
+ * @sm: sequencer registers
+ * @crm: resource manager voter
+ * @pdc: PCIe PDC
+ * @tlmm: pin controller of the CLKREQ# line
+ * @perf: performance level CESTA runs the controller at while active
+ * @running: CESTA owns the controller resources
+ * @held: CESTA holds the link through system suspend
+ * @released: CESTA got an off vote, after which it does not take the
+ *	      controller back
+ * @broken: CESTA did not return the controller on resume
+ */
+struct qcom_cesta {
+	const struct qcom_cesta_data *data;
+	void __iomem *sm;
+	struct crm_hw *crm;
+	struct regmap *pdc;
+	struct device *tlmm;
+	u32 perf;
+	bool running;
+	bool held;
+	bool released;
+	bool broken;
 };
 
 struct qcom_pcie {
@@ -313,6 +390,7 @@ struct qcom_pcie {
 	bool drv_active;
 	int wake_irq;
 	bool wake_armed;
+	struct qcom_cesta *cesta;
 };
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
@@ -1114,11 +1192,6 @@ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
 
 static int qcom_pcie_enable_aspm(struct pci_dev *pdev, void *userdata)
 {
-	/*
-	 * Downstream devices need to be in D0 state before enabling PCI PM
-	 * substates.
-	 */
-	pci_set_power_state_locked(pdev, PCI_D0);
 	pci_enable_link_state_locked(pdev, PCIE_LINK_STATE_ALL);
 
 	return 0;
@@ -1425,6 +1498,159 @@ static void qcom_pcie_configure_ports(struct qcom_pcie *pcie)
 		dw_pcie_program_t_power_on(pcie->pci, port->l1ss_t_power_on);
 }
 
+static int qcom_cesta_probe(struct platform_device *pdev, struct qcom_pcie *pcie)
+{
+	struct device *dev = &pdev->dev;
+	struct platform_device *tlmm;
+	struct device_node *np;
+	struct qcom_cesta *cesta;
+	struct resource *res;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_PCIE_QCOM_CESTA) || !pcie->cfg->cesta)
+		return 0;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pcie_sm");
+	if (!res)
+		return 0;
+
+	cesta = devm_kzalloc(dev, sizeof(*cesta), GFP_KERNEL);
+	if (!cesta)
+		return -ENOMEM;
+	cesta->data = pcie->cfg->cesta;
+
+	if (resource_size(res) < CESTA_SM_START + 4)
+		return -EINVAL;
+
+	/*
+	 * The vendor stack never hands a link faster than this to CESTA, and
+	 * the hand-off was only validated at that speed. Boards that want
+	 * CESTA cap the link with max-link-speed.
+	 */
+	ret = of_pci_get_max_link_speed(dev->of_node);
+	if (ret < 0 || ret > pcie->cfg->cesta->max_link_speed)
+		return -EOPNOTSUPP;
+
+	/*
+	 * In ST0 CESTA collapses the controller GDSC, which it can only do
+	 * once the host has withdrawn its vote: the hand-off needs the HW
+	 * mode of the domain. Check for it here rather than on each suspend,
+	 * and start from SW mode, which is what the GDSC is in after probe.
+	 */
+	ret = dev_pm_genpd_set_hwmode(dev, false);
+	if (ret)
+		return ret;
+
+	cesta->sm = devm_ioremap_resource(dev, res);
+	if (IS_ERR(cesta->sm))
+		return PTR_ERR(cesta->sm);
+
+	np = of_parse_phandle(dev->of_node, "qcom,crm", 0);
+	if (!np)
+		return -EINVAL;
+	cesta->crm = crm_hw_get(dev, np);
+	of_node_put(np);
+	if (IS_ERR(cesta->crm))
+		return PTR_ERR(cesta->crm);
+
+	cesta->pdc = syscon_regmap_lookup_by_phandle(dev->of_node, "qcom,pcie-pdc");
+	if (IS_ERR(cesta->pdc))
+		return PTR_ERR(cesta->pdc);
+
+	np = of_parse_phandle(dev->of_node, "qcom,clkreq-tlmm", 0);
+	if (!np)
+		return -EINVAL;
+	/* msm_pin_wake() takes the driver data of an MSM pin controller */
+	if (!of_device_is_compatible(np, "qcom,kaanapali-tlmm")) {
+		of_node_put(np);
+		return -EINVAL;
+	}
+	tlmm = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!tlmm)
+		return -EPROBE_DEFER;
+	if (device_link_add(dev, &tlmm->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+		cesta->tlmm = &tlmm->dev;
+	put_device(&tlmm->dev);
+	if (!cesta->tlmm || !dev_get_drvdata(cesta->tlmm))
+		return -EPROBE_DEFER;
+
+	pcie->cesta = cesta;
+
+	return 0;
+}
+
+/*
+ * CESTA performance level for the fastest speed the link may train to: 2 for
+ * Gen1 and one more per generation. The vendor driver votes it before link
+ * training; it covers a link that bandwidth control retrains up later, as
+ * nothing here votes again on a speed change.
+ */
+static u32 qcom_cesta_perf(struct qcom_pcie *pcie)
+{
+	return CRM_PERF_GEN(pcie->pci->max_link_speed);
+}
+
+/* Hand the controller resources to CESTA once the link is up */
+static void qcom_cesta_start(struct qcom_pcie *pcie)
+{
+	struct qcom_cesta *cesta = pcie->cesta;
+	const struct qcom_cesta_data *data = cesta->data;
+	struct dw_pcie *pci = pcie->pci;
+	unsigned int i;
+	u32 val;
+	int ret;
+
+	cesta->perf = qcom_cesta_perf(pcie);
+
+	ret = crm_hw_vote(cesta->crm, cesta->perf, cesta->perf);
+	if (ret) {
+		/*
+		 * Endpoint drivers that probe from now on must not count on
+		 * the link being kept through suspend.
+		 */
+		cesta->released = true;
+		pci->pp.bridge->suspend_keeps_link = 0;
+		pci->pp.bridge->suspend_keeps_link_always = 0;
+		dev_warn(pci->dev, "CESTA not started: %d\n", ret);
+		return;
+	}
+
+	writel(0, cesta->sm + CESTA_SM_PWR_CTRL);
+	writel(0, cesta->sm + CESTA_SM_PWR_MASK);
+	for (i = 0; i < ARRAY_SIZE(data->seq); i++)
+		writel(data->seq[i], cesta->sm + 4 * i);
+	for (i = 0; i < ARRAY_SIZE(data->branch); i++)
+		writel(data->branch[i], cesta->sm + CESTA_SM_BRANCH + 4 * i);
+	writel(readl(cesta->sm + CESTA_SM_START) | BIT(0),
+	       cesta->sm + CESTA_SM_START);
+
+	val = readl(pcie->parf + PARF_CESTA_CFG);
+	writel(val | CESTA_CLKREQ_SEL | CESTA_L1SUB_TIMEOUT_EN,
+	       pcie->parf + PARF_CESTA_CFG);
+
+	cesta->running = true;
+}
+
+static void qcom_cesta_stop(struct qcom_pcie *pcie)
+{
+	struct qcom_cesta *cesta = pcie->cesta;
+
+	if (!cesta || !cesta->running)
+		return;
+
+	/*
+	 * CESTA acknowledges the off vote but does not take the controller
+	 * back afterwards: the link is no longer kept through suspend.
+	 */
+	cesta->running = false;
+	cesta->released = true;
+	pcie->pci->pp.bridge->suspend_keeps_link = 0;
+	pcie->pci->pp.bridge->suspend_keeps_link_always = 0;
+	if (crm_hw_vote(cesta->crm, CRM_PERF_OFF, CRM_PERF_OFF))
+		dev_err(pcie->pci->dev, "CESTA did not release the controller\n");
+}
+
 static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -1465,7 +1691,18 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 
 	qcom_pcie_configure_ports(pcie);
 
+	/*
+	 * Endpoint drivers read this when they probe, before CESTA starts:
+	 * with CESTA the link stays in L1.2 through every system suspend.
+	 */
+	if (pcie->cesta && !pcie->cesta->released) {
+		pp->bridge->suspend_keeps_link = 1;
+		pp->bridge->suspend_keeps_link_always = 1;
+	}
+
 	qcom_pcie_perst_deassert(pcie);
+
+	pp->bridge->disable_aspm_for_retrain = true;
 
 	if (pcie->cfg->ops->config_sid) {
 		ret = pcie->cfg->ops->config_sid(pcie);
@@ -1488,6 +1725,7 @@ err_pwrctrl_destroy:
 err_disable_phy:
 	qcom_pcie_phy_power_off(pcie);
 err_deinit:
+	qcom_cesta_stop(pcie);
 	pcie->cfg->ops->deinit(pcie);
 
 	return ret;
@@ -1509,6 +1747,7 @@ static void qcom_pcie_host_deinit(struct dw_pcie_rp *pp)
 	}
 
 	qcom_pcie_phy_power_off(pcie);
+	qcom_cesta_stop(pcie);
 	pcie->cfg->ops->deinit(pcie);
 }
 
@@ -1532,6 +1771,14 @@ static void qcom_pcie_host_post_init(struct dw_pcie_rp *pp)
 
 	if (pcie->cfg->ops->host_post_init)
 		pcie->cfg->ops->host_post_init(pcie);
+
+	/*
+	 * CESTA needs a running link: it takes over in the state the link
+	 * is in, and the CRM vote does not complete before the PHY is up.
+	 */
+	if (pcie->cesta && !pcie->cesta->running && !pcie->cesta->released &&
+	    dw_pcie_link_up(pci))
+		qcom_cesta_start(pcie);
 }
 
 static void qcom_pcie_host_pme_turn_off(struct dw_pcie_rp *pp)
@@ -1640,6 +1887,25 @@ static const struct qcom_pcie_cfg cfg_1_0_0 = {
 
 static const struct qcom_pcie_cfg cfg_1_9_0 = {
 	.ops = &ops_1_9_0,
+};
+
+static const struct qcom_cesta_data kaanapali_cesta = {
+	.seq = {
+		0x1c018081, 0x70074002, 0x50028000, 0x28007003, 0x80804002,
+		0x70021c01, 0x18002802, 0x70005000, 0x10004000, 0x80814002,
+		0x18001c01, 0x1c018080, 0x00001000,
+	},
+	.branch = { 0x04, 0x1c, 0x24, 0x2c },
+	.clkreq_pin = 103,
+	.pdc_mux = 63,
+	.pdc_irq = 10,
+	.l1ss_timeout_us = 5000,
+	.max_link_speed = 2,
+};
+
+static const struct qcom_pcie_cfg cfg_kaanapali = {
+	.ops = &ops_1_9_0,
+	.cesta = &kaanapali_cesta,
 };
 
 static const struct qcom_pcie_cfg cfg_1_34_0 = {
@@ -2279,6 +2545,13 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		goto err_pm_runtime_put;
 	}
 
+	/* Without CESTA the link is only not held through suspend */
+	ret = qcom_cesta_probe(pdev, pcie);
+	if (ret == -EPROBE_DEFER)
+		goto err_pm_runtime_put;
+	if (ret && ret != -EOPNOTSUPP)
+		dev_warn(dev, "CESTA not available: %d\n", ret);
+
 	/* MHI region is optional */
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mhi");
 	if (res) {
@@ -2393,7 +2666,11 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 
 	qcom_pcie_icc_opp_update(pcie);
 
-	if (pcie->mhi)
+	/*
+	 * The PARF debug counters behind this file are read without waking
+	 * the link, which has reset the SoC with the link idle in L1.2.
+	 */
+	if (pcie->mhi && !pcie->cesta)
 		qcom_pcie_init_debugfs(pcie);
 
 	return 0;
@@ -2649,6 +2926,240 @@ static int qcom_pcie_drv_resume(struct qcom_pcie *pcie)
 	return ret;
 }
 
+/* CLKREQ# reaches CESTA through the PCIe PDC while the host sleeps */
+static int qcom_cesta_route_wake(struct qcom_pcie *pcie, bool enable)
+{
+	struct qcom_cesta *cesta = pcie->cesta;
+	const struct qcom_cesta_data *data = cesta->data;
+	int ret;
+
+	ret = msm_pin_wake(cesta->tlmm, data->clkreq_pin, enable);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(cesta->pdc, PCIE_PDC_IRQ_SELECT,
+			   enable ? data->pdc_mux : 0);
+	if (ret)
+		return ret;
+
+	return regmap_write(cesta->pdc, PCIE_PDC_IRQ_CFG(data->pdc_irq),
+			    PCIE_PDC_EDGE_FALLING |
+			    (enable ? PCIE_PDC_IRQ_ENABLE : 0));
+}
+
+static void qcom_cesta_set_l1ss_timer(struct qcom_pcie *pcie, bool enable)
+{
+	u32 ticks;
+
+	if (!enable) {
+		writel(0, pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+		return;
+	}
+
+	/* 20 ticks per microsecond, the count the vendor driver programs */
+	ticks = pcie->cesta->data->l1ss_timeout_us * 20;
+	writel(L1SUB_TIMER_RESET, pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+	writel(L1SUB_TIMER_RESET | FIELD_PREP(L1SUB_TIMER_COUNT, ticks),
+	       pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+}
+
+static void qcom_cesta_notify_phys(struct qcom_pcie *pcie,
+				   enum phy_pcie_state state)
+{
+	union phy_notify notify = { .pcie_state = state };
+	struct qcom_pcie_port *port;
+	int ret;
+
+	list_for_each_entry(port, &pcie->ports, list) {
+		ret = phy_notify_state(port->phy, notify);
+		if (ret)
+			dev_err(pcie->pci->dev, "PHY DRV state %d failed: %d\n",
+				state, ret);
+	}
+}
+
+/*
+ * Leave the link to CESTA through system suspend: it keeps L1.2 and wakes
+ * the host when the endpoint asserts CLKREQ#. In ST0 CESTA powers the
+ * controller down, so nothing the host votes for may hold it up: the
+ * controller clocks, the PHY, the interconnect and OPP votes and the
+ * controller GDSC are all released. CESTA brings them back through the CRM.
+ */
+static int qcom_cesta_suspend(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	struct qcom_cesta *cesta = pcie->cesta;
+	struct device *dev = pcie->pci->dev;
+	int ret;
+
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE) {
+		dev_err(dev, "CESTA holds the link only through s2idle\n");
+		return -EBUSY;
+	}
+
+	/* Same order as the vendor driver: timer, wake routing, DRV map */
+	qcom_cesta_set_l1ss_timer(pcie, true);
+
+	ret = qcom_cesta_route_wake(pcie, true);
+	if (ret)
+		goto err_route;
+
+	ret = crm_hw_vote(cesta->crm, CRM_PERF_L1SS, cesta->perf);
+	if (ret) {
+		/* The switch may still complete: vote D0 again */
+		if (crm_hw_vote(cesta->crm, cesta->perf, cesta->perf))
+			dev_err(dev, "CESTA state unknown\n");
+		goto err_route;
+	}
+
+	/* CESTA owns the controller: no DBI or config access from here on */
+	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+	qcom_cesta_notify_phys(pcie, PHY_PCIE_DRV_ENTER);
+
+	ret = dev_pm_genpd_set_hwmode(dev, true);
+	if (ret)
+		goto err_phy;
+
+	icc_disable(pcie->icc_mem);
+	icc_disable(pcie->icc_cpu);
+	if (pcie->use_pm_opp)
+		dev_pm_opp_set_opp(dev, NULL);
+
+	cesta->held = true;
+
+	return 0;
+
+err_phy:
+	if (clk_bulk_prepare_enable(res->num_clks, res->clks))
+		dev_err(dev, "Failed to enable clocks\n");
+	if (crm_hw_vote(cesta->crm, cesta->perf, cesta->perf) ||
+	    crm_hw_wait_perf(cesta->crm, cesta->perf))
+		dev_err(dev, "CESTA did not return the controller\n");
+	qcom_cesta_notify_phys(pcie, PHY_PCIE_DRV_EXIT);
+err_route:
+	qcom_cesta_set_l1ss_timer(pcie, false);
+	qcom_cesta_route_wake(pcie, false);
+	dev_err(dev, "Failed to hand the link to CESTA: %d\n", ret);
+
+	return ret;
+}
+
+static int qcom_cesta_resume(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	struct qcom_cesta *cesta = pcie->cesta;
+	struct device *dev = pcie->pci->dev;
+	int ret;
+
+	cesta->held = false;
+
+	if (pcie->use_pm_opp)
+		qcom_pcie_set_max_opp(dev);
+	icc_enable(pcie->icc_cpu);
+	icc_enable(pcie->icc_mem);
+
+	ret = dev_pm_genpd_set_hwmode(dev, false);
+	if (ret) {
+		/* No controller access with its GDSC possibly off */
+		dev_err(dev, "Controller GDSC not back: %d\n", ret);
+		goto out_route;
+	}
+
+	if (clk_bulk_prepare_enable(res->num_clks, res->clks))
+		dev_err(dev, "Failed to enable clocks\n");
+
+	ret = crm_hw_vote(cesta->crm, cesta->perf, cesta->perf);
+	if (!ret)
+		ret = crm_hw_wait_perf(cesta->crm, cesta->perf);
+	if (ret) {
+		dev_err(dev, "CESTA did not return the controller: %d\n", ret);
+		goto out_route;
+	}
+
+	/* The PHY takes its clocks, pipe included, back at full power */
+	qcom_cesta_notify_phys(pcie, PHY_PCIE_DRV_EXIT);
+
+	qcom_cesta_set_l1ss_timer(pcie, false);
+	qcom_cesta_route_wake(pcie, false);
+
+	qcom_pcie_icc_opp_update(pcie);
+
+	return 0;
+
+out_route:
+	/*
+	 * The controller is in an unknown state: leave CESTA alone and keep
+	 * away from the controller.
+	 */
+	cesta->running = false;
+	cesta->broken = true;
+	qcom_cesta_route_wake(pcie, false);
+
+	return ret;
+}
+
+struct qcom_pcie_ep_scan {
+	bool kept;
+	bool dropped;
+};
+
+static int qcom_pcie_ep_scan_one(struct pci_dev *pdev, void *data)
+{
+	struct qcom_pcie_ep_scan *scan = data;
+
+	if (pci_is_bridge(pdev))
+		return 0;
+
+	if (pdev->dev.driver && pdev->current_state == PCI_D0)
+		scan->kept = true;
+	else
+		scan->dropped = true;
+
+	return 0;
+}
+
+/*
+ * Once CESTA runs the controller, the link stays with it through s2idle,
+ * whether or not an endpoint is armed for wakeup: CESTA does not take a
+ * controller back after an off vote. Only a link to endpoints that their
+ * drivers keep running in D0 may be handed over, though, as CESTA cannot
+ * hold a link to an endpoint that was powered down. A link with no endpoint
+ * kept running is torn down as without CESTA, which releases CESTA for good;
+ * an endpoint kept running whose link cannot be handed over fails the
+ * suspend, as tearing its link down would leave it in D0 without one.
+ *
+ * Return: 1 to tear the link down, 0 or an error otherwise.
+ */
+static int qcom_cesta_suspend_noirq(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_ep_scan scan = {};
+	struct qcom_cesta *cesta = pcie->cesta;
+	struct dw_pcie *pci = pcie->pci;
+
+	if (cesta->broken) {
+		dev_err(pci->dev, "Controller not returned by CESTA\n");
+		return -EIO;
+	}
+
+	if (!dw_pcie_link_up(pci))
+		return 1;
+
+	pci_walk_bus(pci->pp.bridge->bus, qcom_pcie_ep_scan_one, &scan);
+
+	if (!scan.kept) {
+		if (cesta->running)
+			dev_warn(pci->dev, "No endpoint kept running, releasing CESTA\n");
+		return 1;
+	}
+
+	if (!cesta->running || scan.dropped) {
+		dev_err(pci->dev, "Cannot hand the link to CESTA\n");
+		return -EBUSY;
+	}
+
+	return qcom_cesta_suspend(pcie);
+}
+
 static int qcom_pcie_suspend(struct device *dev)
 {
 	struct qcom_pcie *pcie = dev_get_drvdata(dev);
@@ -2679,6 +3190,12 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
 		return 0;
+
+	if (pcie->cesta) {
+		ret = qcom_cesta_suspend_noirq(pcie);
+		if (ret <= 0)
+			return ret;
+	}
 
 	if (!qcom_pcie_drv_suspend(pcie))
 		return 0;
@@ -2740,6 +3257,9 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
 		return 0;
+
+	if (pcie->cesta && pcie->cesta->held)
+		return qcom_cesta_resume(pcie);
 
 	if (pcie->drv_active)
 		return qcom_pcie_drv_resume(pcie);
@@ -2804,6 +3324,7 @@ disable_icc_cpu:
 
 static const struct of_device_id qcom_pcie_match[] = {
 	{ .compatible = "qcom,hawi-pcie", .data = &cfg_1_9_0 },
+	{ .compatible = "qcom,kaanapali-pcie", .data = &cfg_kaanapali },
 	{ .compatible = "qcom,pcie-apq8064", .data = &cfg_2_1_0 },
 	{ .compatible = "qcom,pcie-apq8084", .data = &cfg_1_0_0 },
 	{ .compatible = "qcom,pcie-ipq4019", .data = &cfg_2_4_0 },

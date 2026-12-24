@@ -21296,6 +21296,7 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/pci/qcom,*.yaml
 F:	drivers/pci/controller/dwc/pcie-qcom-common.c
+F:	drivers/pci/controller/dwc/pcie-qcom-crm.*
 F:	drivers/pci/controller/dwc/pcie-qcom.c
 
 PCIE DRIVER FOR RENESAS RZ/G3S SERIES
@@ -21633,6 +21634,7 @@ S:	Maintained
 C:	irc://irc.oftc.net/linux-msm
 F:	Documentation/devicetree/bindings/pinctrl/qcom,*
 F:	drivers/pinctrl/qcom/
+F:	include/linux/pinctrl/qcom-wake.h
 
 PIN CONTROLLER - RENESAS
 M:	Geert Uytterhoeven <geert+renesas@glider.be>
