@@ -140,6 +140,16 @@ config VIDEO_HI556
 	  To compile this driver as a module, choose M here: the
 	  module will be called hi556.
 
+config VIDEO_HI1634Q
+	tristate "Hynix Hi-1634Q sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Hynix Hi-1634Q 16MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hi1634q.
+
 config VIDEO_HI846
 	tristate "Hynix Hi-846 sensor support"
 	help
