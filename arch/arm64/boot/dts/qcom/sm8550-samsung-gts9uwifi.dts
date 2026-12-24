@@ -440,9 +440,48 @@
 	status = "okay";
 };
 
+&gpi_dma2 {
+	status = "okay";
+};
+
 &hwfence_shbuf {
 	/* Samsung's firmware takes more than the reference one. */
 	reg = <0x0 0xe6440000 0x0 0x2dd000>;
+};
+
+&i2c12 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	typec-mux@28 {
+		compatible = "samsung,gts9u-ps5169", "parade,ps5169";
+		reg = <0x28>;
+
+		retimer-switch;
+		orientation-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				redriver_ss_out: endpoint {
+					remote-endpoint = <&typec_ss_in>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				redriver_ss_in: endpoint {
+					remote-endpoint = <&usb_dp_qmpphy_out>;
+				};
+			};
+		};
+	};
 };
 
 &i2c3 {
@@ -488,6 +527,28 @@
 	};
 };
 
+&i2c6 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	eusb2_repeater: redriver@4f {
+		compatible = "nxp,ptn3222";
+		reg = <0x4f>;
+		#phy-cells = <0>;
+
+		reset-gpios = <&pm8550vs_d_gpios 4 GPIO_ACTIVE_LOW>;
+		nxp,register-overrides = /bits/ 8 <0x06 0x20>, /bits/ 8 <0x07 0x21>,
+					 /bits/ 8 <0x08 0x63>, /bits/ 8 <0x0a 0x01>;
+
+		pinctrl-0 = <&eusb2_reset_default>;
+		pinctrl-names = "default";
+
+		vdd3v3-supply = <&vreg_l5b_3p1>;
+		vdd1v8-supply = <&vreg_l15b_1p8>;
+	};
+};
+
 &i2c_hub_8 {
 	clock-frequency = <400000>;
 
@@ -500,6 +561,64 @@
 		io-channels = <&pmk8550_vadc 0x144>;
 		io-channel-names = "battery-temp";
 		monitored-battery = <&battery>;
+	};
+};
+
+&i2c_hub_9 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	usb-typec@33 {
+		compatible = "siliconmitus,sm5714-usbpd";
+		reg = <0x33>;
+
+		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+		otg-det-gpios = <&tlmm 89 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&typec_int>, <&otg_det>, <&vbus_dischg>;
+		pinctrl-names = "default";
+
+		connector {
+			compatible = "usb-c-connector";
+			power-role = "dual";
+			data-role = "dual";
+			try-power-role = "sink";
+
+			/* Samsung's limits for this charger: 15 W and 9 V. */
+			op-sink-microwatt = <15000000>;
+			sink-pdos = <PDO_FIXED(5000, 3000,
+					       PDO_FIXED_DUAL_ROLE |
+					       PDO_FIXED_DATA_SWAP |
+					       PDO_FIXED_USB_COMM)
+				     PDO_FIXED(9000, 1660,
+					       PDO_FIXED_USB_COMM)>;
+			source-pdos = <PDO_FIXED(5000, 900,
+						 PDO_FIXED_DUAL_ROLE |
+						 PDO_FIXED_DATA_SWAP |
+						 PDO_FIXED_USB_COMM)>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					typec_hs_in: endpoint {
+						remote-endpoint = <&usb_1_dwc3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					typec_ss_in: endpoint {
+						remote-endpoint = <&redriver_ss_out>;
+					};
+				};
+			};
+		};
 	};
 };
 
@@ -574,6 +693,23 @@
 	};
 };
 
+&pm8550vs_d {
+	status = "okay";
+};
+
+&pm8550vs_d_gpios {
+	eusb2_reset_default: eusb2-reset-state {
+		pins = "gpio4";
+		function = "normal";
+		power-source = <1>;
+		input-enable;
+		output-enable;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		bias-disable;
+	};
+};
+
 &pmk8550_vadc {
 	/* PM8550, AMUX1 with a pull-up of 100 kOhm */
 	channel@144 {
@@ -632,6 +768,14 @@
 		bias-disable;
 	};
 
+	otg_det: otg-det-state {
+		pins = "gpio89";
+		function = "gpio";
+		drive-strength = <2>;
+		output-low;
+		bias-disable;
+	};
+
 	pen_int: pen-int-state {
 		pins = "gpio154";
 		function = "gpio";
@@ -643,6 +787,21 @@
 		pins = "gpio86";
 		function = "mdp_vsync";
 		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	typec_int: typec-int-state {
+		pins = "gpio133";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	vbus_dischg: vbus-dischg-state {
+		pins = "gpio175";
+		function = "gpio";
+		drive-strength = <2>;
+		output-low;
 		bias-pull-down;
 	};
 };
@@ -664,6 +823,36 @@
 	vdda-pll-supply = <&vreg_l3e_1p2>;
 
 	status = "okay";
+};
+
+&usb_1 {
+	status = "okay";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&typec_hs_in>;
+};
+
+&usb_1_hsphy {
+	phys = <&eusb2_repeater>;
+
+	vdd-supply = <&vreg_l1e_0p88>;
+	vdda12-supply = <&vreg_l3e_1p2>;
+
+	qcom,pll-cpbias-cntrl = <1>;
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy {
+	vdda-phy-supply = <&vreg_l3e_1p2>;
+	vdda-pll-supply = <&vreg_l3f_0p88>;
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy_out {
+	remote-endpoint = <&redriver_ss_in>;
 };
 
 &xo_board {
