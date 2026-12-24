@@ -926,6 +926,12 @@ int vfe_disable(struct vfe_line *line)
 
 	vfe_disable_output(line);
 
+	/*
+	 * Let a write master done interrupt already running finish before
+	 * the outputs are released and the CDM is clocked down under it.
+	 */
+	synchronize_irq(vfe->irq);
+
 	vfe_put_output(line);
 
 	camss_cdm_pm_put(vfe->camss->cdm);
@@ -1336,6 +1342,10 @@ int vfe_flush_buffers(struct camss_video *vid,
 
 	if (output->buf[1])
 		vb2_buffer_done(&output->buf[1]->vb.vb2_buf, state);
+
+	/* Returned: nothing may complete them again */
+	output->buf[0] = NULL;
+	output->buf[1] = NULL;
 
 	if (output->last_buffer) {
 		vb2_buffer_done(&output->last_buffer->vb.vb2_buf, state);
