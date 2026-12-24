@@ -78,6 +78,8 @@
 #define DW9761_VCM_PRELOAD		CCI_REG8(8)
 #define DW9761_DEFAULT_VCM_PRELOAD	0x73
 
+/* Drives the lens both ways: without current it rests mid-scale */
+#define DW9800K_REST_POS		0x200
 #define DW9800K_DEFAULT_SAC		1
 #define DW9800K_MODE_SAC_SHIFT		6
 #define DW9800K_DEFAULT_VCM_FREQ		0x10
@@ -359,13 +361,20 @@ static int dw9719_ramp(struct dw9719_device *dw9719, int from, int to)
 	return 0;
 }
 
+/* Where the lens is without current */
+static int dw9719_rest_pos(struct dw9719_device *dw9719)
+{
+	return dw9719->model == DW9800K ? DW9800K_REST_POS : 0;
+}
+
 static int dw9719_suspend(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct dw9719_device *dw9719 = to_dw9719_device(sd);
 	int ret;
 
-	ret = dw9719_ramp(dw9719, dw9719->ctrls.focus->val, 0);
+	ret = dw9719_ramp(dw9719, dw9719->ctrls.focus->val,
+			  dw9719_rest_pos(dw9719));
 	if (ret)
 		return ret;
 
@@ -377,7 +386,7 @@ static int dw9719_resume(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct dw9719_device *dw9719 = to_dw9719_device(sd);
 	int current_focus = dw9719->ctrls.focus->val;
-	u64 pos = 0;
+	u64 pos = dw9719_rest_pos(dw9719);
 	int ret;
 
 	ret = dw9719_power_up(dw9719, false);
@@ -431,7 +440,8 @@ static int dw9719_init_controls(struct dw9719_device *dw9719)
 
 	dw9719->ctrls.focus = v4l2_ctrl_new_std(&dw9719->ctrls.handler, ops,
 						V4L2_CID_FOCUS_ABSOLUTE, 0,
-						DW9719_MAX_FOCUS_POS, 1, 0);
+						DW9719_MAX_FOCUS_POS, 1,
+						dw9719_rest_pos(dw9719));
 
 	if (dw9719->ctrls.handler.error) {
 		dev_err(dw9719->dev, "Error initialising v4l2 ctrls\n");
