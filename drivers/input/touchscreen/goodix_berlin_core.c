@@ -75,6 +75,13 @@
 
 #define GOODIX_BERLIN_TOUCH_ID_MASK		GENMASK(7, 4)
 
+/* Samsung's firmware has a point format of its own. */
+#define GOODIX_BERLIN_SAMSUNG_EVENT_ID_MASK	GENMASK(1, 0)
+#define GOODIX_BERLIN_SAMSUNG_TOUCH_ID_MASK	GENMASK(5, 2)
+#define GOODIX_BERLIN_SAMSUNG_ACTION_MASK	GENMASK(7, 6)
+#define GOODIX_BERLIN_SAMSUNG_COORD_EVENT	0
+#define GOODIX_BERLIN_SAMSUNG_ACTION_RELEASE	3
+
 #define GOODIX_BERLIN_DEV_CONFIRM_VAL		0xAA
 #define GOODIX_BERLIN_BOOTOPTION_ADDR		0x10000
 
@@ -167,6 +174,23 @@ struct goodix_berlin_touch {
 };
 #define GOODIX_BERLIN_TOUCH_SIZE	sizeof(struct goodix_berlin_touch)
 
+struct goodix_berlin_samsung_touch {
+	u8 status;	/* event, finger and action */
+	u8 x_high;
+	u8 y_high;
+	u8 xy_low;
+	u8 major;
+	u8 reserved[11];
+};
+#define GOODIX_BERLIN_SAMSUNG_TOUCH_SIZE	sizeof(struct goodix_berlin_samsung_touch)
+
+/*
+ * The first read has room for two points, or for one of Samsung's: the same
+ * length for both.
+ */
+#define GOODIX_BERLIN_FIRST_POINTS_SIZE	(2 * GOODIX_BERLIN_TOUCH_SIZE)
+static_assert(GOODIX_BERLIN_FIRST_POINTS_SIZE == GOODIX_BERLIN_SAMSUNG_TOUCH_SIZE);
+
 struct goodix_berlin_header {
 	u8 status;
 	u8 reserved1;
@@ -181,7 +205,7 @@ struct goodix_berlin_header {
 struct goodix_berlin_event {
 	struct goodix_berlin_header hdr;
 	/* The data below is u16/__le16 aligned */
-	u8 data[GOODIX_BERLIN_TOUCH_SIZE * GOODIX_BERLIN_MAX_TOUCH +
+	u8 data[GOODIX_BERLIN_SAMSUNG_TOUCH_SIZE * GOODIX_BERLIN_MAX_TOUCH +
 		GOODIX_BERLIN_CHECKSUM_SIZE];
 };
 
@@ -206,6 +230,9 @@ struct goodix_berlin_core {
 	struct work_struct wake_work;
 	bool gesture;
 	bool irq_wake;
+
+	/* Whether the firmware sends points in Samsung's format. */
+	bool samsung_points;
 
 	const struct goodix_berlin_ic_data *ic_data;
 
@@ -346,6 +373,12 @@ static int goodix_berlin_read_version(struct goodix_berlin_core *cd)
 		return -EINVAL;
 	}
 
+	/*
+	 * The firmware of the Galaxy Tab S9 Ultra claims points of the usual
+	 * 8 bytes in IC_INFO and sends 16, so only its product ID tells.
+	 */
+	cd->samsung_points = !memcmp(cd->fw_version.patch_pid, "6936", 4);
+
 	return 0;
 }
 
@@ -446,17 +479,24 @@ static int goodix_berlin_get_ic_info(struct goodix_berlin_core *cd)
 	return 0;
 }
 
+static size_t goodix_berlin_points_size(struct goodix_berlin_core *cd, int n)
+{
+	return n * (cd->samsung_points ? GOODIX_BERLIN_SAMSUNG_TOUCH_SIZE :
+					 GOODIX_BERLIN_TOUCH_SIZE);
+}
+
 static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 						int n)
 {
-	size_t offset = 2 * GOODIX_BERLIN_TOUCH_SIZE +
+	size_t offset = GOODIX_BERLIN_FIRST_POINTS_SIZE +
 				GOODIX_BERLIN_CHECKSUM_SIZE;
 	u32 addr = cd->touch_data_addr + GOODIX_BERLIN_HEADER_SIZE + offset;
 	int error;
 
 	error = regmap_raw_read(cd->regmap, addr,
 				&cd->event.data[offset],
-				(n - 2) * GOODIX_BERLIN_TOUCH_SIZE);
+				goodix_berlin_points_size(cd, n) -
+					GOODIX_BERLIN_FIRST_POINTS_SIZE);
 	if (error) {
 		dev_err_ratelimited(cd->dev, "failed to get touch data, %d\n",
 				    error);
@@ -464,6 +504,53 @@ static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 	}
 
 	return 0;
+}
+
+static void goodix_berlin_report_samsung_state(struct goodix_berlin_core *cd,
+					       int n)
+{
+	struct goodix_berlin_samsung_touch *touch_data =
+			(struct goodix_berlin_samsung_touch *)cd->event.data;
+	struct goodix_berlin_samsung_touch *t;
+	bool coordinates = !n;
+	u8 action, id;
+	int i;
+
+	for (i = 0; i < n; i++) {
+		t = &touch_data[i];
+
+		/* The others are gestures and states of the firmware. */
+		if (FIELD_GET(GOODIX_BERLIN_SAMSUNG_EVENT_ID_MASK, t->status) !=
+		    GOODIX_BERLIN_SAMSUNG_COORD_EVENT)
+			continue;
+
+		coordinates = true;
+		id = FIELD_GET(GOODIX_BERLIN_SAMSUNG_TOUCH_ID_MASK, t->status);
+		if (id >= GOODIX_BERLIN_MAX_TOUCH) {
+			dev_warn_ratelimited(cd->dev, "invalid finger id %d\n", id);
+			continue;
+		}
+
+		action = FIELD_GET(GOODIX_BERLIN_SAMSUNG_ACTION_MASK, t->status);
+		input_mt_slot(cd->input_dev, id);
+		input_mt_report_slot_state(cd->input_dev, MT_TOOL_FINGER,
+					   action != GOODIX_BERLIN_SAMSUNG_ACTION_RELEASE);
+		if (action == GOODIX_BERLIN_SAMSUNG_ACTION_RELEASE)
+			continue;
+
+		touchscreen_report_pos(cd->input_dev, &cd->props,
+				       t->x_high << 4 | t->xy_low >> 4,
+				       t->y_high << 4 | (t->xy_low & 0x0f),
+				       true);
+		input_report_abs(cd->input_dev, ABS_MT_TOUCH_MAJOR, t->major);
+	}
+
+	/* Without coordinates the fingers stay where they are. */
+	if (!coordinates)
+		return;
+
+	input_mt_sync_frame(cd->input_dev);
+	input_sync(cd->input_dev);
 }
 
 static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
@@ -516,15 +603,16 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		return;
 	}
 
-	if (touch_num > 2) {
-		/* read additional contact data if more than 2 touch events */
+	if (goodix_berlin_points_size(cd, touch_num) >
+	    GOODIX_BERLIN_FIRST_POINTS_SIZE) {
+		/* read the points that the first read had no room for */
 		error = goodix_berlin_get_remaining_contacts(cd, touch_num);
 		if (error)
 			return;
 	}
 
 	if (touch_num) {
-		int len = touch_num * GOODIX_BERLIN_TOUCH_SIZE +
+		int len = goodix_berlin_points_size(cd, touch_num) +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
 			dev_err(cd->dev, "touch data checksum error: %*ph\n",
@@ -533,7 +621,10 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		}
 	}
 
-	goodix_berlin_report_state(cd, touch_num);
+	if (cd->samsung_points)
+		goodix_berlin_report_samsung_state(cd, touch_num);
+	else
+		goodix_berlin_report_state(cd, touch_num);
 }
 
 /* Send a host command and wait until the firmware has taken it. */
@@ -648,11 +739,14 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 	 * Read 2 (with length of (3 - 2) * 8 = 8 bytes):
 	 * - bytes 26-31: Finger 2 Bytes 2-7
 	 * - bytes 32-33: Checksum
+	 *
+	 * A point in Samsung's format takes the space of two. The first read
+	 * then has one finger, and the second one the others.
 	 */
 	error = regmap_raw_read(cd->regmap, cd->touch_data_addr,
 				&cd->event,
 				GOODIX_BERLIN_HEADER_SIZE +
-					2 * GOODIX_BERLIN_TOUCH_SIZE +
+					GOODIX_BERLIN_FIRST_POINTS_SIZE +
 					GOODIX_BERLIN_CHECKSUM_SIZE);
 	if (error) {
 		dev_warn_ratelimited(cd->dev,
