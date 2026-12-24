@@ -20471,6 +20471,7 @@ M:	Bronson Mathews <bronsonmathews@gmail.com>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/onnn,lc898129.yaml
+F:	drivers/media/i2c/lc898129.c
 
 ONSEMI ETHERNET PHY DRIVERS
 M:	Piergiorgio Beruto <piergiorgio.beruto@gmail.com>
