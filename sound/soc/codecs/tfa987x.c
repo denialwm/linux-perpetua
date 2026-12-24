@@ -60,6 +60,10 @@
 #define TFA987X_TDM_CFG6		0x26
 #define TFA987X_TDM_CFG6_SPKS		GENMASK(3, 0)
 
+#define TFA987X_TDM_CFG8		0x5f
+#define TFA987X_TDM_CFG8_TDMSPKG_SHIFT	6
+#define TFA987X_TDM_CFG8_TDMSPKG_MAX	15
+
 #define TFA987X_AUDIO_CTRL		0x51
 #define TFA987X_AUDIO_CTRL_DPSA		BIT(7)
 
@@ -95,6 +99,17 @@ static int tfa987x_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 static const struct snd_kcontrol_new tfa987x_output_switch =
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 1);
 
+/*
+ * TDMSPKG, the total gain on the TDM input: a voice call never reaches the
+ * CPU, so on a phone this is where an earpiece call is made quieter. Higher
+ * register values are quieter, about 1 dB a step on the Nothing Phone (1)'s
+ * TFA9873 (6 after reset); inverted, so that a higher control value is louder.
+ */
+static const struct snd_kcontrol_new tfa987x_controls[] = {
+	SOC_SINGLE("Total Gain Volume", TFA987X_TDM_CFG8,
+		   TFA987X_TDM_CFG8_TDMSPKG_SHIFT, TFA987X_TDM_CFG8_TDMSPKG_MAX, 1),
+};
+
 static const struct snd_soc_dapm_widget tfa987x_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("Speaker"),
 	SND_SOC_DAPM_SWITCH("Output", SND_SOC_NOPM, 0, 0,
@@ -109,6 +124,8 @@ static const struct snd_soc_dapm_route tfa987x_dapm_routes[] = {
 };
 
 static const struct snd_soc_component_driver tfa987x_component = {
+	.controls		= tfa987x_controls,
+	.num_controls		= ARRAY_SIZE(tfa987x_controls),
 	.dapm_widgets		= tfa987x_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(tfa987x_dapm_widgets),
 	.dapm_routes		= tfa987x_dapm_routes,
