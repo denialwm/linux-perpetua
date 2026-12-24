@@ -498,7 +498,7 @@ void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor)
 }
 
 /*
- * A fence still pending 3ms before its deadline: the clock running its work
+ * A fence still pending shortly before its deadline: the clock running its work
  * was not enough. Raise the floor one OPP above that clock for a polling
  * window. Doubling it sent a 645 MHz Adreno to its 1150 MHz top whenever a
  * frame ran late, and a boost doubled an already boosted clock. A frame still
