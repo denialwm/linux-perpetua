@@ -52,6 +52,8 @@
 					  "msg-tx-discarded",
 					  "msg-rx-discarded",
 					  "fr-swap";
+
+			status = "disabled";
 		};
 
 		pmi8998_vbus: usb-vbus-regulator@1100 {
