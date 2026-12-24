@@ -10,15 +10,20 @@ maintainers:
   - rafroad <rafan.second@gmail.com>
 
 description:
-  The electromagnetic pen digitizer (S Pen) of the Galaxy Tab S7 FE, on
-  I2C. Its firmware reports pen packets on a level-low interrupt.
+  The electromagnetic pen digitizer (S Pen) of the Galaxy Tab S7 FE and the
+  Galaxy Tab S9 Ultra, on I2C. Its firmware reports pen packets on a level-low
+  interrupt.
 
 allOf:
   - $ref: touchscreen.yaml#
 
 properties:
   compatible:
-    const: wacom,w9021
+    oneOf:
+      - items:
+          - const: samsung,gts9u-digitizer
+          - const: wacom,w9021
+      - const: wacom,w9021
 
   reg:
     maxItems: 1
