@@ -766,6 +766,7 @@
 		vdda-supply = <&vreg_cam_ldo4>;
 		vddd-supply = <&vreg_cam_ldo2>;
 
+		lens-focus = <&cam_main_vcm>;
 		orientation = <1>;
 		rotation = <90>;
 
@@ -776,6 +777,21 @@
 				remote-endpoint = <&camss_main_in>;
 			};
 		};
+	};
+
+	/*
+	 * The main camera's focus motor, a DW9800V (stock actuator_rear). Mode
+	 * and timing are the module data's: 0x40 to 0x06 and 0x79 to 0x07.
+	 */
+	cam_main_vcm: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_cam_ldo5>;
+		vio-supply = <&vreg_cam_ldo7>;
+
+		dongwoon,sac-mode = <1>;
+		dongwoon,vcm-prescale = <0x79>;
 	};
 
 	/*
