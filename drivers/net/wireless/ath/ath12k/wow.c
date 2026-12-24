@@ -1030,6 +1030,15 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 
 	WRITE_ONCE(ar->ab->wow.wake_armed, false);
 
+	/*
+	 * The firmware crashed while suspended. The reset starts it again and
+	 * restarts mac80211, as after any other crash. It leaves the interrupts
+	 * for the restart to enable.
+	 */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags) ||
+	    ah->state == ATH12K_HW_STATE_RESTARTING)
+		return 0;
+
 	ret = ath12k_hif_resume(ar->ab);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to resume hif: %d\n", ret);
@@ -1072,26 +1081,26 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 		goto exit;
 	}
 
+	return 0;
+
 exit:
-	if (ret) {
-		switch (ah->state) {
-		case ATH12K_HW_STATE_ON:
-			ah->state = ATH12K_HW_STATE_RESTARTING;
-			ret = 1;
-			break;
-		case ATH12K_HW_STATE_OFF:
-		case ATH12K_HW_STATE_RESTARTING:
-		case ATH12K_HW_STATE_RESTARTED:
-		case ATH12K_HW_STATE_WEDGED:
-		case ATH12K_HW_STATE_TM:
-			ath12k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
-				    ah->state);
-			ret = -EIO;
-			break;
-		}
+	if (ah->state != ATH12K_HW_STATE_ON) {
+		ath12k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
+			    ah->state);
+		return -EIO;
 	}
 
-	return ret;
+	/*
+	 * The firmware is gone. Asking mac80211 to restart the hardware here
+	 * would start it before the reset, which needs the wiphy lock, has
+	 * brought the firmware back. That start fails, and mac80211 forgets
+	 * its interfaces without removing them from ar->arvifs. Resume as if
+	 * nothing happened and leave the restart to the reset.
+	 */
+	if (!test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+		ath12k_core_queue_reset(ar->ab);
+
+	return 0;
 }
 EXPORT_SYMBOL(ath12k_wow_op_resume);
 

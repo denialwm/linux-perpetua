@@ -216,18 +216,30 @@ static int ath12k_core_resume_wow(struct ath12k_base *ab)
 	struct ath12k *ar = ab->pdevs[0].ar;
 	int ret;
 
+	/* The firmware crashed while suspended, the reset starts it again */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags))
+		return 0;
+
 	ret = ath12k_hif_resume(ab);
 	if (ret) {
 		ath12k_warn(ab, "failed to resume hif: %d\n", ret);
-		return ret;
+		goto reset;
 	}
 
 	ath12k_hif_ce_irq_enable(ab);
 	ath12k_hif_irq_enable(ab);
 
 	ret = ath12k_wow_wakeup(ar);
-	if (ret)
+	if (ret) {
 		ath12k_warn(ab, "failed to wake up from wow: %d\n", ret);
+		goto reset;
+	}
+
+	return 0;
+
+reset:
+	if (!test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags))
+		ath12k_core_queue_reset(ab);
 
 	return ret;
 }
@@ -1901,6 +1913,17 @@ static void ath12k_core_restart(struct work_struct *work)
 
 exit_restart:
 	complete(&ab->restart_completed);
+}
+
+/* Reset a firmware that crashed or no longer answers, and restart mac80211 */
+void ath12k_core_queue_reset(struct ath12k_base *ab)
+{
+	if (test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))
+		return;
+
+	set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
+	queue_work(ab->workqueue_aux, &ab->reset_work);
 }
 
 static void ath12k_core_reset(struct work_struct *work)
