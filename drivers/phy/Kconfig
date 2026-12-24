@@ -131,6 +131,7 @@ config PHY_NXP_PTN3222
 	depends on I2C
 	depends on OF
 	select GENERIC_PHY
+	select REGMAP_I2C
 	help
 	  Enable this to support NXP PTN3222 1-port eUSB2 to USB2 Redriver.
 	  This redriver performs translation between eUSB2 and USB2 signalling
