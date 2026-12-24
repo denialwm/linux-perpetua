@@ -147,6 +147,11 @@ static void brcmf_fweh_handle_if_event(struct brcmf_pub *drvr,
 		     (ifevent->role == BRCMF_E_IF_ROLE_P2P_CLIENT ||
 		      ((ifevent->role == BRCMF_E_IF_ROLE_STA) &&
 		       (drvr->fweh->p2pdev_setup_ongoing))));
+	/* Firmware with a host-managed discovery interface must not
+	 * create a second one from a late NOIF indication.
+	 */
+	if (is_p2pdev && (drvr->chip_quirks & BIT(BRCMF_FEAT_QUIRK_P2P_DEV_NO_IF_EVENT)))
+		return;
 	if (!is_p2pdev && (ifevent->flags & BRCMF_E_IF_FLAG_NOIF)) {
 		brcmf_dbg(EVENT, "event can be ignored\n");
 		return;

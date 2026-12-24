@@ -71,11 +71,13 @@
  * Quirks:
  *
  * AUTO_AUTH: workaround needed for automatic authentication type.
+ * P2P_DEV_NO_IF_EVENT: query the discovery BSS directly.
  * NEED_MPC: driver needs to disable MPC during scanning operation.
  */
 #define BRCMF_QUIRK_LIST \
 	BRCMF_QUIRK_DEF(AUTO_AUTH) \
-	BRCMF_QUIRK_DEF(NEED_MPC)
+	BRCMF_QUIRK_DEF(NEED_MPC) \
+	BRCMF_QUIRK_DEF(P2P_DEV_NO_IF_EVENT)
 
 #define BRCMF_FEAT_DEF(_f) \
 	BRCMF_FEAT_ ## _f,
