@@ -1505,3 +1505,8 @@
 		};
 	};
 };
+
+&venus {
+	firmware-name = "qcom/sm6225/motorola/hawao/venus.mdt";
+	status = "okay";
+};
