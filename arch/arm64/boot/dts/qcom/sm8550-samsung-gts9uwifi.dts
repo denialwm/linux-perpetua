@@ -162,6 +162,16 @@
 		};
 	};
 
+	display_avdd: regulator-display-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "display_avdd";
+		regulator-min-microvolt = <5500000>;
+		regulator-max-microvolt = <5500000>;
+		gpio = <&tlmm 202 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
 	vph_pwr: regulator-vph-pwr {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -414,6 +424,10 @@
 	};
 };
 
+&dispcc {
+	status = "okay";
+};
+
 &hwfence_shbuf {
 	/* Samsung's firmware takes more than the reference one. */
 	reg = <0x0 0xe6440000 0x0 0x2dd000>;
@@ -422,6 +436,49 @@
 &lpass_ag_noc {
 	/* The boot stops in its probe on this board. */
 	status = "disabled";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3e_1p2>;
+
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,ana38407-amsa46as02";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 125 GPIO_ACTIVE_LOW>;
+		te-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&sde_te>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&vreg_l12b_1p8>;
+		vdd-supply = <&vreg_l11b_1p1>;
+		vci-supply = <&vreg_l13b_3p0>;
+		avdd-supply = <&display_avdd>;
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel0_in>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l1e_0p88>;
+
+	status = "okay";
 };
 
 &pm8550_gpios {
@@ -483,6 +540,13 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	sde_te: sde-te-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 };
 
