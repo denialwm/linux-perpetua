@@ -34,9 +34,15 @@
 #define PS5169_RESET			BIT(7)
 
 /*
- * Power-up settings, the vendor's for the Motorola Edge 40 Pro: a soft
- * reset, then the equalisation and gain of the USB and DP lanes.
+ * The settings of a board: a soft reset, then the equalisation and gain of the
+ * USB and DP lanes, as its vendor tuned them.
  */
+struct ps5169_board {
+	const struct reg_sequence *init;
+	int num_init;
+};
+
+/* The vendor's settings for the Motorola Edge 40 Pro. */
 static const struct reg_sequence ps5169_init[] = {
 	{ PS5169_REG_RESET, PS5169_RESET, 10000 },
 	{ PS5169_REG_RESET, 0x00 },
@@ -67,8 +73,57 @@ static const struct reg_sequence ps5169_init[] = {
 	{ 0x78, 0x7c },
 };
 
+static const struct ps5169_board ps5169_default = {
+	.init = ps5169_init,
+	.num_init = ARRAY_SIZE(ps5169_init),
+};
+
+/* The vendor's settings for the Samsung Galaxy Tab S9 series. */
+static const struct reg_sequence ps5169_gts9u_init[] = {
+	{ PS5169_REG_RESET, PS5169_RESET, 10000 },
+	{ PS5169_REG_RESET, 0x00 },
+	{ PS5169_REG_CONFIG, PS5169_CONFIG_ENABLE },
+	{ PS5169_REG_AUX_A, 0x02 },
+	{ 0x51, 0x70 },
+	{ 0x50, 0x10 },
+	{ 0x54, 0x02 },
+	{ 0x5d, 0x40 },
+	{ 0x55, 0x00 },
+	{ 0x56, 0x00 },
+	{ 0x57, 0x00 },
+	{ 0x58, 0x00 },
+	{ 0x59, 0x00 },
+	{ 0x5a, 0x00 },
+	{ 0x5b, 0x00 },
+	{ 0x5f, 0x00 },
+	{ 0x60, 0x00 },
+	{ 0x61, 0x03 },
+	{ 0x65, 0x40 },
+	{ 0x66, 0x00 },
+	{ 0x67, 0x03 },
+	{ 0x52, 0x20 },
+	{ 0x5e, 0x06 },
+	{ 0x8d, 0x01 },
+	{ 0x90, 0x01 },
+};
+
+static const struct ps5169_board ps5169_gts9u = {
+	.init = ps5169_gts9u_init,
+	.num_init = ARRAY_SIZE(ps5169_gts9u_init),
+};
+
+/* For a chip that nothing can switch off: no lanes, no AUX. */
+static const struct reg_sequence ps5169_idle[] = {
+	{ PS5169_REG_CONFIG, PS5169_CONFIG_ENABLE },
+	{ PS5169_REG_AUX_A, 0x02 },
+	{ PS5169_REG_AUX_B, 0x00 },
+	{ 0x8d, 0x00 },
+	{ 0x90, 0x00 },
+};
+
 struct ps5169 {
 	struct i2c_client *client;
+	const struct ps5169_board *board;
 	struct regmap *regmap;
 	struct gpio_desc *enable_gpio;
 	struct regulator *vcc_supply;
@@ -99,7 +154,7 @@ static int ps5169_power_on(struct ps5169 *ps)
 	gpiod_set_value_cansleep(ps->enable_gpio, 1);
 	usleep_range(10000, 11000);
 
-	ret = regmap_multi_reg_write(ps->regmap, ps5169_init, ARRAY_SIZE(ps5169_init));
+	ret = regmap_multi_reg_write(ps->regmap, ps->board->init, ps->board->num_init);
 	if (ret) {
 		dev_err(&ps->client->dev, "init sequence failed: %d\n", ret);
 		gpiod_set_value_cansleep(ps->enable_gpio, 0);
@@ -116,6 +171,9 @@ static void ps5169_power_off(struct ps5169 *ps)
 {
 	if (!ps->powered)
 		return;
+
+	if (!ps->enable_gpio)
+		regmap_multi_reg_write(ps->regmap, ps5169_idle, ARRAY_SIZE(ps5169_idle));
 
 	gpiod_set_value_cansleep(ps->enable_gpio, 0);
 	regulator_disable(ps->vcc_supply);
@@ -251,6 +309,9 @@ static int ps5169_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ps->client = client;
+	ps->board = i2c_get_match_data(client);
+	if (!ps->board)
+		return -ENODEV;
 	ps->mode = TYPEC_STATE_SAFE;
 	ps->orientation = TYPEC_ORIENTATION_NONE;
 	mutex_init(&ps->lock);
@@ -264,7 +325,7 @@ static int ps5169_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(ps->vcc_supply), "failed to get vcc\n");
 
 	/* The bootloader may leave the chip on: start from off. */
-	ps->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	ps->enable_gpio = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
 	if (IS_ERR(ps->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(ps->enable_gpio), "failed to get enable gpio\n");
 
@@ -334,7 +395,8 @@ static void ps5169_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id ps5169_of_table[] = {
-	{ .compatible = "parade,ps5169" },
+	{ .compatible = "samsung,gts9u-ps5169", .data = &ps5169_gts9u },
+	{ .compatible = "parade,ps5169", .data = &ps5169_default },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ps5169_of_table);
