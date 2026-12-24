@@ -90,6 +90,7 @@ static void xhci_plat_quirks(struct device *dev, struct xhci_hcd *xhci)
 	struct xhci_plat_priv *priv = xhci_to_priv(xhci);
 
 	xhci->quirks |= priv->quirks;
+	xhci->port_tunnel_mode = priv->tunnel_mode;
 }
 
 /* called during probe() after chip reset completes */

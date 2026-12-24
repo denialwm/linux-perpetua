@@ -141,6 +141,9 @@
 #define DWC3_GUSB2PHYACC(n)	(0xc280 + ((n) * 0x04))
 
 #define DWC3_GUSB3PIPECTL(n)	(0xc2c0 + ((n) * 0x04))
+/* Converged I/O (USB4 tunneling) control, per SuperSpeed port; DWC31 191A+ */
+#define DWC3_CIOCTRL(n)		(0xcd20 + ((n) * 0x30))
+#define DWC3_CIOCTRL_CIO_EN	BIT(0)
 
 #define DWC3_GTXFIFOSIZ(n)	(0xc300 + ((n) * 0x04))
 #define DWC3_GRXFIFOSIZ(n)	(0xc380 + ((n) * 0x04))
@@ -1006,11 +1009,13 @@ struct dwc3_scratchpad_array {
  * @core_reset: Reset the whole controller while its core and PHYs are shut
  *		down. Glues that set it get a fresh controller on the first
  *		attachment after a host session.
+ * @pre_host_init: Prepare glue before creating a host; return zero or an error
  */
 struct dwc3_glue_ops {
 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
 	int	(*core_reset)(struct dwc3 *dwc);
+	int	(*pre_host_init)(struct dwc3 *dwc);
 };
 
 /**
@@ -1143,6 +1148,8 @@ struct dwc3_glue_ops {
  * @usb2_gadget_lpm_disable: set to disable usb2 lpm for gadget
  * @needs_full_reinit: set to indicate the core may lose power and need full
  *			initialization during system pm
+ * @xhci_skip_phy_init: set to keep the xHCI from managing the PHYs, which the
+ *			dwc3 core already initializes and powers
  * @disable_scramble_quirk: set if we enable the disable scramble quirk
  * @u2exit_lfps_quirk: set if we enable u2exit lfps quirk
  * @u2ss_inp3_quirk: set if we enable P3 OK for U2/SS Inactive quirk
@@ -1415,6 +1422,7 @@ struct dwc3 {
 	unsigned		usb2_lpm_disable:1;
 	unsigned		usb2_gadget_lpm_disable:1;
 	unsigned		needs_full_reinit:1;
+	unsigned		keep_core_for_tunnel:1;
 
 	unsigned		disable_scramble_quirk:1;
 	unsigned		u2exit_lfps_quirk:1;
@@ -1679,6 +1687,14 @@ static inline void dwc3_pre_set_role(struct dwc3 *dwc, enum usb_role role)
 {
 	if (dwc->glue_ops && dwc->glue_ops->pre_set_role)
 		dwc->glue_ops->pre_set_role(dwc, role);
+}
+
+static inline int dwc3_pre_host_init(struct dwc3 *dwc)
+{
+	if (dwc->glue_ops && dwc->glue_ops->pre_host_init)
+		return dwc->glue_ops->pre_host_init(dwc);
+
+	return 0;
 }
 
 static inline void dwc3_pre_run_stop(struct dwc3 *dwc, bool is_on)

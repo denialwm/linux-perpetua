@@ -4523,6 +4523,7 @@ void usb_enable_lpm(struct usb_device *udev)
 	struct usb_hcd *hcd;
 	struct usb_hub *hub;
 	struct usb_port *port_dev;
+	bool tunneled;
 
 	if (!udev || !udev->parent ||
 			udev->speed < USB_SPEED_SUPER ||
@@ -4548,7 +4549,10 @@ void usb_enable_lpm(struct usb_device *udev)
 
 	port_dev = hub->ports[udev->portnum - 1];
 
-	if (port_dev->usb3_lpm_u1_permit)
+	/* USB4 does not support U1 on USB3 links tunneled over it. */
+	tunneled = udev->tunnel_mode == USB_LINK_TUNNELED;
+
+	if (port_dev->usb3_lpm_u1_permit && !tunneled)
 		if (usb_enable_link_state(hcd, udev, USB3_LPM_U1))
 			return;
 
@@ -4566,6 +4570,9 @@ void usb_enable_lpm(struct usb_device *udev)
 
 		if (usb_device_may_initiate_lpm(udev, USB3_LPM_U2))
 			usb_set_device_initiated_lpm(udev, USB3_LPM_U2, true);
+	} else if (tunneled && udev->usb3_lpm_u2_enabled &&
+		   usb_device_may_initiate_lpm(udev, USB3_LPM_U2)) {
+		usb_set_device_initiated_lpm(udev, USB3_LPM_U2, true);
 	}
 }
 EXPORT_SYMBOL_GPL(usb_enable_lpm);

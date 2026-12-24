@@ -83,6 +83,8 @@ struct dwc3_qcom {
 	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
+	bool			probe_completed;
+	bool			host_init_seen;
 	struct icc_path		*icc_path_ddr;
 	struct icc_path		*icc_path_apps;
 
@@ -253,6 +255,9 @@ static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, i
 	 * FIXME: Fix this layering violation.
 	 */
 	hcd = platform_get_drvdata(dwc->xhci);
+	/* The xHCI device exists even when its probe failed. */
+	if (!hcd)
+		return USB_SPEED_UNKNOWN;
 
 #ifdef CONFIG_USB
 	udev = usb_hub_find_child(hcd->self.root_hub, port_index + 1);
@@ -267,11 +272,16 @@ static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, i
 
 static void dwc3_qcom_enable_wakeup_irq(int irq, unsigned int polarity)
 {
+	int ret;
+
 	if (!irq)
 		return;
 
-	if (polarity)
-		irq_set_irq_type(irq, polarity);
+	if (polarity) {
+		ret = irq_set_irq_type(irq, polarity);
+		if (ret)
+			pr_err("failed to set wake IRQ %d type: %d\n", irq, ret);
+	}
 
 	enable_irq(irq);
 	enable_irq_wake(irq);
@@ -701,10 +711,57 @@ static int dwc3_qcom_core_reset(struct dwc3 *dwc)
 	return 0;
 }
 
+static int dwc3_qcom_prepare_connect_irq(struct dwc3_qcom *qcom, int irq)
+{
+	int ret;
+
+	if (!irq)
+		return 0;
+
+	ret = irq_set_irq_type(irq, IRQ_TYPE_EDGE_RISING);
+	if (ret)
+		dev_err(qcom->dev, "failed to prepare connection IRQ %d: %d\n", irq, ret);
+	return ret;
+}
+
+static int dwc3_qcom_pre_host_init(struct dwc3 *dwc)
+{
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	int i, ret;
+
+	/* Preserve the firmware trigger policy for initial host startup. */
+	if (!READ_ONCE(qcom->host_init_seen)) {
+		WRITE_ONCE(qcom->host_init_seen, true);
+		return 0;
+	}
+
+	/* Preserve firmware IRQ types until probe can no longer defer. */
+	if (!READ_ONCE(qcom->probe_completed))
+		return 0;
+
+	/*
+	 * Changing a PDC trigger can clear a pending connection event. Select
+	 * the disconnected-port polarity before the new host starts, while
+	 * xHCI will still be able to observe any already-connected device.
+	 * Wake IRQs remain disabled until the controller suspends.
+	 */
+	for (i = 0; i < qcom->num_ports; i++) {
+		ret = dwc3_qcom_prepare_connect_irq(qcom, qcom->ports[i].dp_hs_phy_irq);
+		if (ret)
+			return ret;
+		ret = dwc3_qcom_prepare_connect_irq(qcom, qcom->ports[i].dm_hs_phy_irq);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_set_role	= dwc3_qcom_set_role_notifier,
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 	.core_reset	= dwc3_qcom_core_reset,
+	.pre_host_init	= dwc3_qcom_pre_host_init,
 };
 
 static int dwc3_qcom_probe(struct platform_device *pdev)
@@ -837,6 +894,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	device_init_wakeup(&pdev->dev, wakeup_source);
 
 	qcom->is_suspended = false;
+	WRITE_ONCE(qcom->probe_completed, true);
 
 	/*
 	 * A role switch can resume us on cable insertion. Hold a reference in
