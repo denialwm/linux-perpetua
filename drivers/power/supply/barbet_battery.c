@@ -10,6 +10,8 @@
  * continuously whether or not its coulomb counting runs.
  * The temperature comes from the battery thermistor channel when the
  * device tree gives one.
+ * The charge is that state of charge of the design capacity: nothing
+ * learns the cell's real capacity, so the full charge is the design one.
  * Status is inherited from the PM7250B charger when it is present.
  */
 
@@ -138,6 +140,7 @@ static int barbet_battery_get_property(struct power_supply *psy,
 				       union power_supply_propval *val)
 {
 	struct barbet_battery *b = power_supply_get_drvdata(psy);
+	struct power_supply_battery_info *info = READ_ONCE(b->info);
 	struct power_supply *chg;
 	int uv, ret;
 
@@ -173,6 +176,20 @@ static int barbet_battery_get_property(struct power_supply *psy,
 			return ret;
 		val->intval = barbet_battery_capacity(b, uv);
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		if (!info || info->charge_full_design_uah <= 0)
+			return -ENODATA;
+		val->intval = info->charge_full_design_uah;
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		if (!info || info->charge_full_design_uah <= 0)
+			return -ENODATA;
+		ret = barbet_battery_voltage(b, &uv);
+		if (ret)
+			return ret;
+		val->intval = info->charge_full_design_uah / 100 *
+			      barbet_battery_capacity(b, uv);
+		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
 		chg = power_supply_get_by_name("pm7250b-usb");
 		if (!chg) {
@@ -194,6 +211,8 @@ static enum power_supply_property barbet_battery_props[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_TEMP,
 };
 
