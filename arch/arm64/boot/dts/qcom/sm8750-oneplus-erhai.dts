@@ -1925,11 +1925,16 @@
 };
 
 &pmih0108_gpios {
+	/*
+	 * Configure only APPS-writable PMIH0108 thermistor pins (gpio12 for
+	 * 0x747 usb-connector, gpio18 for 0x74d board) to high-Z. On OPD2413
+	 * C.34, the SPMI arbiter denies APPS writes to gpio15 (sid=7, 0x9640)
+	 * and gpio16 (sid=7, 0x9740), and ADSP leaves gpio6 enabled.
+	 */
 	charger_therm_default: charger-therm-default-state {
-		pins = "gpio6", "gpio12", "gpio15", "gpio16", "gpio18";
+		pins = "gpio12", "gpio18";
 		function = "normal";
 		bias-high-impedance;
-		bias-disable;
 	};
 };
 
