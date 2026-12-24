@@ -428,9 +428,56 @@
 	status = "okay";
 };
 
+&gpi_dma1 {
+	status = "okay";
+};
+
 &hwfence_shbuf {
 	/* Samsung's firmware takes more than the reference one. */
 	reg = <0x0 0xe6440000 0x0 0x2dd000>;
+};
+
+&i2c3 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	digitizer@56 {
+		compatible = "samsung,gts9u-digitizer", "wacom,w9021";
+		reg = <0x56>;
+
+		interrupts-extended = <&tlmm 154 IRQ_TYPE_LEVEL_LOW>;
+
+		pinctrl-0 = <&pen_int>;
+		pinctrl-names = "default";
+
+		vdd-supply = <&vreg_l13b_3p0>;
+
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+	};
+};
+
+&i2c4 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	touchscreen@5d {
+		compatible = "goodix,gt9916";
+		reg = <0x5d>;
+
+		interrupts-extended = <&tlmm 25 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l14b_3p2>;
+		vddio-supply = <&vreg_l12b_1p8>;
+
+		touchscreen-size-x = <1848>;
+		touchscreen-size-y = <2960>;
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+	};
 };
 
 &lpass_ag_noc {
@@ -510,6 +557,10 @@
 	status = "okay";
 };
 
+&qupv3_id_0 {
+	status = "okay";
+};
+
 &sdhc_2 {
 	cd-gpios = <&pm8550_gpios 12 GPIO_ACTIVE_LOW>;
 
@@ -537,6 +588,13 @@
 
 	hall_cover_n: hall-cover-n-state {
 		pins = "gpio107";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pen_int: pen-int-state {
+		pins = "gpio154";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
