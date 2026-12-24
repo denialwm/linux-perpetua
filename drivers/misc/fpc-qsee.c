@@ -15,6 +15,7 @@
 #include <linux/atomic.h>
 #include <linux/completion.h>
 #include <linux/firmware.h>
+#include <linux/freezer.h>
 #include <linux/fs.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
@@ -26,6 +27,7 @@
 #include <linux/poll.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 
@@ -62,6 +64,9 @@ struct fpc_qsee {
 	int irq_num;
 
 	struct mutex cmd_lock;		/* one command page at a time */
+	struct notifier_block pm_nb;
+	wait_queue_head_t pm_wq;
+	bool suspending;		/* under cmd_lock; no new commands */
 	struct qcom_tzmem_pool *pool;
 	u32 *req;
 	u32 *rsp;
@@ -116,6 +121,55 @@ static int fpc_cmd_release(struct inode *inode, struct file *file)
 
 static int fpc_listener_serve(u32 id, void *priv);
 
+/*
+ * Takes cmd_lock for one command. A command may need the storage daemon to
+ * finish, and the daemon is frozen during a system sleep: a command that
+ * comes while the system goes to sleep waits here, where its task can be
+ * frozen, until the system is awake again.
+ */
+static int fpc_cmd_begin(struct fpc_qsee *d)
+{
+	int ret;
+
+	for (;;) {
+		mutex_lock(&d->cmd_lock);
+		if (!d->suspending)
+			return 0;
+		mutex_unlock(&d->cmd_lock);
+		ret = wait_event_freezable(d->pm_wq, !READ_ONCE(d->suspending));
+		if (ret)
+			return ret;
+	}
+}
+
+/*
+ * Runs before any task is frozen: cmd_lock is free once the command in
+ * progress has its answer from the storage daemon.
+ */
+static int fpc_pm_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct fpc_qsee *d = container_of(nb, struct fpc_qsee, pm_nb);
+
+	switch (action) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+		mutex_lock(&d->cmd_lock);
+		WRITE_ONCE(d->suspending, true);
+		mutex_unlock(&d->cmd_lock);
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		mutex_lock(&d->cmd_lock);
+		WRITE_ONCE(d->suspending, false);
+		mutex_unlock(&d->cmd_lock);
+		wake_up_all(&d->pm_wq);
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
 static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void *out,
 			size_t out_len)
 {
@@ -125,7 +179,9 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void 
 	if (in_len > FPC_QSEE_PAGE_SIZE || out_len > FPC_QSEE_PAGE_SIZE)
 		return -EINVAL;
 
-	mutex_lock(&d->cmd_lock);
+	ret = fpc_cmd_begin(d);
+	if (ret)
+		return ret;
 	memset(d->req, 0, FPC_TRANSFER_SIZE);
 	memset(d->rsp, 0, FPC_TRANSFER_SIZE);
 	memset(d->sh, 0, FPC_QSEE_PAGE_SIZE);
@@ -512,6 +568,7 @@ static int fpc_probe(struct platform_device *pdev)
 	init_waitqueue_head(&d->irq_wq);
 	init_waitqueue_head(&d->lst_wq);
 	init_waitqueue_head(&d->open_wq);
+	init_waitqueue_head(&d->pm_wq);
 	atomic_set(&d->open_count, 0);
 
 	d->reset = devm_gpiod_get(&pdev->dev, "reset", GPIOD_OUT_HIGH);
@@ -612,9 +669,13 @@ static int fpc_probe(struct platform_device *pdev)
 		.fops = &fpc_lst_fops,
 		.mode = 0600,
 	};
-	ret = misc_register(&d->cmd_misc);
+	d->pm_nb.notifier_call = fpc_pm_notify;
+	ret = register_pm_notifier(&d->pm_nb);
 	if (ret)
 		goto err_started;
+	ret = misc_register(&d->cmd_misc);
+	if (ret)
+		goto err_pm;
 	ret = misc_register(&d->lst_misc);
 	if (ret)
 		goto err_cmd;
@@ -622,6 +683,8 @@ static int fpc_probe(struct platform_device *pdev)
 
 err_cmd:
 	misc_deregister(&d->cmd_misc);
+err_pm:
+	unregister_pm_notifier(&d->pm_nb);
 err_started:
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
@@ -646,6 +709,7 @@ static void fpc_remove(struct platform_device *pdev)
 	misc_deregister(&d->cmd_misc);
 	misc_deregister(&d->lst_misc);
 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
+	unregister_pm_notifier(&d->pm_nb);
 	if (d->started)
 		qcom_scm_qseecom_app_shutdown(d->app_id);
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
