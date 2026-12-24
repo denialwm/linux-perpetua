@@ -6,6 +6,7 @@
 /dts-v1/;
 
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include "sm8475.dtsi"
@@ -408,7 +409,82 @@
 
 	regulators-3 {
 		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "i";
+
+		/* IMX766 DVDD (stock "cam_vio", 1.0-1.2 V) */
+		vreg_l1i_1p1: ldo1 {
+			regulator-name = "pm8010i_l1";
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX363 DVDD (stock 0.952-1.144 V) */
+		vreg_l2i_1p056: ldo2 {
+			regulator-name = "pm8010i_l2";
+			regulator-min-microvolt = <1056000>;
+			regulator-max-microvolt = <1056000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX766 AVDD */
+		vreg_l3i_2p8: ldo3 {
+			regulator-name = "pm8010i_l3";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX363 AVDD */
+		vreg_l4i_2p8: ldo4 {
+			regulator-name = "pm8010i_l4";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX363 actuator */
+		vreg_l5i_2p8: ldo5 {
+			regulator-name = "pm8010i_l5";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* camera VAF: the AF actuator shares the sensor CCI bus and must not float */
+			regulator-always-on;
+		};
+
+		/* IMX766 "cam_v_custom1" */
+		vreg_l6i_1p8: ldo6 {
+			regulator-name = "pm8010i_l6";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* IMX766 extra rail, not handled by the sensor driver yet */
+			regulator-always-on;
+		};
+
+		/* IMX766 actuator */
+		vreg_l7i_2p8: ldo7 {
+			regulator-name = "pm8010i_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* camera VAF: the AF actuator shares the sensor CCI bus and must not float */
+			regulator-always-on;
+		};
+	};
+
+	regulators-4 {
+		compatible = "qcom,pm8010-rpmh-regulators";
 		qcom,pmic-id = "j";
+
+		/* IMX663 DVDD (stock "cam_vana", 1.0-1.2 V) */
+		vreg_l1j_1p1: ldo1 {
+			regulator-name = "pm8010j_l1";
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 
 		/*
 		 * Goodix GF3626 fingerprint sensor VDD.
@@ -421,8 +497,227 @@
 			regulator-max-microvolt = <3000000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
+
+		/* IMX663 AVDD (stock "cam_vdig") */
+		vreg_l4j_2p8: ldo4 {
+			regulator-name = "pm8010j_l4";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX766 "cam_v_custom2" */
+		vreg_l5j_2p8: ldo5 {
+			regulator-name = "pm8010j_l5";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* IMX766 extra rail, not handled by the sensor driver yet */
+			regulator-always-on;
+		};
+
+		/* camera I/O (DOVDD) for all sensors and EEPROMs */
+		vreg_l6j_1p8: ldo6 {
+			regulator-name = "pm8010j_l6";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* IMX663 actuator */
+		vreg_l7j_2p8: ldo7 {
+			regulator-name = "pm8010j_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l5b>;
+	vdda-pll-supply = <&vreg_l10c>;
+
+	status = "okay";
+
+	ports {
+		/* CSIPHY0: rear main IMX766, three-trio C-PHY */
+		port@0 {
+			reg = <0>;
+
+			camss_csiphy0_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&imx766_ep>;
+			};
+		};
+
+		/* CSIPHY1: rear ultrawide IMX363 */
+		port@1 {
+			reg = <1>;
+
+			camss_csiphy1_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx363_ep>;
+			};
+		};
+
+		/* CSIPHY3: front IMX663 */
+		port@3 {
+			reg = <3>;
+
+			camss_csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx663_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	assigned-clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			  <&camcc CAM_CC_CCI_0_CLK>;
+	assigned-clock-rates = <300000000>, <37500000>;
+
+	status = "okay";
+};
+
+/* CCI0 master 0: rear main */
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	camera@29 {
+		compatible = "sony,imx766";
+		reg = <0x29>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		/* MCLK branches are only clocked while TITAN_TOP is on */
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk0_default &cam_rst0_default>;
+		pinctrl-names = "default";
+
+		vio-supply = <&vreg_l6j_1p8>;
+		vana-supply = <&vreg_l3i_2p8>;
+		vana1-supply = <&vreg_l5j_2p8>;
+		vdig-supply = <&vreg_l1i_1p1>;
+
+		/* stock sensor-position yaw 180 (rear), roll 90 */
+		orientation = <1>;
+		rotation = <270>;
+
+		lens-focus = <&imx766_lens>;
+
+		port {
+			imx766_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <537600000>;
+				remote-endpoint = <&camss_csiphy0_ep>;
+			};
+		};
+	};
+
+	imx766_lens: lens@72 {
+		compatible = "onnn,lc898262";
+		reg = <0x72>;
+		vdd-supply = <&vreg_l7i_2p8>;
+		vio-supply = <&vreg_l6j_1p8>;
+	};
+};
+
+/* CCI0 master 1: rear ultrawide */
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+
+	camera@1a {
+		compatible = "sony,imx363";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-frequency = <24000000>;
+		/* MCLK branches are only clocked while TITAN_TOP is on */
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&cam_mclk1_default &cam_rst1_default>;
+		pinctrl-names = "default";
+
+		vana-supply = <&vreg_l4i_2p8>;
+		vdig-supply = <&vreg_l2i_1p056>;
+		vif-supply = <&vreg_l6j_1p8>;
+
+		/* stock sensor-position yaw 180 (rear), roll 90 */
+		orientation = <1>;
+		rotation = <270>;
+
+		lens-focus = <&imx363_lens>;
+
+		port {
+			imx363_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <636000000>;
+				remote-endpoint = <&camss_csiphy1_ep>;
+			};
+		};
+	};
+
+	imx363_lens: lens@72 {
+		compatible = "onnn,lc898249";
+		reg = <0x72>;
+		vdd-supply = <&vreg_l5i_2p8>;
+		vio-supply = <&vreg_l6j_1p8>;
+	};
+};
+
+&cci1 {
+	assigned-clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			  <&camcc CAM_CC_CCI_1_CLK>;
+	assigned-clock-rates = <300000000>, <37500000>;
+
+	status = "okay";
+};
+
+/* CCI1 master 0: front */
+&cci1_i2c0 {
+	clock-frequency = <400000>;
+
+	camera@1a {
+		compatible = "sony,imx663";
+		reg = <0x1a>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		/* MCLK branches are only clocked while TITAN_TOP is on */
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk3_default &cam_rst3_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_l4j_2p8>;
+		dvdd-supply = <&vreg_l1j_1p1>;
+		dovdd-supply = <&vreg_l6j_1p8>;
+
+		/* stock sensor-position yaw 0 (front), roll 270 */
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			imx663_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <624000000 470400000 249600000>;
+				remote-endpoint = <&camss_csiphy3_ep>;
+			};
+		};
+	};
 };
 
 &gpi_dma0 {
@@ -772,6 +1067,49 @@
 		drive-strength = <8>;
 		bias-pull-down;
 		output-low;
+	};
+
+	/* Camera MCLK and reset pins (stock cam_sensor_mclk*_active, cam_sensor_active_rst*) */
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio100";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_mclk1_default: cam-mclk1-default-state {
+		pins = "gpio101";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_mclk3_default: cam-mclk3-default-state {
+		pins = "gpio103";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_rst0_default: cam-rst0-default-state {
+		pins = "gpio25";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rst1_default: cam-rst1-default-state {
+		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rst3_default: cam-rst3-default-state {
+		pins = "gpio120";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	/* Bluetooth UART (stock qupv3_se20 active state): CTS, RTS, TX, RX */
