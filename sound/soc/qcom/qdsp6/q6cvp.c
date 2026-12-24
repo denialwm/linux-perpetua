@@ -36,6 +36,7 @@
 #define PCM_CHANNEL_L		1
 #define PCM_CHANNEL_R		2
 #define VSS_NUM_CHANNELS_MAX	32
+#define VSS_NUM_CHANNELS_SHORT	8
 
 struct vss_ivocproc_cmd_create_full_control_session {
 	struct apr_hdr hdr;
@@ -223,6 +224,62 @@ int q6cvp_set_media_format(struct q6voice_session *cvp, const struct q6voice_por
 		return ret;
 
 	return q6cvp_send_media_format(cvp, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO, tx);
+}
+
+/*
+ * CVD 2.3 of SDM845 reports CVP API version 2, but only takes parameters with
+ * a map of eight channels. Describe the ports as that map's downstream user
+ * does: a mono microphone, and the mono output on both channels of the RX port.
+ */
+int q6cvp_set_short_format(struct q6voice_session *cvp, const struct q6voice_port *tx,
+			   const struct q6voice_port *rx)
+{
+	const struct q6voice_port *port[] = { rx, tx };
+	static const u32 channel_param[] = {
+		VSS_PARAM_VOCPROC_RX_CHANNEL_INFO, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO,
+	};
+	static const u32 media_param[] = {
+		VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO,
+	};
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(port); i++) {
+		struct vss_param_vocproc_dev_channel_info info = {
+			.num_channels = i ? 1 : rx->channels,
+			.bits_per_sample = port[i]->bits,
+			.channel_mapping = { PCM_CHANNEL_L },
+		};
+
+		if (info.num_channels > 1)
+			info.channel_mapping[1] = PCM_CHANNEL_L;
+
+		ret = q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, channel_param[i], &info,
+				      offsetof(typeof(info), channel_mapping) +
+				      VSS_NUM_CHANNELS_SHORT);
+		if (ret)
+			return ret;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(port); i++) {
+		struct vss_param_endpoint_media_format_info info = {
+			.port_id = port[i]->port_id,
+			.num_channels = i ? 1 : rx->channels,
+			.bits_per_sample = port[i]->bits,
+			.sample_rate = port[i]->rate,
+			.channel_mapping = { PCM_CHANNEL_L },
+		};
+
+		if (info.num_channels > 1)
+			info.channel_mapping[1] = PCM_CHANNEL_L;
+
+		ret = q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, media_param[i], &info,
+				      offsetof(typeof(info), channel_mapping) +
+				      VSS_NUM_CHANNELS_SHORT);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 /* Spread the vocproc's mono RX output over both channels, at a Q14 gain */
