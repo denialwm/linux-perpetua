@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,ana38407-amsa46as02.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung AMSA46AS02 14.6" 2960x1848 AMOLED panel with the ANA38407 DDIC
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The panel of the Samsung Galaxy Tab S9 Ultra. It runs in DSI command mode on
+  four lanes, with DSC.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,ana38407-amsa46as02
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: I/O supply, 1.8 V
+
+  vdd-supply:
+    description: Digital supply, 1.1 V
+
+  vci-supply:
+    description: Analog supply, 3.0 V
+
+  avdd-supply:
+    description: Supply of the pixels (ELVDD), about 5.5 V
+
+  reset-gpios: true
+  te-gpios: true
+  port: true
+
+required:
+  - compatible
+  - reg
+  - vddio-supply
+  - vdd-supply
+  - vci-supply
+  - avdd-supply
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,ana38407-amsa46as02";
+            reg = <0>;
+
+            vddio-supply = <&vreg_l12b_1p8>;
+            vdd-supply = <&vreg_l11b_1p1>;
+            vci-supply = <&vreg_l13b_3p0>;
+            avdd-supply = <&display_avdd>;
+
+            reset-gpios = <&tlmm 125 GPIO_ACTIVE_LOW>;
+            te-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+...
