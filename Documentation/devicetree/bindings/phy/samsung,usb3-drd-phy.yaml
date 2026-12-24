@@ -183,6 +183,17 @@ allOf:
       properties:
         compatible:
           contains:
+            const: google,gs201-usb31drd-phy
+    then:
+      properties:
+        orientation-switch: true
+      dependencies:
+        orientation-switch: [ port ]
+
+  - if:
+      properties:
+        compatible:
+          contains:
             enum:
               - samsung,exynos2200-usb32drd-phy
     then:
