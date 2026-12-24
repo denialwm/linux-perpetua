@@ -157,7 +157,7 @@ static int dsi_bind(struct device *dev, struct device *master, void *data)
 	 * framebuffer lets go of the link clocks.
 	 */
 	if (msm_mdss_boot_display(master))
-		msm_dsi_host_hold_boot_stream(msm_dsi->host);
+		msm_dsi_host_hold_boot_stream(msm_dsi->host, master);
 
 	priv->kms->dsi[msm_dsi->id] = msm_dsi;
 

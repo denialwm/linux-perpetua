@@ -91,7 +91,7 @@ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
 					    const struct drm_display_mode *mode);
 unsigned long msm_dsi_host_get_mode_flags(struct mipi_dsi_host *host);
 int msm_dsi_host_register(struct mipi_dsi_host *host);
-void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host);
+void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host, struct device *kms);
 void msm_dsi_host_drop_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_holds_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_boot_stream_fits(struct mipi_dsi_host *host, bool is_bonded_dsi);
