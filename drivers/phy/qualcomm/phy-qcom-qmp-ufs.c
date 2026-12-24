@@ -1270,6 +1270,9 @@ struct qmp_phy_cfg {
 
 	/* true, if the TX lines are pulled down while the PHY has no power */
 	bool has_tx_pull_down;
+
+	/* true, if PCS SW_RESET is asserted before the calibration tables */
+	bool reset_pcs_first;
 };
 
 struct qmp_ufs {
@@ -1881,6 +1884,7 @@ static const struct qmp_phy_cfg sm8550_ufsphy_cfg = {
 	.num_vregs		= ARRAY_SIZE(sm8550_ufsphy_vreg_l),
 	.regs			= ufsphy_v6_regs_layout,
 	.has_tx_pull_down	= true,
+	.reset_pcs_first	= true,
 };
 
 static const struct qmp_phy_cfg sm8650_ufsphy_cfg = {
@@ -2204,6 +2208,10 @@ static int qmp_ufs_phy_calibrate(struct phy *phy)
 	ret = reset_control_assert(qmp->ufs_reset);
 	if (ret)
 		return ret;
+
+	/* The read back in qphy_setbits() orders this before the tables. */
+	if (cfg->reset_pcs_first)
+		qphy_setbits(pcs, cfg->regs[QPHY_SW_RESET], SW_RESET);
 
 	qmp_ufs_init_registers(qmp, cfg);
 
