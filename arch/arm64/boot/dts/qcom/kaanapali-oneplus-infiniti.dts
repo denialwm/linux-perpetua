@@ -1421,7 +1421,8 @@
 		fdt-handoff {
 			stock-compatible = "qcom,canoe";
 			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,infiniti";
-			stock-bootargs = "oplusboot.prjname=24863";
+			stock-bootargs = "oplusboot.prjname=24831",
+					 "oplusboot.prjname=24863";
 			keep-initrd;
 		};
 
