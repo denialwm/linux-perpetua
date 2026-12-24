@@ -180,6 +180,13 @@ static int ath12k_core_suspend_wow(struct ath12k_base *ab)
 	struct wiphy *wiphy = ath12k_ar_to_hw(ar)->wiphy;
 	int ret;
 
+	if (ath12k_core_reset_pending(ab))
+		return -EBUSY;
+
+	/* The reset failed, no firmware is left to suspend */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags))
+		return 0;
+
 	wiphy_lock(wiphy);
 
 	ret = ath12k_mac_wait_tx_complete(ar);
@@ -1921,9 +1928,21 @@ void ath12k_core_queue_reset(struct ath12k_base *ab)
 	if (test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))
 		return;
 
+	WRITE_ONCE(ab->reset_queued, jiffies);
 	set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
 	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
 	queue_work(ab->workqueue_aux, &ab->reset_work);
+}
+
+/*
+ * The system must not suspend halfway through a reset, but a reset that does
+ * not finish must not keep it awake either.
+ */
+bool ath12k_core_reset_pending(struct ath12k_base *ab)
+{
+	return test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) &&
+	       time_before(jiffies, READ_ONCE(ab->reset_queued) +
+				    ATH12K_RESET_TIMEOUT_HZ);
 }
 
 static void ath12k_core_reset(struct work_struct *work)

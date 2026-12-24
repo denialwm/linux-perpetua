@@ -906,6 +906,13 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	if (ath12k_core_reset_pending(ar->ab))
+		return -EBUSY;
+
+	/* The reset failed, there is no firmware to put into WoW */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+		return 1;
+
 	ret = ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",

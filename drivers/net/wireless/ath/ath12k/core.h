@@ -1078,6 +1078,8 @@ struct ath12k_base {
 	/* continuous recovery fail count */
 	atomic_t fail_cont_count;
 	unsigned long reset_fail_timeout;
+	/* when the last reset was queued, in jiffies */
+	unsigned long reset_queued;
 
 	/* bumped when the QMI server goes away */
 	atomic_t fw_generation;
@@ -1295,6 +1297,7 @@ int ath12k_core_suspend(struct ath12k_base *ab);
 int ath12k_core_suspend_late(struct ath12k_base *ab);
 bool ath12k_core_wow_suspended(struct ath12k_base *ab);
 void ath12k_core_queue_reset(struct ath12k_base *ab);
+bool ath12k_core_reset_pending(struct ath12k_base *ab);
 extern int ath12k_wow_flags, ath12k_wow_d0; /* DRV-DEBUG */
 void ath12k_core_hw_group_unassign(struct ath12k_base *ab);
 u8 ath12k_get_num_partner_link(struct ath12k *ar);
