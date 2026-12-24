@@ -181,6 +181,16 @@
 		regulator-boot-on;
 	};
 
+	/* The four speaker amplifiers. */
+	speaker_vdd: regulator-speaker-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "speaker_vdd";
+		gpio = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
 	vph_pwr: regulator-vph-pwr {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -188,6 +198,47 @@
 		regulator-max-microvolt = <3700000>;
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	sound {
+		compatible = "samsung,gts9uwifi-sndcard", "qcom,sm8450-sndcard";
+		model = "Samsung-Galaxy-Tab-S9-Ultra";
+
+		pinctrl-0 = <&i2s0_active>;
+		pinctrl-names = "default";
+
+		speaker-playback-dai-link {
+			link-name = "CS35L45 Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai PRIMARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&cs35l45_fl 0>, <&cs35l45_fr 0>,
+					    <&cs35l45_rl 0>, <&cs35l45_rr 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		va-capture-dai-link {
+			link-name = "Internal DMIC Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+			};
+
+			codec {
+				sound-dai = <&lpass_vamacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
 	};
 
 	wcn7850-pmu {
@@ -541,6 +592,11 @@
 	firmware-name = "qcom/a740_zap.mdt";
 };
 
+&hub_i2c6_data_clk {
+	/* Four amplifiers are too much for the default of 2 mA. */
+	drive-strength = <8>;
+};
+
 &hwfence_shbuf {
 	/* Samsung's firmware takes more than the reference one. */
 	reg = <0x0 0xe6440000 0x0 0x2dd000>;
@@ -646,6 +702,116 @@
 	};
 };
 
+&i2c_hub_6 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	cs35l45_rl: amplifier@30 {
+		compatible = "cirrus,cs35l45";
+		reg = <0x30>;
+		#sound-dai-cells = <1>;
+
+		interrupts-extended = <&tlmm 14 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&cs35l45_default>;
+		pinctrl-names = "default";
+
+		vdd-a-supply = <&speaker_vdd>;
+		vdd-batt-supply = <&speaker_vdd>;
+
+		sound-name-prefix = "Rear Left";
+		cirrus,asp-sdout-hiz-ctrl = <3>;
+
+		cirrus,gpio-ctrl1 {
+			gpio-ctrl = <2>;
+		};
+
+		cirrus,gpio-ctrl2 {
+			gpio-ctrl = <2>;
+		};
+	};
+
+	cs35l45_fl: amplifier@31 {
+		compatible = "cirrus,cs35l45";
+		reg = <0x31>;
+		#sound-dai-cells = <1>;
+
+		interrupts-extended = <&tlmm 14 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&cs35l45_default>;
+		pinctrl-names = "default";
+
+		vdd-a-supply = <&speaker_vdd>;
+		vdd-batt-supply = <&speaker_vdd>;
+
+		sound-name-prefix = "Front Left";
+		cirrus,asp-sdout-hiz-ctrl = <3>;
+
+		cirrus,gpio-ctrl1 {
+			gpio-ctrl = <2>;
+		};
+
+		cirrus,gpio-ctrl2 {
+			gpio-ctrl = <2>;
+		};
+	};
+
+	cs35l45_rr: amplifier@32 {
+		compatible = "cirrus,cs35l45";
+		reg = <0x32>;
+		#sound-dai-cells = <1>;
+
+		interrupts-extended = <&tlmm 14 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&cs35l45_default>;
+		pinctrl-names = "default";
+
+		vdd-a-supply = <&speaker_vdd>;
+		vdd-batt-supply = <&speaker_vdd>;
+
+		sound-name-prefix = "Rear Right";
+		cirrus,asp-sdout-hiz-ctrl = <3>;
+
+		cirrus,gpio-ctrl1 {
+			gpio-ctrl = <2>;
+		};
+
+		cirrus,gpio-ctrl2 {
+			gpio-ctrl = <2>;
+		};
+	};
+
+	cs35l45_fr: amplifier@33 {
+		compatible = "cirrus,cs35l45";
+		reg = <0x33>;
+		#sound-dai-cells = <1>;
+
+		interrupts-extended = <&tlmm 14 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&cs35l45_default>;
+		pinctrl-names = "default";
+
+		vdd-a-supply = <&speaker_vdd>;
+		vdd-batt-supply = <&speaker_vdd>;
+
+		sound-name-prefix = "Front Right";
+		cirrus,asp-sdout-hiz-ctrl = <3>;
+
+		cirrus,gpio-ctrl1 {
+			gpio-ctrl = <2>;
+		};
+
+		cirrus,gpio-ctrl2 {
+			gpio-ctrl = <2>;
+		};
+	};
+};
+
 &i2c_hub_8 {
 	clock-frequency = <400000>;
 
@@ -726,6 +892,51 @@
 &lpass_ag_noc {
 	/* The boot stops in its probe on this board. */
 	status = "disabled";
+};
+
+&lpass_tlmm {
+	dmic45_default: dmic45-default-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <8>;
+			input-enable;
+		};
+	};
+
+	dmic67_default: dmic67-default-state {
+		clk-pins {
+			pins = "gpio17";
+			function = "dmic4_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio18";
+			function = "dmic4_data";
+			drive-strength = <8>;
+			input-enable;
+		};
+	};
+};
+
+&lpass_vamacro {
+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>,
+		    <&dmic45_default>, <&dmic67_default>;
+	pinctrl-names = "default";
+
+	vdd-micb-supply = <&vreg_l10b_1p8>;
+	qcom,dmic-sample-rate = <4800000>;
+
+	status = "okay";
 };
 
 &mdss {
@@ -883,6 +1094,24 @@
 	status = "okay";
 };
 
+&remoteproc_adsp {
+	firmware-name = "qcom/sm8550/adsp.mdt",
+			"qcom/sm8550/adsp_dtb.mdt";
+
+	/*
+	 * The driver holds this path until the DSP votes for itself. Without a
+	 * vote the start of the DSP resets the SoC once Linux has dropped the
+	 * votes of the bootloader. The path of sm8550.dtsi goes on to the memory
+	 * through &lpass_ag_noc, which is off here, so it would never be
+	 * complete. This one ends before it. The rest of the way always has the
+	 * votes of the CPUs.
+	 */
+	interconnects = <&lpass_lpicx_noc MASTER_LPASS_PROC QCOM_ICC_TAG_ALWAYS
+			 &lpass_lpiaon_noc SLAVE_LPIAON_NOC_LPASS_AG_NOC QCOM_ICC_TAG_ALWAYS>;
+
+	status = "okay";
+};
+
 &sdhc_2 {
 	cd-gpios = <&pm8550_gpios 12 GPIO_ACTIVE_LOW>;
 
@@ -917,11 +1146,50 @@
 		};
 	};
 
+	cs35l45_default: cs35l45-default-state {
+		pins = "gpio14", "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	hall_cover_n: hall-cover-n-state {
 		pins = "gpio107";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	i2s0_active: i2s0-active-state {
+		sck-pins {
+			pins = "gpio126";
+			function = "i2s0_sck";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+
+		data0-pins {
+			pins = "gpio127";
+			function = "i2s0_data0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio128";
+			function = "i2s0_data1";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio129";
+			function = "i2s0_ws";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
 	};
 
 	otg_det: otg-det-state {
