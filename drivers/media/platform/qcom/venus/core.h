@@ -111,6 +111,7 @@ struct venus_resources {
 	const char *enc_nodename;
 	const char *dec_nodename;
 	const struct firmware_version *min_fw;
+	const struct firmware_version *enc_min_fw;
 };
 
 enum venus_fmt {
