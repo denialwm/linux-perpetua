@@ -303,8 +303,16 @@ static const struct drm_panel_funcs visionox_rm692e5_panel_funcs = {
 static int visionox_rm692e5_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct visionox_rm692e5 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
+
+	/*
+	 * The link is down while the panel is off. drm_panel_enable() calls
+	 * backlight_enable() once it is on, which sends the stored level.
+	 */
+	if (!ctx->panel.prepared)
+		return 0;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
@@ -320,8 +328,12 @@ static int visionox_rm692e5_bl_update_status(struct backlight_device *bl)
 static int visionox_rm692e5_bl_get_brightness(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct visionox_rm692e5 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness;
 	int ret;
+
+	if (!ctx->panel.prepared)
+		return bl->props.brightness;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
