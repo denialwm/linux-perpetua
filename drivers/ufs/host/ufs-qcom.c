@@ -231,6 +231,15 @@ static inline int ufs_qcom_ice_resume(struct ufs_qcom_host *host)
 	return 0;
 }
 
+static inline int ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host,
+					 unsigned long freq)
+{
+	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+		return qcom_ice_scale_clk(host->ice, freq);
+
+	return 0;
+}
+
 static inline int ufs_qcom_ice_suspend(struct ufs_qcom_host *host)
 {
 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
@@ -328,6 +337,12 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 }
 
 static inline int ufs_qcom_ice_resume(struct ufs_qcom_host *host)
+{
+	return 0;
+}
+
+static inline int ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host,
+					 unsigned long freq)
 {
 	return 0;
 }
@@ -1962,6 +1977,17 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err;
+
+	/*
+	 * ICE is on the data path: it speeds up before the controller does and
+	 * slows down after it. A reset scales the clocks with the controller
+	 * off, and ICE has to follow then too.
+	 */
+	if (scale_up == (status == PRE_CHANGE)) {
+		err = ufs_qcom_ice_scale_clk(host, target_freq);
+		if (err)
+			dev_warn(hba->dev, "ICE stays at its clock rate: %d\n", err);
+	}
 
 	/* check the host controller state before sending hibern8 cmd */
 	if (!ufshcd_is_hba_active(hba))
