@@ -515,6 +515,17 @@ config BATTERY_SM5714
 	  charge rate for wall chargers and stops charging when the battery
 	  thermistor reads too cold or too hot.
 
+config CHARGER_SM5714
+	tristate "Silicon Mitus SM5714 charger with USB Power Delivery"
+	depends on I2C && IIO
+	help
+	  Say Y for the charger, fuel gauge and USB port detection of the
+	  Silicon Mitus SM5714 on a board that charges through USB Power
+	  Delivery, as in the Samsung Galaxy Tab S9 Ultra. TYPEC_SM5714 is the
+	  driver for the USB Type-C block of the chip.
+
+	  BATTERY_SM5714 is the driver for a board without Power Delivery.
+
 config BATTERY_MAX17040
 	tristate "Maxim MAX17040/17041/17043 family Fuel Gauge"
 	depends on I2C && IIO
