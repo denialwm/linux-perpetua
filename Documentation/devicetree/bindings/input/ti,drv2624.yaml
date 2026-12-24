@@ -35,6 +35,28 @@ properties:
     default: 0xa1
     description: Overdrive clamp voltage of the actuator, as the register value.
 
+  ti,lra-frequency-hz:
+    minimum: 45
+    maximum: 300
+    description:
+      Resonant frequency of the LRA. Sets the drive time, half its period.
+      Without it the controller keeps its reset drive time.
+
+  ti,ol-lra-frequency-hz:
+    minimum: 45
+    maximum: 300
+    description:
+      Frequency the controller drives the LRA at in open loop, and at
+      start-up in closed loop. Defaults to ti,lra-frequency-hz; without
+      either the controller keeps its reset period (about 205 Hz).
+
+  ti,open-loop:
+    type: boolean
+    description:
+      Drive the LRA in open loop at ti,ol-lra-frequency-hz instead of
+      tracking its back-EMF, for an actuator whose closed-loop calibration
+      is not known.
+
 required:
   - compatible
   - reg
@@ -55,6 +77,9 @@ examples:
             reset-gpios = <&pm7250b_gpios 1 GPIO_ACTIVE_HIGH>;
             ti,rated-voltage = /bits/ 8 <109>;
             ti,odclamp-voltage = /bits/ 8 <161>;
+            ti,lra-frequency-hz = <172>;
+            ti,ol-lra-frequency-hz = <155>;
+            ti,open-loop;
         };
     };
 ...
