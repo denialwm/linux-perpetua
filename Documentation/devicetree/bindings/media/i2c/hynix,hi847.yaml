@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/hynix,hi847.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SK Hynix Hi-847 8M pixel MIPI CSI-2 sensor
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The Hi-847 is a raw image sensor with a MIPI CSI-2 data interface and an I2C
+  control bus. The output format is raw Bayer.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: hynix,hi847
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  vddio-supply:
+    description: Supply of the I/O pins.
+
+  enable-gpios:
+    description: Switch of the camera module's own regulators.
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    unevaluatedProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@21 {
+            compatible = "hynix,hi847";
+            reg = <0x21>;
+            clocks = <&camcc 1>;
+            vddio-supply = <&vreg_l4b_1p8>;
+            enable-gpios = <&tlmm 16 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&tlmm 116 GPIO_ACTIVE_LOW>;
+            orientation = <1>;
+            rotation = <90>;
+
+            port {
+                endpoint {
+                    data-lanes = <0 1 2 3>;
+                    link-frequencies = /bits/ 64 <400000000 200000000>;
+                    remote-endpoint = <&csiphy2_ep>;
+                };
+            };
+        };
+    };
+...
