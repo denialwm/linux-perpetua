@@ -162,6 +162,14 @@
 		};
 	};
 
+	/* EB-BX916ABY, with the design values of the stock battery data. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <9800000>;
+		voltage-max-design-microvolt = <4440000>;
+		voltage-min-design-microvolt = <3400000>;
+	};
+
 	display_avdd: regulator-display-avdd {
 		compatible = "regulator-fixed";
 		regulator-name = "display_avdd";
@@ -480,6 +488,25 @@
 	};
 };
 
+&i2c_hub_8 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	charger@49 {
+		compatible = "siliconmitus,sm5714";
+		reg = <0x49>;
+
+		io-channels = <&pmk8550_vadc 0x144>;
+		io-channel-names = "battery-temp";
+		monitored-battery = <&battery>;
+	};
+};
+
+&i2c_master_hub_0 {
+	status = "okay";
+};
+
 &lpass_ag_noc {
 	/* The boot stops in its probe on this board. */
 	status = "disabled";
@@ -544,6 +571,18 @@
 		power-source = <1>;
 		bias-pull-up;
 		input-enable;
+	};
+};
+
+&pmk8550_vadc {
+	/* PM8550, AMUX1 with a pull-up of 100 kOhm */
+	channel@144 {
+		reg = <0x144>;
+		label = "battery_therm";
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,avg-samples = <4>;
 	};
 };
 
