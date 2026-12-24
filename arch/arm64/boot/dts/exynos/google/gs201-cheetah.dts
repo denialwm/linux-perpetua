@@ -598,13 +598,12 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
-	usb-typec@25 {
+	maxtcpci: usb-typec@25 {
 		compatible = "maxim,max77759-tcpci", "maxim,max33359";
 		reg = <0x25>;
 		interrupts-extended = <&gpa9 7 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&typec_int>;
 		pinctrl-names = "default";
-		status = "disabled";
 
 		connector {
 			compatible = "usb-c-connector";
@@ -612,14 +611,6 @@
 			data-role = "dual";
 			power-role = "sink";
 			self-powered;
-			op-sink-microwatt = <2600000>;
-			sink-pdos = <PDO_FIXED(5000, 3000,
-					       (PDO_FIXED_DATA_SWAP
-						| PDO_FIXED_USB_COMM
-						| PDO_FIXED_HIGHER_CAP
-						| PDO_FIXED_DUAL_ROLE))
-				     PDO_FIXED(9000, 2200, 0)
-				     PDO_PPS_APDO(5000, 11000, 3000)>;
 			pd-disable;
 			typec-power-opmode = "default";
 		};
@@ -682,6 +673,7 @@
 		pinctrl-names = "default";
 		interrupt-controller;
 		#interrupt-cells = <2>;
+		power-supplies = <&maxtcpci>;
 		monitored-battery = <&battery>;
 
 		gpio {
