@@ -2131,6 +2131,18 @@ config SM_VIDEOCC_MILOS
 	  Say Y if you want to support video devices and functionality such as
 	  video encode/decode.
 
+config SM_VIDEOCC_7250
+	tristate "SM7250 Video Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_7250
+	select QCOM_GDSC
+	default m if ARCH_QCOM
+	help
+	  Support for the video clock controller on SM7250 devices: the
+	  clocks and power domains of the Iris video codec. The SM7250 is
+	  also sold as the Snapdragon 765G. Say Y or M if you want to support
+	  video devices and functionality such as video encode and decode.
+
 config SM_VIDEOCC_8150
 	tristate "SM8150 Video Clock Controller"
 	depends on ARM64 || COMPILE_TEST
