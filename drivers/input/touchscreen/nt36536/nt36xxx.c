@@ -2291,8 +2291,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	mutex_unlock(&ts->lock);
 
-	if (!nt36532)
-		nvt_irq_enable(true);
+	nvt_irq_enable(true);
 
 	NVT_LOG("resume #%u complete\n", ts->resume_count);
 
