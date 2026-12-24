@@ -56,6 +56,10 @@ struct tas2562_data {
 	struct gpio_desc *reset_gpio_r;
 	bool paired;
 	u32 right_addr;
+	/* Paired amps held in shutdown: [0] left, [1] right */
+	bool amp_off[2];
+	/* The power mode the stream asks for */
+	unsigned int pwr_mode;
 	unsigned int tx_mask;
 	int v_sense_slot;
 	int i_sense_slot;
@@ -107,6 +111,12 @@ static void tas2562_sync_pair(struct tas2562_data *tas2562)
 		val = (right << TAS2562_RIGHT_SLOT_SHIFT) | left;
 		regmap_write(tas2562->right_regmap, TAS2562_TDM_CFG3, val);
 	}
+
+	/* The copy above took the left amp's mode: give the right its own. */
+	regmap_update_bits(tas2562->right_regmap, TAS2562_PWR_CTRL,
+			   TAS2562_MODE_MASK,
+			   tas2562->amp_off[1] ? TAS2562_SHUTDOWN :
+						 tas2562->pwr_mode);
 }
 
 static int tas2562_set_samplerate(struct tas2562_data *tas2562, int samplerate)
@@ -443,11 +453,14 @@ static int tas2562_update_pwr_ctrl(struct tas2562_data *tas2562)
 			TAS2562_ACTIVE : TAS2562_MUTE;
 	else
 		val = TAS2562_SHUTDOWN;
+	tas2562->pwr_mode = val;
 
 	dev_dbg(tas2562->dev, "pwr: dac=%d unmuted=%d val=%u\n",
 		tas2562->dac_powered, tas2562->unmuted, val);
 	ret = snd_soc_component_update_bits(component, TAS2562_PWR_CTRL,
-					    TAS2562_MODE_MASK, val);
+					    TAS2562_MODE_MASK,
+					    tas2562->amp_off[0] ?
+					    TAS2562_SHUTDOWN : val);
 	dev_dbg(tas2562->dev, "pwr: update_bits ret=%d\n", ret);
 	if (ret < 0)
 		return ret;
@@ -465,11 +478,60 @@ static int tas2562_mute(struct snd_soc_dai *dai, int mute, int direction)
 	return tas2562_update_pwr_ctrl(tas2562);
 }
 
+static int tas2562_amp_switch_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tas2562_data *tas2562 = snd_soc_component_get_drvdata(component);
+	int amp = kcontrol->private_value;
+
+	ucontrol->value.integer.value[0] = !tas2562->amp_off[amp];
+	return 0;
+}
+
+static int tas2562_amp_switch_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tas2562_data *tas2562 = snd_soc_component_get_drvdata(component);
+	int amp = kcontrol->private_value;
+	bool off = !ucontrol->value.integer.value[0];
+	int ret;
+
+	if (tas2562->amp_off[amp] == off)
+		return 0;
+
+	tas2562->amp_off[amp] = off;
+	ret = tas2562_update_pwr_ctrl(tas2562);
+	return ret < 0 ? ret : 1;
+}
+
+/*
+ * For a stereo pair driven from one node: keep either amp shut down while
+ * the stream plays, so a board can use one speaker of the two, such as an
+ * earpiece for calls.
+ */
+static const struct snd_kcontrol_new tas2562_pair_controls[] = {
+	SOC_SINGLE_BOOL_EXT("Left Amp Switch", 0, tas2562_amp_switch_get,
+			    tas2562_amp_switch_put),
+	SOC_SINGLE_BOOL_EXT("Right Amp Switch", 1, tas2562_amp_switch_get,
+			    tas2562_amp_switch_put),
+};
+
 static int tas2562_codec_probe(struct snd_soc_component *component)
 {
 	struct tas2562_data *tas2562 = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	tas2562->component = component;
+
+	if (tas2562->paired) {
+		ret = snd_soc_add_component_controls(component,
+						     tas2562_pair_controls,
+						     ARRAY_SIZE(tas2562_pair_controls));
+		if (ret)
+			return ret;
+	}
 
 	if (tas2562->sdz_gpio)
 		gpiod_set_value_cansleep(tas2562->sdz_gpio, 1);
@@ -877,6 +939,7 @@ static int tas2562_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	data->client = client;
+	data->pwr_mode = TAS2562_SHUTDOWN;
 	data->dev = &client->dev;
 	data->model_id = (uintptr_t)i2c_get_match_data(client);
 	/* Register default is 0x40400000, this is closest */
