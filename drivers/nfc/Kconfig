@@ -67,6 +67,17 @@ source "drivers/nfc/microread/Kconfig"
 source "drivers/nfc/nfcmrvl/Kconfig"
 source "drivers/nfc/st21nfca/Kconfig"
 source "drivers/nfc/st-nci/Kconfig"
+
+config NFC_ST54J
+	tristate "STMicroelectronics ST54J NFC controller on I2C"
+	depends on I2C && NFC_NCI
+	depends on GPIOLIB || COMPILE_TEST
+	help
+	  The NFC controller of the ST54J (an ST21NFCD core), which talks
+	  NCI 2.0 on I2C without the NDLC link layer that st-nci uses.
+	  It is found in the Google Pixel 5a.
+
+	  Say Y or M here to support it. If unsure, say N.
 source "drivers/nfc/nxp-nci/Kconfig"
 source "drivers/nfc/s3fwrn5/Kconfig"
 source "drivers/nfc/st95hf/Kconfig"
