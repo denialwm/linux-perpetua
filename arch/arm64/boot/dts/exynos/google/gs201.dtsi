@@ -1788,8 +1788,9 @@
 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "link", "wdma";
 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_CAM>,
-				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>;
-			clock-names = "cam", "int";
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>,
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_MIF>;
+			clock-names = "cam", "int", "mif";
 			phys = <&csis_dcphy 0>;
 			google,csis-link = <0>;
 			google,wdma-context = <0>;
@@ -1811,8 +1812,9 @@
 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "link", "wdma";
 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_CAM>,
-				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>;
-			clock-names = "cam", "int";
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>,
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_MIF>;
+			clock-names = "cam", "int", "mif";
 			phys = <&csis_dcphy 1>;
 			google,csis-link = <1>;
 			google,wdma-context = <0>;
@@ -1839,8 +1841,9 @@
 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "link", "wdma";
 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_CAM>,
-				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>;
-			clock-names = "cam", "int";
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>,
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_MIF>;
+			clock-names = "cam", "int", "mif";
 			phys = <&csis_dcphy 2>;
 			google,csis-link = <2>;
 			google,wdma-context = <0>;
@@ -1867,8 +1870,9 @@
 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "link", "wdma";
 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_CAM>,
-				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>;
-			clock-names = "cam", "int";
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_INT>,
+				 <&acpm_ipc GS201_CLK_ACPM_DVFS_MIF>;
+			clock-names = "cam", "int", "mif";
 			phys = <&csis_dcphy 4>;
 			google,csis-link = <4>;
 			google,wdma-context = <0>;
