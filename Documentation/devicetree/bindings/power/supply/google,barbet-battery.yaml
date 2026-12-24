@@ -13,7 +13,8 @@ description: |
   linear window between the two voltage properties. With the QGauge and a
   monitored-battery resistance, the terminal voltage is corrected to open
   circuit for the current's drop across the cell. The status follows the
-  PM7250B charger when it is present.
+  PM7250B charger when it is present. With a thermistor channel it also
+  reports the battery temperature.
 
 allOf:
   - $ref: power-supply.yaml#
@@ -26,8 +27,16 @@ properties:
     const: google,barbet-battery
 
   io-channels:
-    maxItems: 1
-    description: The VADC channel connected to the battery voltage sense.
+    minItems: 1
+    items:
+      - description: The VADC channel connected to the battery voltage sense.
+      - description: The VADC channel connected to the battery thermistor.
+
+  io-channel-names:
+    minItems: 1
+    items:
+      - const: vbat
+      - const: temp
 
   monitored-battery: true
 
@@ -61,7 +70,8 @@ examples:
   - |
     fuel-gauge {
         compatible = "google,barbet-battery";
-        io-channels = <&pm7250b_adc 0x84>;
+        io-channels = <&pm7250b_adc 0x84>, <&pm7250b_adc 0x4a>;
+        io-channel-names = "vbat", "temp";
         monitored-battery = <&battery>;
         google,qgauge = <&pm7250b 0x4800>;
     };
