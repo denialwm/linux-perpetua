@@ -160,3 +160,7 @@
 	qcom,micbias3-microvolt = <2700000>;
 	qcom,micbias4-microvolt = <2700000>;
 };
+
+&wifi {
+	qcom,msa-secure-size = <0x4000>;
+};
