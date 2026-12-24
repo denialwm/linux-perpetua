@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/onnn,lc898129.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: onsemi LC898129 camera lens focus and stabilisation controller
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+description:
+  The LC898129 is a camera module controller that drives the lens's
+  focus voice coil and its optical image stabilisation actuators. It
+  runs its own program from internal flash and is controlled over I2C
+  with 16-bit register addresses and 32-bit values. Its focus target is
+  a 10-bit lens position.
+
+properties:
+  compatible:
+    const: onnn,lc898129
+
+  reg:
+    maxItems: 1
+
+  vaf-supply:
+    description: Supply of the voice coil drivers.
+
+  vdd-supply:
+    description: Logic supply, where the board switches it.
+
+required:
+  - compatible
+  - reg
+  - vaf-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-lens@3b {
+            compatible = "onnn,lc898129";
+            reg = <0x3b>;
+
+            vaf-supply = <&cam_vaf>;
+            vdd-supply = <&vreg_cam_1p8>;
+        };
+    };
+
+...
