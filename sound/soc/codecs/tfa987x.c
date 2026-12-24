@@ -86,13 +86,25 @@ static int tfa987x_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 					     mute ? 0 : TFA987X_SYS_CTRL0_AMPE);
 }
 
+/*
+ * A phone may have two of these on one stereo link, one of them the
+ * earpiece: the switch lets a call play on that one alone. Switched off,
+ * the amplifier powers down. Inverted, so that the virtual switch starts
+ * on: DAPM connects a virtual path at first only when it is inverted.
+ */
+static const struct snd_kcontrol_new tfa987x_output_switch =
+	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 1);
+
 static const struct snd_soc_dapm_widget tfa987x_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("Speaker"),
+	SND_SOC_DAPM_SWITCH("Output", SND_SOC_NOPM, 0, 0,
+			    &tfa987x_output_switch),
 	SND_SOC_DAPM_OUT_DRV("PWUP", TFA987X_SYS_CTRL0, 0, 1, NULL, 0),
 };
 
 static const struct snd_soc_dapm_route tfa987x_dapm_routes[] = {
-	{ "PWUP", NULL, "HiFi Playback" },
+	{ "Output", "Switch", "HiFi Playback" },
+	{ "PWUP", NULL, "Output" },
 	{ "Speaker", NULL, "PWUP" },
 };
 
