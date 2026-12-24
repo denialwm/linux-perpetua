@@ -8,25 +8,84 @@
  * tuning properties are read; no waveform RAM is programmed.
  */
 
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/workqueue.h>
 
 #define DRV2624_REG_ID		0x00
 #define DRV2624_REG_MODE	0x07
+#define DRV2624_REG_CONTROL1	0x08
+#define  DRV2624_LRA		BIT(7)
+#define  DRV2624_OPEN_LOOP	BIT(6)
+#define  DRV2624_AUTOBRK_OK	BIT(4)
 #define DRV2624_REG_GO		0x0c
 #define DRV2624_REG_RTP_INPUT	0x0e
 #define DRV2624_REG_RATED_VOLTAGE	0x1f
 #define DRV2624_REG_OD_CLAMP	0x20
 #define DRV2624_REG_LOOP_CONTROL	0x23
+#define DRV2624_REG_DRIVE_TIME	0x27
+#define  DRV2624_DRIVE_TIME	GENMASK(4, 0)
+#define  DRV2624_MINFREQ_45HZ	BIT(7)
+#define DRV2624_REG_OL_PERIOD_H	0x2e
+#define DRV2624_REG_OL_PERIOD_L	0x2f
+
+/* The open-loop period counts in units of 24.615 us */
+#define DRV2624_OL_PERIOD_PS	24615000
 
 #define DRV2624_MODE_RTP	0x00
+
+/*
+ * The LRA's resonance and drive: the drive time is half the resonant
+ * period, in 0.1 ms steps above 0.5 ms; the open-loop period is the drive
+ * frequency's. Left at their reset values without the properties.
+ */
+static void drv2624_setup_lra(struct device *dev, struct regmap *regmap)
+{
+	u32 freq = 0, ol_freq = 0;
+	unsigned int period;
+	u8 drive_time;
+
+	device_property_read_u32(dev, "ti,lra-frequency-hz", &freq);
+	device_property_read_u32(dev, "ti,ol-lra-frequency-hz", &ol_freq);
+	if (freq && (freq < 45 || freq > 300))
+		freq = 0;
+	if (ol_freq && (ol_freq < 45 || ol_freq > 300))
+		ol_freq = 0;
+
+	if (freq) {
+		drive_time = 5 * (1000 - freq) / freq;
+		if (freq < 125)
+			drive_time |= DRV2624_MINFREQ_45HZ;
+		regmap_update_bits(regmap, DRV2624_REG_DRIVE_TIME,
+				   DRV2624_DRIVE_TIME | DRV2624_MINFREQ_45HZ,
+				   drive_time);
+	}
+
+	if (!ol_freq)
+		ol_freq = freq;
+	if (ol_freq) {
+		period = DIV_ROUND_CLOSEST_ULL(1000000000000ULL,
+					       (u64)DRV2624_OL_PERIOD_PS * ol_freq);
+		regmap_write(regmap, DRV2624_REG_OL_PERIOD_H, (period >> 8) & 0x3);
+		regmap_write(regmap, DRV2624_REG_OL_PERIOD_L, period & 0xff);
+	}
+
+	if (device_property_read_bool(dev, "ti,open-loop"))
+		regmap_update_bits(regmap, DRV2624_REG_CONTROL1,
+				   DRV2624_LRA | DRV2624_OPEN_LOOP |
+				   DRV2624_AUTOBRK_OK,
+				   DRV2624_LRA | DRV2624_OPEN_LOOP |
+				   DRV2624_AUTOBRK_OK);
+}
 
 struct drv2624 {
 	struct regmap *regmap;
@@ -143,6 +202,7 @@ static int drv2624_probe(struct i2c_client *client)
 	regmap_write(h->regmap, DRV2624_REG_RATED_VOLTAGE, rated);
 	regmap_write(h->regmap, DRV2624_REG_OD_CLAMP, od_clamp);
 	regmap_write(h->regmap, DRV2624_REG_LOOP_CONTROL, 0x00);
+	drv2624_setup_lra(&client->dev, h->regmap);
 	regmap_write(h->regmap, DRV2624_REG_MODE, DRV2624_MODE_RTP);
 
 	h->input = devm_input_allocate_device(&client->dev);
