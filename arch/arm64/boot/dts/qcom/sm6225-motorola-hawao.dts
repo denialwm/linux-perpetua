@@ -240,42 +240,6 @@
 	 * gpio25 (2.6 V). gpio97 adds 3.0 V only for pulses up to 80 ms;
 	 * the plain 2.6 V supply is what stock uses for longer ones.
 	 */
-	/*
-	 * The flash LED driver sits on camera CCI master 1 (gpio29 SDA,
-	 * gpio30 SCL). The CCI needs the camera clock controller, which
-	 * mainline lacks for this SoC: bit-bang it.
-	 */
-	flash_i2c: i2c-flash {
-		compatible = "i2c-gpio";
-		sda-gpios = <&tlmm 29 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		scl-gpios = <&tlmm 30 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		i2c-gpio,delay-us = <5>;
-		pinctrl-0 = <&flash_i2c_default>;
-		pinctrl-names = "default";
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		/* OCP81373 (stock also fits an AW36514); ID 0x3a here */
-		led-controller@63 {
-			compatible = "ocs,ocp81373";
-			reg = <0x63>;
-			/* Stock cam_flash_en and cam_flash_torch, raised after VIO */
-			enable-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
-			torch-gpios = <&tlmm 93 GPIO_ACTIVE_HIGH>;
-			/* Stock cam_vio: the camera PMIC's LDO7, also the bus's pull-ups */
-			vio-supply = <&vreg_cam_ldo7>;
-			pinctrl-0 = <&flash_en_default>;
-			pinctrl-names = "default";
-
-			led {
-				function = LED_FUNCTION_TORCH;
-				color = <LED_COLOR_ID_WHITE>;
-				/* ~2.92 mA steps; keep continuous use cool */
-				led-max-microamp = <200000>;
-			};
-		};
-	};
-
 	/* Stock ext-vibrator-ldo: gpio25 enables the motor's LDO, fed by vph */
 	vibrator {
 		compatible = "gpio-vibrator";
@@ -339,6 +303,38 @@
 		bias-pull-down;
 	};
 
+	/* Stock cci1_active and cci1_suspend */
+	cci1_default: cci1-default-state {
+		pins = "gpio29", "gpio30";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_sleep: cci1-sleep-state {
+		pins = "gpio29", "gpio30";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* Stock cam_sensor_mclk2_active and cam_sensor_front0_reset_active */
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio27";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio24";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	/* Stock cam_sensor_mclk0_active and cam_sensor_rear0_reset_active */
 	cam_main_default: cam-main-default-state {
 		mclk-pins {
@@ -362,13 +358,6 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-	};
-
-	flash_i2c_default: flash-i2c-default-state {
-		pins = "gpio29", "gpio30";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-pull-up;
 	};
 
 	flash_en_default: flash-en-default-state {
@@ -721,17 +710,24 @@
 				remote-endpoint = <&cam_main_out>;
 			};
 		};
+
+		port@2 {
+			camss_front_in: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_front_out>;
+			};
+		};
 	};
 };
 
 /*
  * Camera control bus. Master 0 carries the main camera, its EEPROM and
- * its autofocus (stock cci-master 0). Master 1 (front and wide cameras,
- * flash LED) stays on the bit-banged flash_i2c for now.
+ * its autofocus (stock cci-master 0), master 1 the front camera's and the
+ * flash LED's.
  */
 &cci {
-	pinctrl-0 = <&cci0_default>;
-	pinctrl-1 = <&cci0_sleep>;
+	pinctrl-0 = <&cci0_default &cci1_default>;
+	pinctrl-1 = <&cci0_sleep &cci1_sleep>;
 	pinctrl-names = "default", "sleep";
 	status = "okay";
 };
@@ -796,8 +792,66 @@
 };
 
 &cci_i2c1 {
-	/* Its pins are flash_i2c's for now */
-	status = "disabled";
+	/* The flash LED driver is a fast mode part */
+	clock-frequency = <400000>;
+	/* As on master 0: the pull-ups are on the cameras' VIO */
+	vbus-supply = <&vreg_cam_ldo7>;
+
+	/*
+	 * Front camera, Hynix Hi-1634Q (OFilm module). The vendor's module
+	 * data (com.qti.sensormodule.mot_hawao_hi1634q_ofilm.bin): address
+	 * 0x42 (8-bit), id 0x1634 at 0x0716. Rails, clock, reset and PHY from
+	 * khaje-camera-sensor-mot-hawao-overlay.dtsi sensor@1. Stock's roll is
+	 * 270, but as this rotation it shows upside down.
+	 */
+	cam_front: camera@21 {
+		compatible = "hynix,hi1634q";
+		reg = <0x21>;
+
+		clocks = <&gcc GCC_CAMSS_MCLK2_CLK>;
+		assigned-clocks = <&gcc GCC_CAMSS_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+		power-domains = <&gcc GCC_CAMSS_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&vreg_cam_ldo7>;
+		vdda-supply = <&vreg_cam_ldo3>;
+		vddd-supply = <&vreg_cam_ldo1>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			cam_front_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <420000000>;
+				remote-endpoint = <&camss_front_in>;
+			};
+		};
+	};
+
+	/* OCP81373 (stock also fits an AW36514); ID 0x3a here */
+	led-controller@63 {
+		compatible = "ocs,ocp81373";
+		reg = <0x63>;
+		/* Stock cam_flash_en and cam_flash_torch, raised after VIO */
+		enable-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+		torch-gpios = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+		/* Stock cam_vio */
+		vio-supply = <&vreg_cam_ldo7>;
+		pinctrl-0 = <&flash_en_default>;
+		pinctrl-names = "default";
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			/* ~2.92 mA steps; keep continuous use cool */
+			led-max-microamp = <200000>;
+		};
+	};
 };
 
 
