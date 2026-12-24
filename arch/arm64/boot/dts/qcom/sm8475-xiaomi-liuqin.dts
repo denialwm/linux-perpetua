@@ -255,6 +255,16 @@
 		};
 	};
 
+	fingerprint {
+		compatible = "fpc,fpc1264";
+		reset-gpios = <&tlmm 41 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8350c_l9>;
+		firmware-name = "qcom/sm8475/liuqin/fpc/fpcliu.mdt";
+		pinctrl-0 = <&fingerprint_irq>, <&fingerprint_rst>;
+		pinctrl-names = "default";
+	};
+
 	reserved-memory {
 		xbl_ramdump_mem: memory@a6b80000 {
 			reg = <0x0 0xa6b80000 0x0 0x280000>;
@@ -268,6 +278,18 @@
 
 		adsp_mem: memory@9fd00000 {
 			reg = <0x0 0x9fd00000 0x0 0x3100000>;
+			no-map;
+		};
+
+		/*
+		 * QSEECOM heap for SCM shared buffers and trusted-application
+		 * images. The stock firmware describes this as a reusable
+		 * region; mainline needs a fixed, 4 MiB-aligned region for the
+		 * SCM's coherent pool.
+		 */
+		qseecom_mem: memory@a3000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xa3000000 0x0 0x2400000>;
 			no-map;
 		};
 
@@ -484,6 +506,14 @@
 			regulator-name = "pm8350c_l2";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1980000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* FPC1264 VDD: retain the validated 2960000-3008000 uV HPM range. */
+		pm8350c_l9: ldo9 {
+			regulator-name = "pm8350c_l9";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <3008000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -1143,6 +1173,20 @@
 		bias-pull-down;
 	};
 
+	fingerprint_irq: fingerprint-irq-state {
+		pins = "gpio40";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	fingerprint_rst: fingerprint-rst-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
+
 	usb3_phy_portselect_default: usb3-phy-portselect-state {
 		pins = "gpio91";
 		function = "usb_phy";
@@ -1614,4 +1658,9 @@
 			};
 		};
 	};
+};
+
+&scm {
+	memory-region = <&qseecom_mem>;
+	memory-region-names = "qseecom";
 };
