@@ -473,6 +473,14 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	case BRCM_CC_4329_CHIP_ID:
 		drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_NEED_MPC);
 		break;
+	case BRCM_CC_4389_CHIP_ID:
+		/* This firmware handles the discovery BSS on the primary
+		 * interface without sending IF_ADD or IF_DEL.
+		 */
+		if (!drvr->settings->p2p_enable &&
+		    !strcmp(drvr->fwver, "01-68777be5"))
+			drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_P2P_DEV_NO_IF_EVENT);
+		break;
 	default:
 		/* no quirks */
 		break;
