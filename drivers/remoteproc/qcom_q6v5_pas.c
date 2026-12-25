@@ -1069,9 +1069,6 @@ static void qcom_pas_remove(struct platform_device *pdev)
 	if (pas->bam_dmux)
 		of_platform_device_destroy(&pas->bam_dmux->dev, NULL);
 
-	if (pas->tmd_inst)
-		qmi_tmd_exit(pas->tmd_inst);
-
 	rproc_del(pas->rproc);
 
 	if (pas->tmd_inst)
