@@ -26,6 +26,7 @@
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include <dt-bindings/spmi/spmi.h>
+#include <dt-bindings/thermal/qcom,pas.h>
 #include <dt-bindings/thermal/thermal.h>
 
 #include "glymur-ipcc.h"
@@ -579,6 +580,11 @@
 		#size-cells = <2>;
 		ranges;
 
+		llcc_island1_mem: llcc-island1@80000000 {
+			reg = <0x0 0x80000000 0x0 0x580000>;
+			no-map;
+		};
+
 		pdp_mem: pdp@81400000 {
 			reg = <0x0 0x81400000 0x0 0x100000>;
 			no-map;
@@ -719,6 +725,23 @@
 			interrupt-controller;
 			#interrupt-cells = <2>;
 		};
+
+		sleepstate_smp2p_out: sleepstate-ap-to-adsp {
+			qcom,entry-name = "sleepstate";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		sleepstate_smp2p_in: sleepstate-adsp-to-ap {
+			qcom,entry-name = "sleepstate_see";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_BOTH>;
+		qcom,smem-states = <&sleepstate_smp2p_out 0>;
 	};
 
 	smp2p-cdsp {
@@ -4831,7 +4854,12 @@
 			compatible = "qcom,glymur-adsp-pas", "qcom,sm8550-adsp-pas";
 			reg = <0x0 0x06800000 0x0 0x10000>;
 
-			iommus = <&apps_smmu 0x1000 0x0>;
+			iommus = <&apps_smmu 0x1000 0xe2>,
+				 <&apps_smmu 0x100c 0x40>,
+				 <&apps_smmu 0x106c 0x0>,
+				 <&apps_smmu 0x108c 0x0>,
+				 <&apps_smmu 0x10c3 0x0>,
+				 <&apps_smmu 0x10d6 0x0>;
 
 			interrupts-extended = <&pdc 6 IRQ_TYPE_EDGE_RISING>,
 					      <&smp2p_adsp_in 0 IRQ_TYPE_EDGE_RISING>,
@@ -4857,7 +4885,9 @@
 			power-domain-names = "lcx",
 					     "lmx";
 
-			memory-region = <&adspslpi_mem>, <&q6_adsp_dtb_mem>;
+			memory-region = <&adspslpi_mem>,
+					<&q6_adsp_dtb_mem>,
+					<&llcc_island1_mem>;
 
 			qcom,qmp = <&aoss_qmp>;
 
@@ -9301,6 +9331,7 @@
 			qcom,qmp = <&aoss_qmp>;
 			qcom,smem-states = <&smp2p_cdsp_out 0>;
 			qcom,smem-state-names = "stop";
+			#cooling-cells = <3>;
 
 			status = "disabled";
 
@@ -9317,12 +9348,12 @@
 					compatible = "qcom,glymur-fastrpc", "qcom,kaanapali-fastrpc";
 					qcom,glink-channels = "fastrpcglink-apps-dsp";
 					label = "cdsp";
-					#address-cells = <1>;
-					#size-cells = <0>;
+					#address-cells = <2>;
+					#size-cells = <2>;
 
 					compute-cb@1 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <1>;
+						reg = <0x0 0x1 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2401 0x440>,
 							 <&apps_smmu 0x1961 0x0>,
@@ -9332,7 +9363,7 @@
 
 					compute-cb@2 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <2>;
+						reg = <0x0 0x2 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2402 0x440>,
 							 <&apps_smmu 0x1962 0x0>,
@@ -9342,7 +9373,7 @@
 
 					compute-cb@3 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <3>;
+						reg = <0x0 0x3 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2403 0x440>,
 							 <&apps_smmu 0x1963 0x0>,
@@ -9352,7 +9383,7 @@
 
 					compute-cb@4 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <4>;
+						reg = <0x0 0x4 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2404 0x440>,
 							 <&apps_smmu 0x1964 0x0>,
@@ -9362,7 +9393,7 @@
 
 					compute-cb@5 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <5>;
+						reg = <0x0 0x5 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2405 0x440>,
 							 <&apps_smmu 0x1965 0x0>,
@@ -9372,7 +9403,7 @@
 
 					compute-cb@6 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <6>;
+						reg = <0x0 0x6 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2406 0x440>,
 							 <&apps_smmu 0x1966 0x0>,
@@ -9382,7 +9413,7 @@
 
 					compute-cb@7 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <7>;
+						reg = <0x0 0x7 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2407 0x440>,
 							 <&apps_smmu 0x1967 0x0>,
@@ -9392,7 +9423,7 @@
 
 					compute-cb@8 {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <8>;
+						reg = <0x0 0x8 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x2408 0x440>,
 							 <&apps_smmu 0x1968 0x0>,
@@ -9404,7 +9435,7 @@
 
 					compute-cb@c {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <0xc>;
+						reg = <0x0 0xc 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x240c 0x440>,
 							 <&apps_smmu 0x196c 0x0>,
@@ -9414,7 +9445,7 @@
 
 					compute-cb@d {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <0xd>;
+						reg = <0x0 0xd 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x240d 0x440>,
 							 <&apps_smmu 0x196d 0x0>,
@@ -9424,11 +9455,12 @@
 
 					compute-cb@e {
 						compatible = "qcom,fastrpc-compute-cb";
-						reg = <0xe>;
+						reg = <0x0 0xe 0x0 0x0>;
 
 						iommus = <&apps_smmu 0x240e 0x440>,
 							 <&apps_smmu 0x196e 0x0>,
 							 <&apps_smmu 0x19ce 0x0>;
+						iommu-ranges = <0x4 0x0 0xfc 0x0>;
 						dma-coherent;
 					};
 				};
@@ -10265,9 +10297,25 @@
 		};
 
 		thermal_nsphvx_0: nsphvx-0-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 1>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphvx0_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HVX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphvx0_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphvx-0-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10277,9 +10325,25 @@
 		};
 
 		thermal_nsphvx_1: nsphvx-1-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 2>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphvx1_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HVX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphvx1_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphvx-1-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10289,9 +10353,25 @@
 		};
 
 		thermal_nsphvx_2: nsphvx-2-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 3>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphvx2_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HVX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphvx2_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphvx-2-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10301,9 +10381,25 @@
 		};
 
 		thermal_nsphvx_3: nsphvx-3-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 4>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphvx3_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HVX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphvx3_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphvx-3-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10313,9 +10409,25 @@
 		};
 
 		thermal_nsphmx_0: nsphmx-0-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 5>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphmx0_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HMX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphmx0_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphmx-0-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10325,9 +10437,25 @@
 		};
 
 		thermal_nsphmx_1: nsphmx-1-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 6>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphmx1_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HMX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphmx1_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphmx-1-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10337,9 +10465,25 @@
 		};
 
 		thermal_nsphmx_2: nsphmx-2-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 7>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphmx2_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HMX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphmx2_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphmx-2-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
@@ -10349,9 +10493,25 @@
 		};
 
 		thermal_nsphmx_3: nsphmx-3-thermal {
+			polling-delay-passive = <100>;
+
 			thermal-sensors = <&tsens6 8>;
 
+			cooling-maps {
+				map0 {
+					trip = <&nsphmx3_alert0>;
+					cooling-device = <&remoteproc_cdsp QCOM_TMD_CDSP_SW_HMX
+							  THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
 			trips {
+				nsphmx3_alert0: trip-point0 {
+					temperature = <95000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
 				nsphmx-3-critical {
 					temperature = <115000>;
 					hysteresis = <1000>;
