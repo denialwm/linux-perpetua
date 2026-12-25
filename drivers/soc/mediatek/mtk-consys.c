@@ -154,6 +154,8 @@ struct mtk_consys {
 	unsigned int status;
 	/* Serialises power changes */
 	struct mutex lock;
+	/* Held while one radio starts its core and calibrates */
+	struct mutex start_lock;
 };
 
 static struct platform_driver mtk_consys_driver;
@@ -1106,6 +1108,32 @@ void mtk_consys_power_off(struct mtk_consys *consys,
 }
 EXPORT_SYMBOL_GPL(mtk_consys_power_off);
 
+/**
+ * mtk_consys_start_begin() - wait for the other radios to finish starting
+ * @consys: the connectivity subsystem
+ *
+ * The radios share the A-die, and each calibrates its part of it while its
+ * core starts. Two radios that calibrate at once can leave the Wi-Fi receiver
+ * deaf or hang the subsystem. A radio's driver holds this around powering on
+ * its core and around the firmware commands that calibrate. Take it before
+ * mtk_consys_power_on(), and release it with mtk_consys_start_end().
+ */
+void mtk_consys_start_begin(struct mtk_consys *consys)
+{
+	mutex_lock(&consys->start_lock);
+}
+EXPORT_SYMBOL_GPL(mtk_consys_start_begin);
+
+/**
+ * mtk_consys_start_end() - let the next radio start
+ * @consys: the connectivity subsystem
+ */
+void mtk_consys_start_end(struct mtk_consys *consys)
+{
+	mutex_unlock(&consys->start_lock);
+}
+EXPORT_SYMBOL_GPL(mtk_consys_start_end);
+
 static int mtk_consys_get_clock_type(struct mtk_consys *consys)
 {
 	struct device *dev = consys->dev;
@@ -1153,6 +1181,10 @@ static int mtk_consys_probe(struct platform_device *pdev)
 	consys->dev = dev;
 	consys->data = data;
 	ret = devm_mutex_init(dev, &consys->lock);
+	if (ret)
+		return ret;
+
+	ret = devm_mutex_init(dev, &consys->start_lock);
 	if (ret)
 		return ret;
 

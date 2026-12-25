@@ -25,6 +25,8 @@ struct mtk_consys *mtk_consys_get(struct device *dev);
 int mtk_consys_power_on(struct mtk_consys *consys, enum mtk_consys_radio radio);
 void mtk_consys_power_off(struct mtk_consys *consys,
 			  enum mtk_consys_radio radio);
+void mtk_consys_start_begin(struct mtk_consys *consys);
+void mtk_consys_start_end(struct mtk_consys *consys);
 int mtk_consys_emi_write(struct mtk_consys *consys, u32 offset,
 			 const void *data, size_t len);
 void __iomem *mtk_consys_emi_iomem(struct mtk_consys *consys, u32 offset,
@@ -43,6 +45,14 @@ static inline int mtk_consys_power_on(struct mtk_consys *consys,
 
 static inline void mtk_consys_power_off(struct mtk_consys *consys,
 					enum mtk_consys_radio radio)
+{
+}
+
+static inline void mtk_consys_start_begin(struct mtk_consys *consys)
+{
+}
+
+static inline void mtk_consys_start_end(struct mtk_consys *consys)
 {
 }
 

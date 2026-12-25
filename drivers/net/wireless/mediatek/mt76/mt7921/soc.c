@@ -1389,15 +1389,19 @@ static int mt7921_soc_mcu_init(struct mt792x_dev *dev)
 		.mcu_skb_send_msg = mt7921_soc_mcu_send_message,
 		.mcu_parse_response = mt7921_mcu_parse_response,
 	};
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
 	int err;
 
 	dev->mt76.mcu_ops = &mt7921_soc_mcu_ops;
 
+	/* The ROM and the firmware calibrate the radio as they start */
+	mtk_consys_start_begin(soc->consys);
 	err = __mt7921_soc_drv_own(dev);
-	if (err)
-		return err;
+	if (!err)
+		err = mt7921_run_firmware(dev);
+	mtk_consys_start_end(soc->consys);
 
-	return mt7921_run_firmware(dev);
+	return err;
 }
 
 static int mt7921_soc_init_reset(struct mt792x_dev *dev)
@@ -1638,11 +1642,15 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	bus_ops->rmw = mt7921_soc_rmw;
 	dev->mt76.bus = bus_ops;
 
+	mtk_consys_start_begin(soc->consys);
 	ret = mtk_consys_power_on(soc->consys, MTK_CONSYS_WIFI);
-	if (ret)
+	if (ret) {
+		mtk_consys_start_end(soc->consys);
 		goto err_free_dev;
+	}
 
 	ret = mt7921_soc_mcu_power_on(soc);
+	mtk_consys_start_end(soc->consys);
 	if (ret)
 		goto err_consys;
 

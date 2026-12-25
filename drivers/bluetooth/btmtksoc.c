@@ -1459,7 +1459,7 @@ static void btmtksoc_cal_backup(struct hci_dev *hdev)
 	bt_dev_dbg(hdev, "Cached %u bytes of BT RF calibration data", data_len);
 }
 
-static int btmtksoc_open(struct hci_dev *hdev)
+static int __btmtksoc_open(struct hci_dev *hdev)
 {
 	struct btmtksoc *bdev = hci_get_drvdata(hdev);
 	const struct btmtksoc_soc_data *d = bdev->data;
@@ -1535,18 +1535,32 @@ err_consys:
 	return ret;
 }
 
+static int btmtksoc_open(struct hci_dev *hdev)
+{
+	struct btmtksoc *bdev = hci_get_drvdata(hdev);
+	int ret;
+
+	mtk_consys_start_begin(bdev->consys);
+	ret = __btmtksoc_open(hdev);
+	mtk_consys_start_end(bdev->consys);
+
+	return ret;
+}
+
 static int btmtksoc_setup(struct hci_dev *hdev)
 {
 	struct btmtksoc *bdev = hci_get_drvdata(hdev);
 	int ret;
 
+	/* The firmware calibrates the radio when its function is turned on */
+	mtk_consys_start_begin(bdev->consys);
 	btmtksoc_cal_restore(bdev);
-
 	ret = btmtksoc_wmt_func_ctrl(hdev, true);
+	if (!ret)
+		btmtksoc_cal_backup(hdev);
+	mtk_consys_start_end(bdev->consys);
 	if (ret)
 		return ret;
-
-	btmtksoc_cal_backup(hdev);
 
 	/*
 	 * BEIF transports keep driver ownership active while powered on, as
