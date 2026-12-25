@@ -229,6 +229,8 @@ void clk_huayra_2290_pll_configure(struct clk_alpha_pll *pll, struct regmap *reg
 				   const struct alpha_pll_config *config);
 void clk_fabia_pll_configure(struct clk_alpha_pll *pll, struct regmap *regmap,
 				const struct alpha_pll_config *config);
+bool clk_fabia_pll_is_running(struct clk_alpha_pll *pll, struct regmap *regmap,
+			      u32 *mode, u32 *l);
 void clk_trion_pll_configure(struct clk_alpha_pll *pll, struct regmap *regmap,
 			     const struct alpha_pll_config *config);
 void clk_agera_pll_configure(struct clk_alpha_pll *pll, struct regmap *regmap,
