@@ -119,6 +119,7 @@ struct qcom_pas {
 
 	phys_addr_t mem_phys;
 	phys_addr_t dtb_mem_phys;
+	phys_addr_t extra_mem_phys;
 	phys_addr_t mem_reloc;
 	phys_addr_t dtb_mem_reloc;
 	phys_addr_t region_assign_phys[MAX_ASSIGN_COUNT];
@@ -127,6 +128,8 @@ struct qcom_pas {
 
 	size_t mem_size;
 	size_t dtb_mem_size;
+	size_t extra_mem_size;
+	bool extra_mem_mapped;
 	size_t region_assign_size[MAX_ASSIGN_COUNT];
 
 	int region_assign_idx;
@@ -362,18 +365,27 @@ static int qcom_pas_start(struct rproc *rproc)
 	if (ret)
 		goto release_pas_metadata;
 
+	if (pas->extra_mem_size) {
+		ret = qcom_pas_map_carveout(rproc, pas->extra_mem_phys,
+					    pas->extra_mem_size);
+		if (!ret)
+			pas->extra_mem_mapped = true;
+		else if (ret != -EEXIST)
+			goto unmap_carveout;
+	}
+
 	ret = qcom_pas_prepare_and_auth_reset(pas->pas_ctx);
 	if (ret) {
 		dev_err(pas->dev,
 			"failed to authenticate image and release reset\n");
-		goto unmap_carveout;
+		goto unmap_extra_carveout;
 	}
 
 	ret = qcom_q6v5_wait_for_start(&pas->q6v5, msecs_to_jiffies(5000));
 	if (ret == -ETIMEDOUT) {
 		dev_err(pas->dev, "start timed out\n");
 		qcom_pas_shutdown(pas->pas_id);
-		goto unmap_carveout;
+		goto unmap_extra_carveout;
 	}
 
 	qcom_pas_metadata_release(pas->pas_ctx);
@@ -385,7 +397,19 @@ static int qcom_pas_start(struct rproc *rproc)
 
 	return 0;
 
+unmap_extra_carveout:
+	if (pas->extra_mem_mapped) {
+		qcom_pas_unmap_carveout(rproc, pas->extra_mem_phys,
+					pas->extra_mem_size);
+		pas->extra_mem_mapped = false;
+	}
 unmap_carveout:
+	if (pas->extra_mem_mapped) {
+		qcom_pas_unmap_carveout(rproc, pas->extra_mem_phys,
+					pas->extra_mem_size);
+		pas->extra_mem_mapped = false;
+	}
+
 	qcom_pas_unmap_carveout(rproc, pas->mem_phys, pas->mem_size);
 release_pas_metadata:
 	qcom_pas_metadata_release(pas->pas_ctx);
@@ -456,6 +480,12 @@ static int qcom_pas_stop(struct rproc *rproc)
 			ret = dtb_ret;
 
 		qcom_pas_unmap_carveout(rproc, pas->dtb_mem_phys, pas->dtb_mem_size);
+	}
+
+	if (pas->extra_mem_mapped) {
+		qcom_pas_unmap_carveout(rproc, pas->extra_mem_phys,
+					pas->extra_mem_size);
+		pas->extra_mem_mapped = false;
 	}
 
 	qcom_pas_unmap_carveout(rproc, pas->mem_phys, pas->mem_size);
@@ -770,6 +800,11 @@ static int qcom_pas_alloc_memory_region(struct qcom_pas *pas)
 	if (IS_ERR(pas->dtb_pas_ctx))
 		return PTR_ERR(pas->dtb_pas_ctx);
 
+	if (!pas->region_assign_idx &&
+	    !of_reserved_mem_region_to_resource(pas->dev->of_node, 2, &res)) {
+		pas->extra_mem_phys = res.start;
+		pas->extra_mem_size = resource_size(&res);
+	}
 	return 0;
 }
 
