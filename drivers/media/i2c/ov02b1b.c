@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * OmniVision OV02B1B, the depth camera of the Motorola Edge 2021 (berlna).
- * Derived from the OV02A10 driver; registers from the stock sensor module.
+ * OmniVision OV02B1B, the depth camera of the Motorola Edge 2021 (berlna)
+ * and of Xiaomi sweet_k6a (19.2 MHz eclk, PLL tables from the stock module).
+ * Derived from the OV02A10 driver; 24 MHz registers from the berlna module.
  */
 // Copyright (c) 2020 MediaTek Inc.
 
@@ -63,7 +64,9 @@
 /* Test pattern control */
 
 #define OV02B1B_LINK_FREQ_336MHZ			(336 * HZ_PER_MHZ)
+#define OV02B1B_LINK_FREQ_332P8MHZ			332800000LL
 #define OV02B1B_ECLK_FREQ				(24 * HZ_PER_MHZ)
+#define OV02B1B_ECLK_FREQ_19P2				19200000
 
 /* Number of lanes supported by this driver */
 #define OV02B1B_DATA_LANES				1
@@ -74,7 +77,6 @@
 static const char * const ov02b1b_supply_names[] = {
 	"dovdd",	/* Digital I/O power */
 	"avdd",		/* Analog power */
-	"dvdd",		/* Digital core power */
 };
 
 struct ov02b1b_reg {
@@ -106,6 +108,9 @@ struct ov02b1b {
 	struct gpio_desc *pd_gpio;
 	struct gpio_desc *rst_gpio;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov02b1b_supply_names)];
+	struct regulator *dvdd; /* optional; some modules derive the core rail */
+	u64 link_freq;
+	const s64 *link_freq_menu;
 
 	bool streaming;
 	bool upside_down;
@@ -242,6 +247,38 @@ static const struct ov02b1b_reg ov02b1b_1600x1200_regs[] = {
 	{0x09, 0xb0},
 };
 
+/*
+ * eclk 19.2 MHz (sweet_k6a shares MCLK0 with the front camera).
+ * PLL 0x24/0x25/0x29/0x2a/0x2b and MIPI 332.8 MHz from the stock module.
+ */
+static const struct ov02b1b_reg ov02b1b_1600x1200_19p2_regs[] = {
+	{0xfd, 0x00}, {0x24, 0x03}, {0x25, 0x0c}, {0x29, 0x02},
+	{0x2a, 0x31}, {0x2b, 0x05}, {0x1e, 0x17}, {0x33, 0x07},
+	{0x35, 0x07}, {0x4a, 0x0c}, {0x3a, 0x05}, {0x3b, 0x02},
+	{0x3e, 0x00}, {0x46, 0x01}, {0x6d, 0x03}, {0xfd, 0x01},
+	{0x0e, 0x02}, {0x0f, 0x1a}, {0x18, 0x00}, {0x22, 0xff},
+	{0x23, 0x02}, {0x17, 0x2c}, {0x19, 0x20}, {0x1b, 0x06},
+	{0x1c, 0x04}, {0x20, 0x03}, {0x30, 0x01}, {0x33, 0x01},
+	{0x31, 0x0a}, {0x32, 0x09}, {0x38, 0x01}, {0x39, 0x01},
+	{0x3a, 0x01}, {0x3b, 0x01}, {0x4f, 0x04}, {0x4e, 0x05},
+	{0x50, 0x01}, {0x35, 0x0c}, {0x45, 0x2a}, {0x46, 0x2a},
+	{0x47, 0x2a}, {0x48, 0x2a}, {0x4a, 0x2c}, {0x4b, 0x2c},
+	{0x4c, 0x2c}, {0x4d, 0x2c}, {0x56, 0x3a}, {0x57, 0x0a},
+	{0x58, 0x24}, {0x59, 0x20}, {0x5a, 0x0a}, {0x5b, 0xff},
+	{0x37, 0x0a}, {0x42, 0x0e}, {0x68, 0x90}, {0x69, 0xcd},
+	{0x6a, 0x8f}, {0x7c, 0x0a}, {0x7d, 0x09}, {0x7e, 0x09},
+	{0x7f, 0x08}, {0x83, 0x14}, {0x84, 0x14}, {0x86, 0x14},
+	{0x87, 0x07}, {0x88, 0x0f}, {0x94, 0x02}, {0x98, 0xd1},
+	{0xfe, 0x02}, {0xfd, 0x03}, {0x97, 0x78}, {0x98, 0x78},
+	{0x99, 0x78}, {0x9a, 0x78}, {0xa1, 0x40}, {0xb1, 0x30},
+	{0xae, 0x0d}, {0x88, 0x5b}, {0x89, 0x7c}, {0xb4, 0x05},
+	{0x8c, 0x40}, {0x8e, 0x40}, {0x90, 0x40}, {0x92, 0x40},
+	{0x9b, 0x46}, {0xac, 0x40}, {0xfd, 0x00}, {0x5a, 0x15},
+	{0x74, 0x01}, {0xfd, 0x00}, {0x50, 0x40}, {0x52, 0xb0},
+	{0xfd, 0x01}, {0x03, 0x70}, {0x05, 0x10}, {0x07, 0x20},
+	{0x09, 0xb0}, {0xfb, 0x01}, {0xfd, 0x01}, {0x12, 0x03},
+};
+
 static const struct ov02b1b_reg ov02b1b_stream_on_regs[] = {
 	{0xfd, 0x01}, {0x10, 0x01}, {0xfd, 0x03}, {0xc2, 0x01}, {0xfb, 0x01},
 };
@@ -250,30 +287,44 @@ static const struct ov02b1b_reg ov02b1b_stream_off_regs[] = {
 	{0xfd, 0x01}, {0x10, 0x01}, {0xfd, 0x03}, {0xc2, 0x00}, {0xfb, 0x00},
 };
 
-static const s64 link_freq_menu_items[] = {
+static const s64 ov02b1b_link_freq_24[] = {
 	OV02B1B_LINK_FREQ_336MHZ,
 };
 
-static u64 to_pixel_rate(u32 f_index)
+static const s64 ov02b1b_link_freq_19p2[] = {
+	OV02B1B_LINK_FREQ_332P8MHZ,
+};
+
+static u64 to_pixel_rate(u64 link_freq)
 {
-	u64 pixel_rate = link_freq_menu_items[f_index] * 2 * OV02B1B_DATA_LANES;
+	u64 pixel_rate = link_freq * 2 * OV02B1B_DATA_LANES;
 
 	do_div(pixel_rate, OV02B1B_BITS_PER_SAMPLE);
 
 	return pixel_rate;
 }
 
-static const struct ov02b1b_mode supported_modes[] = {
-	{
-		.width = 1600,
-		.height = 1200,
-		.exp_def = 0x04a0,
-		.hts_def = 1792,
-		.vts_def = 1248,
-		.reg_list = {
-			.num_of_regs = ARRAY_SIZE(ov02b1b_1600x1200_regs),
-			.regs = ov02b1b_1600x1200_regs,
-		},
+static const struct ov02b1b_mode ov02b1b_mode_24mhz = {
+	.width = 1600,
+	.height = 1200,
+	.exp_def = 0x04a0,
+	.hts_def = 1792,
+	.vts_def = 1248,
+	.reg_list = {
+		.num_of_regs = ARRAY_SIZE(ov02b1b_1600x1200_regs),
+		.regs = ov02b1b_1600x1200_regs,
+	},
+};
+
+static const struct ov02b1b_mode ov02b1b_mode_19p2mhz = {
+	.width = 1600,
+	.height = 1200,
+	.exp_def = 0x04a0,
+	.hts_def = 1792,
+	.vts_def = 1248,
+	.reg_list = {
+		.num_of_regs = ARRAY_SIZE(ov02b1b_1600x1200_19p2_regs),
+		.regs = ov02b1b_1600x1200_19p2_regs,
 	},
 };
 
@@ -376,13 +427,16 @@ static int ov02b1b_enum_frame_sizes(struct v4l2_subdev *sd,
 				    struct v4l2_subdev_state *sd_state,
 				    struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index >= ARRAY_SIZE(supported_modes))
+	struct ov02b1b *ov02b1b = to_ov02b1b(sd);
+	const struct ov02b1b_mode *mode = ov02b1b->cur_mode;
+
+	if (fse->index > 0)
 		return -EINVAL;
 
-	fse->min_width  = supported_modes[fse->index].width;
-	fse->max_width  = supported_modes[fse->index].width;
-	fse->max_height = supported_modes[fse->index].height;
-	fse->min_height = supported_modes[fse->index].height;
+	fse->min_width  = mode->width;
+	fse->max_width  = mode->width;
+	fse->max_height = mode->height;
+	fse->min_height = mode->height;
 
 	return 0;
 }
@@ -424,11 +478,19 @@ static int ov02b1b_power_on(struct device *dev)
 		return ret;
 	}
 
+	if (ov02b1b->dvdd) {
+		ret = regulator_enable(ov02b1b->dvdd);
+		if (ret < 0) {
+			dev_err(dev, "failed to enable dvdd\n");
+			goto disable_clk;
+		}
+	}
+
 	ret = regulator_bulk_enable(ARRAY_SIZE(ov02b1b_supply_names),
 				    ov02b1b->supplies);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable regulators\n");
-		goto disable_clk;
+		goto disable_dvdd;
 	}
 	usleep_range(5000, 6000);
 
@@ -447,6 +509,9 @@ static int ov02b1b_power_on(struct device *dev)
 disable_regulator:
 	regulator_bulk_disable(ARRAY_SIZE(ov02b1b_supply_names),
 			       ov02b1b->supplies);
+disable_dvdd:
+	if (ov02b1b->dvdd)
+		regulator_disable(ov02b1b->dvdd);
 disable_clk:
 	clk_disable_unprepare(ov02b1b->eclk);
 
@@ -464,6 +529,8 @@ static int ov02b1b_power_off(struct device *dev)
 	gpiod_set_value_cansleep(ov02b1b->pd_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(ov02b1b_supply_names),
 			       ov02b1b->supplies);
+	if (ov02b1b->dvdd)
+		regulator_disable(ov02b1b->dvdd);
 
 	return 0;
 }
@@ -732,11 +799,11 @@ static int ov02b1b_initialize_controls(struct ov02b1b *ov02b1b)
 	handler->lock = &ov02b1b->mutex;
 
 	ctrl = v4l2_ctrl_new_int_menu(handler, NULL, V4L2_CID_LINK_FREQ, 0, 0,
-				      link_freq_menu_items);
+				      ov02b1b->link_freq_menu);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	pixel_rate = to_pixel_rate(0);
+	pixel_rate = to_pixel_rate(ov02b1b->link_freq);
 	v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE, 0, pixel_rate, 1,
 			  pixel_rate);
 
@@ -779,14 +846,14 @@ err_free_handler:
 	return ret;
 }
 
-static int ov02b1b_check_hwcfg(struct device *dev, struct ov02b1b *ov02b1b)
+static int ov02b1b_check_hwcfg(struct device *dev, u64 link_freq)
 {
 	struct fwnode_handle *ep;
 	struct fwnode_handle *fwnode = dev_fwnode(dev);
 	struct v4l2_fwnode_endpoint bus_cfg = {
 		.bus_type = V4L2_MBUS_CSI2_DPHY,
 	};
-	unsigned int i, j;
+	unsigned int j;
 	int ret;
 
 	if (!fwnode)
@@ -802,19 +869,13 @@ static int ov02b1b_check_hwcfg(struct device *dev, struct ov02b1b *ov02b1b)
 	if (ret)
 		return ret;
 
-	for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
-		for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
-			if (link_freq_menu_items[i] ==
-				bus_cfg.link_frequencies[j])
-				break;
-		}
-
-		if (j == bus_cfg.nr_of_link_frequencies) {
-			dev_err(dev, "no link frequency %lld supported\n",
-				link_freq_menu_items[i]);
-			ret = -EINVAL;
+	for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+		if (bus_cfg.link_frequencies[j] == link_freq)
 			break;
-		}
+	}
+	if (j == bus_cfg.nr_of_link_frequencies) {
+		dev_err(dev, "no link frequency %lld supported\n", link_freq);
+		ret = -EINVAL;
 	}
 
 	v4l2_fwnode_endpoint_free(&bus_cfg);
@@ -836,11 +897,6 @@ static int ov02b1b_probe(struct i2c_client *client)
 
 	ov02b1b->dev = dev;
 
-	ret = ov02b1b_check_hwcfg(dev, ov02b1b);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "failed to check HW configuration\n");
-
 	v4l2_i2c_subdev_init(&ov02b1b->subdev, client, &ov02b1b_subdev_ops);
 	ov02b1b->subdev.internal_ops = &ov02b1b_internal_ops;
 
@@ -860,8 +916,22 @@ static int ov02b1b_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(ov02b1b->eclk),
 				     "failed to get eclk\n");
 
-	if (clk_get_rate(ov02b1b->eclk) != OV02B1B_ECLK_FREQ)
-		dev_warn(dev, "eclk mismatched, mode is based on 24MHz\n");
+	if (clk_get_rate(ov02b1b->eclk) == OV02B1B_ECLK_FREQ_19P2) {
+		ov02b1b->cur_mode = &ov02b1b_mode_19p2mhz;
+		ov02b1b->link_freq = OV02B1B_LINK_FREQ_332P8MHZ;
+		ov02b1b->link_freq_menu = ov02b1b_link_freq_19p2;
+	} else {
+		ov02b1b->cur_mode = &ov02b1b_mode_24mhz;
+		ov02b1b->link_freq = OV02B1B_LINK_FREQ_336MHZ;
+		ov02b1b->link_freq_menu = ov02b1b_link_freq_24;
+		if (clk_get_rate(ov02b1b->eclk) != OV02B1B_ECLK_FREQ)
+			dev_warn(dev, "eclk mismatched, mode is based on 24MHz\n");
+	}
+
+	ret = ov02b1b_check_hwcfg(dev, ov02b1b->link_freq);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to check HW configuration\n");
 
 	ov02b1b->pd_gpio = devm_gpiod_get_optional(dev, "powerdown", GPIOD_OUT_HIGH);
 	if (IS_ERR(ov02b1b->pd_gpio))
@@ -881,10 +951,15 @@ static int ov02b1b_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
 
-	mutex_init(&ov02b1b->mutex);
+	ov02b1b->dvdd = devm_regulator_get_optional(dev, "dvdd");
+	if (IS_ERR(ov02b1b->dvdd)) {
+		if (PTR_ERR(ov02b1b->dvdd) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(ov02b1b->dvdd),
+					     "failed to get dvdd\n");
+		ov02b1b->dvdd = NULL;
+	}
 
-	/* Set default mode */
-	ov02b1b->cur_mode = &supported_modes[0];
+	mutex_init(&ov02b1b->mutex);
 
 	ret = ov02b1b_initialize_controls(ov02b1b);
 	if (ret) {
