@@ -22,11 +22,10 @@
 #include <dt-bindings/mailbox/qcom-ipcc.h>
 #include <dt-bindings/phy/phy-qcom-qmp.h>
 #include <dt-bindings/power/qcom,rpmhpd.h>
-#include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/soc/qcom,gpr.h>
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
-#include <dt-bindings/thermal/qcom,qmi-tmd.h>
+#include <dt-bindings/thermal/qcom,pas.h>
 #include <dt-bindings/thermal/thermal.h>
 
 / {
@@ -473,7 +472,7 @@
 			no-map;
 		};
 
-		spss_region_mem: spss@9b0a0000  {
+		spss_region_mem: spss@9b0a0000 {
 			reg = <0x0 0x9b0a0000 0x0 0x1e0000>;
 			no-map;
 		};
@@ -4479,7 +4478,6 @@
 
 			qcom,ee = <0>;
 			qcom,channel = <0>;
-			qcom,bus-id = <0>;
 
 			interrupt-controller;
 			#interrupt-cells = <4>;
@@ -8480,7 +8478,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss0-critical {
@@ -8524,7 +8522,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss1-critical {
@@ -8568,7 +8566,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss2-critical {
@@ -8612,7 +8610,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss3-critical {
@@ -8656,7 +8654,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss4-critical {
@@ -8700,7 +8698,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss5-critical {
@@ -8744,7 +8742,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss6-critical {
@@ -8788,7 +8786,7 @@
 				trip-point0 {
 					temperature = <120000>;
 					hysteresis = <5000>;
-					type = "hot";
+					type = "passive";
 				};
 
 				gpuss7-critical {

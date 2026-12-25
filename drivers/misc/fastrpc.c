@@ -1958,7 +1958,7 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 
 	fl->sctx = fastrpc_session_alloc(fl);
 	if (!fl->sctx) {
-		dev_err(&cctx->rpdev->dev, "No session available\n");
+		dev_err_ratelimited(&cctx->rpdev->dev, "No session available\n");
 		mutex_destroy(&fl->mutex);
 		kfree(fl);
 		fastrpc_channel_ctx_put(cctx);
@@ -2112,7 +2112,7 @@ static int fastrpc_get_info_from_kernel(struct fastrpc_ioctl_capability *cap,
 		kfree(dsp_attributes);
 		return -EOPNOTSUPP;
 	} else if (err) {
-		dev_err(&cctx->rpdev->dev, "Error: dsp information is incorrect err: %d\n", err);
+		dev_dbg(&cctx->rpdev->dev, "Error: dsp information is incorrect err: %d\n", err);
 		kfree(dsp_attributes);
 		return err;
 	}
@@ -2615,7 +2615,7 @@ static int fastrpc_device_register(struct device *dev, struct fastrpc_channel_ct
 	struct fastrpc_device *fdev;
 	int err;
 
-	fdev = devm_kzalloc(dev, sizeof(*fdev), GFP_KERNEL);
+	fdev = devm_kzalloc_obj(dev, *fdev);
 	if (!fdev)
 		return -ENOMEM;
 
@@ -2731,122 +2731,6 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
 				  cctx->vmperms, cctx->vmcount);
 }
 
-static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
-{
-	struct device *rdev = &rpdev->dev;
-	struct fastrpc_channel_ctx *data;
-	int i, err, domain_id = -1, vmcount;
-	const char *domain;
-	bool secure_dsp;
-	unsigned int vmids[FASTRPC_MAX_VMIDS];
-	const struct fastrpc_soc_data *soc_data;
-
-	soc_data = device_get_match_data(rdev);
-
-	err = of_property_read_string(rdev->of_node, "label", &domain);
-	if (err) {
-		dev_info(rdev, "FastRPC Domain not specified in DT\n");
-		return err;
-	}
-
-	domain_id = fastrpc_get_domain_id(domain);
-
-	if (domain_id < 0) {
-		dev_info(rdev, "FastRPC Domain %s not supported\n", domain);
-		return -EINVAL;
-	}
-
-	if (of_reserved_mem_device_init_by_idx(rdev, rdev->of_node, 0))
-		dev_info(rdev, "no reserved DMA memory for FASTRPC\n");
-
-	vmcount = of_property_read_variable_u32_array(rdev->of_node,
-				"qcom,vmids", &vmids[0], 0, FASTRPC_MAX_VMIDS);
-	if (vmcount < 0)
-		vmcount = 0;
-	else if (!qcom_scm_is_available())
-		return -EPROBE_DEFER;
-
-	data = kzalloc_obj(*data);
-	if (!data)
-		return -ENOMEM;
-
-	if (vmcount) {
-		data->vmcount = vmcount;
-		for (i = 0; i < data->vmcount; i++) {
-			data->vmperms[i].vmid = vmids[i];
-			data->vmperms[i].perm = QCOM_SCM_PERM_RWX;
-		}
-	}
-
-	err = fastrpc_init_reserved_mem(data, rdev, domain_id);
-	if (err)
-		goto err_free_data;
-
-	secure_dsp = !(of_property_read_bool(rdev->of_node, "qcom,non-secure-domain"));
-	data->secure = secure_dsp;
-	data->soc_data = soc_data;
-	data->poll_mode_supported = soc_data->poll_mode_supported ||
-		of_machine_get_match(fastrpc_poll_supported_machines);
-
-	switch (domain_id) {
-	case ADSP_DOMAIN_ID:
-	case MDSP_DOMAIN_ID:
-	case SDSP_DOMAIN_ID:
-		/* Unsigned PD offloading is only supported on CDSP and GDSP */
-		data->unsigned_support = false;
-		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
-		if (err)
-			goto err_free_data;
-		break;
-	case CDSP_DOMAIN_ID:
-	case GDSP_DOMAIN_ID:
-		data->unsigned_support = true;
-		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
-		err = fastrpc_device_register(rdev, data, true, domain);
-		if (err)
-			goto err_free_data;
-
-		err = fastrpc_device_register(rdev, data, false, domain);
-		if (err)
-			goto err_deregister_fdev;
-		break;
-	default:
-		err = -EINVAL;
-		goto err_free_data;
-	}
-
-	kref_init(&data->refcount);
-	atomic_set(&data->ctx_seq, 0);
-
-	rdev->dma_mask = &data->dma_mask;
-	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
-	INIT_LIST_HEAD(&data->users);
-	INIT_LIST_HEAD(&data->deferred_users);
-	spin_lock_init(&data->lock);
-	atomic_set(&data->live_ctxs, 0);
-	init_waitqueue_head(&data->ctx_wq);
-	idr_init(&data->ctx_idr);
-	data->domain_id = domain_id;
-	data->rpdev = rpdev;
-	dev_set_drvdata(&rpdev->dev, data);
-
-	err = of_platform_populate(rdev->of_node, NULL, NULL, rdev);
-	if (err)
-		goto err_deregister_fdev;
-
-	return 0;
-
-err_deregister_fdev:
-	if (data->fdevice)
-		misc_deregister(&data->fdevice->miscdev);
-	if (data->secure_fdevice)
-		misc_deregister(&data->secure_fdevice->miscdev);
-
-err_free_data:
-	kfree(data);
-	return err;
-}
-
 static void fastrpc_notify_users(struct fastrpc_user *user)
 {
 	struct fastrpc_invoke_ctx *ctx;
@@ -2921,6 +2805,141 @@ static void fastrpc_drain_contexts(struct fastrpc_channel_ctx *cctx,
 				2 * HZ))
 		dev_warn(dev, "%d calls still hold DMA maps after the channel went away\n",
 			 atomic_read(&cctx->live_ctxs));
+}
+
+static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+{
+	struct device *rdev = &rpdev->dev;
+	struct fastrpc_channel_ctx *data;
+	int i, err, domain_id = -1, vmcount;
+	const char *domain;
+	bool secure_dsp;
+	unsigned int vmids[FASTRPC_MAX_VMIDS];
+	const struct fastrpc_soc_data *soc_data;
+	struct fastrpc_user *user;
+	unsigned long flags;
+
+	soc_data = device_get_match_data(rdev);
+
+	err = of_property_read_string(rdev->of_node, "label", &domain);
+	if (err) {
+		dev_info(rdev, "FastRPC Domain not specified in DT\n");
+		return err;
+	}
+
+	domain_id = fastrpc_get_domain_id(domain);
+
+	if (domain_id < 0) {
+		dev_info(rdev, "FastRPC Domain %s not supported\n", domain);
+		return -EINVAL;
+	}
+
+	if (devm_of_reserved_mem_device_init(rdev))
+		dev_dbg(rdev, "no reserved DMA memory for FASTRPC\n");
+
+	vmcount = of_property_read_variable_u32_array(rdev->of_node,
+				"qcom,vmids", &vmids[0], 0, FASTRPC_MAX_VMIDS);
+	if (vmcount < 0)
+		vmcount = 0;
+	else if (!qcom_scm_is_available())
+		return -EPROBE_DEFER;
+
+	data = kzalloc_obj(*data);
+	if (!data)
+		return -ENOMEM;
+
+	if (vmcount) {
+		data->vmcount = vmcount;
+		for (i = 0; i < data->vmcount; i++) {
+			data->vmperms[i].vmid = vmids[i];
+			data->vmperms[i].perm = QCOM_SCM_PERM_RWX;
+		}
+	}
+
+	err = fastrpc_init_reserved_mem(data, rdev, domain_id);
+	if (err)
+		goto err_free_data;
+
+	secure_dsp = !(of_property_read_bool(rdev->of_node, "qcom,non-secure-domain"));
+	data->secure = secure_dsp;
+	data->soc_data = soc_data;
+	data->poll_mode_supported = soc_data->poll_mode_supported ||
+		of_machine_get_match(fastrpc_poll_supported_machines);
+
+	kref_init(&data->refcount);
+	atomic_set(&data->ctx_seq, 0);
+
+	rdev->dma_mask = &data->dma_mask;
+	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+	INIT_LIST_HEAD(&data->users);
+	INIT_LIST_HEAD(&data->deferred_users);
+	spin_lock_init(&data->lock);
+	atomic_set(&data->live_ctxs, 0);
+	init_waitqueue_head(&data->ctx_wq);
+	idr_init(&data->ctx_idr);
+	data->domain_id = domain_id;
+	data->rpdev = rpdev;
+	dev_set_drvdata(&rpdev->dev, data);
+
+	err = of_platform_populate(rdev->of_node, NULL, NULL, rdev);
+	if (err)
+		goto err_free_data;
+
+	switch (domain_id) {
+	case ADSP_DOMAIN_ID:
+	case MDSP_DOMAIN_ID:
+	case SDSP_DOMAIN_ID:
+		/* Unsigned PD offloading is only supported on CDSP and GDSP */
+		data->unsigned_support = false;
+		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
+		if (err)
+			goto err_depopulate;
+		break;
+	case CDSP_DOMAIN_ID:
+	case GDSP_DOMAIN_ID:
+		data->unsigned_support = true;
+		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
+		err = fastrpc_device_register(rdev, data, true, domain);
+		if (err)
+			goto err_depopulate;
+
+		err = fastrpc_device_register(rdev, data, false, domain);
+		if (err)
+			goto err_deregister_fdev;
+		break;
+	default:
+		err = -EINVAL;
+		goto err_depopulate;
+	}
+
+	return 0;
+
+err_deregister_fdev:
+	if (data->fdevice)
+		misc_deregister(&data->fdevice->miscdev);
+	if (data->secure_fdevice)
+		misc_deregister(&data->secure_fdevice->miscdev);
+
+err_depopulate:
+	/*
+	 * A registered device node may already have been opened, so a user can
+	 * hold a reference to the channel: drop only ours, once no call uses
+	 * the sessions any more.
+	 */
+	spin_lock_irqsave(&data->lock, flags);
+	data->rpdev = NULL;
+	list_for_each_entry(user, &data->users, user)
+		fastrpc_notify_users(user);
+	spin_unlock_irqrestore(&data->lock, flags);
+
+	fastrpc_drain_contexts(data, rdev);
+	of_platform_depopulate(rdev);
+	fastrpc_channel_ctx_put(data);
+	return err;
+
+err_free_data:
+	kfree(data);
+	return err;
 }
 
 static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)

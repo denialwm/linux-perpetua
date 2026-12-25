@@ -6754,6 +6754,7 @@ static void s5kgnj_update_pad_format(const struct s5kgnj_mode *mode,
 }
 
 static int s5kgnj_set_pad_format(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *state,
 				 struct v4l2_subdev_format *fmt)
 {
@@ -6828,6 +6829,7 @@ static int s5kgnj_enum_frame_size(struct v4l2_subdev *sd,
 }
 
 static int s5kgnj_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *sd_state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -6862,7 +6864,7 @@ static int s5kgnj_init_state(struct v4l2_subdev *sd,
 		},
 	};
 
-	s5kgnj_set_pad_format(sd, state, &fmt);
+	s5kgnj_set_pad_format(sd, NULL, state, &fmt);
 
 	return 0;
 }

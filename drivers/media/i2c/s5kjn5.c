@@ -4881,6 +4881,7 @@ static int s5kjn5_set_mode(struct s5kjn5 *s5kjn5,
 }
 
 static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
+			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *fmt)
 {
@@ -4908,6 +4909,7 @@ static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
 }
 
 static int s5kjn5_set_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -4937,6 +4939,7 @@ static int s5kjn5_set_selection(struct v4l2_subdev *sd,
 }
 
 static int s5kjn5_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {

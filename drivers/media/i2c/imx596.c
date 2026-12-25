@@ -780,6 +780,7 @@ static u32 imx596_code(struct imx596 *sensor)
 }
 
 static int imx596_set_fmt(struct v4l2_subdev *sd,
+			const struct v4l2_subdev_client_info *ci,
 			struct v4l2_subdev_state *state,
 			struct v4l2_subdev_format *fmt)
 {
@@ -828,7 +829,7 @@ static int imx596_init_state(struct v4l2_subdev *sd,
 		.format = { .width = 2592, .height = 1952 },
 	};
 
-	return imx596_set_fmt(sd, state, &fmt);
+	return imx596_set_fmt(sd, NULL, state, &fmt);
 }
 
 static int imx596_enum_code(struct v4l2_subdev *sd,
@@ -854,6 +855,7 @@ static int imx596_enum_size(struct v4l2_subdev *sd,
 }
 
 static int imx596_get_selection(struct v4l2_subdev *sd,
+			       const struct v4l2_subdev_client_info *ci,
 			       struct v4l2_subdev_state *state,
 			       struct v4l2_subdev_selection *sel)
 {

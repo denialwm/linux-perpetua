@@ -446,6 +446,7 @@ static void imx582_update_pad_format(struct imx582 *imx582,
 }
 
 static int imx582_set_pad_format(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_format *fmt)
 {
@@ -483,6 +484,7 @@ static int imx582_set_pad_format(struct v4l2_subdev *sd,
 }
 
 static int imx582_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *sd_state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -513,7 +515,7 @@ static int imx582_entity_init_state(struct v4l2_subdev *subdev,
 	fmt.format.width = supported_modes[0].width;
 	fmt.format.height = supported_modes[0].height;
 
-	imx582_set_pad_format(subdev, sd_state, &fmt);
+	imx582_set_pad_format(subdev, NULL, sd_state, &fmt);
 	return 0;
 }
 

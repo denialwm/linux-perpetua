@@ -412,7 +412,7 @@ static int venus_reserve_iova_region(struct device *dev, struct dma_iova_state *
 	unsigned int count = 0;
 	int ret = -ENOMEM;
 
-	state = devm_kcalloc(dev, BITS_PER_TYPE(dma_addr_t) + 1, sizeof(*state), GFP_KERNEL);
+	state = devm_kzalloc_objs(dev, *state, BITS_PER_TYPE(dma_addr_t) + 1);
 	if (!state)
 		return ret;
 
@@ -452,7 +452,7 @@ static int venus_probe(struct platform_device *pdev)
 	struct venus_core *core;
 	int ret;
 
-	core = devm_kzalloc(dev, sizeof(*core), GFP_KERNEL);
+	core = devm_kzalloc_obj(dev, *core);
 	if (!core)
 		return -ENOMEM;
 
@@ -1073,6 +1073,24 @@ static const struct venus_resources sc7180_res = {
 	.enc_nodename = "video-encoder",
 };
 
+static const struct bw_tbl qcm2290_bw_table_dec[] = {
+	{ 352800, 597000, 0, 746000, 0 }, /* 1080p@30 + 720p@30 */
+	{ 244800, 413000, 0, 516000, 0 }, /* 1080p@30 */
+	{ 216000, 364000, 0, 454000, 0 }, /* 720p@60  */
+	{ 108000, 182000, 0, 227000, 0 }, /* 720p@30  */
+};
+
+static const struct bw_tbl qcm2290_bw_table_enc[] = {
+	{ 352800, 396000, 0, 0, 0 }, /* 1080p@30 + 720p@30 */
+	{ 244800, 275000, 0, 0, 0 }, /* 1080p@30 */
+	{ 216000, 242000, 0, 0, 0 }, /* 720p@60  */
+	{ 108000, 121000, 0, 0, 0 }, /* 720p@30  */
+};
+
+static const struct firmware_version min_fw = {
+	.major = 6, .minor = 0, .rev = 55,
+};
+
 #if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
 static const struct freq_tbl sm8250_freq_table[] = {
 	{ 0, 444000000 },
@@ -1196,25 +1214,6 @@ static const struct venus_resources sc7280_res = {
 	.dec_nodename = "video-decoder",
 	.enc_nodename = "video-encoder",
 };
-#endif
-
-static const struct bw_tbl qcm2290_bw_table_dec[] = {
-	{ 352800, 597000, 0, 746000, 0 }, /* 1080p@30 + 720p@30 */
-	{ 244800, 413000, 0, 516000, 0 }, /* 1080p@30 */
-	{ 216000, 364000, 0, 454000, 0 }, /* 720p@60  */
-	{ 108000, 182000, 0, 227000, 0 }, /* 720p@30  */
-};
-
-static const struct bw_tbl qcm2290_bw_table_enc[] = {
-	{ 352800, 396000, 0, 0, 0 }, /* 1080p@30 + 720p@30 */
-	{ 244800, 275000, 0, 0, 0 }, /* 1080p@30 */
-	{ 216000, 242000, 0, 0, 0 }, /* 720p@60  */
-	{ 108000, 121000, 0, 0, 0 }, /* 720p@30  */
-};
-
-static const struct firmware_version min_fw = {
-	.major = 6, .minor = 0, .rev = 55,
-};
 
 static const struct venus_resources qcm2290_res = {
 	.bw_tbl_dec = qcm2290_bw_table_dec,
@@ -1247,6 +1246,7 @@ static const struct venus_resources qcm2290_res = {
 	.enc_nodename = "video-encoder",
 	.min_fw = &min_fw,
 };
+#endif
 
 /*
  * SM6225 has the same AR50_LITE core. Its phones ship only OEM-signed
@@ -1296,7 +1296,9 @@ static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
+#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },
+#endif
 	{ .compatible = "qcom,sc7180-venus", .data = &sc7180_res, },
 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },

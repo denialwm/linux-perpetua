@@ -2661,7 +2661,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
 	struct csiphy_device_regs *regs;
 	enum camss_version ver;
 
-	regs = devm_kzalloc(dev, sizeof(*regs), GFP_KERNEL);
+	regs = devm_kzalloc_obj(dev, *regs);
 	if (!regs)
 		return -ENOMEM;
 

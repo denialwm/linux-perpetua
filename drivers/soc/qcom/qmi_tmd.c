@@ -100,7 +100,7 @@ static const struct qmi_elem_info tmd_get_dev_list_req_ei[] = {
 struct tmd_get_dev_list_resp {
 	struct qmi_response_type_v01 resp;
 	u8 mitigation_device_list_valid;
-	u8 mitigation_device_list_len;
+	u32 mitigation_device_list_len;
 	struct tmd_dev_list
 		mitigation_device_list[QMI_TMD_DEV_LIST_MAX];
 };
@@ -254,10 +254,8 @@ static int qmi_tmd_send_state_request(struct qmi_tmd *tmd, int state)
 	struct qmi_txn txn;
 	int ret = 0;
 
-	guard(mutex)(&qmi_tmd_cli->mutex);
-
 	if (!qmi_tmd_cli->connection_active)
-		return 0;
+		return -ENOTCONN;
 
 	strscpy(req.mitigation_dev_id.mitigation_dev_id, tmd->name,
 		QMI_TMD_DEV_ID_LEN_MAX + 1);
@@ -300,6 +298,8 @@ static int qmi_tmd_send_state_request(struct qmi_tmd *tmd, int state)
 	dev_dbg(qmi_tmd_cli->dev, "Requested state %d/%d for %s\n", state,
 		tmd->max_state, tmd->name);
 
+	tmd->cur_state = state;
+
 	return 0;
 }
 
@@ -328,7 +328,6 @@ static int qmi_tmd_set_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long state)
 {
 	struct qmi_tmd *tmd = cdev->devdata;
-	int ret;
 
 	if (state > tmd->max_state)
 		return -EINVAL;
@@ -337,11 +336,9 @@ static int qmi_tmd_set_cur_state(struct thermal_cooling_device *cdev,
 	if (tmd->cur_state == state)
 		return 0;
 
-	ret = qmi_tmd_send_state_request(tmd, state);
-	if (!ret)
-		tmd->cur_state = state;
+	guard(mutex)(&tmd->qmi_tmd_cli->mutex);
 
-	return ret;
+	return qmi_tmd_send_state_request(tmd, state);
 }
 
 static const struct thermal_cooling_device_ops qmi_tmd_cooling_ops = {
@@ -378,8 +375,11 @@ found:
 	 * came back. So just make sure the current cooling device state is
 	 * reflected on the remote side and then return.
 	 */
-	if (tmd->cdev)
+	if (tmd->cdev) {
+		guard(mutex)(&qmi_tmd_cli->mutex);
+
 		return qmi_tmd_send_state_request(tmd, tmd->cur_state);
+	}
 
 	tmd->cdev = thermal_of_cooling_device_register(dev->of_node, index,
 						       label, tmd, &qmi_tmd_cooling_ops);
@@ -419,7 +419,7 @@ static void qmi_tmd_svc_arrive(struct work_struct *work)
 	int ret, i;
 	struct qmi_txn txn;
 
-	resp = kzalloc_obj(*resp, GFP_KERNEL);
+	resp = kzalloc_obj(*resp);
 	if (!resp) {
 		ret = -ENOMEM;
 		goto out;
@@ -535,7 +535,7 @@ struct qmi_tmd_client *qmi_tmd_init(struct device *dev,
 	if (!dev || !tmd_names || num_tmds <= 0)
 		return ERR_PTR(-EINVAL);
 
-	qmi_tmd_cli = devm_kzalloc(dev, struct_size(qmi_tmd_cli, tmds, num_tmds), GFP_KERNEL);
+	qmi_tmd_cli = devm_kzalloc_flex(dev, *qmi_tmd_cli, tmds, num_tmds);
 	if (!qmi_tmd_cli)
 		return ERR_PTR(-ENOMEM);
 

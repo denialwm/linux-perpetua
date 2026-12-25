@@ -934,7 +934,7 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 	int count, i, rc;
 	u32 val, reg_base;
 
-	flash_data = devm_kzalloc(dev, sizeof(*flash_data), GFP_KERNEL);
+	flash_data = devm_kzalloc_obj(dev, *flash_data);
 	if (!flash_data)
 		return -ENOMEM;
 
@@ -1022,7 +1022,7 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 	}
 
 	device_for_each_child_node_scoped(dev, child) {
-		led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
+		led = devm_kzalloc_obj(dev, *led);
 		if (!led)
 			return -ENOMEM;
 

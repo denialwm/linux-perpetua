@@ -8,7 +8,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
-#include <linux/sort.h>
 #include <linux/clk.h>
 #include <sound/soc.h>
 #include <sound/pcm.h>
@@ -1674,7 +1673,7 @@ static const struct regmap_config rx_regmap_config = {
 	.reg_bits = 16,
 	.val_bits = 32, /* 8 but with 32 bit read/write */
 	.reg_stride = 4,
-	.cache_type = REGCACHE_FLAT,
+	.cache_type = REGCACHE_MAPLE,
 	.max_register = RX_MAX_OFFSET,
 	.writeable_reg = rx_is_writeable_register,
 	.volatile_reg = rx_is_volatile_register,
@@ -3733,8 +3732,8 @@ static int rx_macro_register_mclk_output(struct rx_macro *rx)
 	struct device *dev = rx->dev;
 	const char *parent_clk_name = NULL;
 	const char *clk_name = "lpass-rx-mclk";
+	struct clk_init_data init = {};
 	struct clk_hw *hw;
-	struct clk_init_data init;
 	int ret;
 
 	if (rx->npl)
@@ -3767,13 +3766,6 @@ static const struct snd_soc_component_driver rx_macro_component_drv = {
 	.num_dapm_routes = ARRAY_SIZE(rx_audio_map),
 };
 
-static int rx_macro_reg_default_cmp(const void *a, const void *b)
-{
-	const struct reg_default *x = a, *y = b;
-
-	return (x->reg > y->reg) - (x->reg < y->reg);
-}
-
 static int rx_macro_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -3784,7 +3776,7 @@ static int rx_macro_probe(struct platform_device *pdev)
 
 	flags = (kernel_ulong_t)device_get_match_data(dev);
 
-	rx = devm_kzalloc(dev, sizeof(*rx), GFP_KERNEL);
+	rx = devm_kzalloc_obj(dev, *rx);
 	if (!rx)
 		return -ENOMEM;
 
@@ -3860,11 +3852,7 @@ static int rx_macro_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	/*
-	 * The common defaults and the version's interleave: regmap wants the
-	 * table sorted, and would otherwise sort a copy of its own and warn.
-	 */
-	sort(reg_defaults, def_count, sizeof(*reg_defaults), rx_macro_reg_default_cmp, NULL);
+	regcache_sort_defaults(reg_defaults, def_count);
 
 	struct regmap_config *reg_config __free(kfree) = kmemdup(&rx_regmap_config,
 								 sizeof(*reg_config),

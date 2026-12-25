@@ -479,6 +479,7 @@ static void ov02f10_update_pad_format(const struct ov02f10_mode *mode,
 }
 
 static int ov02f10_set_pad_format(struct v4l2_subdev *sd,
+				  const struct v4l2_subdev_client_info *ci,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_format *fmt)
 {
@@ -531,6 +532,7 @@ static int ov02f10_enum_frame_size(struct v4l2_subdev *sd,
 }
 
 static int ov02f10_get_selection(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_selection *sel)
 {
@@ -562,7 +564,7 @@ static int ov02f10_init_state(struct v4l2_subdev *sd,
 		},
 	};
 
-	ov02f10_set_pad_format(sd, state, &fmt);
+	ov02f10_set_pad_format(sd, NULL, state, &fmt);
 
 	return 0;
 }

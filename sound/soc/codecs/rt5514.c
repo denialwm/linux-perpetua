@@ -1485,10 +1485,6 @@ static int rt5514_probe(struct snd_soc_component *component)
 	struct snd_soc_dapm_context *dapm =
 		snd_soc_component_to_dapm(component);
 
-	rt5514->mclk = devm_clk_get(component->dev, "mclk");
-	if (PTR_ERR(rt5514->mclk) == -EPROBE_DEFER)
-		return -EPROBE_DEFER;
-
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC1L");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC1R");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC2L");
@@ -1527,6 +1523,16 @@ static int rt5514_i2c_write(void *context, unsigned int reg, unsigned int val)
 #define RT5514_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S20_3LE | \
 			SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S8)
 
+static const u64 rt5514_selectable_formats =
+	SND_SOC_POSSIBLE_DAIFMT_I2S	|
+	SND_SOC_POSSIBLE_DAIFMT_LEFT_J	|
+	SND_SOC_POSSIBLE_DAIFMT_DSP_A	|
+	SND_SOC_POSSIBLE_DAIFMT_DSP_B	|
+	SND_SOC_POSSIBLE_DAIFMT_NB_NF	|
+	SND_SOC_POSSIBLE_DAIFMT_NB_IF	|
+	SND_SOC_POSSIBLE_DAIFMT_IB_NF	|
+	SND_SOC_POSSIBLE_DAIFMT_IB_IF;
+
 static const struct snd_soc_dai_ops rt5514_aif_dai_ops = {
 	.hw_params = rt5514_hw_params,
 	.hw_free = rt5514_hw_free,
@@ -1534,6 +1540,8 @@ static const struct snd_soc_dai_ops rt5514_aif_dai_ops = {
 	.set_sysclk = rt5514_set_dai_sysclk,
 	.set_pll = rt5514_set_dai_pll,
 	.set_tdm_slot = rt5514_set_tdm_slot,
+	.auto_selectable_formats = &rt5514_selectable_formats,
+	.num_auto_selectable_formats = 1,
 };
 
 struct snd_soc_dai_driver rt5514_dai[] = {
@@ -1642,8 +1650,7 @@ static int rt5514_i2c_probe(struct i2c_client *i2c)
 	int ret;
 	unsigned int val = ~0;
 
-	rt5514 = devm_kzalloc(&i2c->dev, sizeof(struct rt5514_priv),
-				GFP_KERNEL);
+	rt5514 = devm_kzalloc_obj(&i2c->dev, struct rt5514_priv);
 	if (rt5514 == NULL)
 		return -ENOMEM;
 
@@ -1653,6 +1660,17 @@ static int rt5514_i2c_probe(struct i2c_client *i2c)
 		rt5514->pdata = *pdata;
 	else
 		rt5514_parse_dp(rt5514, &i2c->dev);
+
+	rt5514->mclk = devm_clk_get_optional(&i2c->dev, "mclk");
+	if (IS_ERR(rt5514->mclk))
+		return PTR_ERR(rt5514->mclk);
+
+	if (rt5514->pdata.dsp_calib_clk_name) {
+		rt5514->dsp_calib_clk = devm_clk_get(&i2c->dev,
+						     rt5514->pdata.dsp_calib_clk_name);
+		if (PTR_ERR(rt5514->dsp_calib_clk) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+	}
 
 	rt5514->i2c_regmap = devm_regmap_init_i2c(i2c, &rt5514_i2c_regmap);
 	if (IS_ERR(rt5514->i2c_regmap)) {
@@ -1773,8 +1791,8 @@ static void rt5514_i2c_remove(struct i2c_client *i2c)
 	snd_soc_unregister_component(&i2c->dev);
 }
 
-static const struct dev_pm_ops rt5514_i2_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(NULL, rt5514_i2c_resume)
+static const struct dev_pm_ops rt5514_i2c_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(NULL, rt5514_i2c_resume)
 };
 
 static struct i2c_driver rt5514_i2c_driver = {
@@ -1782,7 +1800,7 @@ static struct i2c_driver rt5514_i2c_driver = {
 		.name = "rt5514",
 		.acpi_match_table = ACPI_PTR(rt5514_acpi_match),
 		.of_match_table = of_match_ptr(rt5514_of_match),
-		.pm = &rt5514_i2_pm_ops,
+		.pm = pm_ptr(&rt5514_i2c_pm_ops),
 	},
 	.probe = rt5514_i2c_probe,
 	.remove   = rt5514_i2c_remove,

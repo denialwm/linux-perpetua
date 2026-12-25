@@ -905,6 +905,7 @@ static int imx371_get_pad_format(struct v4l2_subdev *sd,
 }
 
 static int imx371_set_pad_format(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_format *fmt)
 {
@@ -980,6 +981,7 @@ __imx371_get_pad_crop(struct imx371 *imx371,
 }
 
 static int imx371_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *sd_state,
 				struct v4l2_subdev_selection *sel)
 {

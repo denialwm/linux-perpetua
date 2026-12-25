@@ -1834,6 +1834,7 @@ static int imx906_set_mode(struct imx906 *imx906,
 }
 
 static int imx906_set_fmt(struct v4l2_subdev *sd,
+			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *fmt)
 {
@@ -1858,6 +1859,7 @@ static int imx906_set_fmt(struct v4l2_subdev *sd,
 }
 
 static int imx906_set_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -1885,6 +1887,7 @@ static int imx906_set_selection(struct v4l2_subdev *sd,
 }
 
 static int imx906_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {

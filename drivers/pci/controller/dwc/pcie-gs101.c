@@ -257,7 +257,7 @@ static void gs101_pcie_set_iocc(struct gs101_pcie *pcie, bool enable)
 	if (!pcie->sysreg)
 		return;
 
-	dw_pcie_writel_dbi(&pcie->pci, COHERENCY_CONTROL_3_OFF,
+	dw_pcie_writel_dbi(&pcie->pci, COHERENCY_CTRL3,
 			   enable ? 0x10101010 : 0);
 	regmap_update_bits(pcie->sysreg, pcie->sysreg_offset,
 			   GS201_SYSREG_SHARABLE_MASK,
@@ -273,9 +273,9 @@ static void gs201_pcie_setup_dbi(struct gs101_pcie *pcie)
 	dw_pcie_dbi_ro_wr_en(pci);
 	dw_pcie_writew_dbi(pci, PCI_VENDOR_ID, PCI_VENDOR_ID_SAMSUNG);
 	dw_pcie_writew_dbi(pci, PCI_DEVICE_ID, GS201_PCIE_DEVICE_ID);
-	dw_pcie_writel_dbi(pci, GEN3_RELATED_OFF,
-			   GEN3_RELATED_OFF_GEN3_EQ_DISABLE |
-			   GEN3_RELATED_OFF_RXEQ_RGRDLESS_RXTS);
+	dw_pcie_writel_dbi(pci, GEN3_CTRL,
+			   GEN3_CTRL_GEN3_EQ_DISABLE |
+			   GEN3_CTRL_RXEQ_RGRDLESS_RXTS);
 	dw_pcie_writel_dbi(pci, GS201_DBI_AUX_CLK_FREQ,
 			   GS201_DBI_AUX_CLK_FREQ_26MHZ);
 	if (cap) {
@@ -529,10 +529,10 @@ static void gs101_pcie_gen3_eq_off(struct dw_pcie *pci)
 {
 	u32 val;
 
-	val = dw_pcie_readl_dbi(pci, GEN3_RELATED_OFF);
-	val |= GEN3_RELATED_OFF_GEN3_EQ_DISABLE |
-	       GEN3_RELATED_OFF_RXEQ_RGRDLESS_RXTS;
-	dw_pcie_writel_dbi(pci, GEN3_RELATED_OFF, val);
+	val = dw_pcie_readl_dbi(pci, GEN3_CTRL);
+	val |= GEN3_CTRL_GEN3_EQ_DISABLE |
+	       GEN3_CTRL_RXEQ_RGRDLESS_RXTS;
+	dw_pcie_writel_dbi(pci, GEN3_CTRL, val);
 }
 
 /*

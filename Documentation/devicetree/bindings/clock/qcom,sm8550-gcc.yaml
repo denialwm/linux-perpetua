@@ -33,11 +33,12 @@ properties:
 
   power-domains:
     items:
-      - description: CX domain
+      - description: CX power domain
 
 required:
   - compatible
   - clocks
+  - power-domains
   - '#power-domain-cells'
 
 allOf:

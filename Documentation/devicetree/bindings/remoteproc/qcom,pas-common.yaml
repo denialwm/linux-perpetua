@@ -81,7 +81,7 @@ properties:
     description: |
       Cooling device with three cells:
         Cell 0: Cooling device id as defined in
-                include/dt-bindings/thermal/qcom,qmi-tmd.h
+                include/dt-bindings/thermal/qcom,pas.h
         Cell 1: Minimum cooling state
         Cell 2: Maximum cooling state
     const: 3

@@ -2912,6 +2912,7 @@ static void ov32b40_update_pad_format(const struct ov32b40_mode *mode,
 }
 
 static int ov32b40_set_pad_format(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *state,
 				 struct v4l2_subdev_format *fmt)
 {
@@ -2959,6 +2960,7 @@ static int ov32b40_enum_frame_size(struct v4l2_subdev *sd,
 }
 
 static int ov32b40_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *sd_state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -2993,7 +2995,7 @@ static int ov32b40_init_state(struct v4l2_subdev *sd,
 		},
 	};
 
-	ov32b40_set_pad_format(sd, state, &fmt);
+	ov32b40_set_pad_format(sd, NULL, state, &fmt);
 
 	return 0;
 }

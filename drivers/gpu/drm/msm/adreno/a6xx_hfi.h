@@ -259,6 +259,7 @@ struct a6xx_hfi_msg_feature_ctrl {
 #define HFI_FEATURE_TDCVS		30
 #define HFI_FEATURE_DCE			31
 #define HFI_FEATURE_IFF_PCLX		32
+#define HFI_FEATURE_THINMEM_CFG		38
 #define HFI_FEATURE_SOFT_RESET		0x10000001
 #define HFI_FEATURE_DCVS_PROFILE	0x10000002
 #define HFI_FEATURE_FAST_CTX_DESTROY	0x10000003
@@ -297,28 +298,6 @@ struct a6xx_hfi_table {
 #define HFI_TABLE_GMU_DCVS	9
 #define HFI_TABLE_LIMITS_MIT	10
 	struct a6xx_hfi_table_entry entry[];
-} __packed;
-
-/* HFI_TABLE_LIMITS_MIT entries */
-#define HFI_MIT_IFF		0
-#define HFI_MIT_PCLX		1
-#define HFI_MIT_DOMAIN_GX	0
-#define HFI_MIT_DOMAIN_MX	1
-
-struct a6xx_hfi_limits_mit {
-	u8 feature_id;
-	u8 domain;
-	u16 feature_rev;
-	u32 enable;
-	u32 msg_path;
-	u32 lkgen;
-	u32 mode;
-	/* SID value for static throttle */
-	u32 sid_val;
-	/* microseconds */
-	u32 mit_time;
-	/* mA */
-	u32 curr_limit;
 } __packed;
 
 #define HFI_H2F_MSG_GX_BW_PERF_VOTE 30

@@ -1237,6 +1237,7 @@ static void imx890_update_pad_format(const struct imx890_mode *mode,
 }
 
 static int imx890_set_pad_format(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
 				 struct v4l2_subdev_state *state,
 				 struct v4l2_subdev_format *fmt)
 {
@@ -1310,6 +1311,7 @@ static int imx890_enum_frame_size(struct v4l2_subdev *sd,
 }
 
 static int imx890_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *sd_state,
 				struct v4l2_subdev_selection *sel)
 {
@@ -1342,7 +1344,7 @@ static int imx890_init_state(struct v4l2_subdev *sd,
 		},
 	};
 
-	imx890_set_pad_format(sd, state, &fmt);
+	imx890_set_pad_format(sd, NULL, state, &fmt);
 
 	return 0;
 }
