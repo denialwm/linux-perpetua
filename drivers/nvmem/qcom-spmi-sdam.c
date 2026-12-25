@@ -17,6 +17,7 @@
 #define SDAM_SIZE			0x44
 #define SDAM_PBS_TRIG_SET		0xE5
 #define SDAM_PBS_TRIG_CLR		0xE6
+#define SDAM_REGS_SIZE			0x100
 
 struct sdam_chip {
 	struct regmap			*regmap;
@@ -160,7 +161,13 @@ static int sdam_probe(struct platform_device *pdev)
 	sdam->sdam_config.owner = THIS_MODULE;
 	sdam->sdam_config.add_legacy_fixed_of_cells = true;
 	sdam->sdam_config.stride = 1;
-	sdam->sdam_config.size = sdam->size;
+	/*
+	 * Offsets count from the start of the peripheral, so the memory ends at
+	 * SDAM_MEM_START + size and the PBS triggers are behind it. The nvmem
+	 * core rejects what is past this size; sdam_is_valid() decides about
+	 * the rest.
+	 */
+	sdam->sdam_config.size = SDAM_REGS_SIZE;
 	sdam->sdam_config.word_size = 1;
 	sdam->sdam_config.reg_read = sdam_read;
 	sdam->sdam_config.reg_write = sdam_write;
