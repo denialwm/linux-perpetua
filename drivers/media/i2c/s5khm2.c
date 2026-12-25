@@ -2,9 +2,12 @@
 /*
  * Samsung S5KHM2 108 MP (12 MP 9-in-1 binned) image sensor driver over
  * 3-trio MIPI C-PHY. Register settings are from the Xiaomi 11T Pro (vili)
- * main wide camera module.
+ * main wide camera module. sweet_k6a uses a 954.3168 MHz C-PHY link and
+ * the AAC CamX tables; probe keeps the vili 449.6 MHz path and selects
+ * the sweet tables from the DT link-frequency.
  */
 
+#include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -22,8 +25,12 @@
 
 /* C-PHY: half the symbol rate of 899.2 Msps per trio */
 #define S5KHM2_LINK_FREQ		449600000ULL
+/* sweet_k6a AAC CamX: 954.3168 MHz C-PHY */
+#define S5KHM2_LINK_FREQ_SWEET		954316800ULL
 /* Video timing clock: 19.2 MHz / 3 * 250 = 1600 MHz */
 #define S5KHM2_PIXEL_RATE		(1600 * HZ_PER_MHZ)
+/* C-PHY pixel rate: link * 2 * 3 trios * 16 / 7 / 10-bit */
+#define S5KHM2_PIXEL_RATE_SWEET		1308777325ULL
 #define S5KHM2_MCLK_FREQ_19_2MHZ	(19200 * HZ_PER_KHZ)
 #define S5KHM2_DATA_TRIOS		3
 
@@ -36,7 +43,9 @@
 
 /* Mode select and orientation bits in the low byte */
 #define S5KHM2_REG_MODE_SELECT		CCI_REG16(0x0100)
+#define S5KHM2_MODE_STANDBY		0x0000
 #define S5KHM2_MODE_STREAMING		0x0103
+#define S5KHM2_MODE_STREAMING_SWEET	0x0100
 
 #define S5KHM2_REG_PAGE			CCI_REG16(0x6028)
 #define S5KHM2_PAGE_SENSOR		0x4000
@@ -59,8 +68,17 @@
 
 #define to_s5khm2(_sd)			container_of(_sd, struct s5khm2, sd)
 
-static const s64 s5khm2_link_freq_menu[] = {
+static const s64 s5khm2_link_freq_all[] = {
 	S5KHM2_LINK_FREQ,
+	S5KHM2_LINK_FREQ_SWEET,
+};
+
+static const s64 s5khm2_link_freq_vili[] = {
+	S5KHM2_LINK_FREQ,
+};
+
+static const s64 s5khm2_link_freq_sweet[] = {
+	S5KHM2_LINK_FREQ_SWEET,
 };
 
 struct s5khm2_reg_list {
@@ -101,6 +119,9 @@ struct s5khm2 {
 	struct v4l2_ctrl *exposure;
 
 	const struct s5khm2_mode *mode;
+	const s64 *link_freq_menu;
+	u64 pixel_rate_val;
+	bool sweet;
 };
 
 static const struct cci_reg_sequence s5khm2_init_0[] = {
@@ -5505,6 +5526,19 @@ static const struct s5khm2_mode s5khm2_supported_modes[] = {
 	},
 };
 
+#include "s5khm2-sweet-k6a.h"
+
+static const struct s5khm2_mode s5khm2_sweet_mode = {
+	.width = 4000,
+	.height = 3000,
+	.hts = 0x2b50,
+	.vts = 0x12ca,
+	.reg_list = {
+		.regs = s5khm2_sweet_mode_regs,
+		.num_regs = ARRAY_SIZE(s5khm2_sweet_mode_regs),
+	},
+};
+
 static int s5khm2_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct s5khm2 *s5khm2 = container_of(ctrl->handler, struct s5khm2,
@@ -5560,16 +5594,15 @@ static int s5khm2_init_controls(struct s5khm2 *s5khm2)
 	s5khm2->link_freq =
 		v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5khm2_ctrl_ops,
 				       V4L2_CID_LINK_FREQ,
-				       ARRAY_SIZE(s5khm2_link_freq_menu) - 1,
-				       0, s5khm2_link_freq_menu);
+				       0, 0, s5khm2->link_freq_menu);
 	if (s5khm2->link_freq)
 		s5khm2->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	s5khm2->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5khm2_ctrl_ops,
 					       V4L2_CID_PIXEL_RATE,
-					       S5KHM2_PIXEL_RATE,
-					       S5KHM2_PIXEL_RATE, 1,
-					       S5KHM2_PIXEL_RATE);
+					       s5khm2->pixel_rate_val,
+					       s5khm2->pixel_rate_val, 1,
+					       s5khm2->pixel_rate_val);
 
 	hblank = mode->hts - mode->width;
 	s5khm2->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5khm2_ctrl_ops,
@@ -5620,6 +5653,26 @@ err_free_hdlr:
 	return ret;
 }
 
+static int s5khm2_write_sweet_init(struct s5khm2 *s5khm2)
+{
+	unsigned int i;
+	int ret = 0;
+
+	BUILD_BUG_ON(ARRAY_SIZE(s5khm2_sweet_init_regs) !=
+		     ARRAY_SIZE(s5khm2_sweet_init_delay_us));
+
+	for (i = 0; i < ARRAY_SIZE(s5khm2_sweet_init_regs); i++) {
+		cci_write(s5khm2->regmap, s5khm2_sweet_init_regs[i].reg,
+			  s5khm2_sweet_init_regs[i].val, &ret);
+		if (ret)
+			return ret;
+		if (s5khm2_sweet_init_delay_us[i])
+			fsleep(s5khm2_sweet_init_delay_us[i]);
+	}
+
+	return 0;
+}
+
 static int s5khm2_enable_streams(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *state, u32 pad,
 				 u64 streams_mask)
@@ -5632,6 +5685,48 @@ static int s5khm2_enable_streams(struct v4l2_subdev *sd,
 	ret = pm_runtime_resume_and_get(s5khm2->dev);
 	if (ret)
 		return ret;
+
+	if (s5khm2->sweet) {
+		u64 val;
+
+		ret = s5khm2_write_sweet_init(s5khm2);
+		if (ret)
+			goto error;
+
+		cci_write(s5khm2->regmap, S5KHM2_REG_MODE_SELECT,
+			  S5KHM2_MODE_STANDBY, &ret);
+		if (ret)
+			goto error;
+
+		for (i = 0; i < 50; i++) {
+			ret = cci_read(s5khm2->regmap, CCI_REG16(0x0005),
+				       &val, NULL);
+			if (ret)
+				goto error;
+			if ((val & 0xff00) == 0xff00)
+				break;
+			fsleep(1000);
+		}
+
+		cci_multi_reg_write(s5khm2->regmap, reg_list->regs,
+				    reg_list->num_regs, &ret);
+		if (ret)
+			goto error;
+
+		cci_multi_reg_write(s5khm2->regmap, s5khm2_sweet_mode_tail_regs,
+				    ARRAY_SIZE(s5khm2_sweet_mode_tail_regs),
+				    &ret);
+		if (ret)
+			goto error;
+
+		ret = __v4l2_ctrl_handler_setup(s5khm2->sd.ctrl_handler);
+		cci_write(s5khm2->regmap, S5KHM2_REG_MODE_SELECT,
+			  S5KHM2_MODE_STREAMING_SWEET, &ret);
+		if (ret)
+			goto error;
+
+		return 0;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(s5khm2_init); i++) {
 		ret = cci_multi_reg_write(s5khm2->regmap,
@@ -5871,9 +5966,23 @@ static int s5khm2_check_hwcfg(struct s5khm2 *s5khm2)
 
 	ret = v4l2_link_freq_to_bitmap(s5khm2->dev, bus_cfg.link_frequencies,
 				       bus_cfg.nr_of_link_frequencies,
-				       s5khm2_link_freq_menu,
-				       ARRAY_SIZE(s5khm2_link_freq_menu),
+				       s5khm2_link_freq_all,
+				       ARRAY_SIZE(s5khm2_link_freq_all),
 				       &freq_bitmap);
+	if (ret)
+		goto endpoint_free;
+
+	if (freq_bitmap & BIT(1)) {
+		s5khm2->sweet = true;
+		s5khm2->mode = &s5khm2_sweet_mode;
+		s5khm2->link_freq_menu = s5khm2_link_freq_sweet;
+		s5khm2->pixel_rate_val = S5KHM2_PIXEL_RATE_SWEET;
+	} else {
+		s5khm2->sweet = false;
+		s5khm2->mode = &s5khm2_supported_modes[0];
+		s5khm2->link_freq_menu = s5khm2_link_freq_vili;
+		s5khm2->pixel_rate_val = S5KHM2_PIXEL_RATE;
+	}
 
 endpoint_free:
 	v4l2_fwnode_endpoint_free(&bus_cfg);
@@ -5997,7 +6106,6 @@ static int s5khm2_probe(struct i2c_client *client)
 	if (ret)
 		goto power_off;
 
-	s5khm2->mode = &s5khm2_supported_modes[0];
 	ret = s5khm2_init_controls(s5khm2);
 	if (ret)
 		goto power_off;
