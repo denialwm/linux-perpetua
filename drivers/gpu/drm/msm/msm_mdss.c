@@ -460,8 +460,7 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	 * so far) reset here under the boot framebuffer that still owns the
 	 * scanout, so their reset also waits for msm.
 	 */
-	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,glymur-mdss") ||
-			  of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
+	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
 			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") ||
 			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
 			   of_property_present(pdev->dev.of_node, "memory-region"));
@@ -469,6 +468,7 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	int irq;
 
 	if (!late_reset) {
+		msm_mdss_quiesce_boot_panel();
 		ret = msm_mdss_reset(&pdev->dev);
 		if (ret)
 			return ERR_PTR(ret);
@@ -723,7 +723,6 @@ void msm_mdss_takeover(struct device *dev)
 	if (!msm_mdss->takeover_reset)
 		return;
 
-	msm_mdss_quiesce_boot_panel();
 	reset_control_assert(msm_mdss->takeover_reset);
 	/* As msm_mdss_reset(): held about a frame. */
 	msleep(20);
