@@ -8,7 +8,9 @@
 /*
  * /dev/fpc_qsee: one command page to the FPC1020 trusted application this
  * driver loaded, its reset line, and its interrupt. The command block starts
- * with {u32 group, u32 cmd, i32 status}; the rest is the command's own.
+ * with {u32 group, u32 cmd} then the command's payload (samples_remaining,
+ * fid, ...). TAC / enrol status is ioctl `status` when the variant sets
+ * status_from_rsp (fpc1264, fpcswt), not data[+8].
  *
  * /dev/fpc_qsee_listener: the file-service callbacks the same application
  * makes while it loads or stores its template database. read() returns
