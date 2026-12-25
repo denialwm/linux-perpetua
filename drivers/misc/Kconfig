@@ -614,4 +614,13 @@ config FPC_QSEE
 	  world. Biometric commands and templates stay in the secure world;
 	  the user-facing interface is libfprint/fprintd.
 
+config XIAOMI_SWEET_K6A_WIDE_MCLK
+	tristate "Xiaomi Redmi Note 12 Pro 4G wide camera MCLK holder"
+	depends on COMMON_CLK && OF
+	help
+	  Keep CAMCC_MCLK2 enabled for the wide camera on
+	  compatible = "xiaomi,sweet-k6a-wide-mclk".
+
+	  To compile this driver as a module, choose M here.
+
 endmenu
