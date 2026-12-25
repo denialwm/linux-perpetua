@@ -1677,6 +1677,18 @@ config DRM_PANEL_XIAOMI_PUDDING_P3
 	  Say Y here if you want to enable support for the 1220x2656 DSC
 	  AMOLED panel of the Xiaomi 17, which Xiaomi names P3 42 02 0a.
 
+config DRM_PANEL_XIAOMI_SWEET_K6A_K6
+	tristate "Xiaomi Redmi Note 12 Pro 4G K6 38 0e 0b AMOLED DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the 1080x2400 DSC
+	  AMOLED panel of the Xiaomi Redmi Note 12 Pro 4G (sweet_k6a), which
+	  Xiaomi names K6 38 0e 0b.
+
 config DRM_PANEL_XINPENG_XPP055C272
 	tristate "Xinpeng XPP055C272 panel driver"
 	depends on OF
