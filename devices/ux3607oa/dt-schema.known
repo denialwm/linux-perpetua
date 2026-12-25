@@ -1,0 +1,27 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+/soc@0/codec@6a90000: failed to match any schema with compatible: ['qcom,glymur-lpass-tx-macro', 'qcom,sm8550-lpass-tx-macro']
+/soc@0/geniqup@ac0000/i2c@a84000/embedded-controller@76: failed to match any schema with compatible: ['asus,zenbook-a16-ux3607oa-ec']
+/soc@0/geniqup@bc0000/i2c@b94000/pmic@8: failed to match any schema with compatible: ['qcom,pm8010-i2c']
+camera@36 (ovti,ov02c10): Unevaluated properties are not allowed ('power-domains' was unexpected)
+codec@6a90000 (qcom,glymur-lpass-tx-macro): compatible: 'oneOf' conditional failed, one must be fixed:
+compute-cb@e (qcom,fastrpc-compute-cb): iommu-ranges: b'\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\xfc\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+fastrpc (qcom,glymur-fastrpc): 'compute-cb@c', 'compute-cb@d', 'compute-cb@e' do not match any of the regexes: '(compute-)?cb@[0-9]*$', '^pinctrl-[0-9]+$'
+non-pixel: iommu-ranges: b'%\x80\x00\x00\xda`\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+phy@88e1000 (qcom,glymur-qmp-usb3-dp-phy): clock-names: ['aux', 'ref', 'usb3_pipe'] is too short
+phy@88e1000 (qcom,glymur-qmp-usb3-dp-phy): clock-names:2: 'com_aux' was expected
+phy@88e1000 (qcom,glymur-qmp-usb3-dp-phy): clocks: [[76, 346], [43, 12], [76, 349]] is too short
+remoteproc@32300000 (qcom,glymur-cdsp-pas): Unevaluated properties are not allowed ('#cooling-cells', 'glink-edge', 'interconnects', 'iommus' were unexpected)
+remoteproc@32300000 (qcom,glymur-cdsp-pas): glink-edge:fastrpc: 'compute-cb@c', 'compute-cb@d', 'compute-cb@e' do not match any of the regexes: '(compute-)?cb@[0-9]*$', '^pinctrl-[0-9]+$'
+remoteproc@6800000 (qcom,glymur-adsp-pas): Unevaluated properties are not allowed ('glink-edge', 'interconnects', 'iommus' were unexpected)
+remoteproc@6800000 (qcom,glymur-adsp-pas): iommus: [[75, 4096, 226], [75, 4108, 64], [75, 4204, 0], [75, 4236, 0], [75, 4291, 0], [75, 4310, 0]] is too long
+soundwire@6a80000 (qcom,soundwire-v3.1.0): '#sound-dai-cells' is a required property
+soundwire@6a80000 (qcom,soundwire-v3.1.0): 'oneOf' conditional failed, one must be fixed:
+soundwire@6a80000 (qcom,soundwire-v3.1.0): 'qcom,ports-offset1' is a required property
+soundwire@6a80000 (qcom,soundwire-v3.1.0): 'qcom,ports-offset2' is a required property
+soundwire@6a80000 (qcom,soundwire-v3.1.0): Unevaluated properties are not allowed ('num-lanes', 'qcom,multi-master-mode', 'qcom,multi-master-peer' were unexpected)
+soundwire@6a80000 (qcom,soundwire-v3.1.0): qcom,multi-master-mode: b'dependent\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+soundwire@6a80000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\x07\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+soundwire@7630000 (qcom,soundwire-v3.1.0): Unevaluated properties are not allowed ('num-lanes', 'qcom,multi-master-mode', 'qcom,multi-master-peer' were unexpected)
+soundwire@7630000 (qcom,soundwire-v3.1.0): qcom,multi-master-mode: b'primary\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+soundwire@7630000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\x11\x00\x00\x00\x05' is not of type 'object', 'integer', 'array', 'boolean', 'null'

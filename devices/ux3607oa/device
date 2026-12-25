@@ -1,0 +1,6 @@
+# ASUS Zenbook A16 (UX3607OA)
+name='ASUS Zenbook A16'
+vendor=qcom
+soc=glymur
+boot=uefi
+dtb=qcom/glymur-asus-zenbook-a16-ux3607oa
