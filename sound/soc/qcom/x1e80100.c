@@ -61,6 +61,9 @@ static int x1e80100_snd_init(struct snd_soc_pcm_runtime *rtd)
 		dp_pcm_id = cpu_dai->id - DISPLAY_PORT_RX_1 + 1;
 		dp_jack = &data->dp_jack[dp_pcm_id];
 		break;
+	case SLIMBUS_6_RX:
+	case SLIMBUS_6_TX:
+		return 0;
 	default:
 		break;
 	}
@@ -79,6 +82,8 @@ static void x1e80100_snd_exit(struct snd_soc_pcm_runtime *rtd)
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX_0:
 	case DISPLAY_PORT_RX_1 ... DISPLAY_PORT_RX_7:
+	case SLIMBUS_6_RX:
+	case SLIMBUS_6_TX:
 		return;
 	default:
 		break;
@@ -111,6 +116,13 @@ static int x1e80100_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		rate->min = 16000;
 		rate->max = 48000;
 		channels->min = 1;
+		break;
+	case SLIMBUS_6_RX:
+	case SLIMBUS_6_TX:
+		rate->min = 8000;
+		rate->max = 16000;
+		channels->min = 1;
+		channels->max = 1;
 		break;
 	default:
 		break;
@@ -201,7 +213,8 @@ static void x1e80100_add_be_ops(struct snd_soc_card *card)
 			link->init = x1e80100_snd_init;
 			link->exit = x1e80100_snd_exit;
 			link->be_hw_params_fixup = x1e80100_be_hw_params_fixup;
-			link->ops = &x1e80100_be_ops;
+			if (link->id != SLIMBUS_6_RX && link->id != SLIMBUS_6_TX)
+				link->ops = &x1e80100_be_ops;
 		}
 	}
 }

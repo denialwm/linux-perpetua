@@ -34,6 +34,8 @@ struct q6apm_graph;
 #define MODULE_ID_AUDIO_DAM_BUFFER	0x07001020
 #define MODULE_ID_CODEC_DMA_SINK	0x07001023
 #define MODULE_ID_CODEC_DMA_SOURCE	0x07001024
+#define MODULE_ID_SLIMBUS_SINK		0x07001029
+#define MODULE_ID_SLIMBUS_SOURCE	0x0700102A
 #define MODULE_ID_FLAC_DEC		0x0700102F
 #define MODULE_ID_SMECNS_V2		0x07001031
 #define MODULE_ID_MP3_DECODE		0x0700103B
@@ -911,6 +913,17 @@ struct param_id_codec_dma_intf_cfg {
 	 */
 	uint32_t intf_index;
 	uint32_t active_channels_mask;
+} __packed;
+
+#define PARAM_ID_SLIMBUS_CONFIG			0x08001068
+#define AR_SLIMBUS_MAX_CHANNELS			8
+#define AR_SLIMBUS_UNUSED_CHAN			0x80
+#define AR_SLIMBUS_BT_SCO_TX_CHAN		0xEA
+#define AR_SLIMBUS_BT_SCO_RX_CHAN		0xEB
+
+struct param_id_slimbus_cfg {
+	uint32_t slimbus_dev_id;
+	uint8_t shared_channel_mapping[AR_SLIMBUS_MAX_CHANNELS];
 } __packed;
 
 struct audio_hw_clk_cfg {
