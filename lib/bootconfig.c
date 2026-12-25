@@ -1136,8 +1136,19 @@ static int __init xbc_parse_tree(void)
 	if (!ret) {
 		while (p < xbc_data + xbc_data_size - 1 && *p == '\0')
 			p++;
-		if (p < xbc_data + xbc_data_size - 1)
+		if (p < xbc_data + xbc_data_size - 1) {
+#ifdef __KERNEL__
+			/*
+			 * Some bootloaders leave stray bytes behind the text
+			 * they end with a null character. Everything up to
+			 * there is good, and a phone can't do without it.
+			 */
+			pr_warn("Ignoring %zu bytes of bootconfig after its null character\n",
+				(size_t)(xbc_data + xbc_data_size - 1 - p));
+#else
 			ret = xbc_parse_error("Unexpected data after null character", p);
+#endif
+		}
 	}
 
 	return ret;
