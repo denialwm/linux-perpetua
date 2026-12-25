@@ -295,7 +295,7 @@
 	 * touch VIO here, do not copy them.
 	 */
 	fingerprint {
-		compatible = "fpc,fpcswt";
+		compatible = "fpc,fpcswt", "fpc,fpc1020";
 		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
 		interrupt-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
 		firmware-name = "qcom/sm7150/xiaomi/sweet-k6a/fpcswt.mbn";
