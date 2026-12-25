@@ -309,6 +309,17 @@
 	status = "okay";
 };
 
+/*
+ * Stock qcom,icnss has vdd-3.3-ch0 = L10C @ 3.20 V and no ch1 consumer.
+ * Mainline still wires wcn3998-pmu vddch1 to L11C, whose DT min is the
+ * stock RPMH init of 2.95 V, so CH1 (5 GHz FEM) sits 250 mV below CH0.
+ * Raise L11C to L10C's 3.312 V ceiling for a RAM-boot RSSI check.
+ */
+&vreg_l11c_3p3 {
+	regulator-min-microvolt = <3312000>;
+	regulator-max-microvolt = <3312000>;
+};
+
 &bluetooth {
 	status = "okay";
 };
@@ -732,6 +743,13 @@
 
 &wifi {
 	status = "okay";
+	/*
+	 * QMI board_id is 0xff, so linux-firmware board-2.bin matches the
+	 * generic bus=snoc,qmi-board-id=ff blob (not this SKU). Stock CNSS
+	 * bind-mounts bd_k6agl.bin for the global MIXM (2209116AG) SKU.
+	 * Pack that BDF as variant Xiaomi-sweet-k6a in board-2.bin.
+	 */
+	qcom,calibration-variant = "Xiaomi-sweet-k6a";
 };
 
 &tlmm {
