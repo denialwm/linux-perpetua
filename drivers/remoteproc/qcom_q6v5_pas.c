@@ -1131,6 +1131,15 @@ static const struct tmd_name sm8650_cdsp_tmd_name[] = {
 	{ .name = "cdsp_hw", .id = QCOM_TMD_CDSP_HW },
 };
 
+static const struct tmd_name glymur_cdsp_tmd_name[] = {
+	{ .name = "cdsp_sw", .id = QCOM_TMD_CDSP_SW },
+	{ .name = "cdsp_hw", .id = QCOM_TMD_CDSP_HW },
+	{ .name = "cdsp_sw_hvx", .id = QCOM_TMD_CDSP_SW_HVX },
+	{ .name = "cdsp_sw_hmx", .id = QCOM_TMD_CDSP_SW_HMX },
+	{ .name = "cdsp_hw_hvx", .id = QCOM_TMD_CDSP_HW_HVX },
+	{ .name = "cdsp_hw_hmx", .id = QCOM_TMD_CDSP_HW_HMX },
+};
+
 static const struct tmd_name modem_tmd_name[] = {
 	{ .name = "pa", .id = QCOM_TMD_PA },
 	{ .name = "modem", .id = QCOM_TMD_MODEM },
@@ -2010,6 +2019,30 @@ static const struct qcom_pas_data kaanapali_soccp_resource = {
 	.early_boot = true,
 };
 
+static const struct qcom_pas_data glymur_cdsp_resource = {
+	.crash_reason_smem = 601,
+	.firmware_name = "cdsp.mdt",
+	.dtb_firmware_name = "cdsp_dtb.mdt",
+	.pas_id = 18,
+	.dtb_pas_id = 0x25,
+	.minidump_id = 7,
+	.auto_boot = true,
+	.proxy_pd_names = (char*[]){
+		"cx",
+		"mxc",
+		"nsp",
+		NULL
+	},
+	.load_state = "cdsp",
+	.ssr_name = "cdsp",
+	.sysmon_name = "cdsp",
+	.ssctl_id = 0x17,
+	.smem_host_id = 5,
+	.tmd_instance_id = 0x43,
+	.tmd_name = glymur_cdsp_tmd_name,
+	.num_tmd = ARRAY_SIZE(glymur_cdsp_tmd_name),
+};
+
 static const struct qcom_pas_data glymur_soccp_resource = {
 	.crash_reason_smem = 656,
 	.firmware_name = "soccp.mbn",
@@ -2083,6 +2116,7 @@ static const struct qcom_pas_data eliza_cdsp_resource = {
 static const struct of_device_id qcom_pas_of_match[] = {
 	{ .compatible = "qcom,eliza-adsp-pas", .data = &sm8550_adsp_resource },
 	{ .compatible = "qcom,eliza-cdsp-pas", .data = &eliza_cdsp_resource },
+	{ .compatible = "qcom,glymur-cdsp-pas", .data = &glymur_cdsp_resource },
 	{ .compatible = "qcom,glymur-soccp-pas", .data = &glymur_soccp_resource },
 	{ .compatible = "qcom,hawi-cdsp-pas", .data = &hawi_cdsp_resource },
 	{ .compatible = "qcom,kaanapali-soccp-pas", .data = &kaanapali_soccp_resource },
