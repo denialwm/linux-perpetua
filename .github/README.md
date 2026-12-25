@@ -36,13 +36,21 @@ Every device has its own build: its own kernel image, with its own device tree
 built in, and its own configuration. `devices/<codename>/` holds each device,
 and [devices/README](../devices/README) describes the layout.
 
+### On a new release
+
+We merge each new Linux release and test it on the devices we have here. For
+every other device the merge is made with care, but we neither build nor test
+it: the device's maintainer builds it, tests it and sends what needs fixing.
+Until a maintainer has confirmed a device on the new branch, use the previous
+one. Images are released only for devices tested on that release.
+
 ## Building
 
 Perpetua builds like any arm64 kernel, with LLVM or a GCC cross compiler
 ([requirements](../Documentation/process/changes.rst)). For the OnePlus Pad 4:
 
 ```sh
-git clone -b perpetua/v7.3 https://github.com/denialwm/linux-perpetua.git
+git clone -b perpetua/v7.4 https://github.com/denialwm/linux-perpetua.git
 cd linux-perpetua
 ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
 make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
