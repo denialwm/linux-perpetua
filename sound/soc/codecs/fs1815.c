@@ -11,7 +11,9 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 
@@ -25,6 +27,14 @@
 #define FS1815_CHIPINI_OK	0x0003
 #define FS1815_CHIPINI_OK_ALT	0x0300
 #define FS1815_REG_MAX		0xbc
+/*
+ * QCOM DPCM backends set ignore_pmdown_time, so DAPM PRE_PMD runs on every
+ * PCM close. Stock fsm_speaker_off only writes PWRCTRL=0x0001 / SYSCTRL=0x0000
+ * (standby); GPIO RST is for full deinit. Delay both analog shut_down and
+ * that RST so HAL/UCM probing that opens the speaker path a few times in one
+ * second does not unmute/mute or cycle RST.
+ */
+#define FS1815_IDLE_RST_MS	2000
 
 struct fs1815_op {
 	u8 kind;	/* 0 = write, 1 = rmw (fsm length encoding) */
@@ -40,7 +50,9 @@ struct fs1815 {
 	struct regmap *regmap;
 	struct gpio_desc *reset;
 	struct mutex lock;
+	struct delayed_work idle_work;
 	bool started;
+	bool initialized; /* registers loaded; GPIO RST is deasserted */
 	bool top;	/* I2C 0x34 EAR / SpkrTop; else 0x35 AUX / SpkrBot */
 };
 
@@ -235,10 +247,25 @@ static void fs1815_shut_down(struct fs1815 *fs)
 {
 	if (!fs->started)
 		return;
+	/* Stock fsm_speaker_off: analog off, die stays out of hardware RST. */
 	regmap_write(fs->regmap, FS1815_PWRCTRL, 0x0001);
 	regmap_write(fs->regmap, FS1815_SYSCTRL, 0x0000);
 	usleep_range(10000, 15000);
 	fs->started = false;
+}
+
+static void fs1815_idle_rst(struct work_struct *work)
+{
+	struct fs1815 *fs = container_of(work, struct fs1815, idle_work.work);
+
+	guard(mutex)(&fs->lock);
+	if (!fs->started && !fs->initialized)
+		return;
+	/* Mute to stock standby before GPIO RST, matching fsm deinit. */
+	fs1815_shut_down(fs);
+	fs1815_reset_assert(fs);
+	fs->initialized = false;
+	dev_info(fs->dev, "idle shut_down+RST addr=0x%02x\n", fs->i2c->addr);
 }
 
 static int fs1815_dapm_event(struct snd_soc_dapm_widget *w,
@@ -248,15 +275,28 @@ static int fs1815_dapm_event(struct snd_soc_dapm_widget *w,
 	struct fs1815 *fs = snd_soc_component_get_drvdata(component);
 	int ret = 0;
 
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		cancel_delayed_work_sync(&fs->idle_work);
+		break;
+	default:
+		break;
+	}
+
 	guard(mutex)(&fs->lock);
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		fs1815_reset_deassert(fs);
-		msleep(20);
-		ret = fs1815_init_music(fs);
-		if (ret)
-			goto err_rst;
+		if (fs->started)
+			break;
+		if (!fs->initialized) {
+			fs1815_reset_deassert(fs);
+			msleep(20);
+			ret = fs1815_init_music(fs);
+			if (ret)
+				goto err_rst;
+			fs->initialized = true;
+		}
 		ret = fs1815_start_up(fs);
 		if (ret)
 			goto err_rst;
@@ -265,10 +305,10 @@ static int fs1815_dapm_event(struct snd_soc_dapm_widget *w,
 			 fs->i2c->addr);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
-		fs1815_shut_down(fs);
-		fs1815_reset_assert(fs);
-		dev_info(fs->dev, "PRE_PMD shut_down+RST addr=0x%02x\n",
-			 fs->i2c->addr);
+		mod_delayed_work(system_dfl_wq, &fs->idle_work,
+				 msecs_to_jiffies(FS1815_IDLE_RST_MS));
+		dev_info(fs->dev, "PRE_PMD idle in %ums addr=0x%02x\n",
+			 FS1815_IDLE_RST_MS, fs->i2c->addr);
 		break;
 	default:
 		break;
@@ -277,6 +317,8 @@ static int fs1815_dapm_event(struct snd_soc_dapm_widget *w,
 
 err_rst:
 	fs1815_reset_assert(fs);
+	fs->initialized = false;
+	fs->started = false;
 	dev_err(fs->dev, "POST_PMU failed: %d\n", ret);
 	return ret;
 }
@@ -308,12 +350,22 @@ static const struct regmap_config fs1815_regmap_config = {
 	.max_register = FS1815_REG_MAX,
 };
 
-static void fs1815_stop_locked(struct fs1815 *fs)
+static void fs1815_stop(struct fs1815 *fs)
 {
+	cancel_delayed_work_sync(&fs->idle_work);
 	guard(mutex)(&fs->lock);
 	fs1815_shut_down(fs);
 	fs1815_reset_assert(fs);
+	fs->initialized = false;
 }
+
+static int fs1815_suspend(struct device *dev)
+{
+	fs1815_stop(dev_get_drvdata(dev));
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(fs1815_pm_ops, fs1815_suspend, NULL);
 
 static int fs1815_i2c_probe(struct i2c_client *client)
 {
@@ -335,6 +387,7 @@ static int fs1815_i2c_probe(struct i2c_client *client)
 	fs->i2c = client;
 	fs->top = client->addr == 0x34;
 	mutex_init(&fs->lock);
+	INIT_DELAYED_WORK(&fs->idle_work, fs1815_idle_rst);
 	i2c_set_clientdata(client, fs);
 
 	/*
@@ -364,12 +417,12 @@ static int fs1815_i2c_probe(struct i2c_client *client)
 
 static void fs1815_i2c_remove(struct i2c_client *client)
 {
-	fs1815_stop_locked(i2c_get_clientdata(client));
+	fs1815_stop(i2c_get_clientdata(client));
 }
 
 static void fs1815_i2c_shutdown(struct i2c_client *client)
 {
-	fs1815_stop_locked(i2c_get_clientdata(client));
+	fs1815_stop(i2c_get_clientdata(client));
 }
 
 static const struct i2c_device_id fs1815_i2c_id[] = {
@@ -388,6 +441,7 @@ static struct i2c_driver fs1815_i2c_driver = {
 	.driver = {
 		.name = "fs1815",
 		.of_match_table = fs1815_of_match,
+		.pm = pm_sleep_ptr(&fs1815_pm_ops),
 	},
 	.probe = fs1815_i2c_probe,
 	.remove = fs1815_i2c_remove,
