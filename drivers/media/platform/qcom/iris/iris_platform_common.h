@@ -43,6 +43,7 @@ struct iris_inst;
 #define BITRATE_DEFAULT_AR50LT		20000000
 #define MIN_QP_8BIT_AR50LT		0
 
+#define VIDEO_REGION_SECURE_FW_REGION_ID	0
 #define VIDEO_REGION_VM0_SECURE_NP_ID		1
 #define VIDEO_REGION_VM0_NONSECURE_NP_ID	5
 
@@ -68,6 +69,7 @@ extern const struct iris_firmware_data iris_hfi_sm8450_data;
 
 extern const struct iris_platform_data kaanapali_data;
 extern const struct iris_platform_data eliza_data;
+extern const struct iris_platform_data glymur_data;
 extern const struct iris_platform_data milos_data;
 extern const struct iris_platform_data qcm2290_data;
 extern const struct iris_platform_data qcs8300_data;
@@ -93,6 +95,9 @@ enum platform_clk_type {
 	IRIS_VPP1_HW_CLK,
 	IRIS_APV_HW_CLK,
 	IRIS_THROTTLE_CLK,
+	IRIS_HW1_AXI_CLK,
+	IRIS_HW1_CLK,
+	IRIS_HW1_FREERUN_CLK,
 };
 
 struct platform_clk_data {
@@ -267,6 +272,7 @@ enum platform_pm_domain_type {
 	IRIS_CTRL_POWER_DOMAIN,
 	IRIS_HW_POWER_DOMAIN,
 	IRIS_VPP0_HW_POWER_DOMAIN,
+	IRIS_HW1_POWER_DOMAIN = IRIS_VPP0_HW_POWER_DOMAIN,
 	IRIS_VPP1_HW_POWER_DOMAIN,
 	IRIS_APV_HW_POWER_DOMAIN,
 };
@@ -363,6 +369,7 @@ struct iris_platform_data {
 	u32 icc_ib_multiplier;
 	bool isolated_arp;
 	u32 max_session_count;
+	u32 num_cores;
 	/* max number of macroblocks per frame supported */
 	u32 max_core_mbpf;
 	/* max number of macroblocks per second supported */
