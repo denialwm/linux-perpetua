@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Power, reset and interrupt control for fingerprint sensors whose SPI bus
- * the secure world owns, QTEE or Trusty: /dev/tee_fp. The sensor's trusted
- * application does the rest. Reset timing and IRQ polarity follow each
+ * the secure world owns, QTEE, QSEE or Trusty: /dev/tee_fp. The sensor's
+ * trusted application does the rest. Reset timing and IRQ polarity follow each
  * sensor's stock module: the NX809J's zte_fingerprint for the Goodix
  * GUM5228, the Edge 70's anc_fps_mmi for the JIIOV JV0307, the Pixel 6's
- * goodixfp for the Goodix G6. They differ only in how long the sensor
- * settles after reset.
+ * goodixfp for the Goodix G6, and the Moto G42's rbs_fps_mmi and
+ * chipone_fps_mmi for its Egis ET528 or Chipone sensor. They differ only in
+ * how long the sensor settles after reset.
  *
  * Where the secure world drives an SPI controller that Linux clocks, as
  * Trusty does on the gs101, the node lists the controller's clocks, and
@@ -394,11 +395,19 @@ static const struct tee_fp_data tee_fp_10ms_data = {
 	.settle_us = 10000,
 };
 
+static const struct tee_fp_data tee_fp_12ms_data = {
+	.settle_us = 12000,
+};
+
 static const struct of_device_id tee_fp_of_match[] = {
 	/*
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
-	 * 10 ms when the sensor is opened.
+	 * 10 ms when the sensor is opened. The G42's Egis driver waits 12 ms
+	 * after reset, its Chipone driver 4 ms; the two sensors share one
+	 * wiring, so both take the longer wait.
 	 */
+	{ .compatible = "chipone,fpsensor", .data = &tee_fp_12ms_data },
+	{ .compatible = "egistec,et528", .data = &tee_fp_12ms_data },
 	{ .compatible = "fpc,fpc1542", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },

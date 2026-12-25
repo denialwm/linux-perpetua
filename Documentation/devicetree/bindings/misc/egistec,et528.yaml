@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/egistec,et528.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Egis ET528 and Chipone capacitive fingerprint platform control
+
+maintainers:
+  - Doctor Logix <doctor.logix@gmail.com>
+
+description: |
+  Power, reset and interrupt wiring for a capacitive fingerprint sensor
+  whose SPI bus the secure world owns. Biometric commands go to the
+  sensor's signed trusted application in QTEE; Linux only powers the
+  sensor, resets it and reports its interrupt.
+
+  Phones such as the Motorola Moto G42 are built with either an Egis
+  ET528 or a Chipone sensor on the same wiring. Their device tree names
+  the sensor it was written for; both take the same reset and interrupt
+  handling.
+
+properties:
+  compatible:
+    enum:
+      - chipone,fpsensor
+      - egistec,et528
+
+  reset-gpios:
+    maxItems: 1
+    description: Active-low sensor reset.
+
+  interrupt-gpios:
+    maxItems: 1
+    description: Active-high sensor interrupt, sampled on the rising edge.
+
+  vdd-supply:
+    description: Sensor supply.
+
+  wakeup-source: true
+
+  pinctrl-0: true
+  pinctrl-names:
+    const: default
+
+required:
+  - compatible
+  - reset-gpios
+  - interrupt-gpios
+  - vdd-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    fingerprint {
+        compatible = "egistec,et528";
+        reset-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+        interrupt-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+        vdd-supply = <&vreg_fp>;
+    };

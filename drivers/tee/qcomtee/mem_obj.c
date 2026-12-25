@@ -8,6 +8,8 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/mm.h>
 
+#include <asm/cacheflush.h>
+
 #include "qcomtee.h"
 
 /**
@@ -140,6 +142,26 @@ int qcomtee_memobj_param_from_object(struct tee_param *param,
 	return 0;
 }
 
+/* Write a memory object back for a QTEE that does not snoop the caches. */
+void qcomtee_mem_object_to_qtee(struct qcomtee_object *object)
+{
+	struct qcomtee_mem_object *mem_object = to_qcomtee_mem_object(object);
+	unsigned long start = (unsigned long)phys_to_virt(mem_object->paddr);
+
+	if (qcomtee_legacy)
+		dcache_clean_inval_poc(start, start + mem_object->size);
+}
+
+/* Drop a memory object's cached lines once such a QTEE has returned. */
+void qcomtee_mem_object_from_qtee(struct qcomtee_object *object)
+{
+	struct qcomtee_mem_object *mem_object = to_qcomtee_mem_object(object);
+	unsigned long start = (unsigned long)phys_to_virt(mem_object->paddr);
+
+	if (qcomtee_legacy)
+		dcache_inval_poc(start, start + mem_object->size);
+}
+
 /**
  * qcomtee_mem_object_map() - Map a memory object.
  * @object: memory object.
@@ -159,6 +181,7 @@ int qcomtee_mem_object_map(struct qcomtee_object *object,
 	/* Reuses the memory object as a mapping object by re-sharing it. */
 	qcomtee_object_get(&mem_object->object);
 
+	qcomtee_mem_object_to_qtee(object);
 	*map_object = &mem_object->object;
 	*mem_paddr = mem_object->paddr;
 	*mem_size = mem_object->size;

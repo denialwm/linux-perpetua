@@ -182,7 +182,11 @@ int qcom_scm_qseecom_listener_register(u32 listener_id, void *buf, size_t size);
 int qcom_scm_qseecom_listener_unregister(u32 listener_id);
 int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx);
-int qcom_scm_qseecom_app_shutdown(u32 app_id);
+int qcom_scm_qseecom_app_start_phys(phys_addr_t phys, size_t mdt_len, size_t img_len,
+				    u32 *app_id, qcom_scm_qseecom_listener_cb cb,
+				    void *ctx);
+int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
+				  void *ctx);
 
 #else /* CONFIG_QCOM_QSEECOM */
 
@@ -233,7 +237,17 @@ static inline int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len,
 	return -EINVAL;
 }
 
-static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
+static inline int qcom_scm_qseecom_app_start_phys(phys_addr_t phys, size_t mdt_len,
+						  size_t img_len, u32 *app_id,
+						  qcom_scm_qseecom_listener_cb cb,
+						  void *ctx)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_app_shutdown(u32 app_id,
+						qcom_scm_qseecom_listener_cb cb,
+						void *ctx)
 {
 	return -EINVAL;
 }
@@ -245,5 +259,6 @@ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
 			     u64 *result, u64 *response_type);
 int qcom_scm_qtee_callback_response(phys_addr_t buf, size_t buf_size,
 				    u64 *result, u64 *response_type);
+bool qcom_scm_qtee_is_legacy(void);
 
 #endif
