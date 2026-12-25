@@ -771,6 +771,7 @@ static const struct adreno_info a6xx_gpus[] = {
 		),
 	}, {
 		.machine = "qcom,sm7150",
+		.revn = 618,
 		.chip_ids = ADRENO_CHIP_IDS(0x06010800),
 		.family = ADRENO_6XX_GEN1,
 		.fw = {
