@@ -389,12 +389,13 @@ static struct sdca_pde_delay pde47_delays[] = {
 
 static struct sdca_control entity_pde47_controls[] = {
 	{ .sel = SDCA_CTL_PDE_REQUESTED_PS, .mode = SDCA_ACCESS_MODE_RW,
-	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1, .nbits = 8,
 	  .range = { .cols = 0x1, .rows = 0x2, .data = range_pde_req_ps_data },
 	  .interrupt_position = SDCA_NO_INTERRUPT,
 	  .has_reset = true, .reset = 3,
 	  .label = SDCA_CTL_REQUESTED_PS_NAME },
-	{ .sel = 0x10, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	{ .sel = 0x10, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS,
+	  .cn_list = 0x1, .nbits = 8,
 	  .interrupt_position = SDCA_NO_INTERRUPT,
 	  .is_volatile = true, .label = SDCA_CTL_ACTUAL_PS_NAME },
 	/*
@@ -438,12 +439,13 @@ static struct sdca_ge_mode ge35_modes[] = {
 
 static struct sdca_control entity_ge35_controls[] = {
 	{ .sel = SDCA_CTL_GE_SELECTED_MODE, .mode = SDCA_ACCESS_MODE_RW,
-	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1, .nbits = 8,
 	  .interrupt_position = SDCA_NO_INTERRUPT,
 	  .range = { .cols = 0x2, .rows = 0x4, .data = range_ge35_mode_data },
 	  .has_reset = true, .reset = 0,
 	  .label = SDCA_CTL_SELECTED_MODE_NAME },
-	{ .sel = 0x2, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	{ .sel = 0x2, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS,
+	  .cn_list = 0x1, .nbits = 8,
 	  .interrupt_position = 4, /* SDCA_4 = GE_DETECTED_MODE, see init_table INTMASK_1 */
 	  .is_volatile = true, .label = SDCA_CTL_DETECTED_MODE_NAME },
 };
@@ -509,12 +511,13 @@ static struct sdca_pde_delay pde34_delays[] = {
 
 static struct sdca_control entity_pde34_controls[] = {
 	{ .sel = SDCA_CTL_PDE_REQUESTED_PS, .mode = SDCA_ACCESS_MODE_RW,
-	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	  .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1, .nbits = 8,
 	  .range = { .cols = 0x1, .rows = 0x2, .data = range_pde_req_ps_data },
 	  .interrupt_position = SDCA_NO_INTERRUPT,
 	  .has_reset = true, .reset = 3,
 	  .label = SDCA_CTL_REQUESTED_PS_NAME },
-	{ .sel = 0x10, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS, .cn_list = 0x1,
+	{ .sel = 0x10, .mode = SDCA_ACCESS_MODE_RO, .layers = SDCA_ACCESS_LAYER_CLASS,
+	  .cn_list = 0x1, .nbits = 8,
 	  .interrupt_position = SDCA_NO_INTERRUPT,
 	  .is_volatile = true, .label = SDCA_CTL_ACTUAL_PS_NAME },
 };
