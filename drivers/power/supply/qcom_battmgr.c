@@ -626,6 +626,7 @@ struct qcom_battmgr {
 	int design_uah;
 
 	struct work_struct enable_work;
+	struct delayed_work usb_changed_work;
 	struct delayed_work hold_work;
 	struct work_struct oplus_otg_work;
 	struct work_struct oplus_charging_work;
@@ -2921,6 +2922,14 @@ static void qcom_battmgr_supplies_changed(struct qcom_battmgr *battmgr)
 			power_supply_changed(supplies[i]);
 }
 
+static void qcom_battmgr_usb_changed_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr,
+						    usb_changed_work.work);
+
+	power_supply_changed(battmgr->usb_psy);
+}
+
 static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 				      const struct qcom_battmgr_message *msg,
 				      int len)
@@ -3015,7 +3024,13 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_USB_PROPERTY:
 		if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 			schedule_work(&battmgr->oplus_cid_work);
-		power_supply_changed(battmgr->usb_psy);
+		/*
+		 * Some PMIC firmware (e.g. Glymur USB-C PD) emits continuous
+		 * NOTIF_USB_PROPERTY packets at 100-300 Hz while connected;
+		 * coalesce uevents to at most 1 Hz without dropping edges.
+		 */
+		schedule_delayed_work(&battmgr->usb_changed_work,
+				      msecs_to_jiffies(1000));
 		break;
 	case NOTIF_WLS_PROPERTY:
 		if (battmgr->wls_psy)
@@ -3152,8 +3167,9 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 		source = le32_to_cpu(resp->status.charging_source);
 		qcom_battmgr_sc8280xp_set_online(battmgr->ac_psy, &battmgr->ac.online,
 						 source == BATTMGR_CHARGING_SOURCE_AC);
-		qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
-						 source == BATTMGR_CHARGING_SOURCE_USB);
+		if (battmgr->variant != QCOM_BATTMGR_X1E80100)
+			qcom_battmgr_sc8280xp_set_online(battmgr->usb_psy, &battmgr->usb.online,
+							 source == BATTMGR_CHARGING_SOURCE_USB);
 		qcom_battmgr_sc8280xp_set_online(battmgr->wls_psy, &battmgr->wireless.online,
 						 source == BATTMGR_CHARGING_SOURCE_WIRELESS);
 		if (battmgr->info.last_full_capacity != 0) {
@@ -5473,6 +5489,11 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	ret = devm_work_autocancel(dev, &battmgr->enable_work,
 				   qcom_battmgr_enable_worker);
+	if (ret)
+		return ret;
+
+	ret = devm_delayed_work_autocancel(dev, &battmgr->usb_changed_work,
+					   qcom_battmgr_usb_changed_worker);
 	if (ret)
 		return ret;
 
