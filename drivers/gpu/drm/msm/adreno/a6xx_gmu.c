@@ -1855,8 +1855,9 @@ static const u16 *a6xx_gmu_rpmh_read_arc(const char *id, size_t *count)
 	while (*count && !vals[*count - 1])
 		(*count)--;
 
+	/* The rail is listed, but this SoC doesn't have it */
 	if (!*count)
-		return ERR_PTR(-EINVAL);
+		return ERR_PTR(-ENODATA);
 
 	return vals;
 }
@@ -1899,14 +1900,18 @@ static int a6xx_gmu_rpmh_arc_votes_init(struct device *dev, u32 *votes,
 	if (IS_ERR(pri))
 		return PTR_ERR(pri);
 
+	/*
+	 * Eliza's command DB lists "gmxc.lvl" with nothing but zeroes. Leave
+	 * the vote for such a secondary rail at zero.
+	 */
 	sec = a6xx_gmu_rpmh_read_arc(sec_id, &sec_count);
-	if (IS_ERR(sec))
+	if (IS_ERR(sec) && PTR_ERR(sec) != -ENODATA)
 		return PTR_ERR(sec);
 
 	/* Construct a vote for each frequency */
 	for (i = 0; i < freqs_count; i++) {
 		unsigned int level = a6xx_gmu_get_arc_level(dev, freqs[i]);
-		int pindex, sindex;
+		int pindex, sindex = 0;
 
 		pindex = a6xx_gmu_rpmh_arc_index(dev, pri, pri_count, level, false);
 		if (pindex < 0)
@@ -1919,8 +1924,9 @@ static int a6xx_gmu_rpmh_arc_votes_init(struct device *dev, u32 *votes,
 		 * primary voltage (which is >= the requested level), not the
 		 * requested level itself.
 		 */
-		sindex = a6xx_gmu_rpmh_arc_index(dev, sec, sec_count,
-						 pri[pindex], true);
+		if (!IS_ERR(sec))
+			sindex = a6xx_gmu_rpmh_arc_index(dev, sec, sec_count,
+							 pri[pindex], true);
 
 		/* Construct the vote */
 		votes[i] = ((pri[pindex] & 0xffff) << 16) |
@@ -2636,7 +2642,9 @@ static int a6xx_gmu_pdev_bind(struct a6xx_gpu *a6xx_gpu, struct device *dev)
 	gmu->gxpd = dev_pm_domain_attach_by_name(gmu->dev, "gx");
 
 	/* Get the power levels for the GMU and GPU */
-	a6xx_gmu_pwrlevels_probe(gmu);
+	ret = a6xx_gmu_pwrlevels_probe(gmu);
+	if (ret)
+		DRM_DEV_ERROR(gmu->dev, "Unable to build the power votes (%d)\n", ret);
 
 	ret = a6xx_gmu_acd_probe(gmu);
 	if (ret)
