@@ -394,6 +394,12 @@ static const struct tee_fp_data tee_fp_10ms_data = {
 	.settle_us = 10000,
 };
 
+/* The G7 optical sensor keeps its Trusty session across system sleep. */
+static const struct tee_fp_data tee_fp_10ms_retain_data = {
+	.settle_us = 10000,
+	.retain_in_suspend = true,
+};
+
 static const struct of_device_id tee_fp_of_match[] = {
 	/*
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
@@ -403,7 +409,7 @@ static const struct of_device_id tee_fp_of_match[] = {
 	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
-	{ .compatible = "goodix,g7-udfps", .data = &tee_fp_10ms_data },
+	{ .compatible = "goodix,g7-udfps", .data = &tee_fp_10ms_retain_data },
 	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
 	{ }
