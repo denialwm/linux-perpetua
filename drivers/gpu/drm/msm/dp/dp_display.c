@@ -470,8 +470,6 @@ static bool msm_dp_display_unplug_locked(struct msm_dp_display_private *dp)
 {
 	lockdep_assert_held(&dp->plugged_lock);
 
-	guard(mutex)(&dp->plugged_lock);
-
 	dp->panel->video_test = false;
 
 	msm_dp_aux_enable_xfers(dp->aux, false);
