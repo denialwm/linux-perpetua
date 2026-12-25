@@ -63,7 +63,8 @@
 		energy-full-design-microwatt-hours = <17500000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4460000>;
-		constant-charge-current-max-microamp = <3500000>;
+		/* 3.5 A in stock; charging above 5 V is not tested here yet */
+		constant-charge-current-max-microamp = <1500000>;
 	};
 
 	gpio_keys: gpio-keys {
