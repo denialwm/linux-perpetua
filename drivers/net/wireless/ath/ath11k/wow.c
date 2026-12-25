@@ -860,6 +860,13 @@ int ath11k_wow_init(struct ath11k *ar)
 	if (!test_bit(WMI_TLV_SERVICE_WOW, ar->wmi->wmi_ab->svc_map))
 		return 0;
 
+	/*
+	 * Staying associated in sleep hands the group key to the firmware.
+	 * Firmware given no room for that crashes when asked to.
+	 */
+	if (!ar->wmi->wmi_ab->wlan_resource_config.gtk_offload_max_vdev)
+		return 0;
+
 	ar->wow.wowlan_support = ath11k_wowlan_support;
 
 	if (ar->wmi->wmi_ab->wlan_resource_config.rx_decap_mode ==
