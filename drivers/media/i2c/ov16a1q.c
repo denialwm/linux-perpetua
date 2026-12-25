@@ -3,9 +3,13 @@
  * OmniVision OV16A1Q image sensor driver
  *
  * Register tables are the Nubia RedMagic 11 Pro (nx809j) stock module
- * settings for its front camera. Driver structure follows imx890.c.
+ * settings for its front camera. sweet_k6a uses a 363.2 MHz / 19.2 MHz
+ * PLL instead; probe keeps the nx809j 400 MHz tables and selects the
+ * sunny tables from the DT link-frequency, the same way ov02b1b picks
+ * 19.2 vs 24 MHz. Driver structure follows imx890.c.
  */
 
+#include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -24,7 +28,9 @@
  * = 20), a 400 MHz DDR link clock: 320 Mpixel/s of 10 bits over four lanes
  */
 #define OV16A1Q_PIXEL_RATE		320000000ULL
+#define OV16A1Q_PIXEL_RATE_363_2MHZ	290560000ULL
 #define OV16A1Q_LINK_FREQ_400MHZ	(400 * HZ_PER_MHZ)
+#define OV16A1Q_LINK_FREQ_363_2MHZ	363200000ULL
 #define OV16A1Q_MCLK_FREQ_19_2MHZ	(19200 * HZ_PER_KHZ)
 #define OV16A1Q_DATA_LANES		4
 
@@ -53,8 +59,17 @@
 
 #define to_ov16a1q(_sd)			container_of(_sd, struct ov16a1q, sd)
 
-static const s64 ov16a1q_link_freq_menu[] = {
+static const s64 ov16a1q_link_freq_all[] = {
 	OV16A1Q_LINK_FREQ_400MHZ,
+	OV16A1Q_LINK_FREQ_363_2MHZ,
+};
+
+static const s64 ov16a1q_link_freq_400[] = {
+	OV16A1Q_LINK_FREQ_400MHZ,
+};
+
+static const s64 ov16a1q_link_freq_363_2[] = {
+	OV16A1Q_LINK_FREQ_363_2MHZ,
 };
 
 struct ov16a1q_reg_list {
@@ -99,6 +114,10 @@ struct ov16a1q {
 	struct v4l2_ctrl *exposure;
 
 	const struct ov16a1q_mode *mode;
+	const struct cci_reg_sequence *init_regs;
+	unsigned int init_num;
+	const s64 *link_freq_menu;
+	u64 pixel_rate_val;
 };
 
 /* Global init, after the software reset */
@@ -758,6 +777,8 @@ static const struct cci_reg_sequence ov16a1q_2304x1728_mode[] = {
 	{ CCI_REG8(0x3509), 0x00 },
 };
 
+#include "ov16a1q-sweet-k6a.h"
+
 static const struct ov16a1q_mode ov16a1q_supported_modes[] = {
 	{
 		/* 2x2 binned full field of view, 30 fps */
@@ -770,6 +791,19 @@ static const struct ov16a1q_mode ov16a1q_supported_modes[] = {
 			.regs = ov16a1q_2304x1728_mode,
 			.num_regs = ARRAY_SIZE(ov16a1q_2304x1728_mode),
 		},
+	},
+};
+
+static const struct ov16a1q_mode ov16a1q_mode_363_2mhz = {
+	/* 2x2 binned full field of view, 30 fps, sweet_k6a sunny PLL */
+	.width = 2304,
+	.height = 1728,
+	.hts = 2721,
+	.vts = 3920,
+	.exposure = 3912,
+	.reg_list = {
+		.regs = ov16a1q_sweet_2304x1728_mode,
+		.num_regs = ARRAY_SIZE(ov16a1q_sweet_2304x1728_mode),
 	},
 };
 
@@ -832,16 +866,15 @@ static int ov16a1q_init_controls(struct ov16a1q *ov16a1q)
 
 	ov16a1q->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &ov16a1q_ctrl_ops,
 					V4L2_CID_LINK_FREQ,
-					ARRAY_SIZE(ov16a1q_link_freq_menu) - 1,
-					0, ov16a1q_link_freq_menu);
+					0, 0, ov16a1q->link_freq_menu);
 	if (ov16a1q->link_freq)
 		ov16a1q->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	ov16a1q->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &ov16a1q_ctrl_ops,
 						V4L2_CID_PIXEL_RATE,
-						OV16A1Q_PIXEL_RATE,
-						OV16A1Q_PIXEL_RATE, 1,
-						OV16A1Q_PIXEL_RATE);
+						ov16a1q->pixel_rate_val,
+						ov16a1q->pixel_rate_val, 1,
+						ov16a1q->pixel_rate_val);
 
 	hblank = mode->hts - mode->width;
 	ov16a1q->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &ov16a1q_ctrl_ops,
@@ -910,8 +943,8 @@ static int ov16a1q_enable_streams(struct v4l2_subdev *sd,
 
 	usleep_range(1000, 1500);
 
-	cci_multi_reg_write(ov16a1q->regmap, ov16a1q_init,
-			    ARRAY_SIZE(ov16a1q_init), &ret);
+	cci_multi_reg_write(ov16a1q->regmap, ov16a1q->init_regs,
+			    ov16a1q->init_num, &ret);
 	cci_multi_reg_write(ov16a1q->regmap, reg_list->regs,
 			    reg_list->num_regs, &ret);
 	if (ret)
@@ -1152,9 +1185,25 @@ static int ov16a1q_check_hwcfg(struct ov16a1q *ov16a1q)
 
 	ret = v4l2_link_freq_to_bitmap(ov16a1q->dev, bus_cfg.link_frequencies,
 				       bus_cfg.nr_of_link_frequencies,
-				       ov16a1q_link_freq_menu,
-				       ARRAY_SIZE(ov16a1q_link_freq_menu),
+				       ov16a1q_link_freq_all,
+				       ARRAY_SIZE(ov16a1q_link_freq_all),
 				       &freq_bitmap);
+	if (ret)
+		goto endpoint_free;
+
+	if (freq_bitmap & BIT(1)) {
+		ov16a1q->mode = &ov16a1q_mode_363_2mhz;
+		ov16a1q->init_regs = ov16a1q_sweet_init;
+		ov16a1q->init_num = ARRAY_SIZE(ov16a1q_sweet_init);
+		ov16a1q->link_freq_menu = ov16a1q_link_freq_363_2;
+		ov16a1q->pixel_rate_val = OV16A1Q_PIXEL_RATE_363_2MHZ;
+	} else {
+		ov16a1q->mode = &ov16a1q_supported_modes[0];
+		ov16a1q->init_regs = ov16a1q_init;
+		ov16a1q->init_num = ARRAY_SIZE(ov16a1q_init);
+		ov16a1q->link_freq_menu = ov16a1q_link_freq_400;
+		ov16a1q->pixel_rate_val = OV16A1Q_PIXEL_RATE;
+	}
 
 endpoint_free:
 	v4l2_fwnode_endpoint_free(&bus_cfg);
@@ -1267,7 +1316,6 @@ static int ov16a1q_probe(struct i2c_client *client)
 		goto power_off;
 	}
 
-	ov16a1q->mode = &ov16a1q_supported_modes[0];
 	ret = ov16a1q_init_controls(ov16a1q);
 	if (ret) {
 		dev_err_probe(ov16a1q->dev, ret, "failed to init controls\n");
