@@ -2400,13 +2400,24 @@ static int32_t nvt_ts_resume(struct device *dev)
 			goto resume_fail;
 		}
 	} else {
+		int tries = 3;
+
 		// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
-		if (nvt_update_firmware(ts->fw_name))
-			NVT_ERR("download firmware failed, ignore check fw state\n");
-		else {
-			nvt_check_fw_reset_state(RESET_STATE_REK);
+		do {
+			ret = nvt_update_firmware(ts->fw_name);
+			if (ret) {
+				NVT_ERR("download firmware failed, ignore check fw state\n");
+				break;
+			}
+			/*
+			 * Firmware can report INIT, which ends the download,
+			 * and hang before ReK. It then reports no touch until
+			 * it is loaded again.
+			 */
+			ret = nvt_check_fw_reset_state(RESET_STATE_REK);
+		} while (ret && --tries);
+		if (!ret)
 			nvt_apply_pen_type();
-		}
 		nvt_set_touch_awake_state(ts, true);
 	}
 
