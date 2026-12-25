@@ -6,6 +6,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/interconnect.h>
 #include <linux/irq.h>
 #include <linux/irqchip.h>
@@ -279,6 +280,38 @@ static void msm_mdss_power_domains_off(struct msm_mdss *msm_mdss, int num)
 		pm_runtime_put_sync(msm_mdss->pd_list->pd_devs[num]);
 }
 
+static void msm_mdss_quiesce_boot_panel(void)
+{
+	static bool quiesced;
+	struct device_node *panel_np;
+
+	if (quiesced)
+		return;
+
+	panel_np = of_find_compatible_node(NULL, NULL, "samsung,atna33xc20");
+	if (!panel_np) {
+		quiesced = true;
+		return;
+	}
+
+	{
+		struct gpio_desc *el_on3;
+
+		el_on3 = fwnode_gpiod_get_index(of_fwnode_handle(panel_np),
+						"enable", 0, GPIOD_ASIS,
+						"mdss-pre-reset");
+		if (!IS_ERR(el_on3)) {
+			gpiod_direction_output(el_on3, 0);
+			msleep(20);
+			gpiod_put(el_on3);
+			quiesced = true;
+		} else if (PTR_ERR(el_on3) != -EPROBE_DEFER) {
+			quiesced = true;
+		}
+	}
+	of_node_put(panel_np);
+}
+
 static int msm_mdss_enable(struct msm_mdss *msm_mdss)
 {
 	int ret, i;
@@ -427,7 +460,8 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	 * so far) reset here under the boot framebuffer that still owns the
 	 * scanout, so their reset also waits for msm.
 	 */
-	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
+	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,glymur-mdss") ||
+			  of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
 			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") ||
 			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
 			   of_property_present(pdev->dev.of_node, "memory-region"));
@@ -689,6 +723,7 @@ void msm_mdss_takeover(struct device *dev)
 	if (!msm_mdss->takeover_reset)
 		return;
 
+	msm_mdss_quiesce_boot_panel();
 	reset_control_assert(msm_mdss->takeover_reset);
 	/* As msm_mdss_reset(): held about a frame. */
 	msleep(20);
