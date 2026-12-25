@@ -1709,6 +1709,13 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->bus.compute_params = &qcom_swrm_compute_params;
 	ctrl->bus.clk_stop_timeout = 300;
 	ctrl->no_clock_stop = of_property_read_bool(dev->of_node, "qcom,no-clock-stop");
+	/*
+	 * WSA881x on this SM7150 (and WSA883x on SM8475) drop off the bus
+	 * after clock-stop mode 0. Force a bus reset on resume instead.
+	 */
+	if (!ctrl->no_clock_stop &&
+	    of_device_is_compatible(dev->of_node, "qcom,soundwire-v1.5.1"))
+		ctrl->no_clock_stop = true;
 
 	ret = qcom_swrm_get_port_config(ctrl);
 	if (ret)
@@ -1844,7 +1851,6 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 		dev_err(dev, "failed to enable clock: %d\n", ret);
 		return ret;
 	}
-	enable_irq(ctrl->irq);
 
 	if (ctrl->clock_stop_not_supported || ctrl->no_clock_stop) {
 		reinit_completion(&ctrl->enumeration);
@@ -1931,7 +1937,6 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 		}
 	}
 
-	disable_irq(ctrl->irq);
 	clk_disable_unprepare(ctrl->hclk);
 
 	usleep_range(300, 305);

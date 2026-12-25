@@ -292,7 +292,14 @@ static void wcd_micbias_disable(struct wcd_mbhc *mbhc)
 static void wcd_mbhc_report_plug_removal(struct wcd_mbhc *mbhc,
 					 enum snd_jack_types jack_type)
 {
-	mbhc->hph_status &= ~jack_type;
+	/*
+	 * Mechanical unplug: drop every jack bit, not only jack_type.
+	 * HEADSET → LINEOUT reclassification leaves SND_JACK_HEADSET in
+	 * hph_status; removing LINEOUT alone would keep Headphone/Mic on
+	 * while current_plug is already NONE.
+	 */
+	(void)jack_type;
+	mbhc->hph_status = 0;
 	/*
 	 * cancel possibly scheduled btn work and
 	 * report release if we reported button press
@@ -305,7 +312,7 @@ static void wcd_mbhc_report_plug_removal(struct wcd_mbhc *mbhc,
 	wcd_micbias_disable(mbhc);
 	mbhc->hph_type = WCD_MBHC_HPH_NONE;
 	mbhc->zl = mbhc->zr = 0;
-	snd_soc_jack_report(mbhc->jack, mbhc->hph_status, WCD_MBHC_JACK_MASK);
+	snd_soc_jack_report(mbhc->jack, 0, WCD_MBHC_JACK_MASK);
 	mbhc->current_plug = MBHC_PLUG_TYPE_NONE;
 	mbhc->force_linein = false;
 }
@@ -332,14 +339,21 @@ static void wcd_mbhc_report_plug_insertion(struct wcd_mbhc *mbhc,
 					   enum snd_jack_types jack_type)
 {
 	bool is_pa_on;
+	bool hp_to_hs;
 	/*
-	 * Report removal of current jack type.
-	 * Headphone to headset shouldn't report headphone
-	 * removal.
+	 * Drop bits of the previous type before reporting a new one.
+	 * HEADPHONE → HEADSET is an upgrade (headset includes headphone),
+	 * so keep those bits. HEADSET → LINEOUT must clear HEADSET, or a
+	 * later LINEOUT removal leaves Headphone Jack on.
 	 */
-	if (mbhc->current_plug == MBHC_PLUG_TYPE_HEADSET &&
-	    jack_type == SND_JACK_HEADPHONE)
-		mbhc->hph_status &= ~SND_JACK_HEADSET;
+	hp_to_hs = mbhc->current_plug == MBHC_PLUG_TYPE_HEADPHONE &&
+		   jack_type == SND_JACK_HEADSET;
+	if (mbhc->current_plug != MBHC_PLUG_TYPE_NONE && !hp_to_hs &&
+	    mbhc->hph_status) {
+		mbhc->hph_status &= ~(SND_JACK_HEADSET | SND_JACK_LINEOUT);
+		snd_soc_jack_report(mbhc->jack, mbhc->hph_status,
+				    WCD_MBHC_JACK_MASK);
+	}
 
 	/* Report insertion */
 	switch (jack_type) {
@@ -1163,7 +1177,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	enum wcd_mbhc_plug_type plug_type = MBHC_PLUG_TYPE_INVALID;
 	unsigned long timeout;
 	int pt_gnd_mic_swap_cnt = 0;
-	int output_mv, cross_conn = 0, hs_threshold, try = 0, micbias_mv;
+	int output_mv, cross_conn, hs_threshold, try = 0, micbias_mv;
 	bool is_spl_hs = false;
 	bool is_pa_on;
 	int ret;
@@ -1185,17 +1199,11 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	/* Mask ADC COMPLETE interrupt */
 	disable_irq_nosync(mbhc->intr_ids->mbhc_hs_ins_intr);
 
-	/*
-	 * Check for cross connection, only where the board can swap GND and
-	 * MIC: without a switch the verdict could only hide the plug, which
-	 * then reports nothing at all.
-	 */
-	if (mbhc->cfg->swap_gnd_mic) {
-		do {
-			cross_conn = wcd_check_cross_conn(mbhc);
-			try++;
-		} while (try < mbhc->swap_thr);
-	}
+	/* Check for cross connection */
+	do {
+		cross_conn = wcd_check_cross_conn(mbhc);
+		try++;
+	} while (try < mbhc->swap_thr);
 
 	if (cross_conn > 0) {
 		plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
@@ -1258,8 +1266,7 @@ correct_plug_type:
 			}
 		}
 
-		if ((output_mv <= hs_threshold) && !is_pa_on &&
-		    mbhc->cfg->swap_gnd_mic) {
+		if ((output_mv <= hs_threshold) && !is_pa_on) {
 			/* Check for cross connection*/
 			cross_conn = wcd_check_cross_conn(mbhc);
 			if (cross_conn > 0) { /* cross-connection */
