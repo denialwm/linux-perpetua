@@ -26,7 +26,10 @@
 #include <linux/lockdep.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/platform_profile.h>
 #include <linux/pm.h>
+#include <linux/sysfs.h>
 #include <linux/types.h>
 #include <linux/units.h>
 
@@ -48,6 +51,7 @@
 #define ASUS_QCOM_EC_MODERN_STANDBY_CMD		0x23
 #define ASUS_QCOM_EC_MODERN_STANDBY_ENTER	0x07
 #define ASUS_QCOM_EC_MODERN_STANDBY_EXIT	0x08
+#define ASUS_QCOM_EC_FAN_PROFILE_CMD		0x24
 
 /* ASUS-specific registers (secondary device @ 0x5b) */
 #define ASUS_EC_SUBDEV_ADDR		0x5b
@@ -93,13 +97,24 @@ enum asus_ec_event {
 	ASUS_EC_EVT_CHARGE_COMMIT = 0xe4,
 };
 
+struct asus_ec_chip_data {
+	bool has_fan2;
+	bool has_fan_profile;
+};
+
 struct asus_ec {
 	struct i2c_client *client;
 	struct i2c_client *subdev_client;
+	const struct asus_ec_chip_data *chip;
 	/* Serializes all EC access across both I2C devices */
 	struct mutex lock;
 	struct device *hwmon_dev;
+	struct device *pp_dev;
 	struct led_classdev kbd_led;
+	int active_fan_profile;
+	u8 fw_major;
+	u8 fw_minor;
+	u8 fw_patch;
 };
 
 /* RAM addresses are sent MSB first, while returned data is LSB first. */
@@ -273,6 +288,91 @@ static int asus_ec_enable_writes(struct asus_ec *ec)
 				   ASUS_EC_MBOX_SUBCMD_MISC_ENABLE, 1);
 }
 
+static int asus_ec_set_fan_profile(struct asus_ec *ec, int profile_id)
+{
+	struct device *dev = &ec->client->dev;
+	int ret;
+
+	if (profile_id == -1)
+		return 0;
+	if (profile_id < 0 || profile_id > 2)
+		return -EINVAL;
+	if (!ec->chip->has_fan_profile)
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&ec->lock);
+
+	/* BIOS 312+ uses AttribByte at offset 0x24, not a block/PWM command. */
+	ret = i2c_smbus_write_byte_data(ec->client,
+					ASUS_QCOM_EC_FAN_PROFILE_CMD, profile_id);
+	if (ret < 0)
+		return ret;
+
+	ec->active_fan_profile = profile_id;
+	dev_info(dev, "Requested EC fan profile %d\n", profile_id);
+	return 0;
+}
+
+static int asus_ec_apply_fan_profile(struct asus_ec *ec)
+{
+	return asus_ec_set_fan_profile(ec, ec->active_fan_profile);
+}
+
+static int asus_ec_pp_probe(void *drvdata, unsigned long *choices)
+{
+	set_bit(PLATFORM_PROFILE_QUIET, choices);
+	set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+	return 0;
+}
+
+static int asus_ec_pp_get(struct device *dev, enum platform_profile_option *profile)
+{
+	struct asus_ec *ec = dev_get_drvdata(dev);
+
+	switch (ec->active_fan_profile) {
+	case 0:
+		*profile = PLATFORM_PROFILE_QUIET;
+		break;
+	case 2:
+		*profile = PLATFORM_PROFILE_PERFORMANCE;
+		break;
+	case 1:
+	default:
+		*profile = PLATFORM_PROFILE_BALANCED;
+		break;
+	}
+	return 0;
+}
+
+static int asus_ec_pp_set(struct device *dev, enum platform_profile_option profile)
+{
+	struct asus_ec *ec = dev_get_drvdata(dev);
+	int id;
+
+	switch (profile) {
+	case PLATFORM_PROFILE_QUIET:
+		id = 0;
+		break;
+	case PLATFORM_PROFILE_BALANCED:
+		id = 1;
+		break;
+	case PLATFORM_PROFILE_PERFORMANCE:
+		id = 2;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	return asus_ec_set_fan_profile(ec, id);
+}
+
+static const struct platform_profile_ops asus_ec_pp_ops = {
+	.probe = asus_ec_pp_probe,
+	.profile_get = asus_ec_pp_get,
+	.profile_set = asus_ec_pp_set,
+};
+
 static int asus_ec_read_version(struct asus_ec *ec, u8 *major, u8 *minor, u8 *patch)
 {
 	u8 resp[ASUS_QCOM_EC_FULL_VER_LEN + 1];
@@ -423,8 +523,13 @@ static umode_t asus_ec_hwmon_is_visible(const void *data,
 					enum hwmon_sensor_types type,
 					u32 attr, int channel)
 {
+	const struct asus_ec *ec = data;
+
 	switch (type) {
 	case hwmon_fan:
+		if (channel == 1 && !ec->chip->has_fan2)
+			return 0;
+		return 0444;
 	case hwmon_temp:
 		return 0444;
 	default:
@@ -453,6 +558,8 @@ static int asus_ec_hwmon_read(struct device *dev,
 		case 0:
 			return asus_ec_get_fan_rpm(ec, ASUS_QCOM_EC_RAM_FAN_CPU, val);
 		case 1:
+			if (!ec->chip->has_fan2)
+				return -EOPNOTSUPP;
 			return asus_ec_get_fan_rpm(ec, ASUS_QCOM_EC_RAM_FAN_GPU, val);
 		default:
 			return -EINVAL;
@@ -503,10 +610,33 @@ static const struct hwmon_chip_info asus_ec_hwmon_chip_info = {
 	.info	= asus_ec_hwmon_info,
 };
 
+static int asus_glymur_ec_modern_standby(struct asus_ec *ec, u8 val)
+{
+	guard(mutex)(&ec->lock);
+
+	return i2c_smbus_write_byte_data(ec->client,
+					 ASUS_QCOM_EC_MODERN_STANDBY_CMD, val);
+}
+
+static ssize_t fw_version_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct asus_ec *ec = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u.%u.%u\n",
+			  ec->fw_major, ec->fw_minor, ec->fw_patch);
+}
+static DEVICE_ATTR_RO(fw_version);
+
+static struct attribute *asus_ec_attrs[] = {
+	&dev_attr_fw_version.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(asus_ec);
+
 static int asus_glymur_ec_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
-	u8 major, minor, patch;
 	struct asus_ec *ec;
 	int ret;
 
@@ -514,7 +644,12 @@ static int asus_glymur_ec_probe(struct i2c_client *client)
 	if (!ec)
 		return -ENOMEM;
 
+	ec->chip = of_device_get_match_data(dev);
+	if (!ec->chip)
+		return -ENODEV;
+
 	ec->client = client;
+	ec->active_fan_profile = -1;
 	i2c_set_clientdata(client, ec);
 
 	ret = devm_mutex_init(dev, &ec->lock);
@@ -532,11 +667,17 @@ static int asus_glymur_ec_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to enable EC direct access: %d\n", ret);
 
-	ret = asus_ec_read_version(ec, &major, &minor, &patch);
+	ret = asus_ec_read_version(ec, &ec->fw_major, &ec->fw_minor, &ec->fw_patch);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to read EC version: %d\n", ret);
 
-	dev_dbg(dev, "ASUS Zenbook EC version %u.%u.%u\n", major, minor, patch);
+	dev_dbg(dev, "ASUS Zenbook EC version %u.%u.%u\n",
+		ec->fw_major, ec->fw_minor, ec->fw_patch);
+
+	/* A failed exit on resume leaves the fans off, even across reboots. */
+	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
+	if (ret < 0)
+		dev_warn(dev, "Failed to exit EC standby on probe: %d\n", ret);
 
 	ec->kbd_led.name = "asus::kbd_backlight";
 	ec->kbd_led.max_brightness = ASUS_EC_KBD_MAX_BRIGHTNESS;
@@ -562,15 +703,15 @@ static int asus_glymur_ec_probe(struct i2c_client *client)
 				     "Failed to register hwmon\n");
 	}
 
+	if (ec->chip->has_fan_profile) {
+		ec->pp_dev = devm_platform_profile_register(dev, "asus-glymur-ec",
+							    ec, &asus_ec_pp_ops);
+		if (IS_ERR(ec->pp_dev))
+			dev_warn(dev, "Failed to register platform profile: %ld\n",
+				 PTR_ERR(ec->pp_dev));
+	}
+
 	return 0;
-}
-
-static int asus_glymur_ec_modern_standby(struct asus_ec *ec, u8 val)
-{
-	guard(mutex)(&ec->lock);
-
-	return i2c_smbus_write_byte_data(ec->client,
-					 ASUS_QCOM_EC_MODERN_STANDBY_CMD, val);
 }
 
 static int asus_glymur_ec_suspend(struct device *dev)
@@ -581,17 +722,37 @@ static int asus_glymur_ec_suspend(struct device *dev)
 
 static int asus_glymur_ec_resume(struct device *dev)
 {
-	return asus_glymur_ec_modern_standby(dev_get_drvdata(dev),
-					     ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
+	struct asus_ec *ec = dev_get_drvdata(dev);
+	int ret;
+
+	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
+	if (ret < 0)
+		return ret;
+
+	ret = asus_ec_apply_fan_profile(ec);
+	if (ret < 0)
+		dev_warn(dev, "EC fan profile restore failed: %d\n", ret);
+
+	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(asus_glymur_ec_pm_ops,
 				asus_glymur_ec_suspend,
 				asus_glymur_ec_resume);
 
+static const struct asus_ec_chip_data asus_ux3407na_ec_data = {
+	.has_fan2 = true,
+	.has_fan_profile = false,
+};
+
+static const struct asus_ec_chip_data asus_ux3607oa_ec_data = {
+	.has_fan2 = false,
+	.has_fan_profile = true,
+};
+
 static const struct of_device_id asus_glymur_ec_of_match[] = {
-	{ .compatible = "asus,zenbook-a14-ux3407na-ec" },
-	{ .compatible = "asus,zenbook-a16-ux3607oa-ec" },
+	{ .compatible = "asus,zenbook-a14-ux3407na-ec", .data = &asus_ux3407na_ec_data },
+	{ .compatible = "asus,zenbook-a16-ux3607oa-ec", .data = &asus_ux3607oa_ec_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, asus_glymur_ec_of_match);
@@ -607,6 +768,7 @@ static struct i2c_driver asus_glymur_ec_driver = {
 		.name		= "asus-glymur-ec",
 		.of_match_table	= asus_glymur_ec_of_match,
 		.pm		= pm_sleep_ptr(&asus_glymur_ec_pm_ops),
+		.dev_groups	= asus_ec_groups,
 	},
 	.probe		= asus_glymur_ec_probe,
 	.id_table	= asus_glymur_ec_id,
