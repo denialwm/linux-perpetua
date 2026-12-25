@@ -1162,3 +1162,7 @@ EXPORT_SYMBOL_GPL(qca_set_bdaddr);
 MODULE_AUTHOR("Ben Young Tae Kim <ytkim@qca.qualcomm.com>");
 MODULE_DESCRIPTION("Bluetooth support for Qualcomm Atheros family");
 MODULE_LICENSE("GPL");
+/* QCC2072 ("orn"): patch, NVM and calibration files, any ROM version */
+MODULE_FIRMWARE("qca/ornbtfw*.tlv");
+MODULE_FIRMWARE("qca/ornnv*.bin");
+MODULE_FIRMWARE("qca/ornbcscal*.bin");
