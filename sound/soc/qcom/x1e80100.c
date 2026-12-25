@@ -2,7 +2,9 @@
 // Copyright (c) 2023, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/cleanup.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/soundwire/sdw.h>
 #include <sound/pcm.h>
@@ -12,6 +14,7 @@
 
 #include "common.h"
 #include "qdsp6/q6afe.h"
+#include "qdsp6/q6apm-lpi.h"
 #include "qdsp6/q6dsp-common.h"
 #include "sdw.h"
 
@@ -100,6 +103,13 @@ static int x1e80100_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	case TX_CODEC_DMA_TX_1:
 	case TX_CODEC_DMA_TX_2:
 	case TX_CODEC_DMA_TX_3:
+		channels->min = 1;
+		break;
+	case VA_CODEC_DMA_TX_0:
+	case VA_CODEC_DMA_TX_1:
+	case VA_CODEC_DMA_TX_2:
+		rate->min = 16000;
+		rate->max = 48000;
 		channels->min = 1;
 		break;
 	default:
@@ -196,6 +206,89 @@ static void x1e80100_add_be_ops(struct snd_soc_card *card)
 	}
 }
 
+static void x1e80100_put_lpi_node(void *data)
+{
+	of_node_put(data);
+}
+
+static bool x1e80100_va_link_has_lpi(struct snd_soc_card *card,
+				     const struct snd_soc_dai_link *va)
+{
+	struct of_phandle_args args;
+
+	if (!card->dev || !card->dev->of_node || !va->cpus || !va->num_cpus)
+		return false;
+
+	for_each_available_child_of_node_scoped(card->dev->of_node, np) {
+		struct device_node *cpu_np __free(device_node) =
+			of_get_child_by_name(np, "cpu");
+
+		if (!cpu_np)
+			continue;
+		if (of_parse_phandle_with_args(cpu_np, "sound-dai",
+					       "#sound-dai-cells", 0, &args))
+			continue;
+		if (args.np == va->cpus[0].of_node &&
+		    args.args_count == 1 && args.args[0] == va->id) {
+			of_node_put(args.np);
+			return of_property_read_bool(np, "qcom,lpi-capture");
+		}
+		of_node_put(args.np);
+	}
+
+	return false;
+}
+
+static int x1e80100_add_lpi_link(struct snd_soc_card *card)
+{
+	struct snd_soc_dai_link *links, *va = NULL;
+	struct snd_soc_dai_link_component *platform;
+	struct device_node *dais;
+	int i, ret, count = card->num_links;
+
+	for (i = 0; i < count; i++) {
+		struct snd_soc_dai_link *link = &card->dai_link[i];
+
+		if (link->no_pcm && link->id == VA_CODEC_DMA_TX_0) {
+			va = link;
+			break;
+		}
+	}
+	if (!va || !x1e80100_va_link_has_lpi(card, va))
+		return 0;
+
+	dais = of_get_compatible_child(va->platforms[0].of_node, "qcom,q6apm-dais");
+	if (!dais)
+		return 0;
+	ret = devm_add_action_or_reset(card->dev, x1e80100_put_lpi_node, dais);
+	if (ret)
+		return ret;
+
+	links = devm_kcalloc(card->dev, count + 1, sizeof(*links), GFP_KERNEL);
+	platform = devm_kzalloc(card->dev, sizeof(*platform), GFP_KERNEL);
+	if (!links || !platform)
+		return -ENOMEM;
+
+	memcpy(links, card->dai_link, count * sizeof(*links));
+	links[count] = *va;
+	platform->of_node = dais;
+	links[count].platforms = platform;
+	links[count].num_platforms = 1;
+	links[count].name = Q6APM_LPI_VA_LINK;
+	links[count].stream_name = Q6APM_LPI_VA_LINK;
+	/* Leave topology PCM IDs 0..7 and voice IDs 14..15 untouched. */
+	links[count].id = 13;
+	links[count].no_pcm = 0;
+	links[count].dynamic = 0;
+	links[count].playback_only = 0;
+	links[count].capture_only = 1;
+	links[count].be_hw_params_fixup = NULL;
+
+	card->dai_link = links;
+	card->num_links = count + 1;
+	return 0;
+}
+
 static int x1e80100_platform_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card;
@@ -222,6 +315,9 @@ static int x1e80100_platform_probe(struct platform_device *pdev)
 
 	card->driver_name = of_device_get_match_data(dev);
 	x1e80100_add_be_ops(card);
+	ret = x1e80100_add_lpi_link(card);
+	if (ret)
+		return ret;
 
 	return devm_snd_soc_register_card(dev, card);
 }
