@@ -966,8 +966,11 @@ static int mtk_mfg_read_nvmem(void *priv, unsigned int offset, void *val, size_t
 	struct mtk_mfg *mfg = priv;
 	u32 *buf = val;
 
-	if (bytes != 4)
+	if (offset || bytes != 4)
 		return -EINVAL;
+
+	/* The device is this one register of the shared memory. */
+	offset = mfg->variant->shader_present;
 
 	if (!mfg->shared_mem)
 		return -ENODEV;
@@ -1000,7 +1003,7 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
 		return dev_err_probe(dev, PTR_ERR(nvdev), "Couldn't register nvmem provider\n");
 
 	cell.name = "shader-present";
-	cell.offset = mfg->variant->shader_present;
+	cell.offset = 0;
 	cell.bytes = 4;
 	cell.np = of_get_child_by_name(dev->of_node, cell.name);
 
