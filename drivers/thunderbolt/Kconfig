@@ -75,4 +75,17 @@ config USB4_STREAM
 	  To compile this driver a module, choose M here. The module will be
 	  called thunderbolt_stream.
 
+config USB4_QCOM
+	bool "Qualcomm Glymur USB4 host router (bring-up)"
+	depends on OF && QCOM_SMEM && CLK_GLYMUR_GCC && PINCTRL && MFD_SYSCON
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on DRM_MSM
+	select DRM_DISPLAY_HELPER
+	help
+	  Platform frontend for the Qualcomm Glymur USB4 host router as
+	  captured on the Surface Laptop 8: router firmware upload, MCU
+	  startup, the line-interrupt NHI adapter and Type-C mailbox
+	  commands. Requires the board's router firmware image under
+	  /lib/firmware. Experimental.
+
 endif # USB4
