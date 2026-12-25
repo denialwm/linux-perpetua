@@ -103,6 +103,7 @@ enum qca_flags {
 	QCA_ROM_FW,
 	QCA_DEBUGFS_CREATED,
 	QCA_POWERING_OFF,
+	QCA_CRASH_REQUESTED,
 };
 
 enum qca_capabilities {
@@ -1410,6 +1411,16 @@ static int qca_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 	    get_unaligned_be16(skb->data + 2) == QCA_SSR_DUMP_HANDLE)
 		return qca_controller_memdump_event(hdev, skb);
 
+	/* The hardware error that follows a dump qca_hw_error() asked for is
+	 * part of the recovery that is running. Passed on, it would start
+	 * another one, which crashes the controller again, without end.
+	 */
+	if (skb->data[0] == HCI_EV_HARDWARE_ERROR &&
+	    test_and_clear_bit(QCA_CRASH_REQUESTED, &qca->flags)) {
+		kfree_skb(skb);
+		return 0;
+	}
+
 	return hci_recv_frame(hdev, skb);
 }
 
@@ -1957,6 +1968,7 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
 		 * collect dump.
 		 */
 		set_bit(QCA_MEMDUMP_COLLECTION, &qca->flags);
+		set_bit(QCA_CRASH_REQUESTED, &qca->flags);
 		qca_send_crashbuffer(hu);
 		qca_wait_for_dump_collection(hdev);
 	} else if (qca->memdump_state == QCA_MEMDUMP_COLLECTING) {
@@ -2013,6 +2025,7 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
 		msleep(100);
 
 		clear_bit(QCA_SSR_TRIGGERED, &qca->flags);
+		clear_bit(QCA_CRASH_REQUESTED, &qca->flags);
 		qca_ibs_enable(hu);
 
 		qca->tx_ibs_state = HCI_IBS_TX_AWAKE;
@@ -2330,6 +2343,7 @@ retry:
 		goto out;
 
 	clear_bit(QCA_SSR_TRIGGERED, &qca->flags);
+	clear_bit(QCA_CRASH_REQUESTED, &qca->flags);
 	/* The controller may ask to wake the link while setup still runs with
 	 * IBS disabled, and sends nothing until it gets the acknowledgment.
 	 */
