@@ -1953,27 +1953,30 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 
 	guard(mutex)(&pcie->reset_lock);
 
-	/* Wait for the pending transactions to be completed */
-	ret = readl_relaxed_poll_timeout(pcie->parf + PARF_STATUS, val,
-					 val & FLUSH_COMPLETED, 10,
-					 FLUSH_TIMEOUT_US);
-	if (ret) {
-		dev_err(dev, "Flush completion failed: %d\n", ret);
-		return ret;
-	}
-
-	/* Clear the FLUSH_MODE to allow the core to be reset */
 	val = readl(pcie->parf + PARF_LTSSM);
-	val |= SW_CLEAR_FLUSH_MODE;
-	writel(val, pcie->parf + PARF_LTSSM);
+	if (val & FLUSH_MODE) {
+		/* Wait for the pending transactions to be completed */
+		ret = readl_relaxed_poll_timeout(pcie->parf + PARF_STATUS, val,
+						 val & FLUSH_COMPLETED, 10,
+						 FLUSH_TIMEOUT_US);
+		if (ret) {
+			dev_err(dev, "Flush completion failed: %d\n", ret);
+			return ret;
+		}
 
-	/* Wait for the FLUSH_MODE to clear */
-	ret = readl_relaxed_poll_timeout(pcie->parf + PARF_LTSSM, val,
-					 !(val & FLUSH_MODE), 10,
-					 FLUSH_TIMEOUT_US);
-	if (ret) {
-		dev_err(dev, "Flush mode clear failed: %d\n", ret);
-		return ret;
+		/* Clear the FLUSH_MODE to allow the core to be reset */
+		val = readl(pcie->parf + PARF_LTSSM);
+		val |= SW_CLEAR_FLUSH_MODE;
+		writel(val, pcie->parf + PARF_LTSSM);
+
+		/* Wait for the FLUSH_MODE to clear */
+		ret = readl_relaxed_poll_timeout(pcie->parf + PARF_LTSSM, val,
+						 !(val & FLUSH_MODE), 10,
+						 FLUSH_TIMEOUT_US);
+		if (ret) {
+			dev_err(dev, "Flush mode clear failed: %d\n", ret);
+			return ret;
+		}
 	}
 
 	qcom_pcie_host_deinit(pp);
@@ -1998,12 +2001,14 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 
 	qcom_pcie_start_link(pci);
 
-	ret = dw_pcie_wait_for_link(pci);
-	/* This linkdown might have been a hot-unplug */
-	if (ret == -ENODEV)
-		ret = 0;
-	if (ret)
-		return ret;
+	if (!pcie->is_usb4) {
+		ret = dw_pcie_wait_for_link(pci);
+		/* This linkdown might have been a hot-unplug */
+		if (ret == -ENODEV)
+			ret = 0;
+		if (ret)
+			return ret;
+	}
 
 	dev_dbg(dev, "Root Port reset completed\n");
 
