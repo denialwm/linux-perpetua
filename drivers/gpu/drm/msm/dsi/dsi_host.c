@@ -2346,6 +2346,9 @@ static bool dsi_boot_stream_fits(struct msm_dsi_host *msm_host)
 	u32 ctrl = dsi_read(msm_host, REG_DSI_CTRL);
 	u32 total = dsi_read(msm_host, REG_DSI_TOTAL);
 
+	if (of_machine_is_compatible("oneplus,erhai"))
+		return false;
+
 	return (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	       (ctrl & DSI_CTRL_ENABLE) && (ctrl & DSI_CTRL_VID_MODE_EN) &&
 	       (total & DSI_TOTAL_V_TOTAL__MASK) >> DSI_TOTAL_V_TOTAL__SHIFT ==
@@ -2859,10 +2862,11 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 		/* The link clocks and the power are this power-on's from here. */
 		msm_dsi_host_drop_boot_stream(host);
 	} else {
-		if (msm_host->splash) {
+		if (msm_host->splash && !of_machine_is_compatible("oneplus,erhai")) {
 			msm_host->splash = false;
 			dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
 		} else {
+			msm_host->splash = false;
 			dsi_sw_reset(msm_host);
 		}
 		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
