@@ -86,6 +86,16 @@
 		regulator-boot-on;
 	};
 
+	/* Fixed amplifier supplies. VP is connected to the battery rail. */
+	cs35l41_va: cs35l41-va-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cs35l41_va";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
 	/*
 	 * The panel and its backlight run off five rails. One is a PMIC LDO
 	 * (iovdd, pm8350c_l2, wired at &mdss_dsi0/panel@0 below); the other four
@@ -163,6 +173,42 @@
 		startup-delay-us = <2000>;
 		pinctrl-0 = <&kb_vdd_default>;
 		pinctrl-names = "default";
+	};
+
+	/*
+	 * Onboard microphones: four analog MEMS mics on WCD938x AMIC1/3/4/5,
+	 * carried over SoundWire to the TX macro. Supplies/reset/micbias from
+	 * the vendor wcd938x-codec node. No headset jack, but the codec driver
+	 * still initialises MBHC and needs the button/headset thresholds to
+	 * avoid its missing-property error. Values follow sm8475-asus-ai2202;
+	 * the stock sound node has qcom,msm-mbhc-hphl-swh = 0 and
+	 * qcom,msm-mbhc-gnd-swh = 0, the normally-closed switches.
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9380-codec";
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&pm8350_s10>;
+		vdd-rxtx-supply = <&pm8350_s10>;
+		vdd-io-supply = <&pm8350_s10>;
+		vdd-mic-bias-supply = <&pm8350c_bob>;
+
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2750000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+		qcom,hphl-jack-type-normally-closed;
+		qcom,ground-jack-type-normally-closed;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000
+							 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
 	};
 
 	gpio-keys {
@@ -725,6 +771,239 @@
 	};
 };
 
+/* The two pairs of CS35L41s share the tertiary TDM bus. */
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	cs35l41_tl: speaker-amp@43 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x43>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "TL";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+
+		VA-supply = <&cs35l41_va>;
+		VP-supply = <&vph_pwr>;
+
+		reset-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <88 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cirrus_reset_tl>, <&cirrus_irq_tl>;
+
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	cs35l41_tr: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "TR";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+
+		VA-supply = <&cs35l41_va>;
+		VP-supply = <&vph_pwr>;
+
+		reset-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <63 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cirrus_reset_tr>, <&cirrus_irq_tr>;
+
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+};
+
+&i2c17 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	cs35l41_br: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BR";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+
+		VA-supply = <&cs35l41_va>;
+		VP-supply = <&vph_pwr>;
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <89 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cirrus_reset_br>, <&cirrus_irq_br>;
+
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	cs35l41_bl: speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BL";
+		cirrus,subsystem-id = "10251826";
+		cirrus,pll-source = "sclk";
+
+		VA-supply = <&cs35l41_va>;
+		VP-supply = <&vph_pwr>;
+
+		reset-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <90 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cirrus_reset_bl>, <&cirrus_irq_bl>;
+
+		cirrus,boost-peak-milliamp = <4000>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+};
+
+&sound {
+	compatible = "qcom,sm8450-sndcard";
+	model = "Xiaomi-Pad-6-Pro";
+
+	/*
+	 * Onboard-mic capture routing. Mainline wcd938x pins ADC1 to its TX
+	 * slave port1/channel0 and qcom,tx-port-mapping <1 1 2 3> lands that on
+	 * SoundWire master port 1 channel 0, which the TX macro exposes as
+	 * "TX SWR_INPUT0". MIC BIAS1 feeds AMIC1.
+	 */
+	audio-routing =
+		"AMIC1", "MIC BIAS1",
+		"TX SWR_INPUT0", "ADC1_OUTPUT";
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&tert_tdm_clk_active>, <&tert_tdm_ws_active>,
+		    <&tert_tdm_din_active>, <&tert_tdm_dout_active>;
+	pinctrl-1 = <&tert_tdm_clk_sleep>, <&tert_tdm_ws_sleep>,
+		    <&tert_tdm_din_sleep>, <&tert_tdm_dout_sleep>;
+
+	speaker-playback-dai-link {
+		link-name = "Primary Spkr Playback";
+		convert-rate = <48000>;
+		convert-channels = <4>;
+		convert-sample-format = "s24_le";
+
+		cpu {
+			sound-dai = <&q6apmbedai TERTIARY_TDM_RX_0>;
+			/*
+			 * The liuqin vendor speaker group is 48 kHz, four-channel,
+			 * 24-bit with slots 0..3 active (backend_conf.xml and the
+			 * cape resource manager both say mask 0xf).  S24_LE has a
+			 * 32-bit physical container, and q6apm accepts 16 or 32-bit
+			 * serial slots only, hence four 32-bit TDM slots.
+			 */
+			dai-tdm-slot-num = <4>;
+			dai-tdm-slot-width = <32>;
+			dai-tdm-slot-rx-mask = <1 1 1 1>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+
+		codec {
+			sound-dai = <&cs35l41_tl 0>, <&cs35l41_tr 0>,
+				    <&cs35l41_br 0>, <&cs35l41_bl 0>;
+			dai-format = "dsp_a";
+		};
+	};
+
+	mic-capture-dai-link {
+		link-name = "WCD Capture";
+
+		cpu {
+			sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+		};
+	};
+};
+
+&wsamacro {
+	status = "disabled";
+};
+
+&wsa2macro {
+	status = "disabled";
+};
+
+/* SWR pinctrl states live under the LPASS-local TLMM; it must probe first. */
+&lpass_tlmm {
+	status = "okay";
+};
+
+/*
+ * Mic chain: vamacro is the fsgen clock provider every other macro takes,
+ * rxmacro supplies the WCD938x master clock, txmacro captures. liuqin has
+ * no VA-macro DMICs.
+ */
+&vamacro {
+	qcom,driver-clock-order;
+	qcom,dmic-sample-rate = <600000>;
+	status = "okay";
+};
+
+&rxmacro {
+	qcom,driver-clock-order;
+	status = "okay";
+};
+
+&txmacro {
+	qcom,driver-clock-order;
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: wcd9380-rx@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: wcd9380-tx@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+	};
+};
+
 /*
  * Display. The panel is an 1800x2880 Novatek NT36532 driven at 120 Hz over two
  * bonded DSI links with DSC 1.1, 450x20 slices. Every number below is taken
@@ -1168,6 +1447,134 @@
 
 	cam_sensor_suspend_rst1: cam-sensor-suspend-rst1-state {
 		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/*
+	 * CS35L41 reset and INTB pins. Drive 16 / bias-disable / output-high
+	 * on reset and drive 2 / input-enable / pull-up on IRQ are the vendor
+	 * cirrus_reset_default_* and cirrus_irq_default_* states at
+	 * abl-final-fdt.dts:5185-5281.
+	 */
+	cirrus_reset_tl: cirrus-reset-tl-state {
+		pins = "gpio1";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	cirrus_irq_tl: cirrus-irq-tl-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cirrus_reset_tr: cirrus-reset-tr-state {
+		pins = "gpio3";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	cirrus_irq_tr: cirrus-irq-tr-state {
+		pins = "gpio63";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cirrus_reset_br: cirrus-reset-br-state {
+		pins = "gpio92";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	cirrus_irq_br: cirrus-irq-br-state {
+		pins = "gpio89";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cirrus_reset_bl: cirrus-reset-bl-state {
+		pins = "gpio87";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	cirrus_irq_bl: cirrus-irq-bl-state {
+		pins = "gpio90";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/*
+	 * Tertiary TDM to the CS35L41s. Function, pins and drive come from
+	 * abl-final-fdt.dts:1795-1928; sleep states are gpio + pull-down.
+	 */
+	tert_tdm_clk_active: tert-tdm-clk-active-state {
+		pins = "gpio121";
+		function = "mi2s2_sck";
+		drive-strength = <8>;
+		bias-disable;
+		output-high;
+	};
+
+	tert_tdm_clk_sleep: tert-tdm-clk-sleep-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	tert_tdm_ws_active: tert-tdm-ws-active-state {
+		pins = "gpio123";
+		function = "mi2s2_ws";
+		drive-strength = <8>;
+		bias-disable;
+		output-high;
+	};
+
+	tert_tdm_ws_sleep: tert-tdm-ws-sleep-state {
+		pins = "gpio123";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	tert_tdm_din_active: tert-tdm-din-active-state {
+		pins = "gpio122";
+		function = "mi2s2_data0";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	tert_tdm_din_sleep: tert-tdm-din-sleep-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	tert_tdm_dout_active: tert-tdm-dout-active-state {
+		pins = "gpio124";
+		function = "mi2s2_data1";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	tert_tdm_dout_sleep: tert-tdm-dout-sleep-state {
+		pins = "gpio124";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
