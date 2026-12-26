@@ -11,7 +11,6 @@
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
-#include <linux/input/s6sy79x.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/limits.h>
@@ -21,6 +20,8 @@
 #include <linux/pm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
+
+#include <drm/drm_panel.h>
 
 #define S6SY79X_SYNC_CODE		0xAA
 #define S6SY79X_MAX_EVENTS		32
@@ -94,6 +95,7 @@
 struct s6sy79x {
 	struct spi_device *spi;
 	struct input_dev *input;
+	struct drm_panel_follower panel_follower;
 	struct touchscreen_properties prop;
 	struct regulator *avdd;
 	struct gpio_desc *reset_gpio;
@@ -109,9 +111,6 @@ struct s6sy79x {
 	bool suspend_sleep;
 	bool suspended;
 };
-
-static DEFINE_MUTEX(s6sy79x_lock);
-static struct s6sy79x *s6sy79x_ts;
 
 static int s6sy79x_write(struct s6sy79x *ts, u8 cmd, const u8 *data,
 			 size_t len);
@@ -514,24 +513,33 @@ static void s6sy79x_exit_gesture_mode(struct s6sy79x *ts)
 	ts->gesture_mode = false;
 }
 
-void s6sy79x_set_display(bool on)
+static int s6sy79x_panel_enabled(struct drm_panel_follower *follower)
 {
-	struct s6sy79x *ts;
+	struct s6sy79x *ts = container_of(follower, struct s6sy79x,
+					 panel_follower);
 
-	mutex_lock(&s6sy79x_lock);
-	ts = s6sy79x_ts;
-	if (ts) {
-		ts->display_on = on;
-		if (on) {
-			if (!ts->suspend_gesture)
-				s6sy79x_exit_gesture_mode(ts);
-		} else {
-			s6sy79x_enter_gesture_mode(ts);
-		}
-	}
-	mutex_unlock(&s6sy79x_lock);
+	ts->display_on = true;
+	if (!ts->suspend_gesture)
+		s6sy79x_exit_gesture_mode(ts);
+
+	return 0;
 }
-EXPORT_SYMBOL_GPL(s6sy79x_set_display);
+
+static int s6sy79x_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct s6sy79x *ts = container_of(follower, struct s6sy79x,
+					 panel_follower);
+
+	ts->display_on = false;
+	s6sy79x_enter_gesture_mode(ts);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs s6sy79x_panel_follower_funcs = {
+	.panel_enabled = s6sy79x_panel_enabled,
+	.panel_disabling = s6sy79x_panel_disabling,
+};
 
 static int s6sy79x_probe(struct spi_device *spi)
 {
@@ -626,22 +634,17 @@ static int s6sy79x_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot enable wakeup\n");
 
-	ts->display_on = true;
-	mutex_lock(&s6sy79x_lock);
-	s6sy79x_ts = ts;
-	mutex_unlock(&s6sy79x_lock);
+	ts->display_on = !drm_is_panel_follower(dev);
+	if (drm_is_panel_follower(dev)) {
+		ts->panel_follower.funcs = &s6sy79x_panel_follower_funcs;
+		ret = devm_drm_panel_add_follower(dev, &ts->panel_follower);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot add panel follower\n");
+	}
+
 	dev_dbg(dev, "probed\n");
 	return 0;
-}
-
-static void s6sy79x_remove(struct spi_device *spi)
-{
-	struct s6sy79x *ts = spi_get_drvdata(spi);
-
-	mutex_lock(&s6sy79x_lock);
-	if (s6sy79x_ts == ts)
-		s6sy79x_ts = NULL;
-	mutex_unlock(&s6sy79x_lock);
 }
 
 static int s6sy79x_suspend(struct device *dev)
@@ -773,7 +776,6 @@ static struct spi_driver s6sy79x_driver = {
 		.pm = pm_sleep_ptr(&s6sy79x_pm_ops),
 	},
 	.probe = s6sy79x_probe,
-	.remove = s6sy79x_remove,
 };
 module_spi_driver(s6sy79x_driver);
 
