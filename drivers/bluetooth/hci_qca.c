@@ -169,6 +169,9 @@ struct qca_data {
 	struct sk_buff_head rx_memdump_q;	/* Memdump wait queue	*/
 	spinlock_t hci_ibs_lock;	/* HCI_IBS state lock	*/
 	u8 tx_ibs_state;	/* HCI_IBS transmit side power state*/
+	bool rxd_settling;	/* RXD pulse sent, controller coming up */
+	bool rxd_acked;		/* it acknowledged the pulse meanwhile */
+	ktime_t rxd_ack_time;	/* when it did */
 	u8 rx_ibs_state;	/* HCI_IBS receive side power state */
 	bool tx_vote;		/* Clock must be on for TX */
 	bool rx_vote;		/* Clock must be on for RX */
@@ -263,6 +266,7 @@ struct qca_serdev {
 	bool bdaddr_property_broken;
 	bool no_ibs;
 	bool no_deep_sleep;
+	bool rxd_wakeup;
 	bool no_host_sleep;
 	bool support_hfp_hw_offload;
 	const char *firmware_name[2];
@@ -500,6 +504,88 @@ static int send_hci_ibs_cmd(u8 cmd, struct hci_uart *hu)
 	return err;
 }
 
+/* The controller acknowledged a wake: send what waited for it. Lock held. */
+static void qca_tx_awake_locked(struct qca_data *qca)
+{
+	struct sk_buff *skb;
+
+	while ((skb = skb_dequeue(&qca->tx_wait_q)))
+		skb_queue_tail(&qca->txq, skb);
+
+	timer_delete(&qca->wake_retrans_timer);
+	mod_timer(&qca->tx_idle_timer,
+		  jiffies + msecs_to_jiffies(qca->tx_idle_delay));
+	qca->tx_ibs_state = HCI_IBS_TX_AWAKE;
+}
+
+static unsigned int qca_get_speed(struct hci_uart *hu,
+				  enum qca_speed_type speed_type);
+
+static bool qca_rxd_wakeup_enabled(struct hci_uart *hu)
+{
+	struct qca_serdev *qcadev;
+
+	if (!hu->serdev)
+		return false;
+	qcadev = serdev_device_get_drvdata(hu->serdev);
+	return qcadev && qcadev->rxd_wakeup;
+}
+
+/*
+ * A controller in deep sleep runs on its sleep clock and misses the short
+ * pulses of a wake byte at the operating speed. Hold its RX low instead: a
+ * 0x00 at 38400 baud, with flow control off, as the vendor HAL does.
+ */
+static void qca_rxd_wakeup(struct hci_uart *hu)
+{
+	u8 zero = 0;
+
+	hci_uart_set_flow_control(hu, true);
+	serdev_device_set_baudrate(hu->serdev, 38400);
+	if (serdev_device_write_buf(hu->serdev, &zero, 1) == 1)
+		serdev_device_wait_until_sent(hu->serdev, msecs_to_jiffies(10));
+	serdev_device_set_baudrate(hu->serdev, qca_get_speed(hu, QCA_OPER_SPEED));
+	hci_uart_set_flow_control(hu, false);
+}
+
+/*
+ * The pulse wakes the controller, which acknowledges it, but its receiver
+ * is not ready the moment it does: a command sent straight after the
+ * acknowledgment can go unanswered, and the controller then stops
+ * answering at all. Wait for the acknowledgment, then a little longer;
+ * without one, the wake indication follows as usual.
+ */
+#define QCA_RXD_ACK_WAIT_MS	20
+#define QCA_RXD_ACK_SETTLE_US	3000
+
+static void qca_rxd_wait_ack(struct qca_data *qca)
+{
+	ktime_t deadline = ktime_add_ms(ktime_get(), QCA_RXD_ACK_WAIT_MS);
+	unsigned long flags;
+
+	for (;;) {
+		bool acked;
+		ktime_t at;
+
+		spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+		acked = qca->rxd_acked;
+		at = qca->rxd_ack_time;
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+
+		if (acked) {
+			s64 since = ktime_us_delta(ktime_get(), at);
+
+			if (since < QCA_RXD_ACK_SETTLE_US)
+				usleep_range(QCA_RXD_ACK_SETTLE_US - since,
+					     QCA_RXD_ACK_SETTLE_US - since + 500);
+			return;
+		}
+		if (ktime_after(ktime_get(), deadline))
+			return;
+		usleep_range(500, 1000);
+	}
+}
+
 static void qca_wq_awake_device(struct work_struct *work)
 {
 	struct qca_data *qca = container_of(work, struct qca_data,
@@ -507,20 +593,48 @@ static void qca_wq_awake_device(struct work_struct *work)
 	struct hci_uart *hu = qca->hu;
 	unsigned long retrans_delay;
 	unsigned long flags;
+	bool asleep;
 
 	BT_DBG("hu %p wq awake device", hu);
 
 	if (test_bit(QCA_POWERING_OFF, &qca->flags))
 		return;
 
+	/* The controller sleeps only while neither side holds the clock */
+	asleep = !qca->tx_vote && !qca->rx_vote;
+
 	/* Vote for serial clock */
 	serial_clock_vote(HCI_IBS_TX_VOTE_CLOCK_ON, hu);
+
+	if (asleep && qca_rxd_wakeup_enabled(hu)) {
+		spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+		qca->rxd_settling = true;
+		qca->rxd_acked = false;
+		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+
+		qca_rxd_wakeup(hu);
+		qca_rxd_wait_ack(qca);
+	}
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 
 	if (test_bit(QCA_POWERING_OFF, &qca->flags)) {
+		qca->rxd_settling = false;
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
 		return;
+	}
+
+	if (qca->rxd_settling) {
+		bool acked = qca->rxd_acked;
+
+		qca->rxd_settling = false;
+		/* Awake and acknowledged: a wake indication now is one too many. */
+		if (acked && qca->tx_ibs_state == HCI_IBS_TX_WAKING) {
+			qca_tx_awake_locked(qca);
+			spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+			hci_uart_tx_wakeup(hu);
+			return;
+		}
 	}
 
 	/* Send wake indication to device */
@@ -1007,9 +1121,8 @@ static void device_want_to_sleep(struct hci_uart *hu)
  */
 static void device_woke_up(struct hci_uart *hu)
 {
-	unsigned long flags, idle_delay;
 	struct qca_data *qca = hu->priv;
-	struct sk_buff *skb = NULL;
+	unsigned long flags;
 
 	BT_DBG("hu %p woke up", hu);
 
@@ -1032,15 +1145,14 @@ static void device_woke_up(struct hci_uart *hu)
 		break;
 
 	case HCI_IBS_TX_WAKING:
-		/* Send pending packets */
-		while ((skb = skb_dequeue(&qca->tx_wait_q)))
-			skb_queue_tail(&qca->txq, skb);
-
-		/* Switch timers and change state to HCI_IBS_TX_AWAKE */
-		timer_delete(&qca->wake_retrans_timer);
-		idle_delay = msecs_to_jiffies(qca->tx_idle_delay);
-		mod_timer(&qca->tx_idle_timer, jiffies + idle_delay);
-		qca->tx_ibs_state = HCI_IBS_TX_AWAKE;
+		/* An acknowledged RXD pulse: qca_wq_awake_device() sends. */
+		if (qca->rxd_settling) {
+			if (!qca->rxd_acked)
+				qca->rxd_ack_time = ktime_get();
+			qca->rxd_acked = true;
+			break;
+		}
+		qca_tx_awake_locked(qca);
 		break;
 
 	case HCI_IBS_TX_ASLEEP:
@@ -2892,6 +3004,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	qcadev->no_ibs = device_property_read_bool(&serdev->dev, "qcom,no-inband-sleep");
 	qcadev->no_deep_sleep = device_property_read_bool(&serdev->dev,
 							  "qcom,no-deep-sleep");
+	qcadev->rxd_wakeup = device_property_read_bool(&serdev->dev,
+						       "qcom,rxd-wakeup");
 	qcadev->no_host_sleep = device_property_read_bool(&serdev->dev,
 							  "qcom,no-host-sleep");
 
