@@ -582,6 +582,12 @@
 	status = "okay";
 };
 
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8750/oneplus/dodge/cdsp.mdt",
+			"qcom/sm8750/oneplus/dodge/cdsp_dtb.mdt";
+	status = "okay";
+};
+
 &spi4 {
 	status = "okay";
 
