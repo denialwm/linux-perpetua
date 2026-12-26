@@ -20,7 +20,7 @@ soundwire@6a80000 (qcom,soundwire-v3.1.0): 'qcom,ports-offset1' is a required pr
 soundwire@6a80000 (qcom,soundwire-v3.1.0): 'qcom,ports-offset2' is a required property
 soundwire@6a80000 (qcom,soundwire-v3.1.0): Unevaluated properties are not allowed ('num-lanes', 'qcom,multi-master-mode', 'qcom,multi-master-peer' were unexpected)
 soundwire@6a80000 (qcom,soundwire-v3.1.0): qcom,multi-master-mode: b'dependent\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-soundwire@6a80000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\x07\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+soundwire@6a80000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\t\x00\x00\x00\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
 soundwire@7630000 (qcom,soundwire-v3.1.0): Unevaluated properties are not allowed ('num-lanes', 'qcom,multi-master-mode', 'qcom,multi-master-peer' were unexpected)
 soundwire@7630000 (qcom,soundwire-v3.1.0): qcom,multi-master-mode: b'primary\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
-soundwire@7630000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\x11\x00\x00\x00\x05' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+soundwire@7630000 (qcom,soundwire-v3.1.0): qcom,multi-master-peer: b'\x00\x00\x01\x13\x00\x00\x00\x05' is not of type 'object', 'integer', 'array', 'boolean', 'null'
