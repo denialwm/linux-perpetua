@@ -762,9 +762,8 @@
 	status = "okay";
 
 	/*
-	 * Reuse pipa's description rather than adding a liuqin one. Every field
-	 * of pipa_desc (drivers/gpu/drm/panel/panel-novatek-nt36532.c:442-461)
-	 * matches this unit's m81_42_02_0b: mode, porches, 120 Hz, 450x20
+	 * The liuqin panel supports 90 and 60 Hz via longer front porches.
+	 * The 120 Hz fallback matches pipa with the same porches, 450x20
 	 * slices, 2 slices per link, 8 bpc, 8 bpp, block prediction, physical
 	 * size. Its init sequence agrees with the vendor's 194-command blob in
 	 * 183 places, including the one command that encodes this panel's
@@ -789,7 +788,7 @@
 	 * DSI has no consumer for it here.
 	 */
 	panel: panel@0 {
-		compatible = "xiaomi,pipa-nt36532";
+		compatible = "xiaomi,liuqin-nt36532", "xiaomi,pipa-nt36532";
 		reg = <0>;
 
 		vddio-supply = <&pm8350c_l2>;
