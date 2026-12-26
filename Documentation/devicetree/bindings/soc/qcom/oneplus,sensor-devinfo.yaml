@@ -15,17 +15,21 @@ description:
 
 properties:
   compatible:
-    const: oneplus,sensor-devinfo
+    enum:
+      - oneplus,sensor-devinfo
+      - oneplus,sm8450-sensor-devinfo
 
   als-row-coe:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Ambient light sensor calibration coefficient.
 
 patternProperties:
-  "^(gsensor|msensor|lsensor|psensor|bsensor|ssensor|sdsensor|cctrsensor)-[0-9]+$":
+  "^(gsensor|msensor|lsensor|psensor|bsensor|ssensor|sdsensor|cctsensor|cctrsensor)-[0-9]+$":
     type: object
     additionalProperties: false
     properties:
+      decoupled-driver:
+        $ref: /schemas/types.yaml#/definitions/uint32
       sensor-name:
         $ref: /schemas/types.yaml#/definitions/uint32
       sensor-direction:
@@ -61,6 +65,52 @@ patternProperties:
       ps-saturation:
         $ref: /schemas/types.yaml#/definitions/uint32
       is-need-close-pd:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      low_step:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      high_step:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      low_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      high_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      dirty_low_step:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      dirty_high_step:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps_dirty_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps_ir_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps_adjust_min:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps_adjust_max:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      sampling_count:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      step_max:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      step_min:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      step_div:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      anti_shake_delta:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      dynamic_cali_max:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      raw2offset_radio:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      offset_max:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      offset_range_min:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      offset_range_max:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      force_cali_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      cali_jitter_limit:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      cal_offset_margin:
         $ref: /schemas/types.yaml#/definitions/uint32
       publish-sensors:
         $ref: /schemas/types.yaml#/definitions/uint32
