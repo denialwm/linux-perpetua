@@ -2979,6 +2979,14 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 			if (qcom_battmgr_oplus_host_charging(battmgr))
 				schedule_work(&battmgr->oplus_charging_work);
 			power_supply_changed(battmgr->usb_psy);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
+				if (battmgr->bat_psy)
+					power_supply_changed(battmgr->bat_psy);
+				if (battmgr->service_up)
+					mod_delayed_work(system_dfl_wq,
+							 &battmgr->oplus_poll_work,
+							 msecs_to_jiffies(2000));
+			}
 			return;
 		case NOTIF_OPLUS_TYPEC_STATE_CHANGE:
 		case NOTIF_OPLUS_POWER_ROLE_STATUS:
@@ -4447,10 +4455,22 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 
 	mutex_lock(&battmgr->lock);
 	/* SM8750 follows the firmware's OTG notifications as they come. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		want = oplus->otg_state;
-	else
+		if (want) {
+			ret = qcom_battmgr_request_property(battmgr,
+							    BATTMGR_USB_PROPERTY_GET,
+							    USB_ONLINE, 0);
+			if (ret || battmgr->usb.online) {
+				dev_info(battmgr->dev,
+					 "OTG boost skipped: external USB VBUS %s (%d)\n",
+					 ret ? "check failed" : "online", ret);
+				goto out;
+			}
+		}
+	} else {
 		want = qcom_battmgr_oplus_otg_wanted(battmgr);
+	}
 	/* OTG takes the converter from the wireless coil. */
 	if (want && battmgr->wls_boost_on) {
 		qcom_battmgr_wls_boost_off(battmgr);
