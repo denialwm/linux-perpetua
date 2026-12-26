@@ -487,13 +487,41 @@ static int nt36532_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
+/* Keep the bonded link rate fixed and vary only the vertical front porch. */
+static const struct drm_display_mode xiaomi_modes[] = {
+	{
+		DRM_MODE("1800x2880", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+			 785245, 1800, 2000, 2004, 2096, 0,
+			 2880, 2906, 2908, 3122, 0, 0),
+		.width_mm = 148,
+		.height_mm = 237,
+	}, {
+		DRM_MODE("1800x2880", DRM_MODE_TYPE_DRIVER,
+			 785245, 1800, 2000, 2004, 2096, 0,
+			 2880, 3947, 3949, 4163, 0, 0),
+		.width_mm = 148,
+		.height_mm = 237,
+	}, {
+		DRM_MODE("1800x2880", DRM_MODE_TYPE_DRIVER,
+			 785245, 1800, 2000, 2004, 2096, 0,
+			 2880, 6028, 6030, 6244, 0, 0),
+		.width_mm = 148,
+		.height_mm = 237,
+	},
+};
+
 static int nt36532_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
 	struct nt36532 *nt = to_nt36532(panel);
+	unsigned int count = nt->desc->num_modes;
 	unsigned int i;
 
-	for (i = 0; i < nt->desc->num_modes; i++) {
+	if (nt->desc->modes == xiaomi_modes &&
+	    of_device_is_compatible(panel->dev->of_node, "xiaomi,liuqin-nt36532"))
+		count = ARRAY_SIZE(xiaomi_modes);
+
+	for (i = 0; i < count; i++) {
 		struct drm_display_mode *mode;
 
 		mode = drm_mode_duplicate(connector->dev, &nt->desc->modes[i]);
@@ -507,7 +535,7 @@ static int nt36532_get_modes(struct drm_panel *panel,
 	connector->display_info.width_mm = nt->desc->modes[0].width_mm;
 	connector->display_info.height_mm = nt->desc->modes[0].height_mm;
 
-	return nt->desc->num_modes;
+	return count;
 }
 
 static const struct drm_panel_funcs nt36532_funcs = {
@@ -699,16 +727,8 @@ static const struct nt36532_desc tb373fu_tianma = {
 	.init = tb373fu_tianma_init,
 };
 
-static const struct drm_display_mode xiaomi_pipa_mode = {
-	DRM_MODE("1800x2880", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-		 785245, 1800, 2000, 2004, 2096, 0,
-		 2880, 2906, 2908, 3122, 0, 0),
-	.width_mm = 148,
-	.height_mm = 237,
-};
-
 static const struct nt36532_desc xiaomi_pipa = {
-	.modes = &xiaomi_pipa_mode,
+	.modes = xiaomi_modes,
 	.num_modes = 1,
 	.hs_rate = 998137000,
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS |
