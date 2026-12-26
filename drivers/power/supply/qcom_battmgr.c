@@ -173,6 +173,11 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define NOTIF_OPLUS_PD_SOURCECAP_DONE			0x79
 #define NOTIF_OPLUS_POWER_ROLE_STATUS			0x7d
 
+#define NOTIF_XM_PROPERTY				0x50
+#define BATTMGR_XM_PROPERTY_GET				0x50
+#define BATTMGR_XM_PROPERTY_SET				0x51
+#define XM_NIGHT_CHARGING				39
+
 #define BATTMGR_OPLUS_PROPERTY_SET			0x300
 #define BATTMGR_OPLUS_PROPERTY_GET			0x301
 #define OPLUS_USB_INPUT_CURRENT_LIMIT			5
@@ -594,9 +599,10 @@ struct qcom_battmgr {
 	/*
 	 * Charging held off while the charger stays connected: the system
 	 * runs from the charger and the battery neither charges nor drains.
-	 * Applied as a charge current limit of 0.
+	 * Applied as a charge current limit of 0 or the Xiaomi night switch.
 	 */
 	bool charge_inhibited;
+	bool xm_night_charging;
 	bool force_discharge;
 	/*
 	 * The battery fell below charge_hold_floor and has not yet climbed
@@ -682,6 +688,8 @@ static bool qcom_battmgr_property_opcode(u32 opcode)
 	case BATTMGR_USB_PROPERTY_SET:
 	case BATTMGR_WLS_PROPERTY_GET:
 	case BATTMGR_WLS_PROPERTY_SET:
+	case BATTMGR_XM_PROPERTY_GET:
+	case BATTMGR_XM_PROPERTY_SET:
 	case BATTMGR_OPLUS_PROPERTY_GET:
 	case BATTMGR_OPLUS_PROPERTY_SET:
 		return true;
@@ -1071,10 +1079,16 @@ static bool qcom_battmgr_thresholds_kept(struct qcom_battmgr *battmgr)
 	return end && end < 100;
 }
 
+static bool qcom_battmgr_host_thresholds(struct qcom_battmgr *battmgr)
+{
+	return battmgr->variant == ASUS_BATTMGR_AI2202 ||
+	       battmgr->variant == XIAOMI_BATTMGR_SM8475;
+}
+
 static bool qcom_battmgr_has_charge_hold(struct qcom_battmgr *battmgr)
 {
 	return battmgr->variant == QCOM_BATTMGR_SM8550 ||
-	       battmgr->variant == ASUS_BATTMGR_AI2202;
+	       qcom_battmgr_host_thresholds(battmgr);
 }
 
 /*
@@ -1230,7 +1244,11 @@ static int qcom_battmgr_bat_measured_update(struct qcom_battmgr *battmgr,
 		goto out_unlock;
 
 	if (battmgr->variant == XIAOMI_BATTMGR_SM8475) {
-		if (status->status == POWER_SUPPLY_STATUS_CHARGING && status->current_now < 0)
+		/* The gauge drifts by a few mA at rest while USB carries the load. */
+		if (battmgr->charge_limit.held && status->status == POWER_SUPPLY_STATUS_CHARGING &&
+		    abs(status->current_now) < 10000)
+			status->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		else if (status->status == POWER_SUPPLY_STATUS_CHARGING && status->current_now < 0)
 			status->status = POWER_SUPPLY_STATUS_DISCHARGING;
 		goto out_unlock;
 	}
@@ -1298,7 +1316,7 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	enum qcom_battmgr_unit unit = battmgr->unit;
 	int ret;
 
-	if (battmgr->variant == ASUS_BATTMGR_AI2202) {
+	if (qcom_battmgr_host_thresholds(battmgr)) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
 			val->intval = READ_ONCE(battmgr->info.charge_ctrl_start);
@@ -1387,7 +1405,8 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = battmgr->status.status;
 		/* The firmware still counts a held charge as charging. */
-		if (((READ_ONCE(battmgr->charge_inhibited) &&
+		if (battmgr->variant != XIAOMI_BATTMGR_SM8475 &&
+		    ((READ_ONCE(battmgr->charge_inhibited) &&
 		      !READ_ONCE(battmgr->hold_floor_low)) ||
 		     READ_ONCE(battmgr->threshold_hold)) &&
 		    val->intval == POWER_SUPPLY_STATUS_CHARGING)
@@ -1555,7 +1574,7 @@ static int qcom_battmgr_set_charge_control(struct qcom_battmgr *battmgr,
 		.delta_soc = cpu_to_le32(delta_soc),
 	};
 
-	if (battmgr->variant == ASUS_BATTMGR_AI2202)
+	if (qcom_battmgr_host_thresholds(battmgr))
 		return 0;
 
 	return qcom_battmgr_request(battmgr, &request, sizeof(request));
@@ -1568,6 +1587,8 @@ static int qcom_battmgr_set_charge_start_threshold(struct qcom_battmgr *battmgr,
 	u32 target_soc, delta_soc;
 	int ret;
 
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475 && !start_soc)
+		min_soc = 0;
 	start_soc = clamp(start_soc, min_soc, CHARGE_CTRL_START_THR_MAX);
 
 	mutex_lock(&battmgr->lock);
@@ -1608,7 +1629,10 @@ static int qcom_battmgr_set_charge_end_threshold(struct qcom_battmgr *battmgr, i
 	end_soc = clamp(end_soc, min_soc, CHARGE_CTRL_END_THR_MAX);
 
 	mutex_lock(&battmgr->lock);
-	if (battmgr->info.charge_ctrl_start && end_soc > battmgr->info.charge_ctrl_start)
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475 && end_soc == 100 &&
+	    !battmgr->info.charge_ctrl_start)
+		delta_soc = end_soc;
+	else if (battmgr->info.charge_ctrl_start && end_soc > battmgr->info.charge_ctrl_start)
 		delta_soc = end_soc - battmgr->info.charge_ctrl_start;
 
 	ret = qcom_battmgr_set_charge_control(battmgr, end_soc, delta_soc);
@@ -1633,7 +1657,7 @@ static int qcom_battmgr_charge_control_thresholds_init(struct qcom_battmgr *batt
 	int ret;
 	u8 en, end_soc, start_soc, delta_soc;
 
-	if (battmgr->variant == ASUS_BATTMGR_AI2202) {
+	if (qcom_battmgr_host_thresholds(battmgr)) {
 		battmgr->info.charge_ctrl_end = CHARGE_CTRL_END_THR_MAX;
 		return 0;
 	}
@@ -1719,9 +1743,15 @@ static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int b
 
 	mutex_lock(&battmgr->lock);
 	/* The hold work follows the level only while a hold is asked for. */
-	if (inhibited && battmgr->service_up &&
-	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0))
-		qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
+	if (inhibited && battmgr->service_up) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+						    BATT_CAPACITY, 0);
+		if (!ret)
+			qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
+		else if (battmgr->variant == XIAOMI_BATTMGR_SM8475)
+			goto out_unlock;
+		ret = 0;
+	}
 	was = battmgr->charge_inhibited;
 	WRITE_ONCE(battmgr->charge_inhibited, inhibited);
 	if (inhibited != was || (!force && !battmgr->force_discharge))
@@ -2910,6 +2940,10 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	if (READ_ONCE(battmgr->wls_boost_on))
 		schedule_work(&battmgr->wls_boost_work);
 
+	/* Xiaomi sends this alongside the standard battery and USB events. */
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475 && notification == NOTIF_XM_PROPERTY)
+		return;
+
 	/* The Oplus events describe the USB input; supplies of it reread it. */
 	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 	    battmgr->variant == OPLUS_BATTMGR_SM8750) {
@@ -3240,6 +3274,16 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 	}
 
 	switch (opcode) {
+	case BATTMGR_XM_PROPERTY_GET:
+	case BATTMGR_XM_PROPERTY_SET:
+		if (payload_len != sizeof(resp->intval)) {
+			battmgr->error = -ENODATA;
+			break;
+		}
+		battmgr->error = le32_to_cpu(resp->intval.result);
+		if (!battmgr->error && opcode == BATTMGR_XM_PROPERTY_GET)
+			battmgr->xm_night_charging = le32_to_cpu(resp->intval.value);
+		break;
 	case BATTMGR_BAT_PROPERTY_GET:
 		property = le32_to_cpu(resp->intval.property);
 		if ((battmgr->variant == XIAOMI_BATTMGR_SM8350 ||
@@ -3504,6 +3548,30 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 	spin_unlock_irqrestore(&battmgr->rx_lock, flags);
 }
 
+/*
+ * On M81 the battery limit takes a cooling index even though it reads
+ * back in microamps. Never write a current there. Xiaomi's night charge
+ * switch inhibits the battery charger while keeping the USB path live.
+ * Check the switch again after cable events and charger service restarts.
+ */
+static int qcom_battmgr_xm_hold(struct qcom_battmgr *battmgr, bool hold)
+{
+	int ret;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_XM_PROPERTY_GET,
+					    XM_NIGHT_CHARGING, 0);
+	if (ret && hold)
+		return ret;
+	if (ret || battmgr->xm_night_charging != hold) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_XM_PROPERTY_SET,
+						    XM_NIGHT_CHARGING, hold);
+		if (ret)
+			return ret;
+	}
+	battmgr->charge_limit.held = hold;
+	return 0;
+}
+
 /* Called with @battmgr->lock held. */
 static int qcom_battmgr_apply_charge_limit(struct qcom_battmgr *battmgr)
 {
@@ -3515,6 +3583,16 @@ static int qcom_battmgr_apply_charge_limit(struct qcom_battmgr *battmgr)
 	/* The enable worker applies the state once the service is up. */
 	if (!battmgr->service_up)
 		return 0;
+
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475) {
+		if (held) {
+			ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+							    USB_ONLINE, 0);
+			if (ret)
+				return ret;
+		}
+		return qcom_battmgr_xm_hold(battmgr, held && battmgr->usb.online);
+	}
 
 	/*
 	 * A charge current of 0 holds the charge: the input stays on and
@@ -3585,6 +3663,7 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 						    struct qcom_battmgr, hold_work);
 	struct qcom_battmgr_charge_limit *limit = &battmgr->charge_limit;
 	bool online, resend = false, changed = false, keep, thresholds;
+	bool sampled = false;
 
 	mutex_lock(&battmgr->lock);
 	/* The enable worker sends the limits when the service is back. */
@@ -3602,12 +3681,25 @@ static void qcom_battmgr_hold_worker(struct work_struct *work)
 	thresholds = qcom_battmgr_thresholds_kept(battmgr);
 	if ((battmgr->charge_inhibited || thresholds) &&
 	    !qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_CAPACITY, 0)) {
+		sampled = battmgr->status.percent <= 100;
 		if (battmgr->charge_inhibited)
 			changed = qcom_battmgr_hold_floor_follow(battmgr, battmgr->status.percent);
 		if (qcom_battmgr_threshold_follow(battmgr, battmgr->status.percent))
 			changed = true;
 	} else if (!thresholds && battmgr->threshold_hold) {
 		changed = qcom_battmgr_threshold_follow(battmgr, battmgr->status.percent);
+	}
+
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475) {
+		bool hold = online && sampled && qcom_battmgr_charge_held(battmgr);
+
+		resend = online && (thresholds || battmgr->charge_inhibited);
+		if ((hold || limit->held) && qcom_battmgr_xm_hold(battmgr, hold)) {
+			dev_err_ratelimited(battmgr->dev, "failed to update charge hold\n");
+			resend = true;
+		}
+		WRITE_ONCE(battmgr->hold_resending, resend);
+		goto out_unlock;
 	}
 
 	keep = online && (battmgr->charge_inhibited || battmgr->threshold_hold ||
@@ -3696,6 +3788,9 @@ static int qcom_battmgr_charge_limit_init(struct qcom_battmgr *battmgr)
 	struct thermal_cooling_device *cdev;
 	struct device *dev = battmgr->dev;
 	int count, i, ret;
+
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475)
+		return 0;
 
 	if (!device_property_present(dev, prop))
 		return 0;
@@ -4051,13 +4146,14 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	}
 
 	if (battmgr->charge_limit.num_levels || battmgr->charge_limit.host_ua ||
-	    battmgr->charge_inhibited || battmgr->variant == ASUS_BATTMGR_AI2202) {
+	    battmgr->charge_inhibited || qcom_battmgr_host_thresholds(battmgr)) {
 		/* A restarted firmware holds its defaults again. */
 		battmgr->charge_limit.max_ua = 0;
 		battmgr->charge_limit.applied_ua = 0;
 		battmgr->charge_limit.held = false;
-		if (battmgr->charge_limit.state || battmgr->charge_limit.host_ua ||
-		    battmgr->charge_inhibited)
+		if (battmgr->variant != XIAOMI_BATTMGR_SM8475 &&
+		    (battmgr->charge_limit.state || battmgr->charge_limit.host_ua ||
+		     battmgr->charge_inhibited))
 			qcom_battmgr_apply_charge_limit(battmgr);
 	}
 	/* And its own voltage limit. */
@@ -4066,7 +4162,7 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 
 	if (qcom_battmgr_oplus_host_charging(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->oplus_poll_work, 0);
-	if (battmgr->variant == ASUS_BATTMGR_AI2202)
+	if (qcom_battmgr_host_thresholds(battmgr))
 		mod_delayed_work(system_dfl_wq, &battmgr->hold_work, 0);
 
 	/*
@@ -5067,11 +5163,26 @@ out:
 	return ret;
 }
 
+static void qcom_battmgr_xm_release(struct qcom_battmgr *battmgr)
+{
+	if (battmgr->variant != XIAOMI_BATTMGR_SM8475)
+		return;
+
+	guard(mutex)(&battmgr->lock);
+	battmgr->charge_inhibited = false;
+	battmgr->threshold_hold = false;
+	battmgr->info.charge_ctrl_end = CHARGE_CTRL_END_THR_MAX;
+	if (battmgr->service_up && battmgr->charge_limit.held &&
+	    qcom_battmgr_xm_hold(battmgr, false))
+		dev_warn(battmgr->dev, "failed to release charge hold\n");
+}
+
 /* Fail the requests to come: the client goes away right after this. */
 static void qcom_battmgr_detach(void *data)
 {
 	struct qcom_battmgr *battmgr = data;
 
+	qcom_battmgr_xm_release(battmgr);
 	guard(mutex)(&battmgr->send_lock);
 	battmgr->detached = true;
 }
@@ -5311,7 +5422,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = &asus_ai2202_bat_psy_desc;
 		else if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 			psy_desc = &oplus_sm8750_bat_psy_desc;
-		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
+		else if (qcom_battmgr_has_charge_hold(battmgr))
 			psy_desc = &qcom_sm8550_bat_psy_desc;
 		else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
 			psy_desc = &oplus_kaanapali_bat_psy_desc;
@@ -5482,6 +5593,7 @@ static void qcom_battmgr_shutdown(struct auxiliary_device *adev)
 	if (!battmgr)
 		return;
 
+	qcom_battmgr_xm_release(battmgr);
 	if (battmgr->variant == ASUS_BATTMGR_AI2202)
 		qcom_battmgr_asus_resume_usb_input(battmgr);
 
