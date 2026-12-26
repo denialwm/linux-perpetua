@@ -326,6 +326,7 @@
 		connector@0 {
 			compatible = "usb-c-connector";
 			reg = <0>;
+			accessory-mode-audio;
 			power-role = "dual";
 			data-role = "dual";
 
@@ -725,6 +726,7 @@
 	 */
 	wcd938x: audio-codec {
 		compatible = "qcom,wcd9385-codec";
+		extcon = <&fsa4480>;
 
 		pinctrl-0 = <&wcd_default>;
 		pinctrl-names = "default";
@@ -741,10 +743,11 @@
 		qcom,micbias3-microvolt = <1800000>;
 		qcom,micbias4-microvolt = <1800000>;
 		/*
-		 * USB-C FSA4480 analog headset path has no 3.5 mm NC jack switch:
-		 * leave HPHL switch normally open (matching OnePlus Aston / ASUS
-		 * AI2202) to avoid false boot plug detection and ZDET ramp errors.
+		 * USB-C FSA4480 analog headset path: bind extcon so MBHC gates
+		 * plug detection on Type-C analog accessory mode, and match
+		 * stock FDT (qcom,msm-mbhc-hphl-swh = <0>, gnd-swh = <1>).
 		 */
+		qcom,hphl-jack-type-normally-closed;
 		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
 							  426000 426000 426000 426000>;
 		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
