@@ -47,10 +47,6 @@ properties:
               - qcom,maili-cambistmclkcc
           - const: qcom,kaanapali-cambistmclkcc
 
-  interconnects:
-    maxItems: 1
-    description: Interconnect path used to vote the camera NoC.
-
   clocks:
     items:
       - description: Camera AHB clock from GCC
