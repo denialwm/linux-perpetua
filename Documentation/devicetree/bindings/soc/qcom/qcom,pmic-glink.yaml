@@ -82,6 +82,10 @@ properties:
           - const: qcom,sm8550-pmic-glink
           - const: qcom,pmic-glink
       - items:
+          - const: oneplus,sm8450-pmic-glink
+          - const: qcom,sm8450-pmic-glink
+          - const: qcom,pmic-glink
+      - items:
           - const: oneplus,sm8750-pmic-glink
           - const: qcom,sm8750-pmic-glink
           - const: qcom,sm8550-pmic-glink
@@ -170,6 +174,12 @@ properties:
       The boost converter that OnePlus' Kaanapali charger firmware drives
       for the wireless charging coil while the phone transmits power.
 
+  qcom,no-wireless-charger:
+    type: boolean
+    description:
+      Indicates that the board has no wireless charging hardware, so the
+      battery manager should not register a wireless power supply.
+
   monitored-battery:
     description:
       The battery the charger firmware charges, for its design capacity.
@@ -179,10 +189,10 @@ properties:
     minimum: 1
     maximum: 4
     description:
-      The number of cells in series in the battery. OnePlus' Kaanapali
-      charger firmware measures one cell through the standard battery
-      properties and both in its own gauge readings, which the host then
-      reports for the pack.
+      The number of cells in series in the battery. OnePlus/OPLUS SM8450 and
+      Kaanapali charger firmwares measure one cell through the standard battery
+      properties and both in their own gauge buffer readings, which the host
+      then reports for the pack.
 
   oneplus,wireless-receiver:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -242,11 +252,21 @@ allOf:
         properties:
           compatible:
             contains:
-              const: oneplus,kaanapali-pmic-glink
+              enum:
+                - oneplus,sm8450-pmic-glink
+                - oneplus,kaanapali-pmic-glink
     then:
       properties:
         monitored-battery: false
         oneplus,series-cells: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: oneplus,kaanapali-pmic-glink
+    then:
+      properties:
         oneplus,wireless-receiver: false
         regulator-wls-boost: false
   - if:
@@ -255,6 +275,7 @@ allOf:
           compatible:
             contains:
               enum:
+                - oneplus,sm8450-pmic-glink
                 - oneplus,sm8750-pmic-glink
                 - oneplus,kaanapali-pmic-glink
     then:
