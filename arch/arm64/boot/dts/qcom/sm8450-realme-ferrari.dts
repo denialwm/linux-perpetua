@@ -1,0 +1,2431 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for Realme GT2 Pro (RMX3300 / RMX3301, codename ferrari,
+ * OPLUS project 21631), based on Qualcomm SM8450 (Waipio).
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/iio/qcom,spmi-adc7-pm8350.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pm8350b.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pmk8350.h>
+#include <dt-bindings/iio/qcom,spmi-adc7-pmr735a.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/thermal/thermal.h>
+
+#include "sm8450.dtsi"
+#include "pm8350.dtsi"
+#include "pm8350b.dtsi"
+#include "pm8350c.dtsi"
+#include "pm8450.dtsi"
+#include "pmk8350.dtsi"
+#include "pmr735a.dtsi"
+/* pmr735b (SID 5) is absent from live /sys/bus/spmi/devices on RMX3301. */
+
+/*
+ * Live /sys/firmware/fdt on RMX3301 (prjname 21631) differs from sm8450.dtsi:
+ * - cdsp_secure_heap is 1 MiB (0x80d00000..0x856fffff is usable System RAM)
+ * - adsp_mem starts at 0x85700000 (40 MiB), shifting slpi_mem to 0x87f00000 (26 MiB)
+ * - video_mem sits at 0x9fd00000 (7 MiB), where sm8450.dtsi puts rmtfs_mem
+ * - rmtfs_mem has no fixed carveout and is allocated dynamically
+ */
+/delete-node/ &cdsp_secure_heap;
+/delete-node/ &video_mem;
+/delete-node/ &adsp_mem;
+/delete-node/ &slpi_mem;
+/delete-node/ &rmtfs_mem;
+
+/ {
+	model = "Realme GT2 Pro";
+	compatible = "realme,ferrari", "qcom,sm8450";
+	chassis-type = "handset";
+
+	aliases {
+		hsuart0 = &uart20;
+		serial0 = &uart7;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * bootconfig: carry androidboot.* properties (slot_suffix,
+		 * serialno, bootdevice) passed by ABL from vendor_boot.
+		 */
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
+
+		/*
+		 * Captured live /sys/firmware/fdt from RMX3301 (project 21631):
+		 * - compatible: "qcom,waipio-mtp", "qcom,waipio", "qcom,mtp", "qcom,sm8450"
+		 * - model: "Qualcomm Technologies, Inc. Waipio MTP with PM8010,ferrari"
+		 * - bootargs contains "oplusboot.prjname=21631"
+		 *
+		 * Launched with Android 12 (first_api_level=31), so there is no
+		 * init_boot partition: ABL concatenates vendor_boot's ramdisk,
+		 * boot's ramdisk, and bootconfig into initrd.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,waipio-mtp", "qcom,sm8450";
+			stock-model = "Qualcomm Technologies, Inc. Waipio MTP with PM8010,ferrari";
+			stock-bootargs = "oplusboot.prjname=21631";
+			keep-initrd;
+		};
+
+		/*
+		 * Bootloader splash_region in live DT: 0xb8000000, size 43 MiB.
+		 * Native panel is Samsung 1440x3216 DSC command-mode
+		 * (oplus21631_samsung_1440_3216_dsc_cmd_t0), but hardware
+		 * bring-up verified ABL renders splash at 1080x2412 (1440x3216
+		 * produced 3x horizontal ghosting).
+		 */
+		framebuffer: framebuffer@b8000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xb8000000 0x0 0x2b00000>;
+			width = <1080>;
+			height = <2412>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>;
+		};
+	};
+
+	/* Goodix G7 optical UDFPS; QTEE owns the SPI bus. */
+	fingerprint {
+		compatible = "goodix,g7-udfps";
+		reset-gpios = <&tlmm 41 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8350c_l11>;
+
+		pinctrl-0 = <&fingerprint_irq_default>,
+			    <&fingerprint_reset_default>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * BLP907 2S pack: two 2500 mAh cells in series (7.74 V nominal,
+	 * 19.35 Wh / 5000 mAh single-cell equivalent). Cells in series carry
+	 * the same charge, so the pack design capacity at pack voltage is
+	 * 2500 mAh.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <2500000>;
+		energy-full-design-microwatt-hours = <19350000>;
+		constant-charge-current-max-microamp = <2000000>;
+		constant-charge-voltage-max-microvolt = <8870000>;
+		voltage-min-design-microvolt = <6700000>;
+	};
+
+	/*
+	 * Expose verified live PMIC die temperatures and board thermistors via
+	 * hwmon; omit PM8350 AMUX THM5 (rear_tof_therm, unpopulated/floating).
+	 */
+	iio-hwmon {
+		compatible = "iio-hwmon";
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>,
+			      <&pmk8350_vadc PM8350_ADC7_DIE_TEMP(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM1_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM2_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM3_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM4_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350B_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PM8350B_ADC7_AMUX_THM4_100K_PU>,
+			      <&pmk8350_vadc PMR735A_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PMR735A_ADC7_GPIO3_100K_PU>;
+	};
+
+	/*
+	 * Weighted case/skin temperature estimate built directly from verified
+	 * live VADC board thermistors (chassis/hot-pocket, skin-msm, cam-flash)
+	 * to avoid thermal-zone lock inversion and exclude floating ToF pin.
+	 */
+	case_temp: thermal-sensor-case {
+		compatible = "weighted-thermal-sensor";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM1_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM2_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM3_100K_PU(1)>;
+		io-channel-weights = <25 25 50>;
+	};
+
+	/*
+	 * Live DT gpio_keys/vol_up actually emits KEY_VOLUMEDOWN (0x72) on
+	 * pm8350@1 gpio 6 (active low), while pmk8350 pon/resin emits
+	 * KEY_VOLUMEUP (0x73).
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&vol_down_n>;
+		pinctrl-names = "default";
+
+		key-vol-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pm8350_gpios 6 GPIO_ACTIVE_LOW>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * Live DT /soc/oplus_sensor inventory written to SMEM item 130
+	 * before SLPI boot so proximity and ambient light drivers probe.
+	 */
+	oplus-sensor {
+		compatible = "oneplus,sm8450-sensor-devinfo";
+		als-row-coe = <0x6e>;
+
+		gsensor-0 {
+			sensor-name = <0x08>;
+			sensor-direction = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x00>;
+		};
+
+		msensor-0 {
+			sensor-name = <0x01>;
+			sensor-direction = <0x00>;
+			sensor-index = <0x00>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x2610 0x00 0x8b8 0x00 0xbd 0x00
+					      0x3ab 0x00 0x25ae 0x00 0x149 0x01
+					      0x16d 0x00 0x6a 0x01 0x2d05 0x00>;
+		};
+
+		lsensor-0 {
+			sensor-name = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x03>;
+			bus-number = <0x02>;
+			irq-number = <0x0e>;
+			als-type = <0x04>;
+			is-unit-device = <0x01>;
+			is-als-dri = <0x01>;
+			als-factor = <0x6e>;
+			is-als-initialed = <0x00>;
+			als-buffer-length = <0x08>;
+			para-matrix = <0x01>;
+		};
+
+		psensor-0 {
+			sensor-name = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x04>;
+			bus-number = <0x02>;
+			irq-number = <0x0e>;
+			ps-type = <0x01>;
+			parameter-number = <0x00>;
+			sensor-reg = <0x01 0x31 0xdb 0x00>;
+			low_step = <0x12c>;
+			high_step = <0x190>;
+			low_limit = <0x190>;
+			high_limit = <0x258>;
+			dirty_low_step = <0xc8>;
+			dirty_high_step = <0xfa>;
+			ps_dirty_limit = <0x3fc>;
+			ps_ir_limit = <0x1f4>;
+			ps_adjust_min = <0x00>;
+			ps_adjust_max = <0x258>;
+			sampling_count = <0x05>;
+			step_max = <0x190>;
+			step_min = <0x64>;
+			step_div = <0x5dc>;
+			anti_shake_delta = <0x46>;
+			dynamic_cali_max = <0x400>;
+			raw2offset_radio = <0x5140>;
+			offset_max = <0xfa>;
+			offset_range_min = <0xffffff01>;
+			offset_range_max = <0xff>;
+			force_cali_limit = <0x7d0>;
+			cali_jitter_limit = <0x14>;
+			cal_offset_margin = <0x50>;
+		};
+
+		ssensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x05>;
+		};
+
+		cctsensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x06>;
+			bus-number = <0x01>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+		};
+
+		cctrsensor-0 {
+			decoupled-driver = <0x01>;
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x07>;
+			bus-number = <0x04>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+			para-matrix = <0x01>;
+		};
+
+		pickup-detect {
+			sensor-type = <0x00>;
+			is-virtual-sensor;
+			is-need-prox = <0x01>;
+			prox-type = <0x00>;
+		};
+
+		lux-aod {
+			sensor-type = <0x01>;
+			is-virtual-sensor;
+			thrd-low = <0x0c>;
+			thrd-high = <0x32>;
+			als-type = <0x00>;
+		};
+
+		fp-display {
+			sensor-type = <0x03>;
+			is-virtual-sensor;
+			prox-type = <0x00>;
+		};
+
+		free-fall {
+			sensor-type = <0x04>;
+			is-virtual-sensor;
+		};
+	};
+
+	/* Battery, charger and USB-C connector state reported via ADSP GLINK. */
+	pmic_glink: pmic-glink {
+		compatible = "oneplus,sm8450-pmic-glink", "qcom,sm8450-pmic-glink",
+			     "qcom,pmic-glink";
+		monitored-battery = <&battery>;
+		oneplus,series-cells = <2>;
+		oneplus,wall-input-limit-microamp = <2000000>;
+		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
+		qcom,no-wireless-charger;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#cooling-cells = <2>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+			power-role = "dual";
+			data-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_1_dwc3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					pmic_glink_ss_in: endpoint {
+						remote-endpoint = <&usb_1_qmpphy_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+						remote-endpoint = <&fsa4480_sbu_mux>;
+					};
+				};
+			};
+		};
+	};
+
+	project-info {
+		compatible = "oneplus,project-info";
+	};
+
+	reserved-memory {
+		cdsp_secure_heap: memory@80c00000 {
+			reg = <0x0 0x80c00000 0x0 0x100000>;
+			no-map;
+		};
+
+		adsp_mem: memory@85700000 {
+			reg = <0x0 0x85700000 0x0 0x2800000>;
+			no-map;
+		};
+
+		slpi_mem: memory@87f00000 {
+			reg = <0x0 0x87f00000 0x0 0x1a00000>;
+			no-map;
+		};
+
+		video_mem: memory@9fd00000 {
+			reg = <0x0 0x9fd00000 0x0 0x700000>;
+			no-map;
+		};
+
+		rmtfs_mem: rmtfs-region {
+			compatible = "qcom,rmtfs-mem";
+			size = <0x0 0x280000>;
+			alignment = <0x0 0x10000>;
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			no-map;
+
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0xc00000>;
+			/*
+			 * fastrpc hands the whole region to the ADSP when it
+			 * probes; a reusable pool would keep lending its free
+			 * pages to Linux, which then faults writing them.
+			 */
+			no-map;
+		};
+
+		splash_mem: memory@b8000000 {
+			reg = <0x0 0xb8000000 0x0 0x2b00000>;
+			no-map;
+		};
+	};
+
+	/* SLPI sleep-state notifications (live DT qcom,smp2p-dsps / sleepstate_see). */
+	smp2p-slpi {
+		sleepstate_smp2p_out: sleepstate-ap-to-slpi {
+			qcom,entry-name = "sleepstate";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		sleepstate_smp2p_in: sleepstate-slpi-to-ap {
+			qcom,entry-name = "sleepstate_see";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_BOTH>;
+		qcom,smem-states = <&sleepstate_smp2p_out 0>;
+	};
+
+	/* OLED panel 5.5 V AVDD boost enable (live DT display_gpio_regulator@1). */
+	display_panel_avdd: display-panel-avdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "display_panel_avdd";
+		regulator-min-microvolt = <5500000>;
+		regulator-max-microvolt = <5500000>;
+
+		gpio = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	/* Touchscreen 1.8 V logic/I/O load switch (live DT enable1v8_gpio + pm8450_l4). */
+	ts_vdd_1v8: ts-vdd-1v8-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_vdd_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+
+		vin-supply = <&pm8450_l4>;
+		gpio = <&tlmm 97 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	thermal-zones {
+		skin-msm-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 0>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+
+		camera-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 1>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+
+		hot-pocket-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 2>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+
+		rear-cam-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 3>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+
+		pmr735a-pa3-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 4>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+
+		usb-conn-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
+			thermal-sensors = <&pmk8350_adc_tm 5>;
+
+			trips {
+				usb_conn_alert: usb-conn-alert {
+					temperature = <50000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				usb_conn_cut: usb-conn-cut {
+					temperature = <60000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				usb-conn-critical {
+					temperature = <75000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&usb_conn_alert>;
+					cooling-device = <&pmic_glink 0 3>;
+				};
+
+				map1 {
+					trip = <&usb_conn_cut>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+			};
+		};
+
+		case-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <5000>;
+			thermal-sensors = <&case_temp>;
+
+			trips {
+				case_warm: case-warm {
+					temperature = <43000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				case_hot: case-hot {
+					temperature = <47000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				case_very_hot: case-very-hot {
+					temperature = <52000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&case_warm>;
+					cooling-device = <&pmic_glink 0 2>;
+				};
+
+				map1 {
+					trip = <&case_hot>;
+					cooling-device = <&pmic_glink 2 3>;
+				};
+
+				map2 {
+					trip = <&case_hot>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map3 {
+					trip = <&case_hot>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map4 {
+					trip = <&case_hot>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map5 {
+					trip = <&case_very_hot>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+
+				map6 {
+					trip = <&case_very_hot>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		xo-thermal {
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmk8350_adc_tm 7>;
+
+			trips {
+				active-config0 {
+					temperature = <75000>;
+					hysteresis = <4000>;
+					type = "passive";
+				};
+			};
+		};
+	};
+
+	sound {
+		compatible = "qcom,sm8450-sndcard";
+		model = "Realme-GT2-Pro";
+
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"AMIC4", "MIC BIAS3",
+				"AMIC5", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT1", "ADC2_OUTPUT",
+				"TX SWR_INPUT0", "ADC3_OUTPUT",
+				"TX SWR_INPUT1", "ADC4_OUTPUT";
+
+		pinctrl-0 = <&tert_mi2s_active>;
+		pinctrl-names = "default";
+
+		tertiary-mi2s-playback-dai-link {
+			link-name = "Tertiary MI2S Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai TERTIARY_MI2S_RX>;
+			};
+
+			codec {
+				sound-dai = <&tfa_top>, <&tfa_bottom>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+	};
+
+	vph_pwr: vph-pwr-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * WCD9385 audio codec for analog microphones (live DT wcd938x-codec:
+	 * reset TLMM 43, pm8350_s10 digital rails, pm8350c_bob mic bias,
+	 * stock micbias voltages 1.8 / 2.7 / 1.8 / 1.8 V).
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&pm8350_s10>;
+		vdd-rxtx-supply = <&pm8350_s10>;
+		vdd-io-supply = <&pm8350_s10>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+		/*
+		 * USB-C FSA4480 analog headset path has no 3.5 mm NC jack switch:
+		 * leave HPHL switch normally open (matching OnePlus Aston / ASUS
+		 * AI2202) to avoid false boot plug detection and ZDET ramp errors.
+		 */
+		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
+							  426000 426000 426000 426000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <75000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
+	/* QCA6490 / WCN6856 Wi-Fi + Bluetooth PMU (live DT bt_qca6490 & cnss-qca6490). */
+	wcn6855-pmu {
+		compatible = "qcom,wcn6855-pmu";
+
+		pinctrl-0 = <&bt_en>, <&wlan_en>, <&xo_clk_default>;
+		pinctrl-names = "default";
+
+		wlan-enable-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+		swctrl-gpios = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		xo-clk-gpios = <&tlmm 204 GPIO_ACTIVE_HIGH>;
+
+		vddio-supply = <&pm8350_s10>;
+		vddaon-supply = <&pm8350_s11>;
+		vddpmu-supply = <&pm8350_s12>;
+		vddpmumx-supply = <&pmr735a_s2>;
+		vddpmucx-supply = <&pm8350_s11>;
+		vddrfa0p95-supply = <&pm8350_s11>;
+		vddrfa1p3-supply = <&pm8350_s12>;
+		vddrfa1p9-supply = <&pm8350c_s1>;
+		vddpcie1p3-supply = <&pm8350_s12>;
+		vddpcie1p9-supply = <&pm8350c_s1>;
+		/*
+		 * Omit vddipa-supply (pmr735a_s3): live DT manages s3e via
+		 * AOSS QMP; keep APPS RPMh from voting smpe3.
+		 */
+
+		regulators {
+			vreg_pmu_rfa_cmn_0p8: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn_0p8";
+			};
+
+			vreg_pmu_aon_0p8: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p8";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p8: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p8";
+			};
+
+			vreg_pmu_btcmx_0p8: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p8";
+			};
+
+			vreg_pmu_pcie_1p8: ldo5 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+
+			vreg_pmu_pcie_0p9: ldo6 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_rfa_0p8: ldo7 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo8 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo9 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+		};
+	};
+};
+
+/*
+ * RPMh regulator bounds taken directly from live
+ * /sys/firmware/devicetree/base/soc/rsc@17a00000/drv@2/.
+ */
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8350-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+		vdd-s11-supply = <&vph_pwr>;
+		vdd-s12-supply = <&vph_pwr>;
+
+		vdd-l1-l4-supply = <&pm8350_s11>;
+		vdd-l2-l7-supply = <&vreg_bob>;
+		vdd-l3-l5-supply = <&vreg_bob>;
+		vdd-l6-l9-l10-supply = <&pm8350_s12>;
+
+		pm8350_s10: smps10 {
+			regulator-name = "pm8350_s10";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			/* Keeps 1.8 V NXP SN100T NFC I/O powered even if WCN6856 is down. */
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm8350_s11: smps11 {
+			regulator-name = "pm8350_s11";
+			/* Live cnss-qca6490 requires 966 mV (pwrseq does not call set_voltage). */
+			regulator-min-microvolt = <966000>;
+			regulator-max-microvolt = <1104000>;
+		};
+
+		pm8350_s12: smps12 {
+			regulator-name = "pm8350_s12";
+			/* Live cnss-qca6490 requires 1.35 V. */
+			regulator-min-microvolt = <1350000>;
+			regulator-max-microvolt = <1400000>;
+		};
+
+		pm8350_l1: ldo1 {
+			regulator-name = "pm8350_l1";
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <920000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l2: ldo2 {
+			regulator-name = "pm8350_l2";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l3: ldo3 {
+			regulator-name = "pm8350_l3";
+			regulator-min-microvolt = <904000>;
+			regulator-max-microvolt = <904000>;
+		};
+
+		pm8350_l5: ldo5 {
+			regulator-name = "pm8350_l5";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <912000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l6: ldo6 {
+			regulator-name = "pm8350_l6";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l7: ldo7 {
+			regulator-name = "pm8350_l7";
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2504000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350_l9: ldo9 {
+			regulator-name = "pm8350_l9";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8350c-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+
+		vdd-l1-l12-supply = <&pm8350c_s1>;
+		vdd-l2-l8-supply = <&pm8350c_s1>;
+		vdd-l3-l4-l5-l7-l13-supply = <&vreg_bob>;
+		vdd-l6-l9-l11-supply = <&vreg_bob>;
+		vdd-l10-supply = <&pm8350_s12>;
+
+		vdd-bob-supply = <&vph_pwr>;
+
+		pm8350c_s1: smps1 {
+			regulator-name = "pm8350c_s1";
+			/* Live cnss-qca6490 requires >= 1.9 V. */
+			regulator-min-microvolt = <1900000>;
+			regulator-max-microvolt = <2024000>;
+		};
+
+		pm8350c_s10: smps10 {
+			regulator-name = "pm8350c_s10";
+			regulator-min-microvolt = <1000000>;
+			regulator-max-microvolt = <1100000>;
+		};
+
+		vreg_bob: bob {
+			regulator-name = "vreg_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		pm8350c_l1: ldo1 {
+			regulator-name = "pm8350c_l1";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350c_l2: ldo2 {
+			regulator-name = "pm8350c_l2";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8350c_l3: ldo3 {
+			regulator-name = "pm8350c_l3";
+			/* Live DT synaptics21631@4B vdd_2v8_volt = 3.008 V. */
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350c_l4: ldo4 {
+			regulator-name = "pm8350c_l4";
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		pm8350c_l5: ldo5 {
+			regulator-name = "pm8350c_l5";
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		pm8350c_l6: ldo6 {
+			regulator-name = "pm8350c_l6";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8350c_l7: ldo7 {
+			regulator-name = "pm8350c_l7";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+		};
+
+		pm8350c_l8: ldo8 {
+			regulator-name = "pm8350c_l8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8350c_l9: ldo9 {
+			regulator-name = "pm8350c_l9";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <3008000>;
+		};
+
+		pm8350c_l10: ldo10 {
+			regulator-name = "pm8350c_l10";
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+		};
+
+		pm8350c_l11: ldo11 {
+			regulator-name = "pm8350c_l11";
+			/* Fixed 3.0 V for Goodix G7 UDFPS (tee-fp does not set voltage). */
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350c_l12: ldo12 {
+			regulator-name = "pm8350c_l12";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8350c_l13: ldo13 {
+			regulator-name = "pm8350c_l13";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pm8450-rpmh-regulators";
+		qcom,pmic-id = "h";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+
+		vdd-l2-supply = <&vreg_bob>;
+		vdd-l3-supply = <&vreg_bob>;
+		vdd-l4-supply = <&vreg_bob>;
+
+		pm8450_s3: smps3 {
+			regulator-name = "pm8450_s3";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <600000>;
+		};
+
+		pm8450_l2: ldo2 {
+			regulator-name = "pm8450_l2";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <912000>;
+		};
+
+		pm8450_l3: ldo3 {
+			regulator-name = "pm8450_l3";
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <912000>;
+		};
+
+		pm8450_l4: ldo4 {
+			regulator-name = "pm8450_l4";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-3 {
+		compatible = "qcom,pmr735a-rpmh-regulators";
+		qcom,pmic-id = "e";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+
+		vdd-l1-l2-supply = <&pmr735a_s2>;
+		vdd-l3-supply = <&pmr735a_s1>;
+		vdd-l4-supply = <&pm8350c_s1>;
+		vdd-l5-l6-supply = <&pm8350c_s1>;
+		vdd-l7-bob-supply = <&vreg_bob>;
+
+		pmr735a_s1: smps1 {
+			regulator-name = "pmr735a_s1";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1296000>;
+		};
+
+		pmr735a_s2: smps2 {
+			regulator-name = "pmr735a_s2";
+			/* Live cnss-qca6490 vdd-wlan-aon-config = 1.012 V. */
+			regulator-min-microvolt = <1012000>;
+			regulator-max-microvolt = <1012000>;
+		};
+
+		/*
+		 * QCA6490 internal PA supply (stock qcom,vreg_ipa = "s3e").
+		 * Live DT range is 0.435..2.352 V; switched by wcn6855-pmu.
+		 */
+		pmr735a_s3: smps3 {
+			regulator-name = "pmr735a_s3";
+			regulator-min-microvolt = <2192000>;
+			regulator-max-microvolt = <2208000>;
+		};
+
+		pmr735a_l1: ldo1 {
+			regulator-name = "pmr735a_l1";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <800000>;
+		};
+
+		pmr735a_l2: ldo2 {
+			regulator-name = "pmr735a_l2";
+			regulator-min-microvolt = <480000>;
+			regulator-max-microvolt = <912000>;
+		};
+
+		pmr735a_l3: ldo3 {
+			regulator-name = "pmr735a_l3";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pmr735a_l4: ldo4 {
+			regulator-name = "pmr735a_l4";
+			regulator-min-microvolt = <1776000>;
+			regulator-max-microvolt = <1776000>;
+		};
+
+		pmr735a_l5: ldo5 {
+			regulator-name = "pmr735a_l5";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+		};
+
+		pmr735a_l6: ldo6 {
+			regulator-name = "pmr735a_l6";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pmr735a_l7: ldo7 {
+			regulator-name = "pmr735a_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			/* Wi-Fi and Bluetooth antenna switch supply. */
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+
+	/*
+	 * PM8010i camera PMIC (RPMh ldoi1..7). Absent from SPMI bus 0xc42d000,
+	 * so pm8010.dtsi is not included. Fixed voltages match sensor requests
+	 * because drivers like s5kjn1 do not call regulator_set_voltage().
+	 */
+	regulators-4 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "i";
+
+		pm8010i_l1: ldo1 {
+			regulator-name = "pm8010i_l1";
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l2: ldo2 {
+			regulator-name = "pm8010i_l2";
+			regulator-min-microvolt = <1056000>;
+			regulator-max-microvolt = <1056000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l3: ldo3 {
+			regulator-name = "pm8010i_l3";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l4: ldo4 {
+			regulator-name = "pm8010i_l4";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l5: ldo5 {
+			regulator-name = "pm8010i_l5";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l6: ldo6 {
+			regulator-name = "pm8010i_l6";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm8010i_l7: ldo7 {
+			regulator-name = "pm8010i_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&pm8350_l5>;
+	vdda-pll-supply = <&pm8350_l6>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&cam_main_ep>;
+			};
+		};
+
+		port@3 {
+			reg = <3>;
+
+			csiphy3_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_ultrawide_ep>;
+			};
+		};
+
+		port@4 {
+			reg = <4>;
+
+			csiphy4_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+
+		port@5 {
+			reg = <5>;
+
+			csiphy5_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0>;
+				remote-endpoint = <&cam_micro_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Rear main: Sony IMX766 (cam-sensor0, CSIPHY1 3-trio C-PHY, MCLK1, reset gpio120). */
+	camera@10 {
+		compatible = "sony,imx766";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_main_default>;
+		pinctrl-names = "default";
+
+		vio-supply = <&pm8350c_l2>;
+		vana-supply = <&pm8010i_l3>;
+		vana1-supply = <&pm8010i_l5>;
+		vdig-supply = <&pm8010i_l1>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		lens-focus = <&cam_main_lens>;
+		nvmem-cells = <&cam_main_qsc>;
+		nvmem-cell-names = "qsc";
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_main_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <537600000 626400000 708000000 1075200000 1267200000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+
+	/*
+	 * Main camera autofocus VCM: AK7377 (actuator0, cam_vaf=pm8010i_l6,
+	 * 10-bit DAC 0..1023). Note: the ROHM BU63169 OIS on RMX3301 runs
+	 * under Qualcomm SSC/SLPI (OisType=3, ois_ssc / sns_ois_system using
+	 * BMI260 gyro and pm8350c_l9 2.8 V) with no AP-side firmware blobs.
+	 */
+	cam_main_lens: camera-lens@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+
+		vdd-supply = <&pm8010i_l6>;
+		vio-supply = <&pm8350c_l2>;
+	};
+
+	/* Main camera calibration EEPROM: GT24P128C2CSLI (8-bit 0xa0 -> 7-bit 0x50). */
+	eeprom@50 {
+		compatible = "atmel,24c128";
+		reg = <0x50>;
+		label = "cam_main_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			cam_main_qsc: qsc@1e30 {
+				reg = <0x1e30 0xc00>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Rear ultrawide: Samsung S5KJN1 (cam-sensor1, CSIPHY3, MCLK2, reset gpio24). */
+	camera@10 {
+		compatible = "samsung,s5kjn1";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_uw_default>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&pm8350c_l2>;
+		vddd-supply = <&pm8350c_l10>;
+		vdda-supply = <&pm8010i_l4>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_ultrawide_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+
+	/* Ultrawide camera calibration EEPROM: FM24C256E (8-bit 0xa0 -> 7-bit 0x50). */
+	eeprom@50 {
+		compatible = "atmel,24c256";
+		reg = <0x50>;
+		label = "cam_ultrawide_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Rear microscope: GalaxyCore GC02M1B (cam-sensor3, CSIPHY5 1-lane D-PHY, MCLK3, reset gpio118). */
+	camera@37 {
+		compatible = "galaxycore,gc02m1";
+		reg = <0x37>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_micro_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&pm8010i_l4>;
+		dovdd-supply = <&pm8350c_l2>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_micro_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&csiphy5_ep>;
+			};
+		};
+	};
+
+	/* Microscope camera calibration EEPROM: FM24C64D (8-bit 0xa4 -> 7-bit 0x52). */
+	eeprom@52 {
+		compatible = "atmel,24c64";
+		reg = <0x52>;
+		label = "cam_micro_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+	};
+};
+
+&cci1_i2c1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Front: Sony IMX615 (cam-sensor2, CSIPHY4 4-lane D-PHY, MCLK4, reset gpio108). */
+	camera@10 {
+		compatible = "sony,imx615";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&pm8010i_l7>;
+		dvdd-supply = <&pm8010i_l2>;
+		dovdd-supply = <&pm8350c_l2>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <334400000 262560000 444800000 355200000 643200000>;
+				remote-endpoint = <&csiphy4_ep>;
+			};
+		};
+	};
+
+	/* Front camera calibration EEPROM: GT24P64B (8-bit 0xa8 -> 7-bit 0x54). */
+	eeprom@54 {
+		compatible = "atmel,24c64";
+		reg = <0x54>;
+		label = "cam_front_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+	};
+};
+
+/*
+ * Live DT qcom,gpii-mask on RMX3301:
+ * - gpi_dma0 (@900000): 0x7e (matches sm8450.dtsi; GPII 0 is static/reserved)
+ * - gpi_dma1 (@a00000): 0x3f (channels 0..5 only; channel 6 not for APPS)
+ * - gpi_dma2 (@800000): 0x3f (channels 0..5 only; channel 6 not for APPS)
+ */
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	dma-channel-mask = <0x3f>;
+	status = "okay";
+};
+
+&gpi_dma2 {
+	dma-channel-mask = <0x3f>;
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+
+	zap-shader {
+		firmware-name = "qcom/sm8450/ferrari/a730_zap.mbn";
+	};
+};
+
+/*
+ * Stock RMX3301 per-OPP Adreno 730 ACD levels (live DT qcom,gpu-pwrlevels).
+ * opp-317000000 and opp-220000000 are not in stock pwrlevels and remain
+ * without ACD (skipped by a6xx_gmu_acd_probe).
+ */
+&gpu_opp_table {
+	compatible = "operating-points-v2-adreno", "operating-points-v2";
+
+	opp-818000000 {
+		qcom,opp-acd-level = <0x882c5ffd>;
+	};
+
+	opp-791000000 {
+		qcom,opp-acd-level = <0x882c5ffd>;
+	};
+
+	opp-734000000 {
+		qcom,opp-acd-level = <0x882d5ffd>;
+	};
+
+	opp-640000000 {
+		qcom,opp-acd-level = <0xa82d5ffd>;
+	};
+
+	opp-599000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-545000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-492000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-421000000 {
+		qcom,opp-acd-level = <0xa82e5ffd>;
+	};
+
+	opp-350000000 {
+		qcom,opp-acd-level = <0x882f5ffd>;
+	};
+
+	opp-285000000 {
+		qcom,opp-acd-level = <0x882f5ffd>;
+	};
+};
+
+/* Live DT i2c@990000: Synaptics S3908 touchscreen at 0x4b. */
+&i2c4 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@4b {
+		compatible = "syna,s3908";
+		reg = <0x4b>;
+		panel = <&display_panel>;
+		/* Stock S3908/report_rate_game_value = <2> (high touch report rate). */
+		syna,report-rate = <2>;
+		wakeup-source;
+
+		interrupts-extended = <&tlmm 21 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&ts_vdd_1v8>;
+		avdd-supply = <&pm8350c_l3>;
+
+		pinctrl-0 = <&ts_int_active>, <&ts_reset_active>;
+		pinctrl-names = "default";
+	};
+};
+
+/* Live DT i2c@a84000/nq@28: NXP SN100T NFC controller (chipset-21631). */
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 46 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 35 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+
+		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_int_active>, <&nfc_enable_active>;
+		pinctrl-1 = <&nfc_int_suspend>, <&nfc_enable_suspend>;
+		pinctrl-names = "default", "sleep";
+	};
+};
+
+/* Live DT i2c@a94000: dual NXP TFA9874 speaker amplifiers (0x34 top, 0x35 bottom). */
+&i2c13 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	tfa_top: audio-codec@34 {
+		compatible = "nxp,tfa9874";
+		reg = <0x34>;
+		reset-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		vddd-supply = <&pm8350_s10>;
+		sound-name-prefix = "Top";
+		#sound-dai-cells = <0>;
+	};
+
+	tfa_bottom: audio-codec@35 {
+		compatible = "nxp,tfa9874";
+		reg = <0x35>;
+		reset-gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		vddd-supply = <&pm8350_s10>;
+		nxp,tdm-slot = <1>;
+		sound-name-prefix = "Bottom";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&i2c14 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* Live DT: i2c@a98000/fsa4480_new@42 (qcom,fsa4480-i2c). */
+	fsa4480: typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&pmic_glink_sbu>;
+			};
+		};
+	};
+};
+
+/*
+ * Live DT qcom,ipa@3e00000 loads ipa_fws (PAS ID 15) into ipa_gsi_region
+ * (0x8b910000, 40 KiB); ipa_fws.mdt lives alongside modem.mdt on modem_a.
+ */
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_gsi_mem>;
+	firmware-name = "qcom/sm8450/ferrari/dsp/ipa_fws.mdt";
+	status = "okay";
+};
+
+/* Live DT qcom,vidc@aa00000: VPU20 4-pipe video codec (vpu20_4v.mbn). */
+&iris {
+	firmware-name = "qcom/sm8450/ferrari/vpu20_4v.mbn";
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_mdp {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8350_l6>;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "samsung,s6e3hc3";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 3 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&pm8350c_l12>;
+		vci-supply = <&pm8350c_l13>;
+		avdd-supply = <&display_panel_avdd>;
+
+		pinctrl-0 = <&disp_reset_n_active>, <&mdp_vsync_active>;
+		pinctrl-1 = <&disp_reset_n_suspend>, <&mdp_vsync_suspend>;
+		pinctrl-names = "default", "sleep";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&pm8350_l5>;
+	status = "okay";
+};
+
+/*
+ * Live DT pcie@1c00000 matches sm8450.dtsi defaults:
+ * perst=tlmm 94, clkreq=tlmm 95, wake=tlmm 96, iommu-map 0x1c00/0x1c01.
+ */
+&pcie0 {
+	max-link-speed = <2>;
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&pm8350_l5>;
+	vdda-pll-supply = <&pm8350_l6>;
+	status = "okay";
+};
+
+&pcieport0 {
+	/* Live PCI 0000:01:00.0: 0x17cb:0x1103 (WCN6856 / ath11k_pci). */
+	wifi@0 {
+		compatible = "pci17cb,1103";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
+
+		qcom,calibration-variant = "Realme_GT2_Pro";
+	};
+};
+
+&pm8350_gpios {
+	pm8350_rear_tof_therm_default: rear-tof-therm-default-state {
+		pins = "gpio1";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		bias-high-impedance;
+	};
+
+	vol_down_n: vol-down-n-state {
+		pins = "gpio6";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		bias-pull-up;
+		input-enable;
+		power-source = <1>;
+	};
+};
+
+&pm8350_temp_alarm {
+	io-channels = <&pmk8350_vadc PM8350_ADC7_DIE_TEMP(1)>;
+	io-channel-names = "thermal";
+};
+
+/*
+ * AAC SLA0815 X-axis LRA driven by PM8350B HAP520_HV (live DT
+ * qcom,hv-haptics@f000: vibrator-type 8151, vmax 1680 mV, nominal
+ * lra-period 5882 us; factory-calibrated RMX3301 F0 ~175 Hz / 5716 us).
+ * Keep vmax at 1650 mV (50 mV step strictly below stock 1680 mV limit)
+ * and lra-period at 5715 us (5 us step matching calibrated resonance).
+ */
+&pm8350b_haptics {
+	qcom,vmax-microvolt = <1650000>;
+	qcom,click-vmax-microvolt = <3600000>;
+	qcom,lra-period-us = <5715>;
+	status = "okay";
+};
+
+&pm8350b_temp_alarm {
+	io-channels = <&pmk8350_vadc PM8350B_ADC7_DIE_TEMP>;
+	io-channel-names = "thermal";
+};
+
+/*
+ * Live DT pm8350c@2/bcl@4700: Battery Current Limiting (BCL) monitor on
+ * VPH_PWR. Preserves bootloader alarm thresholds. (PM8350B bcl@4700 has no
+ * upstream qcom,pm7250b-bcl binding yet; pm8350c_temp_alarm and
+ * pm8450_temp_alarm run stage-only from pm8350c.dtsi / pm8450.dtsi without
+ * VADC die-temp channels, matching stock live DT.)
+ */
+&pm8350c {
+	sensor@4700 {
+		compatible = "qcom,pm8350c-bcl";
+		reg = <0x4700>;
+		interrupts = <0x2 0x47 0x0 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x47 0x1 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "max-min", "critical";
+	};
+};
+
+/*
+ * Live DT qcom,flash_led@ee00 defines 4 current sinks grouped into two
+ * symmetric pairs: led_switch_0 (qcom,led-mask = <0x9>, channels <1>, <4>)
+ * and led_switch_1 (qcom,led-mask = <0x6>, channels <2>, <3>), with
+ * torch max 500 mA, flash max 1500 mA, max duration 1280 ms.
+ * Split into rear flash (led-0, pair 0x9) and microscope dual-ring fill
+ * torch (led-1, pair 0x6, torch-only capped at 200 mA; pair mapping
+ * pending daytime visual confirmation).
+ */
+&pm8350c_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = "microscope-torch";
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <2>, <3>;
+		led-max-microamp = <200000>;
+	};
+};
+
+&pmk8350_adc_tm {
+	status = "okay";
+
+	skin-msm-therm@0 {
+		reg = <0>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM1_100K_PU(1)>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	camera-therm@1 {
+		reg = <1>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM2_100K_PU(1)>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	hot-pocket-therm@2 {
+		reg = <2>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM3_100K_PU(1)>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	rear-cam-therm@3 {
+		reg = <3>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM4_100K_PU(1)>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	pmr735a-pa3-therm@4 {
+		reg = <4>;
+		io-channels = <&pmk8350_vadc PMR735A_ADC7_GPIO3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	usb-conn-therm@5 {
+		reg = <5>;
+		io-channels = <&pmk8350_vadc PM8350B_ADC7_AMUX_THM4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	xo-therm@7 {
+		reg = <7>;
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pmk8350_rtc {
+	status = "okay";
+};
+
+&pmk8350_vadc {
+	pinctrl-0 = <&pm8350_rear_tof_therm_default>, <&pmr735a_pa3_therm_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	channel@3 {
+		reg = <PMK8350_ADC7_DIE_TEMP>;
+		label = "pmk8350_die_temp";
+	};
+
+	channel@44 {
+		reg = <PMK8350_ADC7_AMUX_THM1_100K_PU>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pmk8350_xo_therm";
+	};
+
+	channel@103 {
+		reg = <PM8350_ADC7_DIE_TEMP(1)>;
+		label = "pm8350_die_temp";
+	};
+
+	channel@144 {
+		reg = <PM8350_ADC7_AMUX_THM1_100K_PU(1)>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350_msm_therm";
+	};
+
+	channel@145 {
+		reg = <PM8350_ADC7_AMUX_THM2_100K_PU(1)>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350_cam_flash_therm";
+	};
+
+	channel@146 {
+		reg = <PM8350_ADC7_AMUX_THM3_100K_PU(1)>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350_hot_pocket_therm";
+	};
+
+	channel@147 {
+		reg = <PM8350_ADC7_AMUX_THM4_100K_PU(1)>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350_wide_rfc_therm";
+	};
+
+	channel@148 {
+		reg = <PM8350_ADC7_AMUX_THM5_100K_PU(1)>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350_rear_tof_therm";
+	};
+
+	channel@303 {
+		reg = <PM8350B_ADC7_DIE_TEMP>;
+		label = "pm8350b_die_temp";
+	};
+
+	channel@347 {
+		reg = <PM8350B_ADC7_AMUX_THM4_100K_PU>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pm8350b_usb_conn_therm";
+	};
+
+	channel@403 {
+		reg = <PMR735A_ADC7_DIE_TEMP>;
+		label = "pmr735a_die_temp";
+	};
+
+	channel@44c {
+		reg = <PMR735A_ADC7_GPIO3_100K_PU>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pmr735a_pa3_therm";
+	};
+};
+
+&pmr735a_gpios {
+	pmr735a_pa3_therm_default: pa3-therm-default-state {
+		pins = "gpio3";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		bias-high-impedance;
+	};
+};
+
+&pmr735a_temp_alarm {
+	io-channels = <&pmk8350_vadc PMR735A_ADC7_DIE_TEMP>;
+	io-channel-names = "thermal";
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEUP>;
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+/*
+ * DSP firmware lives on the phone's own modem partition, mounted under
+ * qcom/sm8450/ferrari/dsp by early userspace.
+ */
+&remoteproc_adsp {
+	firmware-name = "qcom/sm8450/ferrari/dsp/adsp.mdt";
+	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+	};
+};
+
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8450/ferrari/dsp/cdsp.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8450/ferrari/dsp/modem.mdt";
+	status = "okay";
+};
+
+&remoteproc_slpi {
+	firmware-name = "qcom/sm8450/ferrari/dsp/slpi.mdt";
+	status = "okay";
+};
+
+/* RX SoundWire: WCD9385 RX slave (live DT wcd938x-rx-slave, 0x1170224). */
+&swr1 {
+	/* Reset the bus on resume to avoid clock stop deprepare timeouts (-110). */
+	qcom,no-clock-stop;
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+/* TX SoundWire: WCD9385 TX slave (live DT wcd938x-tx-slave, 0x1170223). */
+&swr2 {
+	/* Reset the bus on resume to avoid clock stop deprepare timeouts (-110). */
+	qcom,no-clock-stop;
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+	};
+};
+
+&tlmm {
+	/* Keep TZ-protected fingerprint/secure QUP GPIOs untouched. */
+	gpio-reserved-ranges = <28 4>, <36 4>;
+
+	bt_en: bt-en-state {
+		pins = "gpio81";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio104";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio108";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_main_default: cam-main-default-state {
+		mclk-pins {
+			pins = "gpio101";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio120";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_micro_default: cam-micro-default-state {
+		mclk-pins {
+			pins = "gpio103";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio118";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_uw_default: cam-uw-default-state {
+		mclk-pins {
+			pins = "gpio102";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio24";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	disp_reset_n_active: disp0-reset-n-active-state {
+		pins = "gpio3";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	disp_reset_n_suspend: disp0-reset-n-suspend-state {
+		pins = "gpio3";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fingerprint_irq_default: fingerprint-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fingerprint_reset_default: fingerprint-reset-default-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	mdp_vsync_active: mdp-vsync-active-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdp_vsync_suspend: mdp-vsync-suspend-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_enable_active: nfc-enable-active-state {
+		pins = "gpio34", "gpio35", "gpio45";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_enable_suspend: nfc-enable-suspend-state {
+		pins = "gpio34", "gpio35", "gpio45";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_int_active: nfc-int-active-state {
+		pins = "gpio46";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_int_suspend: nfc-int-suspend-state {
+		pins = "gpio46";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	qup_uart20_sleep: qup-uart20-sleep-state {
+		cts-pins {
+			pins = "gpio76";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		rts-pins {
+			pins = "gpio77";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio78";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio79";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	tert_mi2s_active: tert-mi2s-active-state {
+		sck-pins {
+			pins = "gpio121";
+			function = "mi2s2_sck";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "mi2s2_data1";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio123";
+			function = "mi2s2_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio43";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
+	wlan_en: wlan-en-state {
+		pins = "gpio80";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	xo_clk_default: xo-clk-state {
+		pins = "gpio204";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+};
+
+&uart7 {
+	status = "okay";
+};
+
+&uart20 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart20_default>;
+	pinctrl-1 = <&qup_uart20_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn6855-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+/* Live DT ufshc@1d84000: Samsung KLUEG8UHDC-B0E1 256 GB UFS 3.1. */
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
+
+	vcc-supply = <&pm8350_l7>;
+	vcc-max-microamp = <1100000>;
+	vccq-supply = <&pm8350_l9>;
+	vccq-max-microamp = <1200000>;
+
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&pm8350_l5>;
+	vdda-pll-supply = <&pm8350_l6>;
+	status = "okay";
+};
+
+&usb_1 {
+	/* A device port until the connector's partner says otherwise. */
+	role-switch-default-mode = "peripheral";
+	status = "okay";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pmic_glink_hs_in>;
+};
+
+/* Live DT hsphy@88e3000 (qcom,usb-hsphy-snps-femto). */
+&usb_1_hsphy {
+	vdda-pll-supply = <&pm8350_l5>;
+	vdda18-supply = <&pm8350c_l1>;
+	vdda33-supply = <&pm8350_l2>;
+	status = "okay";
+};
+
+/* Live DT ssphy@88e8000 (qcom,usb-ssphy-qmp-dp-combo). */
+&usb_1_qmpphy {
+	vdda-phy-supply = <&pm8350_l1>;
+	vdda-pll-supply = <&pm8350_l6>;
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pmic_glink_ss_in>;
+};
+
+/* fsgen clock provider for LPASS RX/TX macros; no VA DMICs fitted. */
+&vamacro {
+	qcom,dmic-sample-rate = <600000>;
+	status = "okay";
+};
+
+/* Speaker amplifiers are I2C TFA9874 on i2c13; keep WSA macros disabled. */
+&wsa2macro {
+	status = "disabled";
+};
+
+&wsamacro {
+	status = "disabled";
+};
+
