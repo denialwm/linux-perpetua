@@ -1257,6 +1257,7 @@ properties:
 
       - items:
           - enum:
+              - oneplus,dodge
               - oneplus,erhai
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
