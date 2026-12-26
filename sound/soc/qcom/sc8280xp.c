@@ -757,8 +757,8 @@ static int sc8280xp_add_lpi_link(struct snd_soc_card *card)
 	links[count].num_platforms = 1;
 	links[count].name = Q6APM_LPI_VA_LINK;
 	links[count].stream_name = Q6APM_LPI_VA_LINK;
-	/* Leave topology PCM IDs 0..7 and voice IDs 14..15 untouched. */
-	links[count].id = 13;
+	/* Leave topology PCM IDs 0..7 and voice IDs 13..15 untouched. */
+	links[count].id = 12;
 	links[count].no_pcm = 0;
 	links[count].dynamic = 0;
 	links[count].playback_only = 0;
