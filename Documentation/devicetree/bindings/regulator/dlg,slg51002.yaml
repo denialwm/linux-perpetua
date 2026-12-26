@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/dlg,slg51002.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Dialog Semiconductor SLG51002 Voltage Regulator
+
+description: |
+  The SLG51002 is a camera power management IC with eight LDOs and four
+  switches, controlled over I2C. Two LDOs share the first input supply and
+  the others have one each; the switches take the supplies of the rails they
+  pass on.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+properties:
+  compatible:
+    const: dlg,slg51002
+
+  reg:
+    maxItems: 1
+
+  dlg,cs-gpios:
+    maxItems: 1
+    description: The GPIO that holds the chip awake (its chip select).
+
+  vin1-2-supply:
+    description: Input supply for ldo1 and ldo2.
+
+  vin3-supply:
+    description: Input supply for ldo3.
+
+  vin4-supply:
+    description: Input supply for ldo4.
+
+  vin5-supply:
+    description: Input supply for ldo5.
+
+  vin6-supply:
+    description: Input supply for ldo6.
+
+  vin7-supply:
+    description: Input supply for ldo7.
+
+  vin8-supply:
+    description: Input supply for ldo8.
+
+  regulators:
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      "^ldo[1-8]$":
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+
+        required:
+          - regulator-name
+
+      "^sw[1-4]$":
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+
+        required:
+          - regulator-name
+
+required:
+  - compatible
+  - reg
+  - dlg,cs-gpios
+  - regulators
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        pmic@75 {
+            compatible = "dlg,slg51002";
+            reg = <0x75>;
+            dlg,cs-gpios = <&pmic_2_gpio 0 GPIO_ACTIVE_HIGH>;
+            vin1-2-supply = <&pp3200_bb_cam>;
+            vin3-supply = <&pp3200_bb_cam>;
+            vin4-supply = <&pp3200_bb_cam>;
+            vin5-supply = <&pp3200_bb_cam>;
+            vin6-supply = <&pp1300_cam>;
+            vin7-supply = <&pp1300_cam>;
+            vin8-supply = <&pp1300_cam>;
+
+            regulators {
+                ldo1 {
+                    regulator-name = "vdda_main";
+                    regulator-min-microvolt = <2850000>;
+                    regulator-max-microvolt = <2850000>;
+                };
+
+                ldo4 {
+                    regulator-name = "vdd_main_af";
+                    regulator-min-microvolt = <2900000>;
+                    regulator-max-microvolt = <2900000>;
+                };
+
+                ldo6 {
+                    regulator-name = "vddd_uw";
+                    regulator-min-microvolt = <1100000>;
+                    regulator-max-microvolt = <1100000>;
+                };
+
+                sw3 {
+                    regulator-name = "cam_sw3";
+                };
+            };
+        };
+    };
+...

@@ -40,6 +40,17 @@ config PHY_GS101_PCIE
 	  controller driver configures through the generic PHY framework.
 	  Say Y or M here if you enable the gs101 PCIe controller.
 
+config PHY_GS201_MIPI_DCPHY
+	tristate "Google gs201 MIPI DC-PHY receiver driver"
+	depends on OF && (ARCH_EXYNOS || COMPILE_TEST)
+	depends on EXYNOS_PMU || COMPILE_TEST
+	select GENERIC_PHY
+	select GENERIC_PHY_MIPI_DPHY
+	help
+	  Enable support for the receive side of the MIPI DC-PHY of the
+	  Google gs201 (Tensor G2) SoC, used by its CSIS camera receiver.
+	  D-PHY only.
+
 config PHY_SAMSUNG_UFS
 	tristate "Exynos SoC series UFS PHY driver"
 	depends on OF && (ARCH_EXYNOS || COMPILE_TEST)
