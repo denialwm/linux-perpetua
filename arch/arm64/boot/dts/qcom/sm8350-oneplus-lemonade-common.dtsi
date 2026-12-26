@@ -417,27 +417,7 @@
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
 
-	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
-	wake-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
-
 	status = "okay";
-
-	pcie@0 {
-		wifi@0 {
-			compatible = "pci17cb,1103";
-			reg = <0x10000 0x0 0x0 0x0 0x0>;
-
-			vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
-			vddaon-supply = <&vreg_pmu_aon_0p8>;
-			vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
-			vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
-			vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
-			vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
-			vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
-			vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
-			vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
-		};
-	};
 };
 
 &pcie0_phy {
@@ -445,6 +425,26 @@
 	vdda-pll-supply = <&pm8350_l6>;
 
 	status = "okay";
+};
+
+&pcie0_port0 {
+	reset-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
+	wake-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+
+	wifi@0 {
+		compatible = "pci17cb,1103";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
+	};
 };
 
 &pm8350_gpios {
