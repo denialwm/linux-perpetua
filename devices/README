@@ -17,6 +17,8 @@ devices/<codename>/ describes one device, named by its codename:
                    vendor  the SoC vendor's configuration fragment
                    soc     the SoC's configuration fragment
                    boot    the boot chain, see "Booting" below
+                 and, once the device works, optionally:
+                   hardening=yes   see "Hardening" below
   kernel.config  the device's own configuration fragment. It sets
                  CONFIG_BUILTIN_DTB_NAME to the device tree of the device
                  and enables the drivers of its own components.
@@ -35,6 +37,7 @@ devices/config merges, in order:
   arch/arm64/configs/mobile.config        every phone and tablet
   arch/arm64/configs/<vendor>.config      for example qcom.config
   arch/arm64/configs/<soc>.config         for example kaanapali.config
+  arch/arm64/configs/mobile-hardening.config   with hardening=yes only
   devices/<codename>/kernel.config        the device
 
 A later fragment overrides an earlier one. mobile.config turns every
@@ -60,6 +63,36 @@ the others.
 
   ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
   make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
+
+
+Hardening
+---------
+
+arch/arm64/configs/mobile-hardening.config turns on the kernel's own
+defences: bounds checks on copies, a hardened heap, memory zeroed when it is
+allocated, a random stack offset per system call and restricted tracing. The
+fragment says what each option does. It is off unless devices/<codename>/device
+says
+
+  hardening=yes
+
+Leave it off during bring-up. These options turn driver bugs that went
+unnoticed into warnings and panics, which is what they are for, but on a
+device that does not work yet they hide the problem being looked for behind
+others.
+
+Turning it on is the maintainer's decision, and a device is complete without
+it. It is recommended once the device works and people use it every day:
+
+1. Add the line, build, and go through the features that worked before.
+   Read the kernel log for new warnings ("detected buffer overflow",
+   "field-spanning write", "list_add corruption", "Kernel memory exposure
+   attempt").
+2. Fix a driver they point at. The bug was there before.
+3. Until it is fixed, the device may turn that one option off in its
+   kernel.config, which is merged last, with a comment that says why.
+
+Whoever builds a kernel for their own device adds or removes the same line.
 
 
 Build output

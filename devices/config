@@ -3,6 +3,7 @@
 #
 # Writes the kernel configuration of DEVICE to OBJDIR/.config: defconfig
 # merged with the mobile, vendor, SoC and device fragments, in that order.
+# A device with hardening=yes gets mobile-hardening.config before its own.
 # Fails when Kconfig drops a value that a fragment asks for, for example
 # because of a missing dependency. --fragments only lists the files merged.
 #
@@ -22,12 +23,20 @@ if [ ! -f "devices/$device/device" ]; then
 	echo "devices/config: unknown device $device" >&2
 	exit 1
 fi
-vendor= soc=
+vendor= soc= hardening=
 . "./devices/$device/device"
+case $hardening in
+yes) hardening=arch/arm64/configs/mobile-hardening.config ;;
+'') ;;
+*)
+	echo "devices/config: $device: hardening is yes or not set, not $hardening" >&2
+	exit 1
+	;;
+esac
 
 set -- arch/arm64/configs/defconfig arch/arm64/configs/mobile.config \
 	"arch/arm64/configs/$vendor.config" "arch/arm64/configs/$soc.config" \
-	"devices/$device/kernel.config"
+	${hardening:+"$hardening"} "devices/$device/kernel.config"
 if [ -n "$list" ]; then
 	printf '%s\n' "$@"
 	exit
