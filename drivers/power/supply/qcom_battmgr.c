@@ -169,9 +169,12 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define NOTIF_OPLUS_TYPEC_STATE_CHANGE			0x55
 #define NOTIF_OPLUS_PLUGIN_IRQ				0x57
 #define NOTIF_OPLUS_APSD_DONE				0x58
+/* Observed on SM8750: 0x64 correlates with USB/Type-C detach, 0x7f with attach/charger updates. */
+#define NOTIF_OPLUS_SM8750_DETACH_EVENT			0x64
 #define NOTIF_OPLUS_UFCS_DISABLE_MOS			0x73
 #define NOTIF_OPLUS_PD_SOURCECAP_DONE			0x79
 #define NOTIF_OPLUS_POWER_ROLE_STATUS			0x7d
+#define NOTIF_OPLUS_SM8750_CHARGER_STATE_UPDATE		0x7f
 
 #define NOTIF_XM_PROPERTY				0x50
 #define BATTMGR_XM_PROPERTY_GET				0x50
@@ -2988,6 +2991,18 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 				schedule_work(&battmgr->oplus_cid_work);
 			return;
 		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
+			return;
+		case NOTIF_OPLUS_SM8750_DETACH_EVENT:
+		case NOTIF_OPLUS_SM8750_CHARGER_STATE_UPDATE:
+			if (battmgr->usb_psy)
+				power_supply_changed(battmgr->usb_psy);
+			if (battmgr->bat_psy)
+				power_supply_changed(battmgr->bat_psy);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8750 &&
+			    battmgr->service_up)
+				mod_delayed_work(system_dfl_wq,
+						 &battmgr->oplus_poll_work,
+						 msecs_to_jiffies(2000));
 			return;
 		}
 	}
