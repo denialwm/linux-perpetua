@@ -784,9 +784,16 @@ static void qcom_usb4_host_reset_pcie(struct qcom_usb4_host *host)
 		if (rp->subordinate && !list_empty(&rp->subordinate->devices))
 			continue;
 
+		ret = pm_runtime_resume_and_get(&rp->dev);
+		if (ret < 0) {
+			dev_warn(host->dev, "failed to resume PCIe root port: %d\n", ret);
+			continue;
+		}
+
 		ret = pci_save_state(rp);
 		if (ret) {
 			dev_warn(host->dev, "failed to save PCIe root port state: %d\n", ret);
+			pm_runtime_put(&rp->dev);
 			continue;
 		}
 
@@ -795,6 +802,8 @@ static void qcom_usb4_host_reset_pcie(struct qcom_usb4_host *host)
 			dev_warn(host->dev, "PCIe root port reset failed: %d\n", ret);
 		else
 			pci_restore_state(rp);
+
+		pm_runtime_put(&rp->dev);
 	}
 	pci_unlock_rescan_remove();
 }
