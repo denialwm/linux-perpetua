@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/phy/phy.h>
@@ -132,6 +133,9 @@ static u8 csiphy_get_bpp(const struct csiphy_format_info *formats,
 	return formats[0].bpp;
 }
 
+static bool __printf(2, 3)
+csiphy_match_clock_name(const char *clock_name, const char *format, ...);
+
 /*
  * csiphy_set_clock_rates_legacy - Calculate and set clock rates on CSIPHY module
  * @csiphy: CSIPHY device
@@ -156,8 +160,18 @@ static int csiphy_set_clock_rates_legacy(struct csiphy_device *csiphy)
 		struct camss_clock *clock = &csiphy->clock[i];
 
 		if (csiphy->rate_set[i]) {
-			u64 min_rate = link_freq / 4;
+			bool is_timer = csiphy_match_clock_name(clock->name,
+								"csiphy%d_timer",
+								csiphy->id);
+			u64 min_rate;
 			long round_rate;
+
+			if (cphy && !is_timer && num_lanes && bpp)
+				min_rate = div_u64((u64)link_freq * 2 *
+						   num_lanes * 16,
+						   7 * bpp * 4);
+			else
+				min_rate = link_freq / 4;
 
 			camss_add_clock_margin(&min_rate);
 

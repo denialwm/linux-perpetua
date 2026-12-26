@@ -1443,6 +1443,8 @@ patternProperties:
     description: Raystar Optronics, Inc.
   "^rda,.*":
     description: Unisoc Communications, Inc.
+  "^realme,.*":
+    description: Realme Chongqing Mobile Telecommunications Corp., Ltd.
   "^realtek,.*":
     description: Realtek Semiconductor Corp.
   "^relfor,.*":

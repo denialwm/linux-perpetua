@@ -1,0 +1,5 @@
+# Realme GT2 Pro
+name='Realme GT2 Pro'
+vendor=qcom
+soc=sm8450
+boot=android-gki

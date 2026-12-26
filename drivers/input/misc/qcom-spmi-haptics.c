@@ -94,6 +94,8 @@
 #define FIFO_INIT_FILL			320
 
 #define HAPTICS_AUTOSUSPEND_MS		1000
+#define HAPTICS_CLICK_MAX_MS		25
+#define HAPTICS_FIFO_CLICK_MAX_MS	100
 
 /*
  * FF_CUSTOM data layout (custom_data[] of type s16):
@@ -259,6 +261,7 @@ struct qcom_haptics {
 	const struct qcom_haptics_hw *hw;
 	u32 t_lra_us;
 	u32 vmax_mv;
+	u32 click_vmax_mv;
 	u32 fifo_len;
 	atomic_t gain;
 	struct work_struct gain_work;
@@ -544,7 +547,7 @@ static int haptics_start_direct_play(struct qcom_haptics *h, int effect_id)
 	if (err)
 		return err;
 
-	err = haptics_set_vmax(h, haptics_gain_scaled_vmax(h, h->vmax_mv));
+	err = haptics_set_vmax(h, haptics_gain_scaled_vmax(h, eff->vmax_mv ?: h->vmax_mv));
 	if (err)
 		return err;
 
@@ -977,7 +980,8 @@ static int haptics_upload_effect(struct input_dev *dev,
 		priv->amplitude = (u8)mult_frac(level, 255, 0x7FFF);
 		priv->length_ms = effect->replay.length;
 		priv->mode = HAPTICS_DIRECT_PLAY;
-		priv->vmax_mv = h->vmax_mv;
+		priv->vmax_mv = (priv->length_ms && priv->length_ms <= HAPTICS_CLICK_MAX_MS) ?
+				h->click_vmax_mv : h->vmax_mv;
 		return 0;
 
 	case FF_PERIODIC: {
@@ -992,7 +996,8 @@ static int haptics_upload_effect(struct input_dev *dev,
 			priv->amplitude = (u8)mult_frac(level, 255, 0x7FFF);
 			priv->length_ms = effect->replay.length;
 			priv->mode = HAPTICS_DIRECT_PLAY;
-			priv->vmax_mv = h->vmax_mv;
+			priv->vmax_mv = (priv->length_ms && priv->length_ms <= HAPTICS_CLICK_MAX_MS) ?
+					h->click_vmax_mv : h->vmax_mv;
 			return 0;
 		}
 
@@ -1053,6 +1058,11 @@ static int haptics_upload_effect(struct input_dev *dev,
 		priv->length_ms = DIV_ROUND_UP_ULL(length_us, USEC_PER_MSEC);
 		if (effect->replay.length)
 			priv->length_ms = min_t(u64, priv->length_ms, effect->replay.length);
+
+		if (!priv->vmax_mv && priv->length_ms <= HAPTICS_CLICK_MAX_MS)
+			priv->vmax_mv = h->click_vmax_mv;
+		else if (priv->vmax_mv && priv->length_ms > HAPTICS_FIFO_CLICK_MAX_MS)
+			priv->vmax_mv = min(priv->vmax_mv, h->vmax_mv);
 
 		priv->mode = HAPTICS_FIFO;
 
@@ -1218,6 +1228,11 @@ static int qcom_haptics_probe(struct platform_device *pdev)
 		return dev_err_probe(h->dev, ret, "missing qcom,vmax-microvolt\n");
 
 	h->vmax_mv = clamp(vmax_uv / 1000, (u32)VMAX_STEP_MV, (u32)VMAX_MV_MAX);
+
+	if (!device_property_read_u32(h->dev, "qcom,click-vmax-microvolt", &vmax_uv))
+		h->click_vmax_mv = clamp(vmax_uv / 1000, h->vmax_mv, (u32)VMAX_MV_MAX);
+	else
+		h->click_vmax_mv = h->vmax_mv;
 
 	ret = haptics_config_lra_period(h);
 	if (ret)

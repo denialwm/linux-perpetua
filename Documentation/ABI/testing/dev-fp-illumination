@@ -52,3 +52,8 @@ Description:
                 (DBV 0x0ffe) for the whole panel, as stock does: this panel
                 has no local commands, so the compositor dims around the
                 sensor. The backlight level is restored on disable, 3000 ms.
+
+                samsung,s6e3hc3: the factory fingerprint HBM command set
+                (WRCTRLD 0xe0, emission duty, and DBV 0x0fff) for the whole
+                panel with normal-mode and backlight restoration on disable,
+                30000 ms.

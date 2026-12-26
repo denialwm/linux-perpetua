@@ -76,6 +76,7 @@ obj-$(CONFIG_VIDEO_IMX519) += imx519.o
 obj-$(CONFIG_VIDEO_IMX576) += imx576.o
 obj-$(CONFIG_VIDEO_IMX582) += imx582.o
 obj-$(CONFIG_VIDEO_IMX586) += imx586.o
+obj-$(CONFIG_VIDEO_IMX615) += imx615.o
 obj-$(CONFIG_VIDEO_IMX663) += imx663.o
 obj-$(CONFIG_VIDEO_IMX678) += imx678.o
 obj-$(CONFIG_VIDEO_IMX709) += imx709.o

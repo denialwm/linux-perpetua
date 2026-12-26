@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -555,13 +556,27 @@ static int csid_set_clock_rates(struct csid_device *csid)
 
 	for (i = 0; i < csid->nclocks; i++) {
 		struct camss_clock *clock = &csid->clock[i];
+		bool scale_clock = !strcmp(clock->name, "csi0") ||
+				   !strcmp(clock->name, "csi1") ||
+				   !strcmp(clock->name, "csi2") ||
+				   !strcmp(clock->name, "csi3") ||
+				   (clock->nfreqs > 1 &&
+				    (!strcmp(clock->name, "csid") ||
+				     !strcmp(clock->name, "csiphy_rx") ||
+				     !strcmp(clock->name, "csid_csiphy_rx") ||
+				     !strcmp(clock->name, "vfe_lite_csid") ||
+				     !strcmp(clock->name, "vfe_lite_cphy_rx")));
 
-		if (!strcmp(clock->name, "csi0") ||
-		    !strcmp(clock->name, "csi1") ||
-		    !strcmp(clock->name, "csi2") ||
-		    !strcmp(clock->name, "csi3")) {
-			u64 min_rate = link_freq / 4;
+		if (scale_clock) {
+			u64 min_rate;
 			long rate;
+
+			if (cphy && csid->phy.lane_cnt && fmt->bpp)
+				min_rate = div_u64((u64)link_freq * 2 *
+						   csid->phy.lane_cnt * 16,
+						   7 * fmt->bpp * 4);
+			else
+				min_rate = link_freq / 4;
 
 			camss_add_clock_margin(&min_rate);
 

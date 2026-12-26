@@ -50,6 +50,15 @@ properties:
   vdig-supply:
     description: Digital core voltage supply (1.1 V).
 
+  nvmem-cells:
+    description:
+      The camera module's quad sensitivity correction data, 3072 bytes the
+      sensor needs to read out its quad Bayer array without binning.
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: qsc
+
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base
     additionalProperties: false
