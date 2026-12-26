@@ -107,13 +107,13 @@
 		io-channels = <&pm7250b_adc ADC5_VBAT_SNS>,
 			      <&pm7250b_adc ADC5_BAT_THERM_100K_PU>;
 		io-channel-names = "vbat", "batt-therm";
-		qcom,charger = <&pm7250b_charger>;
+		power-supplies = <&pm7250b_charger>;
 		monitored-battery = <&battery_info>;
 		qcom,cos-battery = <&battery_info_cos>;
 		nvmem-cells = <&battery_gpn>, <&battery_cell>,
 			      <&battery_minf>, <&battery_cntb>;
 		nvmem-cell-names = "gpn", "cell", "minf", "cntb";
-		qcom,qg-base = <0x4800>;
+		google,qgauge = <&pm7250b 0x4800>;
 		voltage-min-microvolt = <3200000>;
 		voltage-max-microvolt = <4350000>;
 	};
@@ -721,7 +721,7 @@
 	vdda-supply = <&vreg_l5a_0p88>;
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "samsung,s6e3hc2";
 		reg = <0>;
 		vddio-supply = <&vreg_l1c_1p8>;
@@ -746,6 +746,10 @@
 &mdss_dsi0_phy {
 	vdds-supply = <&vreg_l5a_0p88>;
 	status = "okay";
+};
+
+&smp2p_sleepstate {
+	wakeup-source;
 };
 
 &qupv3_id_0 {
@@ -802,6 +806,7 @@
 			pinctrl-0 = <&ts_reset_default>,
 				    <&ts_irq_default>,
 				    <&ts_switch_default>;
+			panel = <&panel>;
 			touchscreen-size-x = <1080>;
 			touchscreen-size-y = <2340>;
 			status = "okay";
@@ -1308,20 +1313,10 @@
 		reset-gpios = <&pm7250b_gpios 1 GPIO_ACTIVE_HIGH>;
 		ti,rated-voltage = /bits/ 8 <109>;
 		ti,odclamp-voltage = /bits/ 8 <161>;
-		ti,actuator = <1>;
-		ti,smart-loop = <1>;
-		ti,lra-frequency = <172>;
-		ti,ol-lra-frequency = <155>;
-		ti,bemf-factor = <150>;
-		ti,bemf-gain = <0>;
-		ti,loop-gain = <0>;
-		ti,voltage-comp = <18>;
-		ti,blanking-time = <2>;
-		ti,idiss-time = <2>;
-		ti,zc-det-time = <0>;
-		ti,lra-wave-shape = <1>;
-		ti,waveform-interval = <1>;
-		ti,fb-brake-factor = <0>;
+		/* As stock: open loop at 155 Hz, drive time for 172 Hz */
+		ti,lra-frequency-hz = <172>;
+		ti,ol-lra-frequency-hz = <155>;
+		ti,open-loop;
 	};
 
 	slg51000: pmic@75 {
