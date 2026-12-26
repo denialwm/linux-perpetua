@@ -7,6 +7,8 @@
 
 #include "sdm845-oneplus-common.dtsi"
 
+/delete-node/ &qseecom_mem;
+
 / {
 	model = "OnePlus 6T";
 	compatible = "oneplus,fajita", "qcom,sdm845";
@@ -27,6 +29,48 @@
 		};
 	};
 
+	firmware {
+		scm {
+			memory-region = <&qseecom_mem>;
+			memory-region-names = "qseecom";
+		};
+	};
+
+	/*
+	 * The heap for trusted applications. The secure world takes an
+	 * application's image only at a multiple of 4 MiB, so the heap has to
+	 * start at one, unlike the SoC's default region.
+	 */
+	reserved-memory {
+		qseecom-head@8ab00000 {
+			reg = <0 0x8ab00000 0 0x100000>;
+			no-map;
+		};
+
+		qseecom_mem: qseecom@8ac00000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x8ac00000 0 0x1300000>;
+			no-map;
+		};
+	};
+
+	fingerprint {
+		compatible = "goodix,gfp9508";
+		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp_3p2>;
+	};
+
+	vreg_fp_3p2: regulator-fp-3p2 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp_3p2";
+
+		vin-supply = <&vreg_l22a_3p2>;
+		gpio = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+	};
+
 	battery: battery {
 		compatible = "simple-battery";
 
@@ -41,6 +85,16 @@
 		 * yet supported.
 		 */
 		constant-charge-current-max-microamp = <1800000>;
+	};
+};
+
+&apps_rsc {
+	regulators-0 {
+		vreg_l22a_3p2: ldo22 {
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 };
 
