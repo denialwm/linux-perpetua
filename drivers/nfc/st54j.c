@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/nfc.h>
 #include <linux/pm.h>
+#include <linux/property.h>
 #include <linux/skbuff.h>
 #include <net/nfc/nci.h>
 #include <net/nfc/nci_core.h>
@@ -267,10 +268,22 @@ err:
 	return IRQ_HANDLED;
 }
 
+/*
+ * The controller asks for its reference clock on CLKREQ. Where that line
+ * reaches the clock buffer through the SoC's interrupt controller, as with
+ * the Qualcomm PDC, it only gets there while an interrupt is requested on
+ * it; nothing has to be done with the edges themselves.
+ */
+static irqreturn_t st54j_clkreq_irq(int irq, void *data)
+{
+	return IRQ_HANDLED;
+}
+
 static int st54j_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct st54j *st;
+	int clkreq_irq;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -287,6 +300,17 @@ static int st54j_probe(struct i2c_client *client)
 	if (IS_ERR(st->reset))
 		return dev_err_probe(dev, PTR_ERR(st->reset),
 				     "no reset GPIO\n");
+
+	clkreq_irq = fwnode_irq_get_byname(dev_fwnode(dev), "clkreq");
+	if (clkreq_irq > 0) {
+		ret = devm_request_irq(dev, clkreq_irq, st54j_clkreq_irq, 0,
+				       "st54j-clkreq", st);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to request CLKREQ IRQ\n");
+	} else if (clkreq_irq == -EPROBE_DEFER) {
+		return clkreq_irq;
+	}
 
 	st->ndev = nci_allocate_device(&st54j_nci_ops, ST54J_PROTOCOLS, 0, 0);
 	if (!st->ndev)

@@ -23,9 +23,18 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 1
-    description:
-      Rises when the controller has a packet to read.
+    minItems: 1
+    items:
+      - description: Rises when the controller has a packet to read.
+      - description:
+          Clock request from the controller; routed through a wake-capable
+          interrupt controller such as Qualcomm's PDC so the AOP turns on the
+          reference clock when requested.
+
+  interrupt-names:
+    items:
+      - const: irq
+      - const: clkreq
 
   reset-gpios:
     maxItems: 1
