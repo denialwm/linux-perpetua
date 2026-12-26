@@ -197,6 +197,7 @@ struct wcd939x_priv {
 	struct irq_domain *virq;
 	struct regmap_irq_chip_data *irq_chip;
 	struct snd_soc_jack *jack;
+	struct mutex jack_lock;
 	unsigned long status_mask;
 	s32 micb_ref[WCD939X_MAX_MICBIAS];
 	s32 pullup_ref[WCD939X_MAX_MICBIAS];
@@ -2053,7 +2054,7 @@ static bool wcd939x_mbhc_read_result(struct snd_soc_component *component,
 	return true;
 }
 
-static void wcd939x_mbhc_get_result_params(struct snd_soc_component *component,
+static bool wcd939x_mbhc_get_result_params(struct snd_soc_component *component,
 					   int32_t *zdet)
 {
 	const struct zdet_param *zdet_param = &wcd939x_mbhc_zdet_param;
@@ -2108,25 +2109,27 @@ ramp_down:
 					      WCD939X_MBHC_RESULT_1_Z_RESULT_LSB, &lsb) ||
 		    !wcd939x_mbhc_read_result(component, WCD939X_ANA_MBHC_RESULT_2,
 					      WCD939X_MBHC_RESULT_2_Z_RESULT_MSB, &msb))
-			break;
-		val = (lsb << 8) | msb;
+			goto unreadable;
+		val = (msb << 8) | lsb;
 		x1 = WCD939X_MBHC_GET_X1(val);
 		i++;
 		if (i == WCD939X_ZDET_NUM_MEASUREMENTS)
 			break;
 	}
-	return;
+	return true;
 
 unreadable:
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_CHG_EN, false);
+	return false;
 }
 
-static void wcd939x_mbhc_zdet_ramp(struct snd_soc_component *component,
+static bool wcd939x_mbhc_zdet_ramp(struct snd_soc_component *component,
 				   s32 *zl, int32_t *zr)
 {
 	const struct zdet_param *zdet_param = &wcd939x_mbhc_zdet_param;
 	s32 zdet = 0;
+	bool valid;
 
 	snd_soc_component_write_field(component, WCD939X_MBHC_NEW_ZDET_ANA_CTL,
 				      WCD939X_ZDET_ANA_CTL_MAXV_CTL, zdet_param->ldo_ctl);
@@ -2151,26 +2154,29 @@ static void wcd939x_mbhc_zdet_ramp(struct snd_soc_component *component,
 				      WCD939X_MBHC_ZDET_ZDET_L_MEAS_EN, true);
 	dev_dbg(component->dev, "%s: ramp for HPH_L, noff = %d\n",
 		__func__, zdet_param->noff);
-	wcd939x_mbhc_get_result_params(component, &zdet);
+	valid = wcd939x_mbhc_get_result_params(component, &zdet);
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_L_MEAS_EN, false);
 
+	if (!valid)
+		return false;
 	*zl = zdet;
 
 z_right:
 	if (!zr)
-		return;
+		return true;
 
 	/* Start impedance measurement for HPH_R */
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_R_MEAS_EN, true);
 	dev_dbg(component->dev, "%s: ramp for HPH_R, noff = %d\n",
 		__func__, zdet_param->noff);
-	wcd939x_mbhc_get_result_params(component, &zdet);
+	valid = wcd939x_mbhc_get_result_params(component, &zdet);
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_R_MEAS_EN, false);
 
 	*zr = zdet;
+	return valid;
 }
 
 static void wcd939x_wcd_mbhc_qfuse_cal(struct snd_soc_component *component,
@@ -2197,6 +2203,7 @@ static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *componen
 	int z_mono, z_diff1, z_diff2;
 	bool is_fsm_disable = false;
 	s32 z1l, z1r, z1ls;
+	bool valid;
 
 	/*
 	 * The result registers are volatile: while the TX device is
@@ -2245,7 +2252,8 @@ static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *componen
 	usleep_range(1000, 1010);
 
 	/* First get impedance on Left */
-	wcd939x_mbhc_zdet_ramp(component, &z1l, NULL);
+	if (!wcd939x_mbhc_zdet_ramp(component, &z1l, NULL))
+		goto invalid;
 	if (z1l == WCD939X_ZDET_FLOATING_IMPEDANCE || z1l > WCD939X_ZDET_VAL_100K) {
 		*zl = WCD939X_ZDET_FLOATING_IMPEDANCE;
 	} else {
@@ -2256,7 +2264,8 @@ static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *componen
 		__func__, *zl);
 
 	/* Start of right impedance ramp and calculation */
-	wcd939x_mbhc_zdet_ramp(component, NULL, &z1r);
+	if (!wcd939x_mbhc_zdet_ramp(component, NULL, &z1r))
+		goto invalid;
 	if (z1r == WCD939X_ZDET_FLOATING_IMPEDANCE || z1r > WCD939X_ZDET_VAL_100K) {
 		*zr = WCD939X_ZDET_FLOATING_IMPEDANCE;
 	} else {
@@ -2290,12 +2299,14 @@ static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *componen
 				      WCD939X_R_ATEST_HPH_GND_OVR, true);
 	snd_soc_component_write_field(component, WCD939X_HPH_PA_CTL2,
 				      WCD939X_PA_CTL2_HPHPA_GND_R, true);
-	wcd939x_mbhc_zdet_ramp(component, &z1ls, NULL);
+	valid = wcd939x_mbhc_zdet_ramp(component, &z1ls, NULL);
 	snd_soc_component_write_field(component, WCD939X_HPH_PA_CTL2,
 				      WCD939X_PA_CTL2_HPHPA_GND_R, false);
 	snd_soc_component_write_field(component, WCD939X_HPH_R_ATEST,
 				      WCD939X_R_ATEST_HPH_GND_OVR, false);
 
+	if (!valid)
+		goto invalid;
 	z1ls /= 1000;
 	wcd939x_wcd_mbhc_qfuse_cal(component, &z1ls, 0);
 
@@ -2312,14 +2323,17 @@ static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *componen
 			__func__);
 		wcd_mbhc_set_hph_type(wcd939x->wcd_mbhc, WCD_MBHC_HPH_MONO);
 	}
+	goto zdet_complete;
 
+invalid:
+	*zl = *zr = 0;
+zdet_complete:
 	/* Enable surge protection again after impedance detection */
 	snd_soc_component_write_field(component, WCD939X_HPH_SURGE_EN,
 				      WCD939X_EN_EN_SURGE_PROTECTION_HPHR, true);
 	snd_soc_component_write_field(component, WCD939X_HPH_SURGE_EN,
 				      WCD939X_EN_EN_SURGE_PROTECTION_HPHL, true);
 
-zdet_complete:
 	snd_soc_component_write(component, WCD939X_ANA_MBHC_BTN5, reg0);
 	snd_soc_component_write(component, WCD939X_ANA_MBHC_BTN6, reg1);
 	snd_soc_component_write(component, WCD939X_ANA_MBHC_BTN7, reg2);
@@ -2567,6 +2581,9 @@ static void wcd939x_mbhc_deinit(struct snd_soc_component *component)
 {
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 
+	mutex_lock(&wcd939x->jack_lock);
+	wcd939x->jack = NULL;
+	mutex_unlock(&wcd939x->jack_lock);
 	wcd_mbhc_deinit(wcd939x->wcd_mbhc);
 }
 
@@ -3163,12 +3180,24 @@ static int wcd939x_codec_set_jack(struct snd_soc_component *comp,
 {
 	struct wcd939x_priv *wcd = dev_get_drvdata(comp->dev);
 
-	if (jack)
-		return wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+	int ret = 0;
 
-	wcd_mbhc_stop(wcd->wcd_mbhc);
-
-	return 0;
+	mutex_lock(&wcd->jack_lock);
+	if (jack) {
+		ret = wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+		if (!ret) {
+			wcd->jack = jack;
+#if IS_ENABLED(CONFIG_TYPEC)
+			if (wcd->typec_mode == TYPEC_MODE_AUDIO)
+				ret = wcd_mbhc_typec_report_plug(wcd->wcd_mbhc);
+#endif
+		}
+	} else {
+		wcd->jack = NULL;
+		wcd_mbhc_stop(wcd->wcd_mbhc);
+	}
+	mutex_unlock(&wcd->jack_lock);
+	return ret;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_wcd939x = {
@@ -3201,21 +3230,26 @@ static int wcd939x_typec_mux_set(struct typec_mux_dev *mux,
 				 struct typec_mux_state *state)
 {
 	struct wcd939x_priv *wcd939x = typec_mux_get_drvdata(mux);
-	unsigned int previous_mode = wcd939x->typec_mode;
+	bool audio = state->mode == TYPEC_MODE_AUDIO;
+	int ret = 0;
 
-	if (!wcd939x->wcd_mbhc)
-		return 0;
+	mutex_lock(&wcd939x->jack_lock);
+	/* USBSS can probe before the machine driver has set up MBHC. */
+	if (wcd939x->jack && audio != (wcd939x->typec_mode == TYPEC_MODE_AUDIO)) {
+		struct device *dev = wcd939x->txdev;
 
-	if (wcd939x->typec_mode != state->mode) {
-		wcd939x->typec_mode = state->mode;
-
-		if (wcd939x->typec_mode == TYPEC_MODE_AUDIO)
-			return wcd_mbhc_typec_report_plug(wcd939x->wcd_mbhc);
-		else if (previous_mode == TYPEC_MODE_AUDIO)
-			return wcd_mbhc_typec_report_unplug(wcd939x->wcd_mbhc);
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			goto out;
+		ret = audio ? wcd_mbhc_typec_report_plug(wcd939x->wcd_mbhc) :
+			      wcd_mbhc_typec_report_unplug(wcd939x->wcd_mbhc);
+		pm_runtime_put_autosuspend(dev);
 	}
-
-	return 0;
+	if (!ret)
+		wcd939x->typec_mode = state->mode;
+out:
+	mutex_unlock(&wcd939x->jack_lock);
+	return ret;
 }
 #endif /* CONFIG_TYPEC */
 
@@ -3408,10 +3442,11 @@ static int wcd939x_bind(struct device *dev)
 
 	/*
 	 * As TX is main CSR reg interface, which should not be suspended first.
-	 * explicitly add the dependency link
+	 * RX is already active after component_bind_all(), so hold TX until
+	 * RX has gone through its first runtime suspend as well.
 	 */
 	if (!device_link_add(wcd939x->rxdev, wcd939x->txdev, DL_FLAG_STATELESS |
-			    DL_FLAG_PM_RUNTIME)) {
+			    DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE)) {
 		dev_err(dev, "could not devlink tx and rx\n");
 		ret = -EINVAL;
 		goto err_put_txdev;
@@ -3439,10 +3474,26 @@ static int wcd939x_bind(struct device *dev)
 		goto err_remove_rx_link;
 	}
 
+	/*
+	 * Activate the aggregate only after its supplier links exist. Marking
+	 * it active in probe lets a later component bind miss the initial
+	 * supplier references: a runtime get on an already active codec does
+	 * not resume its SoundWire devices. Keep this reference through ASoC
+	 * registration, which can probe the codec and start jack detection.
+	 */
+	ret = pm_runtime_set_active(dev);
+	if (ret)
+		goto err_remove_rx_link;
+
+	pm_runtime_get_noresume(dev);
+	pm_runtime_set_autosuspend_delay(dev, 1000);
+	pm_runtime_use_autosuspend(dev);
+	pm_runtime_enable(dev);
+
 	ret = wcd939x_irq_init(wcd939x, dev);
 	if (ret) {
 		dev_err(dev, "%s: IRQ init failed: %d\n", __func__, ret);
-		goto err_remove_rx_link;
+		goto err_disable_pm;
 	}
 
 	wcd939x->sdw_priv[AIF1_PB]->slave_irq = wcd939x->virq;
@@ -3466,11 +3517,18 @@ static int wcd939x_bind(struct device *dev)
 	if (ret) {
 		dev_err(dev, "%s: Codec registration failed\n",
 			__func__);
-		goto err_remove_rx_link;
+		goto err_disable_pm;
 	}
+
+	pm_runtime_put_autosuspend(dev);
 
 	return 0;
 
+err_disable_pm:
+	pm_runtime_disable(dev);
+	pm_runtime_put_noidle(dev);
+	pm_runtime_set_suspended(dev);
+	pm_runtime_dont_use_autosuspend(dev);
 err_remove_rx_link:
 	device_link_remove(dev, wcd939x->rxdev);
 err_remove_tx_link:
@@ -3497,6 +3555,9 @@ static void wcd939x_unbind(struct device *dev)
 	struct wcd939x_priv *wcd939x = dev_get_drvdata(dev);
 
 	snd_soc_unregister_component(dev);
+	pm_runtime_disable(dev);
+	pm_runtime_set_suspended(dev);
+	pm_runtime_dont_use_autosuspend(dev);
 	device_link_remove(dev, wcd939x->txdev);
 	device_link_remove(dev, wcd939x->rxdev);
 	device_link_remove(wcd939x->rxdev, wcd939x->txdev);
@@ -3612,6 +3673,7 @@ static int wcd939x_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, wcd939x);
 	mutex_init(&wcd939x->micb_lock);
 	wcd939x->common.dev = dev;
+	mutex_init(&wcd939x->jack_lock);
 	wcd939x->common.max_bias = 4;
 
 	ret = wcd939x_populate_dt_data(wcd939x, dev);
@@ -3628,18 +3690,7 @@ static int wcd939x_probe(struct platform_device *pdev)
 
 	wcd939x_reset(wcd939x);
 
-	ret = component_master_add_with_match(dev, &wcd939x_comp_ops, match);
-	if (ret)
-		return ret;
-
-	pm_runtime_set_autosuspend_delay(dev, 1000);
-	pm_runtime_use_autosuspend(dev);
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
-	pm_runtime_idle(dev);
-
-	return 0;
+	return component_master_add_with_match(dev, &wcd939x_comp_ops, match);
 }
 
 static void wcd939x_remove(struct platform_device *pdev)
@@ -3647,10 +3698,6 @@ static void wcd939x_remove(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 
 	component_master_del(dev, &wcd939x_comp_ops);
-
-	pm_runtime_disable(dev);
-	pm_runtime_set_suspended(dev);
-	pm_runtime_dont_use_autosuspend(dev);
 }
 
 #if defined(CONFIG_OF)
