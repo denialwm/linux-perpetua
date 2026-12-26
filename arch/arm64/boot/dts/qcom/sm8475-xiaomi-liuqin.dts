@@ -1365,6 +1365,7 @@
 };
 
 &usb_1 {
+	/delete-property/ usb-role-switch;
 	qcom,select-utmi-as-pipe-clk;
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
