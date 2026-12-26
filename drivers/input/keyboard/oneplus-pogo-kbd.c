@@ -191,6 +191,8 @@ struct pogo_kbd {
 	u8 keys[8];
 	u16 media[2];
 	unsigned long fingers;
+	unsigned long last_tp_rx;
+	bool tp_rx_err;
 
 	/* receive state, under rx_lock */
 	u8 rx[POGO_RX_MAX];
@@ -632,6 +634,7 @@ static int pogo_register_touchpad(struct pogo_kbd *pk)
 
 	input->phys = "pogo/input1";
 	input_set_capability(input, EV_KEY, BTN_LEFT);
+	input_set_abs_params(input, ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, pk->tp_max[0], 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, pk->tp_max[1], 0, 0);
 	input_abs_set_res(input, ABS_MT_POSITION_X, pk->tp_res[0]);
@@ -660,6 +663,23 @@ err_free:
 }
 
 /* Called with rx_lock held. */
+static void pogo_release_contacts(struct pogo_kbd *pk)
+{
+	int i;
+
+	if (pk->tp && pk->fingers) {
+		for (i = 0; i < POGO_FINGERS; i++) {
+			input_mt_slot(pk->tp, i);
+			input_mt_report_slot_inactive(pk->tp);
+		}
+		input_mt_sync_frame(pk->tp);
+		input_report_key(pk->tp, BTN_LEFT, 0);
+		input_sync(pk->tp);
+	}
+	pk->fingers = 0;
+	pk->tp_rx_err = false;
+}
+
 static void pogo_release_all(struct pogo_kbd *pk)
 {
 	int i;
@@ -673,16 +693,7 @@ static void pogo_release_all(struct pogo_kbd *pk)
 	memset(pk->keys, 0, sizeof(pk->keys));
 	memset(pk->media, 0, sizeof(pk->media));
 
-	if (pk->tp && pk->fingers) {
-		for (i = 0; i < POGO_FINGERS; i++) {
-			input_mt_slot(pk->tp, i);
-			input_mt_report_slot_inactive(pk->tp);
-		}
-		input_mt_sync_frame(pk->tp);
-		input_report_key(pk->tp, BTN_LEFT, 0);
-		input_sync(pk->tp);
-	}
-	pk->fingers = 0;
+	pogo_release_contacts(pk);
 }
 
 /* Called with rx_lock held. */
@@ -1128,7 +1139,8 @@ static void pogo_report_touchpad(struct pogo_kbd *pk, const u8 *d, u8 len)
 		down = c[0] & BIT(1);
 
 		input_mt_slot(input, id);
-		input_mt_report_slot_state(input, MT_TOOL_FINGER, down);
+		input_mt_report_slot_state(input, c[0] & BIT(0) ?
+					   MT_TOOL_FINGER : MT_TOOL_PALM, down);
 		if (down) {
 			input_report_abs(input, ABS_MT_POSITION_X, get_unaligned_le16(&c[1]));
 			input_report_abs(input, ABS_MT_POSITION_Y, get_unaligned_le16(&c[3]));
@@ -1138,6 +1150,8 @@ static void pogo_report_touchpad(struct pogo_kbd *pk, const u8 *d, u8 len)
 		}
 	}
 
+	pk->last_tp_rx = jiffies;
+	pk->tp_rx_err = false;
 	input_mt_sync_frame(input);
 	input_report_key(input, BTN_LEFT, d[len - 1] & (BIT(0) | BIT(1)));
 	input_sync(input);
@@ -1200,9 +1214,10 @@ static void pogo_handle_sync(struct pogo_kbd *pk, const u8 *d, u8 len)
 	if (d[0] != POGO_SYNC_HEARTBEAT)
 		return;
 
-	/* the keyboard sends heartbeats only while idle */
-	if (pk->tp && pk->fingers)
-		pogo_release_all(pk);
+	/* Heartbeats can arrive mid-drag. Recover only after lost reports. */
+	if (pk->fingers && pk->tp_rx_err &&
+	    time_after(jiffies, pk->last_tp_rx + msecs_to_jiffies(250)))
+		pogo_release_contacts(pk);
 
 	if ((d[2] & BIT(0)) != READ_ONCE(pk->caps_lock))
 		schedule_work(&pk->led_work);
@@ -1281,11 +1296,14 @@ static size_t pogo_receive_buf(struct serdev_device *serdev, const u8 *buf, size
 		if (pk->rx[need - 1] == POGO_END &&
 		    (pk->rx[2] == POGO_ADDR_KBD || pk->rx[2] == POGO_ADDR_PAD)) {
 			crc = pk->rx[need - 3] << 8 | pk->rx[need - 2];
-			if (crc == pogo_crc16(pk->rx, need - 3))
+			if (crc == pogo_crc16(pk->rx, need - 3)) {
 				pogo_handle_frame(pk, pk->rx, need);
-			else
+			} else {
+				pk->tp_rx_err = !!pk->fingers;
 				dev_dbg(pk->dev, "bad CRC %*ph\n", need, pk->rx);
+			}
 		} else {
+			pk->tp_rx_err = !!pk->fingers;
 			dev_dbg(pk->dev, "dropped %*ph\n", need, pk->rx);
 		}
 		pk->rx_len = POGO_RX_MAX;	/* wait for the next start */
