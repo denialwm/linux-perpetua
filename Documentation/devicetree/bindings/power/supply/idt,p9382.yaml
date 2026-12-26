@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/idt,p9382.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: IDT P9382 / P9221 wireless power receiver
+
+description: |
+  The P9382 is a Qi wireless power receiver with a small I2C register
+  interface. It negotiates power with the transmitter and drives the charging
+  input of the PMIC. This binding covers the receiver side.
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    enum:
+      - idt,p9382
+      - idt,p9221
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    minItems: 1
+    items:
+      - description: Main receiver interrupt (active low)
+      - description: Optional detect/misalignment interrupt (rising edge)
+
+  interrupt-names:
+    minItems: 1
+    items:
+      - const: int
+      - const: det
+
+  enable-gpios:
+    description: Receiver enable (QI_EN, active low)
+    maxItems: 1
+
+  boot-enable-gpios:
+    description: Boost enable used to power the chip for reverse wireless charging
+    maxItems: 1
+
+  switch-gpios:
+    description: Reverse wireless charging switch
+    maxItems: 1
+
+  max-vout-microvolt:
+    description: Maximum receiver output voltage
+    default: 9000000
+    minimum: 3500000
+    maximum: 29000000
+
+  fod-bpp:
+    description: FOD table (up to 16 bytes) programmed in baseline power mode
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 1
+    maxItems: 16
+
+  fod-epp:
+    description: FOD table (up to 16 bytes) programmed in extended power mode
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 1
+    maxItems: 16
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        charger@3b {
+            compatible = "idt,p9382";
+            reg = <0x3b>;
+            interrupt-parent = <&tlmm>;
+            interrupts = <100 IRQ_TYPE_LEVEL_LOW>, <98 IRQ_TYPE_EDGE_RISING>;
+            interrupt-names = "int", "det";
+            enable-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+            boot-enable-gpios = <&pm8150_gpios 8 GPIO_ACTIVE_HIGH>;
+            switch-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
+            max-vout-microvolt = <9000000>;
+        };
+    };
+...

@@ -9,11 +9,14 @@
  * entry is the remote side asking the APSS to stay awake for a while.
  */
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
+#include <linux/property.h>
 #include <linux/soc/qcom/smem_state.h>
 #include <linux/suspend.h>
 
@@ -34,6 +37,8 @@ static int smp2p_sleepstate_pm_notify(struct notifier_block *nb,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 		qcom_smem_state_update_bits(ss->state, SLEEPSTATE_AWAKE, 0);
+		/* Let the DSP observe the clear before the system sleeps. */
+		usleep_range(10000, 10500);
 		break;
 	case PM_POST_SUSPEND:
 		qcom_smem_state_update_bits(ss->state, SLEEPSTATE_AWAKE,
@@ -89,6 +94,13 @@ static int smp2p_sleepstate_probe(struct platform_device *pdev)
 					IRQF_ONESHOT, "smp2p-sleepstate", ss);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request the IRQ\n");
+
+	if (device_property_read_bool(dev, "wakeup-source")) {
+		ret = devm_pm_set_wake_irq(dev, irq);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to set the wake IRQ\n");
+	}
 
 	qcom_smem_state_update_bits(ss->state, SLEEPSTATE_AWAKE,
 				    SLEEPSTATE_AWAKE);

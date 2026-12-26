@@ -109,6 +109,7 @@ enum camss_version {
 enum icc_count {
 	ICC_DEFAULT_COUNT = 0,
 	ICC_SM8250_COUNT = 4,
+	ICC_SM7250_COUNT = 5,
 };
 
 struct camss_resources {
@@ -131,6 +132,10 @@ struct camss_resources {
 	const unsigned int vfe_num;
 	/* The widest frame the pipeline takes, if more than 8191 */
 	const unsigned int max_width;
+	/* CSID i can only feed VFE i (no crossbar between the blocks) */
+	bool csid_vfe_paired;
+	/* Drop ICC votes at runtime suspend instead of waiting for TITAN_TOP off */
+	bool icc_drop_on_suspend;
 };
 
 struct camss_cdm;
@@ -156,7 +161,7 @@ struct camss {
 	struct device_link *genpd_link;
 	struct notifier_block genpd_nb;
 	bool icc_follows_genpd;
-	struct icc_path *icc_path[ICC_SM8250_COUNT];
+	struct icc_path *icc_path[ICC_SM7250_COUNT];
 	const struct camss_resources *res;
 	bool legacy_phy;
 	bool ife680_pix;

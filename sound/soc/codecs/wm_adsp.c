@@ -744,6 +744,7 @@ static int wm_adsp_request_firmware_file(struct wm_adsp *dsp,
 					 struct wm_adsp_fw_file *fw,
 					 const char *dir, const char *system_name,
 					 const char *asoc_component_prefix,
+					 const char *part_prefix,
 					 const char *filetype)
 {
 	struct cs_dsp *cs_dsp = &dsp->cs_dsp;
@@ -763,6 +764,10 @@ static int wm_adsp_request_firmware_file(struct wm_adsp *dsp,
 	else if (system_name)
 		fw->filename = kasprintf(GFP_KERNEL, "%s%s-%s-%s-%s.%s", dir, dsp->part,
 					 fwf, wm_adsp_fw[dsp->fw].file, system_name,
+					 filetype);
+	else if (part_prefix)
+		fw->filename = kasprintf(GFP_KERNEL, "%s%s-%s-%s-%s.%s", dir, part_prefix,
+					 dsp->part, fwf, wm_adsp_fw[dsp->fw].file,
 					 filetype);
 	else
 		fw->filename = kasprintf(GFP_KERNEL, "%s%s-%s-%s.%s", dir, dsp->part, fwf,
@@ -817,7 +822,7 @@ VISIBLE_IF_KUNIT int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 	if (system_name) {
 		ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw,
 						    cirrus_dir, system_name,
-						    suffix, "wmfw");
+						    suffix, NULL, "wmfw");
 		if (ret < 0)
 			goto err;
 
@@ -828,7 +833,7 @@ VISIBLE_IF_KUNIT int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 				/* Fallback to name without suffix */
 				ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw,
 								    cirrus_dir, system_name,
-								    NULL, "wmfw");
+								    NULL, NULL, "wmfw");
 				if (ret < 0)
 					goto err;
 			}
@@ -838,7 +843,7 @@ VISIBLE_IF_KUNIT int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 		if (fw->wmfw.firmware || dsp->wmfw_optional) {
 			ret = wm_adsp_request_firmware_file(dsp, &fw->coeff,
 							    cirrus_dir, system_name,
-							    suffix, "bin");
+							    suffix, NULL, "bin");
 			if (ret < 0)
 				goto err;
 
@@ -847,7 +852,7 @@ VISIBLE_IF_KUNIT int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 				ret = wm_adsp_request_firmware_file(dsp,
 								    &fw->coeff,
 								    cirrus_dir, system_name,
-								    NULL, "bin");
+								    NULL, NULL, "bin");
 				if (ret < 0)
 					goto err;
 			}
@@ -858,27 +863,40 @@ VISIBLE_IF_KUNIT int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 	}
 
 	/* Check legacy location */
-	ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw, "", NULL, NULL, "wmfw");
+	ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw, "", NULL, NULL, NULL, "wmfw");
 	if (ret < 0)
 		goto err;
 
 	if (fw->wmfw.firmware) {
-		ret = wm_adsp_request_firmware_file(dsp, &fw->coeff, "", NULL, NULL, "bin");
+		const char *part_prefix = NULL;
+
+		if (dsp->tuning_has_prefix && dsp->component)
+			part_prefix = dsp->component->name_prefix;
+
+		ret = wm_adsp_request_firmware_file(dsp, &fw->coeff, "", NULL, NULL,
+						    part_prefix, "bin");
 		if (ret < 0)
 			goto err;
+
+		if (part_prefix && !fw->coeff.firmware) {
+			ret = wm_adsp_request_firmware_file(dsp, &fw->coeff, "", NULL,
+							    NULL, NULL, "bin");
+			if (ret < 0)
+				goto err;
+		}
 
 		return 0;
 	}
 
 	/* Fall back to generic wmfw and optional matching bin */
 	ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw,
-					    cirrus_dir, NULL, NULL, "wmfw");
+					    cirrus_dir, NULL, NULL, NULL, "wmfw");
 	if (ret < 0)
 		goto err;
 
 	if (fw->wmfw.firmware || dsp->wmfw_optional) {
 		ret = wm_adsp_request_firmware_file(dsp, &fw->coeff,
-						    cirrus_dir, NULL, NULL, "bin");
+						    cirrus_dir, NULL, NULL, NULL, "bin");
 		if (ret < 0)
 			goto err;
 

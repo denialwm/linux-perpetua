@@ -318,12 +318,14 @@ static const struct snd_kcontrol_new q6voice_controls[] = {
 
 static const struct snd_kcontrol_new cs_voice_tx_mixer[] = {
 	Q6VOICE_SWITCH("PRI_MI2S_TX"),
+	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
 	Q6VOICE_SWITCH("TX_CODEC_DMA_TX_3"),
 	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
 };
 
 static const struct snd_kcontrol_new voicemmode1_tx_mixer[] = {
 	Q6VOICE_SWITCH("PRI_MI2S_TX"),
+	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
 	Q6VOICE_SWITCH("TX_CODEC_DMA_TX_3"),
 	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
 };
@@ -383,11 +385,13 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
 
 	{ "CS-VOICE_UL1", NULL, "CS-Voice Capture Mixer" },
 	{ "CS-Voice Capture Mixer", "PRI_MI2S_TX", "PRI_MI2S_TX" },
+	{ "CS-Voice Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
 	{ "CS-Voice Capture Mixer", "TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
 	{ "CS-Voice Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
 
 	{ "VOICEMMODE1_UL1", NULL, "VoiceMMode1 Capture Mixer" },
 	{ "VoiceMMode1 Capture Mixer", "PRI_MI2S_TX", "PRI_MI2S_TX" },
+	{ "VoiceMMode1 Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
 	{ "VoiceMMode1 Capture Mixer", "TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
 	{ "VoiceMMode1 Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
 

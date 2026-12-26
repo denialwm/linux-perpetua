@@ -601,6 +601,14 @@ source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
+
+config GOOGLE_CITADEL
+	tristate "Google Citadel security processor SPI transport"
+	depends on SPI
+	help
+	  Say Y here to enable the Citadel SPI transport driver used by the
+	  Google Pixel security processor, exposing /dev/citadel0.
+
 config OPLUS_UFF_FP
 	tristate "OnePlus UFF fingerprint platform control"
 	depends on OF && GPIOLIB && REGULATOR

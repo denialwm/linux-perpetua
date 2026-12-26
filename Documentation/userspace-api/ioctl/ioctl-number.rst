@@ -401,6 +401,8 @@ Code  Seq#    Include File                                             Comments
 0xDD  00-3F                                                            ZFCP device driver see drivers/s390/scsi/
                                                                        <mailto:aherrman@de.ibm.com>
 0xE5  00-3F  linux/fuse.h
+0xEA  00-0F  uapi/linux/st21nfc.h                                      ST21NFC NFC controller
+0xEB  01     uapi/linux/st54j_se.h                                     ST54J embedded Secure Element
 0xEC  00-01  linux/platform_data/cros_ec_chardev.h                     ChromeOS EC driver
 0xEE  00-09  uapi/linux/pfrut.h                                        Platform Firmware Runtime Update and Telemetry
 0xEF  00-0F  uapi/linux/ntfs.h                                         NTFS
@@ -408,6 +410,7 @@ Code  Seq#    Include File                                             Comments
                                                                        <mailto:thomas@winischhofer.net>
 0xF6  all                                                              LTTng Linux Trace Toolkit Next Generation
                                                                        <mailto:mathieu.desnoyers@efficios.com>
+0xF7  00-0F  uapi/linux/citadel.h                                      Citadel security processor
 0xF8  all    arch/x86/include/uapi/asm/amd_hsmp.h                      AMD HSMP EPYC system management interface driver
                                                                        <mailto:nchatrad@amd.com>
 0xF9  00-0F  uapi/misc/amd-apml.h                                      AMD side band system management interface driver
