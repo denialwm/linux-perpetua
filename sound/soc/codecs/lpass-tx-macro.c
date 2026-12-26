@@ -2678,6 +2678,9 @@ static const struct tx_macro_data lpass_ver_11 = {
 
 static const struct of_device_id tx_macro_dt_match[] = {
 	{
+		.compatible = "qcom,glymur-lpass-tx-macro",
+		.data = &lpass_ver_11,
+	}, {
 		/*
 		 * The block is actually LPASS v9.4, but keep LPASS v9 match
 		 * data and audio widgets, due to compatibility reasons.

@@ -772,15 +772,15 @@ int dw_pcie_wait_for_link(struct dw_pcie *pci)
 	u32 offset, val, ltssm;
 	int retries;
 
-	/* Check if the link is up or not */
-	for (retries = 0; retries < PCIE_LINK_WAIT_MAX_RETRIES; retries++) {
+	/* Check if the link is up or not (poll every ~2 ms, same total timeout) */
+	for (retries = 0; retries < PCIE_LINK_WAIT_MAX_RETRIES * (PCIE_LINK_WAIT_SLEEP_MS / 2); retries++) {
 		if (dw_pcie_link_up(pci))
 			break;
 
-		msleep(PCIE_LINK_WAIT_SLEEP_MS);
+		usleep_range(1500, 2500);
 	}
 
-	if (retries >= PCIE_LINK_WAIT_MAX_RETRIES) {
+	if (retries >= PCIE_LINK_WAIT_MAX_RETRIES * (PCIE_LINK_WAIT_SLEEP_MS / 2)) {
 		/*
 		 * If the link is in Detect.Quiet or Detect.Active state, it
 		 * indicates that no device is detected.

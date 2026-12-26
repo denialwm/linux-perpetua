@@ -161,6 +161,12 @@ properties:
 
   wakeup-source: true
 
+  usb4-host-interface:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the USB4 host router node that tunnels USB3 traffic for this
+      controller.
+
 required:
   - compatible
   - reg

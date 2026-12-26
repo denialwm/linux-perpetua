@@ -55,6 +55,7 @@
 #define PARF_SLV_ADDR_SPACE_SIZE		0x16c
 #define PARF_MHI_CLOCK_RESET_CTRL		0x174
 #define PARF_AXI_MSTR_WR_ADDR_HALT		0x178
+#define PARF_AXI_MSTR_RD_HALT_NO_WRITES		0x1a4
 #define PARF_AXI_MSTR_WR_ADDR_HALT_V2		0x1a8
 #define PARF_Q2A_FLUSH				0x1ac
 #define PARF_LTSSM				0x1b0
@@ -69,6 +70,7 @@
 #define PARF_SLV_ADDR_SPACE_SIZE_V2		0x358
 #define PARF_SLV_ADDR_SPACE_SIZE_V2_HI		0x35c
 #define PARF_NO_SNOOP_OVERRIDE			0x3d4
+#define PARF_AXI_MSTR_WR_NS_BDF_HALT		0x4a0
 #define PARF_ATU_BASE_ADDR			0x634
 #define PARF_ATU_BASE_ADDR_HI			0x638
 #define PARF_DEVICE_TYPE			0x1000
@@ -154,6 +156,9 @@
 /* PARF_AXI_MSTR_WR_ADDR_HALT register fields */
 #define EN					BIT(31)
 
+/* PARF_AXI_MSTR_RD_HALT_NO_WRITES */
+#define RD_HALT_NO_WRITES_EN			BIT(0)
+
 /* PARF_LTSSM register fields */
 #define LTSSM_EN				BIT(8)
 #define PARF_LTSSM_STATE_MASK			GENMASK(5, 0)
@@ -168,6 +173,9 @@
 /* PARF_NO_SNOOP_OVERRIDE register fields */
 #define WR_NO_SNOOP_OVERRIDE_EN			BIT(1)
 #define RD_NO_SNOOP_OVERRIDE_EN			BIT(3)
+
+/* PARF_AXI_MSTR_WR_NS_BDF_HALT */
+#define BDF_CHANGE_HALT_EN			BIT(0)
 
 /* PARF_DEVICE_TYPE register fields */
 #define DEVICE_TYPE_RC				0x4
@@ -301,6 +309,7 @@ struct qcom_pcie_cfg {
 	bool override_no_snoop;
 	bool firmware_managed;
 	bool no_l0s;
+	bool noc_ensures_ordering;
 };
 
 struct qcom_pcie_perst {
@@ -328,6 +337,7 @@ struct qcom_pcie {
 	struct gpio_desc *reset;
 	int global_irq;
 	bool use_pm_opp;
+	bool is_usb4;
 	int drv_id;			/* PCIe DRV device id, <0 without */
 	bool drv_active;
 	int wake_irq;
@@ -737,6 +747,13 @@ static void qcom_pcie_2_3_2_ltssm_enable(struct qcom_pcie *pcie)
 {
 	u32 val;
 
+	if (pcie->is_usb4) {
+		writel(0, pcie->parf + 0x494);
+		writel(2, pcie->parf + 0x494);
+		writel(0, pcie->parf + 0x494);
+		writel(5, pcie->parf + 0x494);
+	}
+
 	/* enable link training */
 	val = readl(pcie->parf + PARF_LTSSM);
 	val |= LTSSM_EN;
@@ -1127,9 +1144,23 @@ static int qcom_pcie_init_2_7_0(struct qcom_pcie *pcie)
 
 	pci->l1ss_support = true;
 
-	val = readl(pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
-	val |= EN;
-	writel(val, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
+	if (pcie->cfg->noc_ensures_ordering) {
+		val = readl(pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
+		val &= ~EN;
+		writel(val, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
+
+		val = readl(pcie->parf + PARF_AXI_MSTR_RD_HALT_NO_WRITES);
+		val &= ~RD_HALT_NO_WRITES_EN;
+		writel(val, pcie->parf + PARF_AXI_MSTR_RD_HALT_NO_WRITES);
+
+		val = readl(pcie->parf + PARF_AXI_MSTR_WR_NS_BDF_HALT);
+		val &= ~BDF_CHANGE_HALT_EN;
+		writel(val, pcie->parf + PARF_AXI_MSTR_WR_NS_BDF_HALT);
+	} else {
+		val = readl(pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
+		val |= EN;
+		writel(val, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
+	}
 
 	return 0;
 err_disable_clocks:
@@ -1149,6 +1180,39 @@ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
 				pcie->parf + PARF_NO_SNOOP_OVERRIDE);
 
 	qcom_pcie_set_slot_cap(pcie->pci);
+
+	if (pcie->is_usb4) {
+		struct dw_pcie *pci = pcie->pci;
+		u32 val;
+
+		val = readl(pcie->parf + 0x1b4);
+		val = (val & ~0xfff) | 0xf40;
+		writel(val, pcie->parf + 0x1b4);
+
+		dw_pcie_dbi_ro_wr_en(pci);
+
+		val = dw_pcie_readl_dbi(pci, 0x644);
+		val &= ~BIT(0);
+		dw_pcie_writel_dbi(pci, 0x644, val);
+
+		val = dw_pcie_readl_dbi(pci, 0xb90);
+		val |= BIT(8);
+		dw_pcie_writel_dbi(pci, 0xb90, val);
+
+		val = dw_pcie_readl_dbi(pci, 0xb4c);
+		val = (val & ~0xf00) | 0x400;
+		dw_pcie_writel_dbi(pci, 0xb4c, val);
+
+		val = dw_pcie_readl_dbi(pci, TIMER_CTRL_MAX_FUNC_NUM);
+		val |= 0x7c000;
+		dw_pcie_writel_dbi(pci, TIMER_CTRL_MAX_FUNC_NUM, val);
+
+		val = dw_pcie_readl_dbi(pci, 0x71c);
+		val = (val & ~0xffff0000) | 0x04000000;
+		dw_pcie_writel_dbi(pci, 0x71c, val);
+
+		dw_pcie_dbi_ro_wr_dis(pci);
+	}
 
 	qcom_pcie_init_outbound_blocker(pcie);
 
@@ -1170,6 +1234,13 @@ static int qcom_pcie_enable_aspm(struct pci_dev *pdev, void *userdata)
 static void qcom_pcie_host_post_init_2_7_0(struct qcom_pcie *pcie)
 {
 	struct dw_pcie_rp *pp = &pcie->pci->pp;
+
+	if (pcie->is_usb4) {
+		struct pci_dev *rp;
+
+		list_for_each_entry(rp, &pp->bridge->bus->devices, bus_list)
+			pm_runtime_forbid(&rp->dev);
+	}
 
 	pci_walk_bus(pp->bridge->bus, qcom_pcie_enable_aspm, NULL);
 }
@@ -1697,12 +1768,14 @@ static const struct qcom_pcie_cfg cfg_1_0_0 = {
 
 static const struct qcom_pcie_cfg cfg_1_9_0 = {
 	.ops = &ops_1_9_0,
+	.noc_ensures_ordering = true,
 };
 
 static const struct qcom_pcie_cfg cfg_1_34_0 = {
 	.ops = &ops_1_9_0,
 	.override_no_snoop = true,
 	.no_l0s = true,
+	.noc_ensures_ordering = true,
 };
 
 static const struct qcom_pcie_cfg cfg_2_1_0 = {
@@ -1724,15 +1797,18 @@ static const struct qcom_pcie_cfg cfg_2_4_0 = {
 
 static const struct qcom_pcie_cfg cfg_2_7_0 = {
 	.ops = &ops_2_7_0,
+	.noc_ensures_ordering = true,
 };
 
 static const struct qcom_pcie_cfg cfg_2_9_0 = {
 	.ops = &ops_2_9_0,
+	.noc_ensures_ordering = true,
 };
 
 static const struct qcom_pcie_cfg cfg_sc8280xp = {
 	.ops = &ops_1_21_0,
 	.no_l0s = true,
+	.noc_ensures_ordering = true,
 };
 
 static const struct qcom_pcie_cfg cfg_fw_managed = {
@@ -1877,27 +1953,30 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 
 	guard(mutex)(&pcie->reset_lock);
 
-	/* Wait for the pending transactions to be completed */
-	ret = readl_relaxed_poll_timeout(pcie->parf + PARF_STATUS, val,
-					 val & FLUSH_COMPLETED, 10,
-					 FLUSH_TIMEOUT_US);
-	if (ret) {
-		dev_err(dev, "Flush completion failed: %d\n", ret);
-		return ret;
-	}
-
-	/* Clear the FLUSH_MODE to allow the core to be reset */
 	val = readl(pcie->parf + PARF_LTSSM);
-	val |= SW_CLEAR_FLUSH_MODE;
-	writel(val, pcie->parf + PARF_LTSSM);
+	if (val & FLUSH_MODE) {
+		/* Wait for the pending transactions to be completed */
+		ret = readl_relaxed_poll_timeout(pcie->parf + PARF_STATUS, val,
+						 val & FLUSH_COMPLETED, 10,
+						 FLUSH_TIMEOUT_US);
+		if (ret) {
+			dev_err(dev, "Flush completion failed: %d\n", ret);
+			return ret;
+		}
 
-	/* Wait for the FLUSH_MODE to clear */
-	ret = readl_relaxed_poll_timeout(pcie->parf + PARF_LTSSM, val,
-					 !(val & FLUSH_MODE), 10,
-					 FLUSH_TIMEOUT_US);
-	if (ret) {
-		dev_err(dev, "Flush mode clear failed: %d\n", ret);
-		return ret;
+		/* Clear the FLUSH_MODE to allow the core to be reset */
+		val = readl(pcie->parf + PARF_LTSSM);
+		val |= SW_CLEAR_FLUSH_MODE;
+		writel(val, pcie->parf + PARF_LTSSM);
+
+		/* Wait for the FLUSH_MODE to clear */
+		ret = readl_relaxed_poll_timeout(pcie->parf + PARF_LTSSM, val,
+						 !(val & FLUSH_MODE), 10,
+						 FLUSH_TIMEOUT_US);
+		if (ret) {
+			dev_err(dev, "Flush mode clear failed: %d\n", ret);
+			return ret;
+		}
 	}
 
 	qcom_pcie_host_deinit(pp);
@@ -1922,12 +2001,14 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 
 	qcom_pcie_start_link(pci);
 
-	ret = dw_pcie_wait_for_link(pci);
-	/* This linkdown might have been a hot-unplug */
-	if (ret == -ENODEV)
-		ret = 0;
-	if (ret)
-		return ret;
+	if (!pcie->is_usb4) {
+		ret = dw_pcie_wait_for_link(pci);
+		/* This linkdown might have been a hot-unplug */
+		if (ret == -ENODEV)
+			ret = 0;
+		if (ret)
+			return ret;
+	}
 
 	dev_dbg(dev, "Root Port reset completed\n");
 
@@ -2149,7 +2230,7 @@ static int qcom_pcie_parse_port(struct qcom_pcie *pcie, struct device_node *node
 	struct phy *phy;
 	int ret;
 
-	phy = devm_of_phy_get(dev, node, NULL);
+	phy = devm_of_phy_optional_get(dev, node, NULL);
 	if (IS_ERR(phy))
 		return PTR_ERR(phy);
 
@@ -2169,6 +2250,9 @@ static int qcom_pcie_parse_port(struct qcom_pcie *pcie, struct device_node *node
 
 	/* TODO: Move to DWC core after multi Root Port support is added */
 	of_property_read_u32(node, "t-power-on-us", &port->l1ss_t_power_on);
+
+	if (of_property_present(node, "usb4-host-interface"))
+		pcie->is_usb4 = true;
 
 	port->phy = phy;
 	INIT_LIST_HEAD(&port->list);

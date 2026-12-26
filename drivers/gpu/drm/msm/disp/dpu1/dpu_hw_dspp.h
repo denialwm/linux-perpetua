@@ -52,6 +52,22 @@ struct dpu_hw_gc_lut {
 	__u32 c2[PGC_TBL_LEN];
 };
 
+#define DPU_LTM_VLUT_ROWS 32
+#define DPU_LTM_VLUT_COLS 33
+#define DPU_LTM_VLUT_SIZE (DPU_LTM_VLUT_ROWS * DPU_LTM_VLUT_COLS)
+
+/**
+ * struct dpu_hw_ltm_cfg - LTM VLUT-only configuration
+ * @width: active layer mixer width in pixels
+ * @height: active layer mixer height in pixels
+ * @vlut: 32x33 VLUT entries
+ */
+struct dpu_hw_ltm_cfg {
+	u32 width;
+	u32 height;
+	u32 vlut[DPU_LTM_VLUT_SIZE];
+};
+
 /**
  * struct dpu_hw_dspp_ops - interface to the dspp hardware driver functions
  * Caller must call the init function to get the dspp context for each dspp
@@ -72,12 +88,21 @@ struct dpu_hw_dspp_ops {
 	 */
 	void (*setup_gc)(struct dpu_hw_dspp *ctx, struct dpu_hw_gc_lut *gc_lut);
 
+	/**
+	 * @setup_ltm: setup dspp LTM VLUT-only mode
+	 * @ctx: Pointer to dspp context
+	 * @cfg: Pointer to LTM configuration, or NULL to disable
+	 */
+	void (*setup_ltm)(struct dpu_hw_dspp *ctx,
+			  const struct dpu_hw_ltm_cfg *cfg);
+
 };
 
 /**
  * struct dpu_hw_dspp - dspp description
  * @base: Hardware block base structure
  * @hw: Block hardware details
+ * @ltm_hw: LTM block hardware details
  * @idx: DSPP index
  * @cap: Pointer to layer_cfg
  * @ops: Pointer to operations possible for this DSPP
@@ -85,6 +110,7 @@ struct dpu_hw_dspp_ops {
 struct dpu_hw_dspp {
 	struct dpu_hw_blk base;
 	struct dpu_hw_blk_reg_map hw;
+	struct dpu_hw_blk_reg_map ltm_hw;
 
 	/* dspp */
 	int idx;

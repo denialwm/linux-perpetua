@@ -111,13 +111,17 @@ patternProperties:
       phys:
         maxItems: 1
 
+      usb4-host-interface:
+        $ref: /schemas/types.yaml#/definitions/phandle
+        description:
+          Phandle to the USB4 host router node that tunnels PCIe traffic for
+          this root port.
+
     unevaluatedProperties: false
 
 required:
   - reg
   - reg-names
-  - interrupt-map-mask
-  - interrupt-map
   - clocks
   - clock-names
 
@@ -126,6 +130,8 @@ anyOf:
       - interrupts
       - interrupt-names
       - "#interrupt-cells"
+      - interrupt-map-mask
+      - interrupt-map
   - required:
       - msi-map
 

@@ -183,6 +183,11 @@ struct dpu_crtc {
 	struct dpu_core_perf_params cur_perf;
 
 	struct dpu_crtc_smmu_state_data smmu_state;
+
+	struct mutex ltm_lock;
+	bool ltm_enabled;
+	bool ltm_dirty;
+	u32 *ltm_vlut;
 };
 
 #define to_dpu_crtc(x) container_of(x, struct dpu_crtc, base)
