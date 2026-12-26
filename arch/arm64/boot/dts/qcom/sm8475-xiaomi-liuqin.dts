@@ -1526,6 +1526,7 @@
 };
 
 &cci0_i2c0 {
+	vbus-supply = <&pm8350c_l1>;
 	status = "okay";
 
 	/* AAC IMX596 GT24P64E: read via imx596 NVMEM provider at 0x51. */
@@ -1564,6 +1565,7 @@
 };
 
 &cci0_i2c1 {
+	vbus-supply = <&pm8350c_l1>;
 	status = "okay";
 
 	camera_lens: lens@c {
