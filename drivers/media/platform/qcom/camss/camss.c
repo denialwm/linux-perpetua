@@ -6230,6 +6230,14 @@ static int camss_genpd_notify(struct notifier_block *nb, unsigned long action,
 /* Drop the interconnect votes only once the TITAN_TOP domain of @pd is off */
 static void camss_follow_genpd(struct camss *camss, struct device *pd)
 {
+	/*
+	 * A CDM holds TITAN_TOP from its probe on, so the domain never goes
+	 * off and the notifier would never drop the votes: keep them with
+	 * runtime PM instead.
+	 */
+	if (!IS_ERR_OR_NULL(camss->cdm))
+		return;
+
 	camss->genpd_nb.notifier_call = camss_genpd_notify;
 	if (!dev_pm_genpd_add_notifier(pd, &camss->genpd_nb))
 		camss->icc_follows_genpd = true;
