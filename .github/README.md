@@ -36,6 +36,14 @@ Every device has its own build: its own kernel image, with its own device tree
 built in, and its own configuration. `devices/<codename>/` holds each device,
 and [devices/README](../devices/README) describes the layout.
 
+### Hardening
+
+The kernel's own defences, such as bounds checks on copies and a hardened heap,
+are optional for each device: `hardening=yes` in `devices/<codename>/device`.
+Leave them off during a bring-up. Once a device works and people use it every
+day, we recommend turning them on; its maintainer decides.
+[devices/README](../devices/README) says what they do and how to try them.
+
 ### On a new release
 
 We merge each new Linux release and test it on the devices we have here. For
