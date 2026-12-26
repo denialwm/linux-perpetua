@@ -1,0 +1,5 @@
+# OnePlus 13 (PJZ110 / dodge)
+name='OnePlus 13'
+vendor=qcom
+soc=sm8750
+boot=android-gki

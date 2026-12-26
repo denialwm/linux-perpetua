@@ -1,0 +1,16 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# cambistmclkcc / camcc: SM8750 camera clock nodes in sm8750.dtsi without
+#   upstream dt-bindings yet.
+# chosen/fdt-handoff: the perpetua boot handoff node, on every device (see
+#   devices/infiniti/dt-schema.known); no binding for it yet.
+# display-subsystem power-domains: sm8750-oneplus-dodge.dts (like erhai)
+#   adds MDSS_INT2_GDSC while qcom,sm8750-mdss.yaml currently allows one.
+# simple-framebuffer required-opps: holds the MMCX level for the splash
+#   until msm takes over; simple-framebuffer.yaml has no OPP property.
+/soc@0/clock-controller@1760000: failed to match any schema with compatible: ['qcom,sm8750-cambistmclkcc']
+/soc@0/clock-controller@ade0000: failed to match any schema with compatible: ['qcom,sm8750-camcc']
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+display-subsystem@ae00000 (qcom,sm8750-mdss): power-domains: [[198, 0], [198, 1]] is too long
+framebuffer@fc800000 (simple-framebuffer): 'required-opps' does not match any of the regexes: '^[a-zA-Z0-9-]+-supply$', '^pinctrl-[0-9]+$'
