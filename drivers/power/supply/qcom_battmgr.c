@@ -1184,6 +1184,10 @@ static bool qcom_battmgr_oplus_source_online(struct qcom_battmgr *battmgr)
 }
 
 /*
+ * Xiaomi SM8475 reports a constant 10 W and can still report charging
+ * when the system draws more than the USB source supplies. Derive net
+ * power from the signed battery current and voltage.
+ *
  * The Kaanapali Oplus firmware describes only its own buck. While the host
  * holds the buck input at zero an external charger owns charging, and the
  * direction of the battery current tells the status. Its power reading is
@@ -1198,8 +1202,8 @@ static bool qcom_battmgr_oplus_source_online(struct qcom_battmgr *battmgr)
  * buck input, until it gives the input back. A forced discharge suspends the
  * input, and the current tells the status as for any suspended input.
  */
-static int qcom_battmgr_bat_oplus_update(struct qcom_battmgr *battmgr,
-					 enum power_supply_property psp)
+static int qcom_battmgr_bat_measured_update(struct qcom_battmgr *battmgr,
+					    enum power_supply_property psp)
 {
 	struct qcom_battmgr_status *status = &battmgr->status;
 	int ret;
@@ -1224,6 +1228,12 @@ static int qcom_battmgr_bat_oplus_update(struct qcom_battmgr *battmgr,
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_STATUS, 0);
 	if (ret)
 		goto out_unlock;
+
+	if (battmgr->variant == XIAOMI_BATTMGR_SM8475) {
+		if (status->status == POWER_SUPPLY_STATUS_CHARGING && status->current_now < 0)
+			status->status = POWER_SUPPLY_STATUS_DISCHARGING;
+		goto out_unlock;
+	}
 
 	if (qcom_battmgr_oplus_charge_held(battmgr) &&
 	    battmgr->oplus.behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE &&
@@ -1348,9 +1358,10 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
 	    battmgr->variant == QCOM_BATTMGR_X1E80100)
 		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
-	else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	else if (battmgr->variant == XIAOMI_BATTMGR_SM8475 ||
+		 battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 		 battmgr->variant == OPLUS_BATTMGR_SM8750)
-		ret = qcom_battmgr_bat_oplus_update(battmgr, psp);
+		ret = qcom_battmgr_bat_measured_update(battmgr, psp);
 	else
 		ret = qcom_battmgr_bat_sm8350_update(battmgr, psp);
 
@@ -1411,9 +1422,6 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = battmgr->status.current_now;
-		/* Xiaomi SM8475 charger firmware uses positive current for discharge. */
-		if (battmgr->variant == XIAOMI_BATTMGR_SM8475)
-			val->intval = -val->intval;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
 		val->intval = battmgr->status.power_now;
@@ -2556,7 +2564,7 @@ static int qcom_battmgr_usb_get_property(struct power_supply *psy,
 
 	/* Only with a pack gauge, which measures the battery's status. */
 	if (psp == POWER_SUPPLY_PROP_STATUS) {
-		ret = qcom_battmgr_bat_oplus_update(battmgr, psp);
+		ret = qcom_battmgr_bat_measured_update(battmgr, psp);
 		if (!ret)
 			val->intval = battmgr->status.status;
 		return ret;
@@ -3289,8 +3297,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->info.voltage_max = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CURR_NOW:
-			/* Oplus firmware counts discharge as positive. */
-			if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+			/* These firmwares count discharge as positive. */
+			if (battmgr->variant == XIAOMI_BATTMGR_SM8475 ||
+			    battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
 			    battmgr->variant == OPLUS_BATTMGR_SM8750)
 				battmgr->status.current_now = -le32_to_cpu(resp->intval.value); /* FG1 + FG2 */
 			else
@@ -4902,7 +4911,7 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	if (READ_ONCE(battmgr->wls_boost_on))
 		schedule_work(&battmgr->wls_boost_work);
 
-	if (qcom_battmgr_bat_oplus_update(battmgr, POWER_SUPPLY_PROP_STATUS) ||
+	if (qcom_battmgr_bat_measured_update(battmgr, POWER_SUPPLY_PROP_STATUS) ||
 	    qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CAPACITY) ||
 	    qcom_battmgr_usb_sm8350_update(battmgr, POWER_SUPPLY_PROP_ONLINE))
 		goto out;
