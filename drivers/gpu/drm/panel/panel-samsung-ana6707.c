@@ -18,10 +18,11 @@
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
-#include <drm/drm_probe_helper.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
 
@@ -37,6 +38,7 @@ static const struct regulator_bulk_data samsung_ana6707_supplies[] = {
 
 struct samsung_ana6707 {
 	struct drm_panel panel;
+	struct drm_connector *connector;
 	struct mipi_dsi_device *dsi[2];
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
@@ -81,10 +83,64 @@ static int samsung_ana6707_reset(struct samsung_ana6707 *ctx)
 	return ret;
 }
 
-static int samsung_ana6707_program(struct samsung_ana6707 *ctx)
+struct ana6707_mode {
+	struct drm_display_mode mode;
+	u8 refresh_cmd[3];
+};
+
+/*
+ * The command-mode horizontal blanking includes the transfer budget for
+ * both links. At 120 Hz, 1644 pixels compress to 2 * 274 link pixels.
+ * With 314 blanking pixels, 902013 kHz * (548 + 314) / 1958 gives the
+ * aggregate pixel rate for the panel's 1191.32 Mbit/s per lane.
+ */
+static const struct ana6707_mode ana6707_modes[] = {
+	{
+		.mode = {
+			DRM_MODE("1644x3840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+				 406425, 1644, 1644, 1644, 1764, 0, 3840, 3840, 3840, 3840, 0, 0),
+		},
+		.refresh_cmd = { 0x60, 0x00, 0xc0 },
+	}, {
+		.mode = {
+			DRM_MODE("1644x3840", DRM_MODE_TYPE_DRIVER,
+				 902013, 1644, 1644, 1644, 1958, 0, 3840, 3840, 3840, 3840, 0, 0),
+		},
+		.refresh_cmd = { 0x60, 0x00, 0x00 },
+	},
+};
+
+/* Both DSI clocks change, so select the refresh command on each full modeset. */
+static const struct ana6707_mode *samsung_ana6707_current_mode(struct samsung_ana6707 *ctx)
 {
-	const u16 hdisplay = 1644;
-	const u16 vdisplay = 3840;
+	struct drm_connector *connector = READ_ONCE(ctx->connector);
+	const struct drm_display_mode *mode;
+	unsigned int i;
+
+	if (!connector || !connector->state || !connector->state->crtc ||
+	    !connector->state->crtc->state) {
+		dev_err(ctx->panel.dev, "Missing CRTC state during panel preparation\n");
+		return NULL;
+	}
+
+	mode = &connector->state->crtc->state->mode;
+	for (i = 0; i < ARRAY_SIZE(ana6707_modes); i++) {
+		const struct ana6707_mode *entry = &ana6707_modes[i];
+
+		if (mode->clock == entry->mode.clock && drm_mode_equal(mode, &entry->mode))
+			return entry;
+	}
+
+	dev_err(ctx->panel.dev, "Unsupported panel mode " DRM_MODE_FMT "\n",
+		DRM_MODE_ARG(mode));
+	return NULL;
+}
+
+static int samsung_ana6707_program(struct samsung_ana6707 *ctx,
+				   const struct ana6707_mode *timing)
+{
+	const u16 hdisplay = timing->mode.hdisplay;
+	const u16 vdisplay = timing->mode.vdisplay;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 
 	ctx->dsi[0]->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -111,7 +167,7 @@ static int samsung_ana6707_program(struct samsung_ana6707 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00, 0xc0);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, timing->refresh_cmd, sizeof(timing->refresh_cmd));
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_set_column_address_multi(&dsi_ctx, 0, hdisplay - 1);
@@ -148,8 +204,13 @@ static int samsung_ana6707_prepare(struct drm_panel *panel)
 	struct samsung_ana6707 *ctx = to_samsung_ana6707(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 	struct drm_dsc_picture_parameter_set pps;
+	const struct ana6707_mode *mode;
 	bool waking = ctx->clean_sleep;
 	int ret;
+
+	mode = samsung_ana6707_current_mode(ctx);
+	if (!mode)
+		return -EINVAL;
 
 	if (waking) {
 		s64 elapsed = ktime_ms_delta(ktime_get_boottime(), ctx->asleep_at);
@@ -173,7 +234,7 @@ static int samsung_ana6707_prepare(struct drm_panel *panel)
 	if (!waking)
 		msleep(120);
 
-	ret = samsung_ana6707_program(ctx);
+	ret = samsung_ana6707_program(ctx, mode);
 	if (ret)
 		goto fail;
 
@@ -200,6 +261,9 @@ static int samsung_ana6707_enable(struct drm_panel *panel)
 	struct samsung_ana6707 *ctx = to_samsung_ana6707(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 	int ret;
+
+	if (!panel->prepared)
+		return -EIO;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 35);
@@ -250,32 +314,27 @@ static int samsung_ana6707_unprepare(struct drm_panel *panel)
 	return dsi_ctx.accum_err ?: ret ?: ts_ret;
 }
 
-static const int fake_porch_4k = 120;
-
-/*
- * All of the horizontal values here are x2 of what's specified in the downstream device-tree,
- * as the information there has already been pre-divided by the number of DSI hosts
- */
-
-static const struct drm_display_mode samsung_ana6707_mode_4k = {
-	.clock = (1644 + fake_porch_4k) * 3840 * 60 / 1000,
-	.hdisplay = 1644,
-	.hsync_start = 1644,
-	.hsync_end = 1644,
-	.htotal = 1644 + fake_porch_4k,
-	.vdisplay = 3840,
-	.vsync_start = 3840,
-	.vsync_end = 3840,
-	.vtotal = 3840,
-	.width_mm = 65,
-	.height_mm = 152,
-	.type = DRM_MODE_TYPE_DRIVER,
-};
-
 static int samsung_ana6707_get_modes(struct drm_panel *panel,
 				     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &samsung_ana6707_mode_4k);
+	struct samsung_ana6707 *ctx = to_samsung_ana6707(panel);
+	unsigned int i;
+
+	WRITE_ONCE(ctx->connector, connector);
+	connector->display_info.width_mm = 65;
+	connector->display_info.height_mm = 152;
+
+	for (i = 0; i < ARRAY_SIZE(ana6707_modes); i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &ana6707_modes[i].mode);
+		if (!mode)
+			break;
+
+		drm_mode_probed_add(connector, mode);
+	}
+
+	return i;
 }
 
 static const struct drm_panel_funcs samsung_ana6707_panel_funcs = {
@@ -309,7 +368,7 @@ static int samsung_ana6707_probe(struct mipi_dsi_device *dsi)
 		.max_brightness = 0x101,
 	};
 	const struct mipi_dsi_device_info info = { .type = "ANA6707", .channel = 0 };
-	const u16 hdisplay = 1644;
+	const u16 hdisplay = ana6707_modes[0].mode.hdisplay;
 	struct mipi_dsi_host *dsi_sec_host;
 	struct samsung_ana6707 *ctx;
 	struct device *dev = &dsi->dev;
