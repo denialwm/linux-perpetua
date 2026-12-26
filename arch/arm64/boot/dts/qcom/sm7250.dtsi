@@ -675,7 +675,7 @@
 		};
 	};
 
-	smp2p-sleepstate {
+	smp2p_sleepstate: smp2p-sleepstate {
 		compatible = "qcom,smp2p-sleepstate";
 		qcom,smem-states = <&sleepstate_ap_to_adsp 0>;
 		interrupts-extended = <&sleepstate_adsp_to_ap 0 IRQ_TYPE_EDGE_RISING>;
