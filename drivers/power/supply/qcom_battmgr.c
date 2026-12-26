@@ -3025,12 +3025,15 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 			schedule_work(&battmgr->oplus_cid_work);
 		/*
-		 * Some PMIC firmware (e.g. Glymur USB-C PD) emits continuous
-		 * NOTIF_USB_PROPERTY packets at 100-300 Hz while connected;
-		 * coalesce uevents to at most 1 Hz without dropping edges.
+		 * Glymur's firmware sends these at 100 to 300 Hz while a USB-C
+		 * charger is connected: one uevent a second is enough there.
+		 * Everywhere else a charger shows up at once.
 		 */
-		schedule_delayed_work(&battmgr->usb_changed_work,
-				      msecs_to_jiffies(1000));
+		if (battmgr->variant == QCOM_BATTMGR_X1E80100)
+			schedule_delayed_work(&battmgr->usb_changed_work,
+					      msecs_to_jiffies(1000));
+		else
+			power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
 		if (battmgr->wls_psy)
