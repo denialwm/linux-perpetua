@@ -1276,8 +1276,8 @@ static struct qcom_icc_node qns_mem_noc_sf_disp = {
 static struct qcom_icc_bcm bcm_acv = {
 	.name = "ACV",
 	.enable_mask = 0x8,
-	.num_nodes = 1,
-	.nodes = { &ebi },
+	.num_nodes = 2,
+	.nodes = { &ebi, &ebi_disp },
 };
 
 static struct qcom_icc_bcm bcm_ce0 = {
@@ -1331,27 +1331,41 @@ static struct qcom_icc_bcm bcm_co0 = {
 static struct qcom_icc_bcm bcm_mc0 = {
 	.name = "MC0",
 	.keepalive = true,
-	.num_nodes = 1,
-	.nodes = { &ebi },
+	.num_nodes = 2,
+	.nodes = { &ebi, &ebi_disp },
+};
+
+/*
+ * MC3 and SH5 are the DDR and LLCC fast-path BCMs. The vendor kernel's
+ * dcvs-fp keeps them at their lowest level (y = 1) while the APSS is
+ * awake and at 0 in its sleep set. Vote that lowest level in every set
+ * that has a DDR or LLCC vote.
+ */
+static struct qcom_icc_bcm bcm_mc3 = {
+	.name = "MC3",
+	.enable_mask = BIT(0),
+	.num_nodes = 2,
+	.nodes = { &ebi, &ebi_disp },
 };
 
 static struct qcom_icc_bcm bcm_mm0 = {
 	.name = "MM0",
-	.keepalive = true,
-	.num_nodes = 1,
-	.nodes = { &qns_mem_noc_hf },
+	.num_nodes = 2,
+	.nodes = { &qns_mem_noc_hf, &qns_mem_noc_hf_disp },
 };
 
 static struct qcom_icc_bcm bcm_mm1 = {
 	.name = "MM1",
 	.enable_mask = 0x1,
-	.num_nodes = 12,
+	.num_nodes = 15,
 	.nodes = { &qnm_camnoc_hf, &qnm_camnoc_icp,
 		   &qnm_camnoc_sf, &qnm_mdp,
-		   &qnm_mnoc_cfg, &qnm_rot,
+		   &qnm_mdp_disp, &qnm_mnoc_cfg,
+		   &qnm_rot, &qnm_rot_disp,
 		   &qnm_vapss_hcp, &qnm_video,
 		   &qnm_video_cv_cpu, &qnm_video_cvp,
-		   &qnm_video_v_cpu, &qns_mem_noc_sf },
+		   &qnm_video_v_cpu, &qns_mem_noc_sf,
+		   &qns_mem_noc_sf_disp },
 };
 
 static struct qcom_icc_bcm bcm_qup0 = {
@@ -1381,18 +1395,25 @@ static struct qcom_icc_bcm bcm_qup2 = {
 static struct qcom_icc_bcm bcm_sh0 = {
 	.name = "SH0",
 	.keepalive = true,
-	.num_nodes = 1,
-	.nodes = { &qns_llcc },
+	.num_nodes = 2,
+	.nodes = { &qns_llcc, &qns_llcc_disp },
 };
 
 static struct qcom_icc_bcm bcm_sh1 = {
 	.name = "SH1",
 	.enable_mask = 0x1,
-	.num_nodes = 7,
+	.num_nodes = 8,
 	.nodes = { &alm_gpu_tcu, &alm_sys_tcu,
 		   &qnm_nsp_gemnoc, &qnm_pcie,
-		   &qnm_snoc_gc, &qns_gem_noc_cnoc,
-		   &qns_pcie },
+		   &qnm_pcie_disp, &qnm_snoc_gc,
+		   &qns_gem_noc_cnoc, &qns_pcie },
+};
+
+static struct qcom_icc_bcm bcm_sh5 = {
+	.name = "SH5",
+	.enable_mask = BIT(0),
+	.num_nodes = 2,
+	.nodes = { &qns_llcc, &qns_llcc_disp },
 };
 
 static struct qcom_icc_bcm bcm_sn0 = {
@@ -1432,46 +1453,6 @@ static struct qcom_icc_bcm bcm_sn7 = {
 	.name = "SN7",
 	.num_nodes = 1,
 	.nodes = { &qns_pcie_mem_noc },
-};
-
-static struct qcom_icc_bcm bcm_acv_disp = {
-	.name = "ACV",
-	.enable_mask = 0x1,
-	.num_nodes = 1,
-	.nodes = { &ebi_disp },
-};
-
-static struct qcom_icc_bcm bcm_mc0_disp = {
-	.name = "MC0",
-	.num_nodes = 1,
-	.nodes = { &ebi_disp },
-};
-
-static struct qcom_icc_bcm bcm_mm0_disp = {
-	.name = "MM0",
-	.num_nodes = 1,
-	.nodes = { &qns_mem_noc_hf_disp },
-};
-
-static struct qcom_icc_bcm bcm_mm1_disp = {
-	.name = "MM1",
-	.enable_mask = 0x1,
-	.num_nodes = 3,
-	.nodes = { &qnm_mdp_disp, &qnm_rot_disp,
-		   &qns_mem_noc_sf_disp },
-};
-
-static struct qcom_icc_bcm bcm_sh0_disp = {
-	.name = "SH0",
-	.num_nodes = 1,
-	.nodes = { &qns_llcc_disp },
-};
-
-static struct qcom_icc_bcm bcm_sh1_disp = {
-	.name = "SH1",
-	.enable_mask = 0x1,
-	.num_nodes = 1,
-	.nodes = { &qnm_pcie_disp },
 };
 
 static struct qcom_icc_bcm * const aggre1_noc_bcms[] = {
@@ -1616,8 +1597,7 @@ static const struct qcom_icc_desc sm8450_config_noc = {
 static struct qcom_icc_bcm * const gem_noc_bcms[] = {
 	&bcm_sh0,
 	&bcm_sh1,
-	&bcm_sh0_disp,
-	&bcm_sh1_disp,
+	&bcm_sh5,
 };
 
 static struct qcom_icc_node * const gem_noc_nodes[] = {
@@ -1673,8 +1653,7 @@ static const struct qcom_icc_desc sm8450_lpass_ag_noc = {
 static struct qcom_icc_bcm * const mc_virt_bcms[] = {
 	&bcm_acv,
 	&bcm_mc0,
-	&bcm_acv_disp,
-	&bcm_mc0_disp,
+	&bcm_mc3,
 };
 
 static struct qcom_icc_node * const mc_virt_nodes[] = {
@@ -1694,8 +1673,6 @@ static const struct qcom_icc_desc sm8450_mc_virt = {
 static struct qcom_icc_bcm * const mmss_noc_bcms[] = {
 	&bcm_mm0,
 	&bcm_mm1,
-	&bcm_mm0_disp,
-	&bcm_mm1_disp,
 };
 
 static struct qcom_icc_node * const mmss_noc_nodes[] = {
