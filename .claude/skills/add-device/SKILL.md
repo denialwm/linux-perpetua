@@ -153,7 +153,8 @@ Then:
    reference `.config`. A new SoC adds `arch/arm64/configs/<soc>.config`,
    named after the SoC's dtsi. A new SoC vendor adds
    `arch/arm64/configs/<vendor>.config`, which turns its platform back on
-   after mobile.config.
+   after mobile.config. Do not set `hardening=yes` in this step or the next
+   two (see "After it is done").
 5. **Boot chain.** A chain that no adapter writes gets a new
    `devices/boot/<chain>` with the same contract as `android-gki`: it writes
    the image from the device's stock image, keeps its header and AVB
@@ -241,3 +242,22 @@ The device is integrated when:
   item, such as a vendor-stack rework;
 - other devices affected by shared changes were rebuilt and verified;
 - the record is complete and the commits are in their topics' places.
+
+## After it is done: hardening
+
+Optional, never a gate, and recommended. Bring-up runs without the kernel's
+hardening options, because they turn unnoticed driver bugs into warnings and
+panics while other things are being looked for.
+
+When the device is done, tell the user that hardening is available and ask
+whether this is the state they want to keep. Only on their yes:
+
+1. Add `hardening=yes` to `devices/<codename>/device`, as its own commit.
+2. Build, run `devices/check`, deploy, and go through the feature matrix
+   again. Look for new kernel warnings against the kernel before.
+3. Fix each driver they point at as in step 3. When a fix has to wait, turn
+   that one option off in the device's `kernel.config`, with a comment that
+   says why. `devices/README`, "Hardening", describes both.
+
+If the user says no or not yet, leave the line out; `devices/check` keeps a
+note about it and does not fail.

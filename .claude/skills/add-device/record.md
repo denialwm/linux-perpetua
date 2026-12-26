@@ -71,6 +71,11 @@ Keep this record in the device's workspace, not in the kernel tree.
 | Modem | | | |
 | Camera | | | |
 
+## Hardening
+
+- hardening=yes since (commit, date), or why not yet:
+- Options turned off in kernel.config, and why:
+
 ## Fixes
 
 | Item | Evidence | Fix (commit) | Verified |
