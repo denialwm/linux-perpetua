@@ -1198,6 +1198,7 @@
 	cam_gyro: gyro@68 {
 		compatible = "invensense,icm20690-ois";
 		reg = <0x68>;
+		vddio-supply = <&slg51000_ldo4>;
 	};
 
 	camera@1a {

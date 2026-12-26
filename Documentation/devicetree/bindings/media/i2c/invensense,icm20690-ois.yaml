@@ -22,6 +22,9 @@ properties:
   reg:
     maxItems: 1
 
+  vddio-supply:
+    description: I/O supply of the gyro and its auxiliary SPI bus.
+
 required:
   - compatible
   - reg

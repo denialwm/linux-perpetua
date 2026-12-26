@@ -16,6 +16,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 
 #define ICM20690_REG_SMPLRT_DIV		0x19
 #define ICM20690_REG_CONFIG		0x1a
@@ -142,6 +143,10 @@ static int icm20690_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	u8 val;
 	int ret;
+
+	ret = devm_regulator_get_enable_optional(dev, "vddio");
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable vddio\n");
 
 	ret = icm20690_read(client, ICM20690_REG_WHO_AM_I, &val);
 	if (ret)
