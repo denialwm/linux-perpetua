@@ -337,6 +337,7 @@ struct qcom_pcie {
 	struct gpio_desc *reset;
 	int global_irq;
 	bool use_pm_opp;
+	bool is_usb4;
 	int drv_id;			/* PCIe DRV device id, <0 without */
 	bool drv_active;
 	int wake_irq;
@@ -745,6 +746,13 @@ static int qcom_pcie_post_init_1_0_0(struct qcom_pcie *pcie)
 static void qcom_pcie_2_3_2_ltssm_enable(struct qcom_pcie *pcie)
 {
 	u32 val;
+
+	if (pcie->is_usb4) {
+		writel(0, pcie->parf + 0x494);
+		writel(2, pcie->parf + 0x494);
+		writel(0, pcie->parf + 0x494);
+		writel(5, pcie->parf + 0x494);
+	}
 
 	/* enable link training */
 	val = readl(pcie->parf + PARF_LTSSM);
@@ -1173,6 +1181,39 @@ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
 
 	qcom_pcie_set_slot_cap(pcie->pci);
 
+	if (pcie->is_usb4) {
+		struct dw_pcie *pci = pcie->pci;
+		u32 val;
+
+		val = readl(pcie->parf + 0x1b4);
+		val = (val & ~0xfff) | 0xf40;
+		writel(val, pcie->parf + 0x1b4);
+
+		dw_pcie_dbi_ro_wr_en(pci);
+
+		val = dw_pcie_readl_dbi(pci, 0x644);
+		val &= ~BIT(0);
+		dw_pcie_writel_dbi(pci, 0x644, val);
+
+		val = dw_pcie_readl_dbi(pci, 0xb90);
+		val |= BIT(8);
+		dw_pcie_writel_dbi(pci, 0xb90, val);
+
+		val = dw_pcie_readl_dbi(pci, 0xb4c);
+		val = (val & ~0xf00) | 0x400;
+		dw_pcie_writel_dbi(pci, 0xb4c, val);
+
+		val = dw_pcie_readl_dbi(pci, TIMER_CTRL_MAX_FUNC_NUM);
+		val |= 0x7c000;
+		dw_pcie_writel_dbi(pci, TIMER_CTRL_MAX_FUNC_NUM, val);
+
+		val = dw_pcie_readl_dbi(pci, 0x71c);
+		val = (val & ~0xffff0000) | 0x04000000;
+		dw_pcie_writel_dbi(pci, 0x71c, val);
+
+		dw_pcie_dbi_ro_wr_dis(pci);
+	}
+
 	qcom_pcie_init_outbound_blocker(pcie);
 
 	return 0;
@@ -1193,6 +1234,13 @@ static int qcom_pcie_enable_aspm(struct pci_dev *pdev, void *userdata)
 static void qcom_pcie_host_post_init_2_7_0(struct qcom_pcie *pcie)
 {
 	struct dw_pcie_rp *pp = &pcie->pci->pp;
+
+	if (pcie->is_usb4) {
+		struct pci_dev *rp;
+
+		list_for_each_entry(rp, &pp->bridge->bus->devices, bus_list)
+			pm_runtime_forbid(&rp->dev);
+	}
 
 	pci_walk_bus(pp->bridge->bus, qcom_pcie_enable_aspm, NULL);
 }
@@ -2177,7 +2225,7 @@ static int qcom_pcie_parse_port(struct qcom_pcie *pcie, struct device_node *node
 	struct phy *phy;
 	int ret;
 
-	phy = devm_of_phy_get(dev, node, NULL);
+	phy = devm_of_phy_optional_get(dev, node, NULL);
 	if (IS_ERR(phy))
 		return PTR_ERR(phy);
 
@@ -2197,6 +2245,9 @@ static int qcom_pcie_parse_port(struct qcom_pcie *pcie, struct device_node *node
 
 	/* TODO: Move to DWC core after multi Root Port support is added */
 	of_property_read_u32(node, "t-power-on-us", &port->l1ss_t_power_on);
+
+	if (of_property_present(node, "usb4-host-interface"))
+		pcie->is_usb4 = true;
 
 	port->phy = phy;
 	INIT_LIST_HEAD(&port->list);
