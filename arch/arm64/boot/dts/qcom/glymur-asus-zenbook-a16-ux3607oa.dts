@@ -216,9 +216,18 @@
 
 				port@1 {
 					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
 
-					pmic_glink_ss_in1: endpoint {
+					pmic_glink_ss_in1: endpoint@0 {
+						reg = <0>;
 						remote-endpoint = <&usb_1_qmpphy_out>;
+					};
+
+					/* USB4v2 router 1 takes tunnelling requests. */
+					pmic_glink_usb4_in1: endpoint@1 {
+						reg = <1>;
+						remote-endpoint = <&usb4_1_typec_out>;
 					};
 				};
 			};
@@ -1528,6 +1537,49 @@
 		bias-pull-up;
 		output-disable;
 	};
+
+	usb4_1_sbrx_prepare: usb4-1-sbrx-prepare-state {
+		pins = "gpio172";
+		function = "gpio";
+		bias-pull-down;
+		output-disable;
+	};
+
+	usb4_1_sbtx_b_prepare: usb4-1-sbtx-b-prepare-state {
+		pins = "gpio174";
+		function = "gpio";
+		drive-strength = <10>;
+		output-high;
+	};
+
+	usb4_1_sbtx_a_prepare: usb4-1-sbtx-a-prepare-state {
+		pins = "gpio173";
+		function = "gpio";
+		drive-strength = <10>;
+		bias-pull-down;
+		output-disable;
+	};
+
+	usb4_1_sbrx_active: usb4-1-sbrx-active-state {
+		pins = "gpio172";
+		function = "usb1_sbrx";
+		bias-disable;
+		output-disable;
+	};
+
+	usb4_1_sbtx_b_active: usb4-1-sbtx-b-active-state {
+		pins = "gpio174";
+		function = "usb1_sbtx";
+		drive-strength = <10>;
+	};
+
+	usb4_1_sbtx_a_active: usb4-1-sbtx-a-active-state {
+		pins = "gpio173";
+		function = "usb1_sbtx";
+		drive-strength = <10>;
+		bias-pull-up;
+		output-disable;
+	};
 };
 
 &uart14 {
@@ -1610,6 +1662,7 @@
 	/delete-property/ usb-role-switch;
 	dr_mode = "host";
 	snps,parkmode-disable-hs-quirk;
+	usb4-host-interface = <&usb4_1>;
 
 	status = "okay";
 };
@@ -1638,6 +1691,33 @@
 
 &usb_1_qmpphy_out {
 	remote-endpoint = <&pmic_glink_ss_in1>;
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&pcie1_port0 {
+	usb4-host-interface = <&usb4_1>;
+};
+
+&usb4_1 {
+	pinctrl-names = "rx-prepare", "txb-prepare", "txa-prepare",
+			"rx-active", "txb-active", "txa-active";
+	pinctrl-0 = <&usb4_1_sbrx_prepare>;
+	pinctrl-1 = <&usb4_1_sbtx_b_prepare>;
+	pinctrl-2 = <&usb4_1_sbtx_a_prepare>;
+	pinctrl-3 = <&usb4_1_sbrx_active>;
+	pinctrl-4 = <&usb4_1_sbtx_b_active>;
+	pinctrl-5 = <&usb4_1_sbtx_a_active>;
+
+	firmware-name = "qcom/glymur/ASUSTeK/UX3607OA/usb4-router-v2.bin";
+
+	status = "okay";
+};
+
+&usb4_1_typec_out {
+	remote-endpoint = <&pmic_glink_usb4_in1>;
 };
 
 &usb_2_qmpphy {
