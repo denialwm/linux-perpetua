@@ -160,3 +160,4 @@ obj-$(CONFIG_DRM_PANEL_XIAOMI_PISSARRO_K16) += panel-xiaomi-pissarro-k16.o
 obj-$(CONFIG_DRM_PANEL_XIAOMI_PUDDING_P3) += panel-xiaomi-pudding-p3.o
 obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
 obj-$(CONFIG_DRM_PANEL_MOTOROLA_BERLNA_TIANMA) += panel-motorola-berlna-tianma.o
+obj-$(CONFIG_DRM_PANEL_SAMSUNG_ANA6707) += panel-samsung-ana6707.o
