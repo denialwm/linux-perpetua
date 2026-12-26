@@ -6230,6 +6230,14 @@ static int camss_genpd_notify(struct notifier_block *nb, unsigned long action,
 /* Drop the interconnect votes only once the TITAN_TOP domain of @pd is off */
 static void camss_follow_genpd(struct camss *camss, struct device *pd)
 {
+	/*
+	 * A CDM holds TITAN_TOP from its probe on, so the domain never goes
+	 * off and the notifier would never drop the votes: keep them with
+	 * runtime PM instead.
+	 */
+	if (!IS_ERR_OR_NULL(camss->cdm))
+		return;
+
 	camss->genpd_nb.notifier_call = camss_genpd_notify;
 	if (!dev_pm_genpd_add_notifier(pd, &camss->genpd_nb))
 		camss->icc_follows_genpd = true;
@@ -6780,6 +6788,33 @@ static const struct camss_resources sm6350_resources = {
 	.vfe_num = ARRAY_SIZE(vfe_res_sm6350),
 };
 
+/*
+ * The IFE writes through both real-time CAMNOC ports on SM7250 (the stock
+ * driver's cam_hf_1 and cam_hf_3), so both get a vote.
+ */
+static const struct resources_icc icc_res_sm7250[] = {
+	{
+		.name = "ahb",
+		.icc_bw_tbl.avg = 0,
+		.icc_bw_tbl.peak = 300000,
+	},
+	{
+		.name = "hf_0_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+	{
+		.name = "hf_1_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+	{
+		.name = "sf_mnoc",
+		.icc_bw_tbl.avg = 2097152,
+		.icc_bw_tbl.peak = 2097152,
+	},
+};
+
 static const struct camss_subdev_resources csiphy_res_sm7250[] = {
 	/* CSIPHY0 */
 	{
@@ -6976,8 +7011,8 @@ static const struct camss_resources sm7250_resources = {
 	.csiphy_res = csiphy_res_sm7250,
 	.csid_res = csid_res_sm7250,
 	.vfe_res = vfe_res_sm7250,
-	.icc_res = NULL,
-	.icc_path_num = 0,
+	.icc_res = icc_res_sm7250,
+	.icc_path_num = ARRAY_SIZE(icc_res_sm7250),
 	.csiphy_num = ARRAY_SIZE(csiphy_res_sm7250),
 	.csid_num = ARRAY_SIZE(csid_res_sm7250),
 	.vfe_num = ARRAY_SIZE(vfe_res_sm7250),

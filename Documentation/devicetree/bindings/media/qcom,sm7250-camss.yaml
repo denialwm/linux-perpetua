@@ -88,6 +88,20 @@ properties:
       - const: vfe1
       - const: vfe_lite
 
+  interconnects:
+    items:
+      - description: CPU to the camera configuration registers
+      - description: Real-time CAMNOC port 0 (HF0) to memory
+      - description: Real-time CAMNOC port 1 (HF1) to memory
+      - description: Non-real-time CAMNOC port (SF) to memory
+
+  interconnect-names:
+    items:
+      - const: ahb
+      - const: hf_0_mnoc
+      - const: hf_1_mnoc
+      - const: sf_mnoc
+
   iommus:
     maxItems: 1
 
