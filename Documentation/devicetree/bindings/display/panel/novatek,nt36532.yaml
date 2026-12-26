@@ -19,7 +19,8 @@ allOf:
   - if:
       properties:
         compatible:
-          const: xiaomi,pipa-nt36532
+          contains:
+            const: xiaomi,pipa-nt36532
     then:
       required:
         - vddio-supply
@@ -35,6 +36,9 @@ properties:
   compatible:
     oneOf:
       - const: xiaomi,pipa-nt36532
+      - items:
+          - const: xiaomi,liuqin-nt36532
+          - const: xiaomi,pipa-nt36532
       - items:
           - const: lenovo,tb373fu-tianma-nt36532
           - const: novatek,nt36532
