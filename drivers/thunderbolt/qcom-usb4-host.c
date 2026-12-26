@@ -55,10 +55,10 @@
 
 #define QCOM_USB4_ROUTER_SIZE		0x100000
 #define QCOM_USB4_NHI_OFFSET		0x3f000
-#define QCOM_USB4_MCU_RAM_OFFSET	0x13000
-#define QCOM_USB4_MCU_RAM_SIZE		0xf000
-#define QCOM_USB4_MCU_IRQ_ACK		0x22018
-#define QCOM_USB4_MCU_IRQ_ENABLE	0x2201c
+#define QCOM_USB4_MCU_RAM_SIZE_LEGACY	0xf000
+#define QCOM_USB4_MCU_RAM_SIZE_V2	0x10000
+#define QCOM_USB4_MCU_IRQ_ACK_REL	0x18
+#define QCOM_USB4_MCU_IRQ_ENABLE_REL	0x1c
 #define QCOM_USB4_ROUTER_STOP_FLAG	0x81018
 #define QCOM_USB4_TCSR_ROUTE		0xb004
 #define QCOM_USB4_MCU_STOP_COMMAND	4
@@ -66,7 +66,9 @@
 /* Router state saved before the MCU is halted for sleep. */
 #define QCOM_USB4_ROUTER_SLEEP_SAVE	0x81014
 #define QCOM_USB4_WAKE_STATUS		0x20a4
-#define QCOM_USB4_LANE0_STATUS		0x2050
+#define QCOM_USB4_LANE0_STATUS_LEGACY	0x2050
+#define QCOM_USB4_LANE0_STATUS_V2	0x2058
+#define QCOM_USB4_LANE1_STATUS_V2	0x3058
 #define QCOM_USB4_LANE_STATE		GENMASK(29, 26)
 #define QCOM_USB4_LANE_STATE_ACTIVE	2
 #define QCOM_USB4_LINK_RESUME_TIMEOUT_MS	5000
@@ -118,6 +120,7 @@ enum qcom_usb4_link_request {
 struct qcom_usb4_host {
 	struct device *dev;
 	unsigned int port;
+	bool is_v2;
 	void __iomem *router;
 
 	struct qcom_usb4_nhi qnhi;
@@ -395,16 +398,16 @@ static irqreturn_t qcom_usb4_host_mcu_irq(int irq, void *data)
 	if (!host->mcu_irq_enabled)
 		return IRQ_HANDLED;
 
-	shared = host->router + QCOM_USB4_MCU_RAM_OFFSET + host->start_state.shared_offset;
+	shared = host->router + host->mcu.ram_offset + host->start_state.shared_offset;
 	producer = readl(shared + 4);
 	aux = readl(shared + 8);
 	/* Captured order: read producer state, then acknowledge, then drain. */
-	writel(1, host->router + QCOM_USB4_MCU_IRQ_ACK);
+	writel(1, host->router + host->mcu.control_offset + QCOM_USB4_MCU_IRQ_ACK_REL);
 
 	layout = readl(shared);
 	capacity = layout & 0xffff;
 	stride = layout >> 16;
-	avail = QCOM_USB4_MCU_RAM_SIZE - host->start_state.shared_offset;
+	avail = host->mcu.ram_size - host->start_state.shared_offset;
 	if (!capacity || !stride || capacity > (avail - 16) / stride) {
 		dev_warn_ratelimited(host->dev, "MCU event ring geometry invalid: %#x\n", layout);
 		return IRQ_HANDLED;
@@ -476,6 +479,12 @@ static void qcom_usb4_host_apply_link(struct qcom_usb4_host *host)
 	case QCOM_USB4_LINK_DISCONNECT:
 		if (host->connected &&
 		    !qcom_usb4_host_send_command(host, host->pending_command, "disconnect")) {
+			if (host->is_v2) {
+				qcom_usb4_host_update_router(host, QCOM_USB4_LANE0_STATUS_V2,
+							     0xc0, 0);
+				qcom_usb4_host_update_router(host, QCOM_USB4_LANE1_STATUS_V2,
+							     0xc0, 0);
+			}
 			host->connected = false;
 			host->pcie_reset_needed = true;
 		}
@@ -670,6 +679,11 @@ static int qcom_usb4_host_bus_notify(struct notifier_block *nb, unsigned long ac
 
 /* Hardware shutdown: recovered normal stop order. */
 
+static u32 qcom_usb4_mcu_irq_enable_reg(const struct qcom_usb4_host *host)
+{
+	return host->mcu.control_offset + QCOM_USB4_MCU_IRQ_ENABLE_REL;
+}
+
 static void qcom_usb4_host_stop_hardware(struct qcom_usb4_host *host)
 {
 	int ret;
@@ -692,7 +706,9 @@ static void qcom_usb4_host_stop_hardware(struct qcom_usb4_host *host)
 		qcom_usb4_mcu_stop(&host->mcu);
 	}
 	if (host->mcu_irq_enabled) {
-		qcom_usb4_host_update_router(host, QCOM_USB4_MCU_IRQ_ENABLE, BIT(0), 0);
+		qcom_usb4_host_update_router(host,
+					     qcom_usb4_mcu_irq_enable_reg(host),
+					     BIT(0), 0);
 		host->mcu_irq_enabled = false;
 	}
 	if (host->phy_powered) {
@@ -909,7 +925,9 @@ static int qcom_usb4_host_get_resources(struct qcom_usb4_host *host)
 		return ret;
 
 	ret = qcom_usb4_mcu_init(&host->mcu, host->router, QCOM_USB4_ROUTER_SIZE,
-				 QCOM_USB4_MCU_RAM_SIZE, QCOM_USB4_MCU_LEGACY);
+				 host->is_v2 ? QCOM_USB4_MCU_RAM_SIZE_V2 :
+					       QCOM_USB4_MCU_RAM_SIZE_LEGACY,
+				 host->is_v2 ? QCOM_USB4_MCU_V2 : QCOM_USB4_MCU_LEGACY);
 	if (ret)
 		return dev_err_probe(dev, ret, "MCU layout\n");
 
@@ -996,7 +1014,8 @@ static void qcom_usb4_host_start_config(struct qcom_usb4_host *host,
 					struct qcom_usb4_start_config *cfg)
 {
 	*cfg = (struct qcom_usb4_start_config) {
-		.profile = QCOM_USB4_START_SURFACE_A8_PORT0,
+		.profile = host->is_v2 ? QCOM_USB4_START_GLYMUR_V2_PORT1 :
+					 QCOM_USB4_START_SURFACE_A8_PORT0,
 		.pcie_policy = QCOM_USB4_START_PCIE_ENABLE,
 		.mcu = &host->mcu,
 		.firmware = host->fw->data,
@@ -1119,7 +1138,8 @@ static int qcom_usb4_host_acquire(struct qcom_usb4_host *host)
 
 	host->event_consumer = 0;
 	host->mcu_irq_enabled = true;
-	qcom_usb4_host_update_router(host, QCOM_USB4_MCU_IRQ_ENABLE, BIT(0), BIT(0));
+	qcom_usb4_host_update_router(host, qcom_usb4_mcu_irq_enable_reg(host),
+				     BIT(0), BIT(0));
 	qcom_usb4_dp_restart(host->dp);
 
 	if (host->pcie_reset_needed) {
@@ -1387,7 +1407,8 @@ static int qcom_usb4_host_halt(struct qcom_usb4_host *host)
 	if (ret)
 		goto out;
 	host->start_state.sleep_81014 = save;
-	qcom_usb4_host_update_router(host, QCOM_USB4_MCU_IRQ_ENABLE, BIT(0), 0);
+	qcom_usb4_host_update_router(host, qcom_usb4_mcu_irq_enable_reg(host),
+				     BIT(0), 0);
 	host->mcu_irq_enabled = false;
 	qcom_usb4_host_update_router(host, QCOM_USB4_ROUTER_STOP_FLAG, BIT(0), 0);
 	qcom_usb4_mcu_stop(&host->mcu);
@@ -1416,7 +1437,10 @@ static bool qcom_usb4_host_link_resumed(struct qcom_usb4_host *host, unsigned in
 					      QCOM_USB4_COMMAND_TIMEOUT_US);
 	timeout = jiffies + msecs_to_jiffies(QCOM_USB4_LINK_RESUME_TIMEOUT_MS);
 	for (;;) {
-		if (qcom_usb4_host_read_router(host, QCOM_USB4_LANE0_STATUS, &lane))
+		if (qcom_usb4_host_read_router(host,
+					       host->is_v2 ? QCOM_USB4_LANE0_STATUS_V2 :
+							     QCOM_USB4_LANE0_STATUS_LEGACY,
+					       &lane))
 			return false;
 		if (FIELD_GET(QCOM_USB4_LANE_STATE, lane) == QCOM_USB4_LANE_STATE_ACTIVE)
 			return true;
@@ -1485,7 +1509,8 @@ static int qcom_usb4_host_warm_start(struct qcom_usb4_host *host)
 	}
 	host->mcu_halted = false;
 	host->mcu_irq_enabled = true;
-	qcom_usb4_host_update_router(host, QCOM_USB4_MCU_IRQ_ENABLE, BIT(0), BIT(0));
+	qcom_usb4_host_update_router(host, qcom_usb4_mcu_irq_enable_reg(host),
+				     BIT(0), BIT(0));
 	ret = qcom_usb4_host_resume_link(host);
 	if (ret)
 		dev_err(host->dev, "router link resume failed: %d\n", ret);
@@ -1647,9 +1672,10 @@ static int qcom_usb4_host_probe(struct platform_device *pdev)
 	ret = of_property_read_u32(dev->of_node, "qcom,router-index", &host->port);
 	if (ret && ret != -EINVAL)
 		return ret;
-	if (host->port != 0)
+	if (host->port > 1)
 		return dev_err_probe(dev, -EINVAL,
-				     "only router 0 has a verified startup profile\n");
+				     "only routers 0 and 1 have verified startup profiles\n");
+	host->is_v2 = host->port == 1;
 
 	ret = of_property_read_string(dev->of_node, "firmware-name", &fw_name);
 	if (ret)
@@ -1661,7 +1687,7 @@ static int qcom_usb4_host_probe(struct platform_device *pdev)
 	ret = qcom_usb4_host_link_controller(host);
 	if (ret)
 		return ret;
-	host->dp = qcom_usb4_dp_create(dev, host->router);
+	host->dp = qcom_usb4_dp_create(dev, host->router, host->port);
 	if (IS_ERR(host->dp))
 		return PTR_ERR(host->dp);
 

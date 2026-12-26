@@ -17,6 +17,8 @@ enum start_kind {
 	START_CLEAR_1200C,
 	START_UPLOAD,
 	START_DROM,
+	START_ADAPTER_BITS,
+	START_V2_PRE_MCU,
 	START_MCU,
 	START_PRESET,
 	START_PCIE,
@@ -77,9 +79,8 @@ static const struct start_operation start_operations[] = {
 	UPDATE(TIMER_8148, 0x8148, 0xffffffff, 250000),
 	UPDATE(TIMER_8144, 0x8144, 0xffffffff, 4000),
 	PROVIDER(PHY_COMPOSITE),
-	UPDATE(ADAPTER_BIT23, 0xd000, BIT(23), 0),
-	UPDATE(ADAPTER_BIT22, 0xd000, BIT(22), 0),
-	UPDATE(ADAPTER_BIT21, 0xd000, BIT(21), 0),
+	SPECIAL(ADAPTER_BIT23, START_ADAPTER_BITS),
+	SPECIAL(V2_PRE_MCU, START_V2_PRE_MCU),
 	SPECIAL(MCU, START_MCU),
 	SPECIAL(PRESET, START_PRESET),
 	SPECIAL(PCIE_POLICY, START_PCIE),
@@ -104,12 +105,51 @@ static const struct start_operation resume_operations[] = {
 	DELAY(CONTROL_DEASSERT_SETTLE, 100),
 	UPDATE(ROUTER_81000_CLEAR, 0x81000, BIT(0), 0),
 	SPECIAL(ROUTER_81010_RESTORE, START_RESTORE_81010),
-	UPDATE(ADAPTER_BIT23, 0xd000, BIT(23), 0),
-	UPDATE(ADAPTER_BIT22, 0xd000, BIT(22), 0),
-	UPDATE(ADAPTER_BIT21, 0xd000, BIT(21), 0),
+	SPECIAL(ADAPTER_BIT23, START_ADAPTER_BITS),
+	SPECIAL(V2_PRE_MCU, START_V2_PRE_MCU),
 	SPECIAL(MCU, START_MCU),
 	SPECIAL(PCIE_POLICY, START_PCIE),
 };
+
+struct v2_reg_write {
+	u32 offset;
+	u32 mask;
+	u32 value;
+};
+
+/*
+ * USB4v2 (router 1) pre-MCU configuration sequence (Gen4 disabled default),
+ * applied right before starting the MCU on both cold start and resume.
+ */
+static const struct v2_reg_write v2_pre_mcu_writes[] = {
+	{ 0x8010,  0xff000000, 0x20000000 },
+	{ 0x8018,  0x00100000, 0x00000000 },
+	{ 0x9304,  0x00ff0000, 0x00000000 },
+	{ 0x9290,  0x00500000, 0x00000000 },
+	{ 0xd000,  0x0c0e7800, 0x00006000 },
+	{ 0xe030,  0x00500000, 0x00000000 },
+	{ 0xf030,  0x00500000, 0x00000000 },
+	{ 0x84058, 0x00500000, 0x00000000 },
+	{ 0x84070, 0x000e000f, 0x00000004 },
+	{ 0x87058, 0x00500000, 0x00000000 },
+	{ 0x87070, 0x000e000f, 0x00000004 },
+	{ 0x2058,  0x000000c0, 0x00000000 },
+	{ 0x3058,  0x000000c0, 0x00000000 },
+	{ 0x82008, 0x00000006, 0x00000000 },
+	{ 0xd000,  0x00007800, 0x00006000 },
+	{ 0x2058,  0x0000000f, 0x0000000c },
+	{ 0x3058,  0x0000000f, 0x0000000c },
+};
+
+static bool start_is_v2(const struct qcom_usb4_start_config *cfg)
+{
+	return cfg->profile == QCOM_USB4_START_GLYMUR_V2_PORT1;
+}
+
+static u8 start_router_index(const struct qcom_usb4_start_config *cfg)
+{
+	return start_is_v2(cfg) ? 1 : 0;
+}
 
 static int start_validate(const struct qcom_usb4_start_config *cfg,
 			  const struct qcom_usb4_start_ops *ops)
@@ -122,7 +162,8 @@ static int start_validate(const struct qcom_usb4_start_config *cfg,
 	if (!cfg || !ops || !ops->owner_check || !ops->provider ||
 	    !ops->read_router || !ops->update_router || !ops->delay_us)
 		return -EINVAL;
-	if (cfg->profile != QCOM_USB4_START_SURFACE_A8_PORT0 ||
+	if ((cfg->profile != QCOM_USB4_START_SURFACE_A8_PORT0 &&
+	     cfg->profile != QCOM_USB4_START_GLYMUR_V2_PORT1) ||
 	    (cfg->pcie_policy != QCOM_USB4_START_PCIE_SKIP &&
 	     cfg->pcie_policy != QCOM_USB4_START_PCIE_ENABLE))
 		return -EINVAL;
@@ -130,15 +171,24 @@ static int start_validate(const struct qcom_usb4_start_config *cfg,
 	    cfg->command_timeout_us > 1000000 || cfg->connection.board_retimer != 1)
 		return -EINVAL;
 	mcu = cfg->mcu;
-	if (!mcu || !mcu->base || (unsigned long)mcu->base % sizeof(u32) ||
-	    mcu->ram_offset != 0x13000 || mcu->control_offset != 0x22000 ||
-	    mcu->shared_offset_reg != 0x22010 || mcu->drom_offset != 0xdf20 ||
-	    mcu->ram_size < 0xdf20 + sizeof(drom) || mcu->ram_size > 0xf000)
+	if (!mcu || !mcu->base || (unsigned long)mcu->base % sizeof(u32))
 		return -EINVAL;
+	if (start_is_v2(cfg)) {
+		if (mcu->ram_offset != 0x1e000 || mcu->control_offset != 0x14000 ||
+		    mcu->shared_offset_reg != 0x14010 || mcu->drom_offset != 0xff20 ||
+		    mcu->ram_size < 0xff20 + sizeof(drom) || mcu->ram_size > 0x10000)
+			return -EINVAL;
+	} else {
+		if (mcu->ram_offset != 0x13000 || mcu->control_offset != 0x22000 ||
+		    mcu->shared_offset_reg != 0x22010 || mcu->drom_offset != 0xdf20 ||
+		    mcu->ram_size < 0xdf20 + sizeof(drom) || mcu->ram_size > 0xf000)
+			return -EINVAL;
+	}
 	ret = qcom_usb4_typec_connect_command(&cfg->connection, &command);
 	if (ret)
 		return ret;
-	ret = qcom_usb4_drom_build(drom, sizeof(drom), cfg->serial, 0);
+	ret = qcom_usb4_drom_build(drom, sizeof(drom), cfg->serial,
+				   start_router_index(cfg));
 	if (ret)
 		return ret;
 	return qcom_usb4_fw_validate(cfg->firmware, cfg->firmware_size, mcu->ram_size);
@@ -190,7 +240,33 @@ static int start_execute(const struct start_operation *op,
 	case START_UPLOAD:
 		return qcom_usb4_mcu_upload(cfg->mcu, cfg->firmware, cfg->firmware_size);
 	case START_DROM:
-		return qcom_usb4_mcu_write_drom(cfg->mcu, cfg->serial, 0);
+		return qcom_usb4_mcu_write_drom(cfg->mcu, cfg->serial,
+						start_router_index(cfg));
+	case START_ADAPTER_BITS: {
+		u32 shift = start_is_v2(cfg) ? 19 : 21;
+		int bit;
+
+		for (bit = 2; bit >= 0; bit--) {
+			ret = ops->update_router(ctx, 0xd000, BIT(shift + bit), 0);
+			if (ret)
+				return ret;
+		}
+		return 0;
+	}
+	case START_V2_PRE_MCU: {
+		unsigned int i;
+
+		if (!start_is_v2(cfg))
+			return 0;
+		for (i = 0; i < ARRAY_SIZE(v2_pre_mcu_writes); i++) {
+			ret = ops->update_router(ctx, v2_pre_mcu_writes[i].offset,
+						 v2_pre_mcu_writes[i].mask,
+						 v2_pre_mcu_writes[i].value);
+			if (ret)
+				return ret;
+		}
+		return 0;
+	}
 	case START_MCU:
 		return qcom_usb4_mcu_start(cfg->mcu, &state->shared_offset);
 	case START_PRESET:

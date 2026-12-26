@@ -66,6 +66,8 @@
 struct qcom_usb4_dp {
 	struct device *dev;
 	void __iomem *router;
+	unsigned int port;
+	char aux_name[32];
 	struct device *display;
 	/* Retained across stop/reprobe until the saved display state is restored. */
 	struct device *sleep_display;
@@ -746,7 +748,8 @@ void qcom_usb4_dp_restart(struct qcom_usb4_dp *dp)
 	mutex_unlock(&dp->lifecycle_lock);
 }
 
-struct qcom_usb4_dp *qcom_usb4_dp_create(struct device *dev, void __iomem *router)
+struct qcom_usb4_dp *qcom_usb4_dp_create(struct device *dev, void __iomem *router,
+					 unsigned int port)
 {
 	struct qcom_usb4_dp *dp;
 
@@ -755,6 +758,7 @@ struct qcom_usb4_dp *qcom_usb4_dp_create(struct device *dev, void __iomem *route
 		return ERR_PTR(-ENOMEM);
 	dp->dev = dev;
 	dp->router = router;
+	dp->port = port;
 	mutex_init(&dp->lifecycle_lock);
 	mutex_init(&dp->state_lock);
 	mutex_init(&dp->fifo_lock);
@@ -763,7 +767,9 @@ struct qcom_usb4_dp *qcom_usb4_dp_create(struct device *dev, void __iomem *route
 	INIT_WORK(&dp->link_work, qcom_usb4_dp_link_work);
 	INIT_DELAYED_WORK(&dp->mailbox_work, dp_mailbox_work);
 	INIT_DELAYED_WORK(&dp->caps_work, dp_caps_work);
-	dp->aux.name = "Surface USB4 router0 DP-IN0";
+	snprintf(dp->aux_name, sizeof(dp->aux_name),
+		 "QCOM USB4 router%u DP-IN0", port);
+	dp->aux.name = dp->aux_name;
 	dp->aux.dev = dev;
 	dp->aux.transfer = dp_aux_transfer;
 	dp->aux.no_zero_sized = true;
@@ -792,6 +798,8 @@ int qcom_usb4_dp_enable(struct qcom_usb4_dp *dp)
 		}
 	}
 	dp->display = bus_find_device_by_name(&platform_bus_type, NULL,
+					      dp->port == 1 ?
+					      "af5c000.displayport-controller" :
 					      "af54000.displayport-controller");
 	if (!dp->display) {
 		ret = -EPROBE_DEFER;
