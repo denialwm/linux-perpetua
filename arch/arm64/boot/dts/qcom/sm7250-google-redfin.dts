@@ -1151,6 +1151,7 @@
 };
 
 &cci0 {
+	qcom,serialize-masters;
 	status = "okay";
 };
 
