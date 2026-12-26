@@ -107,7 +107,7 @@
 		io-channels = <&pm7250b_adc ADC5_VBAT_SNS>,
 			      <&pm7250b_adc ADC5_BAT_THERM_100K_PU>;
 		io-channel-names = "vbat", "batt-therm";
-		power-supplies = <&pm7250b_charger>;
+		supplied-from = "pm7250b-usb";
 		monitored-battery = <&battery_info>;
 		qcom,cos-battery = <&battery_info_cos>;
 		nvmem-cells = <&battery_gpn>, <&battery_cell>,

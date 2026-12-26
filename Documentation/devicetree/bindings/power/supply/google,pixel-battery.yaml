@@ -50,6 +50,13 @@ properties:
           - description: The QGauge's base address in that PMIC
     description: The QGauge whose ADC gives the battery current.
 
+  supplied-from:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      Names of the power supplies this battery follows. Used instead of a
+      power-supplies phandle when the charger also reads the gauge, which
+      would make the probe order circular.
+
   qcom,cos-battery:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: |
