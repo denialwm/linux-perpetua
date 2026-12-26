@@ -1057,7 +1057,12 @@ static int fastrpc_map_create(struct fastrpc_user *fl, int fd, u64 len, u32 attr
 			      struct fastrpc_map **ppmap, bool take_ref, int mflags)
 {
 	if (!fastrpc_map_lookup(fl, fd, ppmap, take_ref)) {
-		if ((*ppmap)->flags == mflags)
+		/*
+		 * Only an extended mapping is a different one, from another
+		 * context bank. An invoke may name a buffer mapped earlier
+		 * with other flags, and that is the same mapping.
+		 */
+		if (IS_EXTENDED_MAP_FLAG((*ppmap)->flags) == IS_EXTENDED_MAP_FLAG(mflags))
 			return 0;
 		if (take_ref)
 			fastrpc_map_put(*ppmap);
