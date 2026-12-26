@@ -273,7 +273,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	ret = qcom_smem_alloc(remote_pid,
 			      SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR, 32);
 	if (ret && ret != -EEXIST) {
-		dev_err(dev, "failed to allocate glink descriptors\n");
+		dev_err_probe(dev, ret, "failed to allocate glink descriptors\n");
 		goto err_put_dev;
 	}
 
@@ -285,33 +285,77 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
-	if (size != 32) {
-		dev_err(dev, "glink descriptor of invalid size\n");
+	if (size == 32) {
+		tx_pipe->tail = &descs[0];
+		tx_pipe->head = &descs[1];
+		rx_pipe->tail = &descs[2];
+		rx_pipe->head = &descs[3];
+
+		ret = qcom_smem_alloc(remote_pid, SMEM_GLINK_NATIVE_XPRT_FIFO_0,
+				      SZ_16K);
+		if (ret && ret != -EEXIST) {
+			dev_err(dev, "failed to allocate TX fifo\n");
+			goto err_put_dev;
+		}
+
+		tx_pipe->fifo = qcom_smem_get(remote_pid,
+					      SMEM_GLINK_NATIVE_XPRT_FIFO_0,
+					      &tx_pipe->native.length);
+		if (IS_ERR(tx_pipe->fifo)) {
+			dev_err(dev, "failed to acquire TX fifo\n");
+			ret = PTR_ERR(tx_pipe->fifo);
+			goto err_put_dev;
+		}
+	} else if (size >= 24) {
+		/*
+		 * Combined descriptor + inline TX/RX FIFO layout used by SPSS
+		 * (xprt_spss): [0..2] = {tx_tail, tx_head, tx_fifo_size},
+		 * [3..5] = {rx_tail, rx_head, rx_fifo_size}, followed at +0x18
+		 * by TX FIFO and then RX FIFO in the same SMEM item.
+		 */
+		u32 tx_len = le32_to_cpu(descs[2]);
+		u32 rx_len = le32_to_cpu(descs[5]);
+
+		if (!tx_len || !rx_len ||
+		    (size_t)24 + tx_len + rx_len > size) {
+			dev_err(dev,
+				"invalid combined glink desc size=%zu tx=%u rx=%u\n",
+				size, tx_len, rx_len);
+			ret = -EINVAL;
+			goto err_put_dev;
+		}
+
+		tx_pipe->tail = &descs[0];
+		tx_pipe->head = &descs[1];
+		rx_pipe->tail = &descs[3];
+		rx_pipe->head = &descs[4];
+
+		tx_pipe->fifo = (u8 *)descs + 24;
+		tx_pipe->native.length = tx_len;
+		rx_pipe->fifo = (u8 *)descs + 24 + tx_len;
+		rx_pipe->native.length = rx_len;
+
+		dev_dbg(dev,
+			"combined glink-smem desc=%zu tx=%u (t=%u h=%u) rx=%u (t=%u h=%u)\n",
+			 size, tx_len,
+			 le32_to_cpu(*tx_pipe->tail),
+			 le32_to_cpu(*tx_pipe->head),
+			 rx_len,
+			 le32_to_cpu(*rx_pipe->tail),
+			 le32_to_cpu(*rx_pipe->head));
+	} else {
+		dev_err(dev, "glink descriptor of invalid size %zu\n", size);
 		ret = -EINVAL;
 		goto err_put_dev;
 	}
 
-	tx_pipe->tail = &descs[0];
-	tx_pipe->head = &descs[1];
-	rx_pipe->tail = &descs[2];
-	rx_pipe->head = &descs[3];
-
-	ret = qcom_smem_alloc(remote_pid, SMEM_GLINK_NATIVE_XPRT_FIFO_0,
-			      SZ_16K);
-	if (ret && ret != -EEXIST) {
-		dev_err(dev, "failed to allocate TX fifo\n");
-		goto err_put_dev;
-	}
-
-	tx_pipe->fifo = qcom_smem_get(remote_pid, SMEM_GLINK_NATIVE_XPRT_FIFO_0,
-				      &tx_pipe->native.length);
-	if (IS_ERR(tx_pipe->fifo)) {
-		dev_err(dev, "failed to acquire TX fifo\n");
-		ret = PTR_ERR(tx_pipe->fifo);
-		goto err_put_dev;
-	}
-
 	smem->irq = of_irq_get(smem->dev.of_node, 0);
+	if (smem->irq < 0) {
+		ret = dev_err_probe(&smem->dev, smem->irq,
+				    "failed to acquire IRQ\n");
+		goto err_put_dev;
+	}
+
 	ret = devm_request_irq(&smem->dev, smem->irq, qcom_glink_smem_intr,
 			       IRQF_NO_SUSPEND | IRQF_NO_AUTOEN,
 			       "glink-smem", smem);
@@ -379,6 +423,41 @@ void qcom_glink_smem_unregister(struct qcom_glink_smem *smem)
 	device_unregister(&smem->dev);
 }
 EXPORT_SYMBOL_GPL(qcom_glink_smem_unregister);
+
+static int qcom_glink_smem_probe(struct platform_device *pdev)
+{
+	struct qcom_glink_smem *smem;
+
+	smem = qcom_glink_smem_register(&pdev->dev, pdev->dev.of_node);
+	if (IS_ERR(smem))
+		return PTR_ERR(smem);
+
+	platform_set_drvdata(pdev, smem);
+	return 0;
+}
+
+static void qcom_glink_smem_remove(struct platform_device *pdev)
+{
+	struct qcom_glink_smem *smem = platform_get_drvdata(pdev);
+
+	qcom_glink_smem_unregister(smem);
+}
+
+static const struct of_device_id qcom_glink_smem_of_match[] = {
+	{ .compatible = "qcom,glink-smem" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, qcom_glink_smem_of_match);
+
+static struct platform_driver qcom_glink_smem_driver = {
+	.probe = qcom_glink_smem_probe,
+	.remove = qcom_glink_smem_remove,
+	.driver = {
+		.name = "qcom_glink_smem",
+		.of_match_table = qcom_glink_smem_of_match,
+	},
+};
+module_platform_driver(qcom_glink_smem_driver);
 
 MODULE_AUTHOR("Bjorn Andersson <bjorn.andersson@linaro.org>");
 MODULE_DESCRIPTION("Qualcomm GLINK SMEM driver");

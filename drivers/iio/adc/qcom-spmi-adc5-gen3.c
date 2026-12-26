@@ -582,6 +582,21 @@ static const struct adc5_data adc5_gen3_data_pmic = {
 			     16000, 32000, 64000, 128000 },
 };
 
+static const struct adc5_data adc5_gen3_data_pmk8850 = {
+	.full_scale_code_volt = 0x70e4,
+	.full_scale_code_raw = 0xffff,	/* ratiometric codes use all 16 bits */
+	.sid_mask = ADC5_GEN3_SID_MASK,
+	.adc_chans = adc5_gen3_chans_pmic,
+	.info = &adc5_gen3_info,
+	.decimation = (unsigned int [ADC5_DECIMATION_SAMPLES_MAX])
+			   { 85, 340, 1360 },
+	.hw_settle_1 = (unsigned int [VADC_HW_SETTLE_SAMPLES_MAX])
+			   { 15, 100, 200, 300,
+			     400, 500, 600, 700,
+			     1000, 2000, 4000, 8000,
+			     16000, 32000, 64000, 128000 },
+};
+
 static const struct adc5_data adc5_gen4_data_pmic = {
 	.full_scale_code_volt = 0x70e4,
 	.full_scale_code_raw = 0xffff,	/* ratiometric codes use all 16 bits */
@@ -598,6 +613,10 @@ static const struct adc5_data adc5_gen4_data_pmic = {
 };
 
 static const struct of_device_id adc5_match_table[] = {
+	{
+		.compatible = "qcom,pmk8850-spmi-adc5-gen3",
+		.data = &adc5_gen3_data_pmk8850,
+	},
 	{
 		.compatible = "qcom,spmi-adc5-gen3",
 		.data = &adc5_gen3_data_pmic,

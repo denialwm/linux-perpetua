@@ -78,10 +78,12 @@ enum {
  * DSPP sub-blocks
  * @DPU_DSPP_PCC             Panel color correction block
  * @DPU_DSPP_GC              Gamma correction block
+ * @DPU_DSPP_LTM             Local tone mapping block
  */
 enum {
 	DPU_DSPP_PCC = 0x1,
 	DPU_DSPP_GC,
+	DPU_DSPP_LTM,
 	DPU_DSPP_MAX
 };
 
@@ -453,10 +455,12 @@ struct dpu_lm_cfg {
  * @base               register offset of this block
  *                     supported by this block
  * @sblk               sub-blocks information
+ * @ltm_base           register offset of LTM block relative to MDP, or 0
  */
 struct dpu_dspp_cfg  {
 	DPU_HW_BLK_INFO;
 	const struct dpu_dspp_sub_blks *sblk;
+	u32 ltm_base;
 };
 
 /**

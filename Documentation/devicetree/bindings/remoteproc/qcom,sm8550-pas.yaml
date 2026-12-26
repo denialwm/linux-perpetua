@@ -151,7 +151,6 @@ allOf:
           contains:
             enum:
               - qcom,eliza-adsp-pas
-              - qcom,glymur-adsp-pas
               - qcom,glymur-cdsp-pas
               - qcom,hawi-adsp-pas
               - qcom,hawi-cdsp-pas
@@ -168,6 +167,20 @@ allOf:
           maxItems: 6
         memory-region:
           maxItems: 2
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,glymur-adsp-pas
+    then:
+      properties:
+        interrupts:
+          maxItems: 6
+        interrupt-names:
+          maxItems: 6
+        memory-region:
+          minItems: 2
+          maxItems: 3
   - if:
       properties:
         compatible:

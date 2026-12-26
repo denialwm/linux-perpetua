@@ -281,10 +281,18 @@ static int atana33xc20_probe(struct dp_aux_ep_device *aux_ep)
 		return dev_err_probe(dev, PTR_ERR(panel->supply),
 				     "Failed to get power supply\n");
 
-	panel->el_on3_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	panel->el_on3_gpio = devm_gpiod_get(dev, "enable", GPIOD_ASIS);
 	if (IS_ERR(panel->el_on3_gpio))
 		return dev_err_probe(dev, PTR_ERR(panel->el_on3_gpio),
 				     "Failed to get enable GPIO\n");
+	if (gpiod_get_value_cansleep(panel->el_on3_gpio) > 0) {
+		gpiod_direction_output(panel->el_on3_gpio, 0);
+		panel->el_on3_off_time = ktime_get_boottime();
+		panel->el3_was_on = true;
+		msleep(20);
+	} else {
+		gpiod_direction_output(panel->el_on3_gpio, 0);
+	}
 
 	panel->no_hpd = of_property_read_bool(dev->of_node, "no-hpd");
 	if (!panel->no_hpd) {

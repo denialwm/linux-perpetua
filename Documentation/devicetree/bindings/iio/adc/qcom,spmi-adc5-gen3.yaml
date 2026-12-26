@@ -27,9 +27,13 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - qcom,spmi-adc5-gen3
-      - qcom,spmi-adc5-gen4
+    oneOf:
+      - enum:
+          - qcom,spmi-adc5-gen3
+          - qcom,spmi-adc5-gen4
+      - items:
+          - const: qcom,pmk8850-spmi-adc5-gen3
+          - const: qcom,spmi-adc5-gen3
 
   reg:
     items:
