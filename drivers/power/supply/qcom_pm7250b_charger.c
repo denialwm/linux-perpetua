@@ -100,6 +100,15 @@
 #define CHG_STATUS_SETTLE_MS		1500
 #define CHG_POLICY_POLL_MS		2000
 #define CHG_LIMIT_AUTO_HYST		5	/* resume this far below the end threshold */
+#define CHG_POLICY_READ_FAIL_MAX	3
+
+/*
+ * Limits programmed while the system is suspended and software cannot watch
+ * the battery temperature. They are deliberately conservative; the policy
+ * restores the full charging table on resume.
+ */
+#define CHG_SUSPEND_CC_UA		500000
+#define CHG_SUSPEND_FV_UV		4200000
 
 enum pm7250b_msc_state {
 	MSC_NONE,
@@ -166,6 +175,7 @@ struct pm7250b_chg {
 	u32 base;
 	bool sw_ctrl;		/* charge enable is driven by the command bit */
 	int last_status;	/* the status userspace was last told about */
+	u8 policy_read_failures;
 
 	/* Pixel charging policy */
 	bool policy_enabled;
@@ -699,7 +709,7 @@ static int pm7250b_chg_policy_apply(struct pm7250b_chg *chg)
 	bool have_fcc = false;
 	bool inhibit = false;
 	int vbatt = 0, ichg = 0, temp_dc = 0, vchrg = 0, phase = 0;
-	int ret;
+	int ret, ret2;
 
 	if (!chg->gauge)
 		return 0;
@@ -709,28 +719,29 @@ static int pm7250b_chg_policy_apply(struct pm7250b_chg *chg)
 						POWER_SUPPLY_PROP_VOLTAGE_NOW,
 						&val);
 		if (ret)
-			return ret;
+			goto read_error;
 		vbatt = val.intval;
 
 		ret = power_supply_get_property(chg->gauge,
 						POWER_SUPPLY_PROP_TEMP, &val);
 		if (ret)
-			return ret;
+			goto read_error;
 		temp_dc = val.intval;
 
 		ret = power_supply_get_property(chg->gauge,
 						POWER_SUPPLY_PROP_CURRENT_NOW,
 						&val);
 		if (ret)
-			return ret;
+			goto read_error;
 		ichg = val.intval;
 
 		if (pm7250b_chg_qg_voltage(chg, &vchrg))
 			vchrg = 0;
 		ret = pm7250b_chg_phase(chg, &phase);
 		if (ret)
-			return ret;
+			goto read_error;
 
+		chg->policy_read_failures = 0;
 		if (temp_dc < (int)chg->temp_limits[0] ||
 		    temp_dc > (int)chg->temp_limits[chg->temp_nb - 1]) {
 			pm7250b_chg_msc_reset(chg);
@@ -790,6 +801,22 @@ static int pm7250b_chg_policy_apply(struct pm7250b_chg *chg)
 	}
 
 	return pm7250b_chg_apply(chg);
+
+read_error:
+	if (chg->policy_read_failures < U8_MAX)
+		chg->policy_read_failures++;
+	if (chg->policy_read_failures < CHG_POLICY_READ_FAIL_MAX)
+		return ret;
+
+	if (!chg->policy_inhibit) {
+		pm7250b_chg_msc_reset(chg);
+		chg->policy_inhibit = true;
+		dev_warn(chg->dev,
+			 "cannot read the battery gauge (%d), charging inhibited\n",
+			 ret);
+	}
+	ret2 = pm7250b_chg_apply(chg);
+	return ret2 ? ret2 : ret;
 }
 
 static int pm7250b_chg_cdev_get_max_state(struct thermal_cooling_device *cdev,
@@ -1434,11 +1461,39 @@ static void pm7250b_chg_remove(struct platform_device *pdev)
 static int pm7250b_chg_suspend(struct device *dev)
 {
 	struct pm7250b_chg *chg = dev_get_drvdata(dev);
+	int ret = 0;
 
 	cancel_delayed_work_sync(&chg->limit_work);
 	cancel_delayed_work_sync(&chg->policy_work);
+
+	if (chg->policy_enabled && chg->sw_ctrl) {
+		mutex_lock(&chg->lock);
+		ret = pm7250b_chg_policy_apply(chg);
+		if (ret) {
+			chg->policy_inhibit = true;
+			ret = pm7250b_chg_apply(chg);
+		} else if (!chg->policy_inhibit) {
+			ret = pm7250b_chg_write_cc(chg, CHG_SUSPEND_CC_UA);
+			if (!ret) {
+				chg->applied_cc = CHG_SUSPEND_CC_UA;
+				ret = pm7250b_chg_write_fv(chg,
+							   CHG_SUSPEND_FV_UV);
+			}
+			if (!ret) {
+				chg->applied_fv = CHG_SUSPEND_FV_UV;
+			} else {
+				dev_err(chg->dev,
+					"cannot set suspend charge limits: %d\n",
+					ret);
+				chg->policy_inhibit = true;
+				ret = pm7250b_chg_apply(chg);
+			}
+		}
+		mutex_unlock(&chg->lock);
+	}
+
 	dev_dbg(chg->dev, "suspend: delayed work quiesced\n");
-	return 0;
+	return ret;
 }
 
 static int pm7250b_chg_resume(struct device *dev)
@@ -1449,9 +1504,7 @@ static int pm7250b_chg_resume(struct device *dev)
 		schedule_delayed_work(&chg->limit_work,
 				      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
 		if (chg->policy_enabled || chg->thermal_nb)
-			schedule_delayed_work(&chg->policy_work,
-					      msecs_to_jiffies(chg->cv_update_interval ?:
-							       CHG_POLICY_POLL_MS));
+			schedule_delayed_work(&chg->policy_work, 0);
 	}
 	dev_dbg(chg->dev, "resume: delayed work restarted\n");
 	return 0;
