@@ -241,6 +241,7 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
 {
 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	struct audioreach_module_config *cfg = &dai_data->module_config[dai->id];
+	const struct audioreach_module *tdm;
 	struct q6apm_graph *graph;
 	int graph_id = dai->id;
 	int rc;
@@ -279,6 +280,17 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
 	if (rc) {
 		dev_err(dai->dev, "Failed to prepare Graph %d\n", rc);
 		goto err;
+	}
+
+	/* Amplifiers using the TDM bit clock need it before DAPM power-up. */
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+	    (cfg->fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) == SND_SOC_DAIFMT_BP_FP) {
+		tdm = q6apm_find_module_by_mid(dai_data->graph[graph_id], MODULE_ID_TDM_SINK);
+		if (tdm && tdm->hw_intf_clk_attri) {
+			rc = q6apm_lpass_dai_trigger(substream, SNDRV_PCM_TRIGGER_START, dai);
+			if (rc)
+				goto err;
+		}
 	}
 	return 0;
 err:
