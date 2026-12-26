@@ -3,6 +3,7 @@
 
 #include <linux/array_size.h>
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 
 #include "qcom-usb4-drom.h"
@@ -125,7 +126,7 @@ static int start_validate(const struct qcom_usb4_start_config *cfg,
 	    (cfg->pcie_policy != QCOM_USB4_START_PCIE_SKIP &&
 	     cfg->pcie_policy != QCOM_USB4_START_PCIE_ENABLE))
 		return -EINVAL;
-	if (cfg->preset != 0x4421 || !cfg->command_timeout_us ||
+	if (!cfg->preset || cfg->preset > 0xffff || !cfg->command_timeout_us ||
 	    cfg->command_timeout_us > 1000000 || cfg->connection.board_retimer != 1)
 		return -EINVAL;
 	mcu = cfg->mcu;
@@ -200,7 +201,14 @@ static int start_execute(const struct start_operation *op,
 	case START_PCIE:
 		if (cfg->pcie_policy == QCOM_USB4_START_PCIE_SKIP)
 			return 0;
-		return ops->update_router(ctx, 0x82010, 0xc, 0xc);
+		ret = ops->update_router(ctx, 0x82010, 0xc, 0xc);
+		if (ret)
+			return ret;
+		ret = ops->update_router(ctx, 0xe008, BIT(0), BIT(0));
+		if (ret)
+			return ret;
+		usleep_range(1000, 1500);
+		return ops->update_router(ctx, 0xe008, BIT(1), BIT(1));
 	case START_RESTORE_81010:
 		return ops->update_router(ctx, 0x81010, BIT(0),
 					  state->sleep_81014 & BIT(0));

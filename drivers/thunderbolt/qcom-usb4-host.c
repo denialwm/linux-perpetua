@@ -71,7 +71,7 @@
 #define QCOM_USB4_LINK_RESUME_TIMEOUT_MS	5000
 #define QCOM_USB4_STOP_TIMEOUT_MS	200
 #define QCOM_USB4_COMMAND_TIMEOUT_US	10000
-#define QCOM_USB4_SURFACE_PRESET	0x4421
+#define QCOM_USB4_SURFACE_PRESET	0x5ce7
 #define QCOM_USB4_SYS_READY_TIMEOUT_US	100000
 /*
  * After a USB4 partner leaves, wait this long (and until DRM has released the
@@ -147,6 +147,7 @@ struct qcom_usb4_host {
 	/* Serializes link requests, mailbox commands and lifecycle changes. */
 	struct mutex lock;
 	enum typec_orientation orientation;
+	enum tbt_phy_submode phy_submode;
 	enum qcom_usb4_link_request pending;
 	u32 pending_command;
 	bool connected;
@@ -343,7 +344,7 @@ static int qcom_usb4_host_provider(void *ctx, enum qcom_usb4_start_step step,
 	case QCOM_USB4_START_PIPE_HWCG_OFF:
 		return glymur_gcc_usb4_pipe_hwcg(host->port, false);
 	case QCOM_USB4_START_PHY_COMPOSITE:
-		ret = phy_set_mode_ext(host->phy, PHY_MODE_TBT, PHY_SUBMODE_USB4);
+		ret = phy_set_mode_ext(host->phy, PHY_MODE_TBT, host->phy_submode);
 		if (ret)
 			return ret;
 		ret = phy_init(host->phy);
@@ -502,10 +503,12 @@ static int qcom_usb4_host_mux_set(struct typec_mux_dev *mux, struct typec_mux_st
 	if (!state->alt && state->mode == TYPEC_MODE_USB4 && state->data) {
 		ret = qcom_usb4_typec_usb4_command(state->data, host->orientation,
 						   QCOM_USB4_SURFACE_BOARD_RETIMER, &command);
+		host->phy_submode = PHY_SUBMODE_USB4;
 		request = QCOM_USB4_LINK_CONNECT;
 	} else if (state->alt && state->alt->svid == USB_TYPEC_TBT_SID && state->data) {
 		ret = qcom_usb4_typec_tbt_command(state->data, host->orientation,
 						  QCOM_USB4_SURFACE_BOARD_RETIMER, &command);
+		host->phy_submode = PHY_SUBMODE_TBT3;
 		request = QCOM_USB4_LINK_CONNECT;
 	} else if (state->mode == TYPEC_STATE_USB && !state->alt) {
 		/*
@@ -972,6 +975,7 @@ static int qcom_usb4_host_probe_nhi(struct qcom_usb4_host *host)
 	nhi->dev = host->dev;
 	nhi->iobase = host->router + QCOM_USB4_NHI_OFFSET;
 	nhi->ops = &qcom_usb4_host_nhi_ops;
+	nhi->iommu_dma_protection = device_iommu_mapped(host->dev);
 
 	caps = readl(nhi->iobase + REG_CAPS);
 	paths = caps & 0x3ff;
@@ -1536,6 +1540,7 @@ static int qcom_usb4_host_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&host->lifecycle_work, qcom_usb4_host_lifecycle_work);
 	init_completion(&host->stop_event);
 	host->orientation = TYPEC_ORIENTATION_NONE;
+	host->phy_submode = PHY_SUBMODE_USB4;
 
 	ret = of_property_read_u32(dev->of_node, "qcom,router-index", &host->port);
 	if (ret && ret != -EINVAL)
