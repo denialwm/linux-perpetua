@@ -44,8 +44,12 @@
 #define S6E3HC3_BRIGHTNESS_NORMAL_MAX	2047
 #define S6E3HC3_BRIGHTNESS_MAX		4095
 
-/* Stock qcom,mdss-dsi-qsync-min-refresh-rate = <0x18> (24 Hz idle floor). */
-#define S6E3HC3_ADFR_MIN_FPS_DEFAULT	24
+/*
+ * Default to fixed 120 Hz active refresh while lit so frames do not drop to
+ * 24 Hz without userspace ADFR touch-exit hints (stock floor is 24 Hz; still
+ * configurable via the adfr_min_fps sysfs attribute).
+ */
+#define S6E3HC3_ADFR_MIN_FPS_DEFAULT	120
 
 static const struct regulator_bulk_data s6e3hc3_supplies[] = {
 	{ .supply = "vddio" },
