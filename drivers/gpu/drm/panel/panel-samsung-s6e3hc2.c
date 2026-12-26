@@ -21,6 +21,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -40,6 +41,10 @@ struct s6e3hc2_panel {
 	/* Protects backlight updates and the HBM range state. */
 	struct mutex bl_lock;
 	int hbm_range;
+	struct mutex state_lock;
+	struct delayed_work display_on_work;
+	bool enabled;
+	bool display_on_sent;
 };
 
 #define S6E3HC2_BL_MIN			4
@@ -133,25 +138,66 @@ static int s6e3hc2_panel_prepare(struct drm_panel *panel)
 	return 0;
 }
 
+static void s6e3hc2_panel_display_on_work(struct work_struct *work)
+{
+	struct s6e3hc2_panel *ctx = container_of(work,
+						 struct s6e3hc2_panel,
+						 display_on_work.work);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mutex_lock(&ctx->state_lock);
+	if (!ctx->enabled || ctx->display_on_sent) {
+		mutex_unlock(&ctx->state_lock);
+		return;
+	}
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (dsi_ctx.accum_err)
+		dev_err(&ctx->dsi->dev,
+			"failed to turn display on: %d\n", dsi_ctx.accum_err);
+	else
+		ctx->display_on_sent = true;
+	mutex_unlock(&ctx->state_lock);
+}
+
 static int s6e3hc2_panel_enable(struct drm_panel *panel)
 {
 	struct s6e3hc2_panel *ctx = to_s6e3hc2_panel(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	struct drm_dsc_picture_parameter_set pps;
 
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-
-	/* The vendor display driver sends the PPS after the panel enable. */
+	/*
+	 * The first flush of a modeset runs after panel_enable() in the MSM
+	 * commit tail, so turning the display on here would light the GRAM
+	 * before the first frame lands. The vendor sends PPS after the panel
+	 * enable; send it first and let the delayed work turn the display on
+	 * once the first command-mode frame has reached the panel.
+	 */
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
 
-	return dsi_ctx.accum_err;
+	mutex_lock(&ctx->state_lock);
+	ctx->enabled = true;
+	ctx->display_on_sent = false;
+	mutex_unlock(&ctx->state_lock);
+	schedule_delayed_work(&ctx->display_on_work, msecs_to_jiffies(100));
+
+	return 0;
 }
 
 static int s6e3hc2_panel_disable(struct drm_panel *panel)
 {
 	struct s6e3hc2_panel *ctx = to_s6e3hc2_panel(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mutex_lock(&ctx->state_lock);
+	ctx->enabled = false;
+	ctx->display_on_sent = false;
+	mutex_unlock(&ctx->state_lock);
+	cancel_delayed_work_sync(&ctx->display_on_work);
 
 	/* qcom,mdss-dsi-off-command */
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
@@ -302,6 +348,9 @@ static int s6e3hc2_panel_probe(struct mipi_dsi_device *dsi)
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	mutex_init(&ctx->bl_lock);
+	mutex_init(&ctx->state_lock);
+	INIT_DELAYED_WORK(&ctx->display_on_work,
+			  s6e3hc2_panel_display_on_work);
 	ctx->hbm_range = -1;
 
 	dsi->lanes = 4;
@@ -346,6 +395,11 @@ static void s6e3hc2_panel_remove(struct mipi_dsi_device *dsi)
 {
 	struct s6e3hc2_panel *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
+
+	mutex_lock(&ctx->state_lock);
+	ctx->enabled = false;
+	mutex_unlock(&ctx->state_lock);
+	cancel_delayed_work_sync(&ctx->display_on_work);
 
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
