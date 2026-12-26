@@ -262,7 +262,8 @@ struct qcom_swrm_ctrl {
 	bool clock_stop_not_supported;
 	/* DT qcom,no-clock-stop: reset the bus on resume instead */
 	bool no_clock_stop;
-	bool sleep_forced;
+	bool sleep_suspended;
+	bool irq_disabled;
 	/* Per-Slave SCP_ADDRPAGE1/2 shadow; -1 = unknown. */
 	s16 page1_cache[SDW_MAX_DEVICES + 1];
 	s16 page2_cache[SDW_MAX_DEVICES + 1];
@@ -834,7 +835,9 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
 	u32 i;
 	int devnum;
 	int ret = IRQ_HANDLED;
-	clk_prepare_enable(ctrl->hclk);
+
+	if (clk_prepare_enable(ctrl->hclk))
+		return IRQ_NONE;
 
 	ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS],
 		       &intr_sts);
@@ -1114,7 +1117,7 @@ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
 				SWRM_MCP_BUS_CLK_START << ctrl->ee);
 	} else if (ctrl->version >= SWRM_VERSION_2_0_0) {
 		ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, ctrl->ee);
-		ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL +
+		ret = ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL +
 				((int)ctrl->ee - SWRM_EE_CPU) * SWRM_V2_REG_EE_STRIDE,
 				SWRM_V2_0_CLK_CTRL_CLK_START);
 		if (ret)
@@ -1156,8 +1159,8 @@ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
 		return ret;
 
 	/* enable CPU IRQs for the selected EE window; dependent has no sdw_bus */
-	if (ctrl->mmio && ctrl->mm_role != QCOM_SWRM_MM_DEPENDENT) {
-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
+	if (ctrl->mm_role != QCOM_SWRM_MM_DEPENDENT) {
+		ret = ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
 				SWRM_INTERRUPT_STATUS_RMSK);
 		if (ret)
 			return ret;
@@ -1170,9 +1173,8 @@ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
 	if (ret)
 		return ret;
 
-	ret = swrm_wait_for_frame_gen_enabled(ctrl);
-	if (ret)
-		return ret;
+	/* A link that is late is reported there; it is not a failure. */
+	swrm_wait_for_frame_gen_enabled(ctrl);
 	ctrl->slave_status = 0;
 	ret = ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
 	if (ret)
@@ -1738,14 +1740,16 @@ static int qcom_swrm_register_dais(struct qcom_swrm_ctrl *ctrl)
 		if (!dais[i].name)
 			return -ENOMEM;
 
-		if (i < ctrl->num_dout_ports)
+		if (i < ctrl->num_dout_ports) {
 			stream = &dais[i].playback;
-		else
+			stream->rates = SNDRV_PCM_RATE_48000;
+		} else {
 			stream = &dais[i].capture;
+			stream->rates = SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000;
+		}
 
 		stream->channels_min = 1;
 		stream->channels_max = 1;
-		stream->rates = SNDRV_PCM_RATE_48000;
 		stream->formats = SNDRV_PCM_FMTBIT_S16_LE;
 
 		dais[i].ops = &qcom_swrm_pdm_dai_ops;
@@ -1768,22 +1772,31 @@ static int qcom_swrm_get_port_config(struct qcom_swrm_ctrl *ctrl)
 	ctrl->num_dout_ports = FIELD_GET(SWRM_COMP_PARAMS_DOUT_PORTS_MASK, val);
 	ctrl->num_din_ports = FIELD_GET(SWRM_COMP_PARAMS_DIN_PORTS_MASK, val);
 
+	/*
+	 * The DT may describe a subset of the controller's ports (only the
+	 * ones the board uses); only more ports than the hardware has is an
+	 * error.
+	 */
 	ret = of_property_read_u32(np, "qcom,din-ports", &val);
 	if (!ret) { /* only if present */
-		if (val != ctrl->num_din_ports) {
+		if (val > ctrl->num_din_ports)
 			dev_err(ctrl->dev, "din-ports (%d) mismatch with controller (%d)",
 				val, ctrl->num_din_ports);
-		}
+		else if (val < ctrl->num_din_ports)
+			dev_dbg(ctrl->dev, "DT uses %d of the controller's %d din-ports\n",
+				val, ctrl->num_din_ports);
 
 		ctrl->num_din_ports = val;
 	}
 
 	ret = of_property_read_u32(np, "qcom,dout-ports", &val);
 	if (!ret) { /* only if present */
-		if (val != ctrl->num_dout_ports) {
+		if (val > ctrl->num_dout_ports)
 			dev_err(ctrl->dev, "dout-ports (%d) mismatch with controller (%d)",
 				val, ctrl->num_dout_ports);
-		}
+		else if (val < ctrl->num_dout_ports)
+			dev_dbg(ctrl->dev, "DT uses %d of the controller's %d dout-ports\n",
+				val, ctrl->num_dout_ports);
 
 		ctrl->num_dout_ports = val;
 	}
@@ -2037,8 +2050,10 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	}
 
 	ret = clk_prepare_enable(ctrl->hclk);
-	if (ret)
+	if (ret) {
+		dev_err_probe(dev, ret, "unable to enable iface clock\n");
 		goto err_init;
+	}
 
 	ctrl->dev = dev;
 	dev_set_drvdata(&pdev->dev, ctrl);
@@ -2088,10 +2103,13 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &ctrl->version);
 	qcom_swrm_set_ee_register_layout(ctrl, data);
 
+	/*
+	 * The trigger is the firmware's (level high): forcing another here
+	 * changes the mapping, and the next probe of this controller fails
+	 * to map the interrupt again ("type mismatch").
+	 */
 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
-					qcom_swrm_irq_handler,
-					IRQF_TRIGGER_RISING |
-					IRQF_ONESHOT,
+					qcom_swrm_irq_handler, IRQF_ONESHOT,
 					"soundwire", ctrl);
 	if (ret) {
 		dev_err(dev, "Failed to request soundwire irq\n");
@@ -2163,7 +2181,14 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
+	/*
+	 * Disabled again at unbind: a controller probed again with runtime PM
+	 * still enabled would be resumed by its bus master device's probe,
+	 * before the bus is set up.
+	 */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		goto err_master_add;
 
 #ifdef CONFIG_DEBUG_FS
 	ctrl->debugfs = debugfs_create_dir("qualcomm-sdw", ctrl->bus.debugfs);
@@ -2225,7 +2250,9 @@ static void qcom_swrm_remove(struct platform_device *pdev)
 		ctrl->peer_ctrl = NULL;
 	}
 
-	clk_disable_unprepare(ctrl->hclk);
+	/* The clock is on while the controller is active */
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		clk_disable_unprepare(ctrl->hclk);
 }
 
 static int swrm_runtime_resume(struct device *dev)
@@ -2238,9 +2265,16 @@ static int swrm_runtime_resume(struct device *dev)
 	if (ctrl->mm_role == QCOM_SWRM_MM_DEPENDENT)
 		return clk_prepare_enable(ctrl->hclk);
 
+	/*
+	 * Without its clock the controller's registers are not reachable: on
+	 * an ADSP-voted LPASS macro clock, a register access with the ADSP
+	 * stopped resets the SoC.
+	 */
 	ret = clk_prepare_enable(ctrl->hclk);
-	if (ret)
+	if (ret) {
+		dev_err(dev, "failed to enable clock: %d\n", ret);
 		return ret;
+	}
 
 	if (ctrl->wake_irq > 0) {
 		guard(mutex)(&ctrl->wake_irq_lock);
@@ -2264,16 +2298,12 @@ static int swrm_runtime_resume(struct device *dev)
 			goto err_clk;
 
 		usleep_range(100, 105);
-		ret = swrm_wait_for_frame_gen_enabled(ctrl);
-		if (ret)
-			goto err_clk;
+		if (swrm_wait_for_frame_gen_enabled(ctrl))
+			dev_err(ctrl->dev, "link failed to connect\n");
 
 		/* wait for hw enumeration to complete */
-		if (!wait_for_completion_timeout(&ctrl->enumeration,
-						 msecs_to_jiffies(TIMEOUT_MS))) {
-			ret = -ETIMEDOUT;
-			goto err_clk;
-		}
+		wait_for_completion_timeout(&ctrl->enumeration,
+					    msecs_to_jiffies(TIMEOUT_MS));
 		qcom_swrm_get_device_status(ctrl);
 		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 	} else {
@@ -2300,7 +2330,7 @@ static int swrm_runtime_resume(struct device *dev)
 					SWRM_MCP_BUS_CLK_START << ctrl->ee);
 		} else if (ctrl->version >= SWRM_VERSION_2_0_0) {
 			ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, ctrl->ee);
-			ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL +
+			ret = ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL +
 					((int)ctrl->ee - SWRM_EE_CPU) *
 					SWRM_V2_REG_EE_STRIDE,
 					SWRM_V2_0_CLK_CTRL_CLK_START);
@@ -2312,7 +2342,7 @@ static int swrm_runtime_resume(struct device *dev)
 				goto err_clk;
 		}
 
-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
+		ret = ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
 			SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET);
 		if (ret)
 			goto err_clk;
@@ -2331,19 +2361,19 @@ static int swrm_runtime_resume(struct device *dev)
 			goto err_clk;
 
 		usleep_range(100, 105);
-		ret = swrm_wait_for_frame_gen_enabled(ctrl);
-		if (ret)
-			goto err_clk;
+		if (swrm_wait_for_frame_gen_enabled(ctrl))
+			dev_err(ctrl->dev, "link failed to connect\n");
 
 		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
 		if (ret < 0)
-			goto err_clk;
+			dev_err(ctrl->dev, "bus failed to exit clock stop %d\n", ret);
 	}
 
 	return 0;
 
 err_clk:
 	dev_err(dev, "runtime resume failed: %d\n", ret);
+	disable_irq(ctrl->irq);
 	clk_disable_unprepare(ctrl->hclk);
 	if (wake_irq_disabled)
 		qcom_swrm_unmask_wake_irq(ctrl);
@@ -2385,9 +2415,15 @@ static int swrm_runtime_suspend(struct device *dev)
 			goto restore_intr_mask;
 		}
 
-		/* Let the link stop before its clock is gated */
-		usleep_range(100, 105);
-		swrm_wait_for_frame_gen_disabled(ctrl);
+		/*
+		 * Let the link stop before its clock is gated. Only for a pair
+		 * of controllers: on one the ADSP also keeps running, the link
+		 * stays up and there is nothing to wait for.
+		 */
+		if (ctrl->mm_role == QCOM_SWRM_MM_PRIMARY) {
+			usleep_range(100, 105);
+			swrm_wait_for_frame_gen_disabled(ctrl);
+		}
 	}
 
 	disable_irq(ctrl->irq);
@@ -2415,27 +2451,31 @@ restore_intr_mask:
 static int swrm_suspend(struct device *dev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-	bool stream_set_up;
 	int ret;
 
-	if (ctrl->mm_role == QCOM_SWRM_MM_DEPENDENT) {
-		/* no bus of its own; the primary is suspended first */
-		if (!ctrl->peer_ctrl || !ctrl->peer_ctrl->sleep_forced)
-			return 0;
-	} else {
-		scoped_guard(mutex, &ctrl->bus.bus_lock)
-			stream_set_up = !list_empty(&ctrl->bus.m_rt_list);
+	if (pm_runtime_status_suspended(dev))
+		return 0;
 
-		if (ctrl->clock_stop_not_supported || stream_set_up)
-			return 0;
+	/* the primary, suspended first, keeps a stream alive through this one */
+	if (ctrl->mm_role == QCOM_SWRM_MM_DEPENDENT && ctrl->peer_ctrl &&
+	    ctrl->peer_ctrl->irq_disabled)
+		return 0;
+
+	if (!ctrl->bus.stream_refcount) {
+		ret = swrm_runtime_suspend(dev);
+		if (!ret)
+			ctrl->sleep_suspended = true;
+		return ret;
 	}
 
-	/* even if runtime suspended, to disable runtime PM from here on */
-	ret = pm_runtime_force_suspend(dev);
-	if (ret)
-		return ret;
-
-	ctrl->sleep_forced = true;
+	/*
+	 * A SoundWire stream is intentionally kept alive across system sleep
+	 * (e.g., LPASS Island voice activation). Keep the bus running, but
+	 * mask the CPU interrupt so no stray IRQ accesses MMIO while LPASS
+	 * core clocks are suspended.
+	 */
+	disable_irq(ctrl->irq);
+	ctrl->irq_disabled = true;
 
 	return 0;
 }
@@ -2443,22 +2483,15 @@ static int swrm_suspend(struct device *dev)
 static int swrm_resume(struct device *dev)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-	int ret;
 
-	if (ctrl->sleep_forced) {
-		ctrl->sleep_forced = false;
-		ret = pm_runtime_force_resume(dev);
-		if (ret)
-			return ret;
+	if (ctrl->sleep_suspended) {
+		ctrl->sleep_suspended = false;
+		return swrm_runtime_resume(dev);
 	}
 
-	if (ctrl->wake_irq > 0) {
-		synchronize_irq(ctrl->wake_irq);
-		/* a runtime resume masks it under the same lock */
-		guard(mutex)(&ctrl->wake_irq_lock);
-		if (pm_runtime_status_suspended(dev) &&
-		    irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
-			enable_irq(ctrl->wake_irq);
+	if (ctrl->irq_disabled) {
+		ctrl->irq_disabled = false;
+		enable_irq(ctrl->irq);
 	}
 
 	return 0;
