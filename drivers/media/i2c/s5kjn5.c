@@ -96,7 +96,6 @@ static const char * const s5kjn5_supply_names[] = {
 	"vddd",
 	"vddm",
 	"vdda",
-	"vddio1p2",
 	"afvdd",
 };
 
@@ -4421,6 +4420,7 @@ struct s5kjn5 {
 	const struct s5kjn5_link *link;
 	const struct s5kjn5_mode *mode;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(s5kjn5_supply_names)];
+	struct regulator	*vddio1p2;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl	*link_freq;
 	struct v4l2_ctrl	*hblank;
@@ -4481,6 +4481,18 @@ static int s5kjn5_power_on(struct device *dev)
 		return ret;
 	}
 
+	if (s5kjn5->vddio1p2) {
+		ret = regulator_enable(s5kjn5->vddio1p2);
+		if (ret) {
+			dev_err(dev,
+				"failed to enable vddio1p2 regulator: %d\n",
+				ret);
+			regulator_bulk_disable(ARRAY_SIZE(s5kjn5_supply_names),
+					       s5kjn5->supplies);
+			return ret;
+		}
+	}
+
 	gpiod_set_value_cansleep(s5kjn5->reset_gpio, 0);
 	usleep_range(8000, 10000);
 
@@ -4488,6 +4500,8 @@ static int s5kjn5_power_on(struct device *dev)
 	if (ret) {
 		dev_err(dev, "failed to enable clock: %d\n", ret);
 		gpiod_set_value_cansleep(s5kjn5->reset_gpio, 1);
+		if (s5kjn5->vddio1p2)
+			regulator_disable(s5kjn5->vddio1p2);
 		regulator_bulk_disable(ARRAY_SIZE(s5kjn5_supply_names),
 				       s5kjn5->supplies);
 		return ret;
@@ -4505,6 +4519,8 @@ static int s5kjn5_power_off(struct device *dev)
 
 	clk_disable_unprepare(s5kjn5->inclk);
 	gpiod_set_value_cansleep(s5kjn5->reset_gpio, 1);
+	if (s5kjn5->vddio1p2)
+		regulator_disable(s5kjn5->vddio1p2);
 	regulator_bulk_disable(ARRAY_SIZE(s5kjn5_supply_names),
 			       s5kjn5->supplies);
 
@@ -5038,6 +5054,15 @@ static int s5kjn5_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to get regulators\n");
+
+	s5kjn5->vddio1p2 = devm_regulator_get_optional(dev, "vddio1p2");
+	if (IS_ERR(s5kjn5->vddio1p2)) {
+		ret = PTR_ERR(s5kjn5->vddio1p2);
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret,
+					     "failed to get vddio1p2 regulator\n");
+		s5kjn5->vddio1p2 = NULL;
+	}
 
 	s5kjn5->regmap = devm_cci_regmap_init_i2c(client, 16);
 	if (IS_ERR(s5kjn5->regmap))
