@@ -956,17 +956,17 @@
 };
 
 &remoteproc_adsp {
-	firmware-name = "qcom/sm8475/liuqin/adsp.mbn";
+	firmware-name = "qcom/sm8475/liuqin/dsp/adsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/sm8475/liuqin/cdsp.mbn";
+	firmware-name = "qcom/sm8475/liuqin/dsp/cdsp.mdt";
 	status = "okay";
 };
 
 &remoteproc_slpi {
-	firmware-name = "qcom/sm8475/liuqin/slpi.mbn";
+	firmware-name = "qcom/sm8475/liuqin/dsp/slpi.mdt";
 	status = "okay";
 };
 
