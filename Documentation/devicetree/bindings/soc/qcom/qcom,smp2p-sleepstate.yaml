@@ -28,6 +28,12 @@ properties:
     maxItems: 1
     description: The outbound SMP2P entry that carries the APSS state.
 
+  wakeup-source:
+    type: boolean
+    description:
+      Route wakeups from the inbound SMP2P entry to the parent SMP2P
+      interrupt, making the remote processor a system wakeup source.
+
 required:
   - compatible
   - interrupts

@@ -16,6 +16,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
+#include <linux/property.h>
 #include <linux/soc/qcom/smem_state.h>
 #include <linux/suspend.h>
 
@@ -94,9 +95,12 @@ static int smp2p_sleepstate_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request the IRQ\n");
 
-	ret = devm_pm_set_wake_irq(dev, irq);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to set the wake IRQ\n");
+	if (device_property_read_bool(dev, "wakeup-source")) {
+		ret = devm_pm_set_wake_irq(dev, irq);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to set the wake IRQ\n");
+	}
 
 	qcom_smem_state_update_bits(ss->state, SLEEPSTATE_AWAKE,
 				    SLEEPSTATE_AWAKE);
