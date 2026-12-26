@@ -2111,6 +2111,17 @@ config SM_VIDEOCC_MILOS
 	  Say Y if you want to support video devices and functionality such as
 	  video encode/decode.
 
+config SM_VIDEOCC_7250
+	tristate "SM7250 Video Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_7250
+	select QCOM_GDSC
+	default m if ARCH_QCOM
+	help
+	  Support for the video clock controller on SM7250 devices.
+	  Say Y if you want to support video devices and functionality such as
+	  video encode and decode.
+
 config SM_VIDEOCC_8150
 	tristate "SM8150 Video Clock Controller"
 	depends on ARM64 || COMPILE_TEST
