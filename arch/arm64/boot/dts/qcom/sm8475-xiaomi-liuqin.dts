@@ -762,7 +762,7 @@
 	status = "okay";
 
 	/*
-	 * The liuqin panel supports 90 and 60 Hz via longer front porches.
+	 * The liuqin panel extends HFP at 90 Hz and VFP at 60 Hz.
 	 * The 120 Hz fallback matches pipa with the same porches, 450x20
 	 * slices, 2 slices per link, 8 bpc, 8 bpp, block prediction, physical
 	 * size. Its init sequence agrees with the vendor's 194-command blob in
