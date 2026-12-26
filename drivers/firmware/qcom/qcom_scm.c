@@ -2453,8 +2453,10 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
  *
  * QSEE only accepts an image in its own heap, which the board describes as a
  * memory-region and hands to the SCM, and only at a 4 MiB aligned address.
- * The tzmem pool is that memory; the alignment is checked rather than assumed
- * so a pool layout change fails the load loudly instead of in the TZ.
+ * tzmem is that memory; the alignment is checked rather than assumed so a
+ * layout change fails the load loudly instead of in the TZ. The image gets a
+ * pool of its own for the length of the call: the SCM's pool never shrinks, and
+ * what it already holds would count against an image of several megabytes.
  *
  * A board without that region has a TZ that takes an image from any memory
  * shared with it, such as SM6225's. That TZ refuses the image (-EINVAL) when
@@ -2471,23 +2473,21 @@ static bool qcom_scm_has_qseecom_heap(struct device *dev)
 static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
 					struct qcom_tzmem_pool **pool)
 {
-	size_t size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
 	struct qcom_tzmem_pool_config cfg = {
 		.policy		= QCOM_TZMEM_POLICY_STATIC,
-		.initial_size	= size,
 	};
 	void *buf;
 
-	*pool = NULL;
 	if (qcom_scm_has_qseecom_heap(__scm->dev))
-		return qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M),
-					GFP_KERNEL);
+		cfg.initial_size = ALIGN(img_len, SZ_4M);
+	else
+		cfg.initial_size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
 
 	*pool = qcom_tzmem_pool_new(&cfg);
 	if (IS_ERR(*pool))
 		return NULL;
 
-	buf = qcom_tzmem_alloc(*pool, size, GFP_KERNEL);
+	buf = qcom_tzmem_alloc(*pool, cfg.initial_size, GFP_KERNEL);
 	if (!buf)
 		qcom_tzmem_pool_free(*pool);
 
@@ -2497,8 +2497,7 @@ static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
 static void qcom_scm_qseecom_img_free(void *buf, struct qcom_tzmem_pool *pool)
 {
 	qcom_tzmem_free(buf);
-	if (pool)
-		qcom_tzmem_pool_free(pool);
+	qcom_tzmem_pool_free(pool);
 }
 
 /**
@@ -2531,7 +2530,8 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
 	phys = qcom_tzmem_to_phys(buf);
-	if (!pool && (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
+	if (qcom_scm_has_qseecom_heap(__scm->dev) &&
+	    (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
 		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
 		qcom_scm_qseecom_img_free(buf, pool);
 		return -ENOMEM;
