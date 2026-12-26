@@ -17,7 +17,7 @@
 
 	chosen {
 		/* The first boot has no USB or serial: messages go to the screen. */
-		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 panic=0";
 
 		fdt-handoff {
 			/*
@@ -160,6 +160,15 @@
 
 &bq27441_fg {
 	monitored-battery = <&battery>;
+};
+
+/*
+ * No driver binds to the crypto engine. While it waits for one, the clock
+ * controller keeps every power domain on that the bootloader left on, and CX
+ * with them, also in suspend.
+ */
+&crypto {
+	status = "disabled";
 };
 
 &display_panel {
