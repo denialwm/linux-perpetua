@@ -1770,6 +1770,7 @@ static int audioreach_tdm_set_media_format(struct q6apm_graph *graph,
 	fs_cfg->frame_size_factor = 1;
 
 	if (clk_sz) {
+		p += fs_sz;
 		clk_cfg = p;
 		param_data = &clk_cfg->param_data;
 		param_data->module_instance_id = module->instance_id;
