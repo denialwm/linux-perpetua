@@ -18,7 +18,6 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
-#include <linux/input/s6sy79x.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
@@ -146,9 +145,6 @@ static int s6e3hc2_panel_enable(struct drm_panel *panel)
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 
-	if (!dsi_ctx.accum_err)
-		s6sy79x_set_display(true);
-
 	return dsi_ctx.accum_err;
 }
 
@@ -156,8 +152,6 @@ static int s6e3hc2_panel_disable(struct drm_panel *panel)
 {
 	struct s6e3hc2_panel *ctx = to_s6e3hc2_panel(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-
-	s6sy79x_set_display(false);
 
 	/* qcom,mdss-dsi-off-command */
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
