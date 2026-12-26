@@ -293,6 +293,46 @@ out:
 	return ret;
 }
 
+/* The image of a load request, for kvfree() */
+static void *qseecom_copy_image(const struct qcom_qseecom_load *load)
+{
+	void *img;
+
+	if (load->reserved || !load->img_len || load->img_len > QSEECOM_MAX_IMAGE ||
+	    load->mdt_len > load->img_len)
+		return ERR_PTR(-EINVAL);
+
+	img = kvmalloc(load->img_len, GFP_KERNEL);
+	if (!img)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(img, u64_to_user_ptr(load->img_ptr), load->img_len)) {
+		kvfree(img);
+		return ERR_PTR(-EFAULT);
+	}
+
+	return img;
+}
+
+static long qseecom_ioc_load_cmnlib(void __user *argp)
+{
+	struct qcom_qseecom_load load;
+	void *img;
+	int ret;
+
+	if (copy_from_user(&load, argp, sizeof(load)))
+		return -EFAULT;
+	if (load.app_id)
+		return -EINVAL;
+
+	img = qseecom_copy_image(&load);
+	if (IS_ERR(img))
+		return PTR_ERR(img);
+
+	ret = qcom_scm_qseecom_load_cmnlib(img, load.mdt_len, load.img_len);
+	kvfree(img);
+	return ret;
+}
+
 static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
 			     void __user *argp)
 {
@@ -302,17 +342,10 @@ static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
 
 	if (copy_from_user(&load, argp, sizeof(load)))
 		return -EFAULT;
-	if (load.reserved || !load.img_len || load.img_len > QSEECOM_MAX_IMAGE ||
-	    load.mdt_len > load.img_len)
-		return -EINVAL;
 
-	img = kvmalloc(load.img_len, GFP_KERNEL);
-	if (!img)
-		return -ENOMEM;
-	if (copy_from_user(img, u64_to_user_ptr(load.img_ptr), load.img_len)) {
-		kvfree(img);
-		return -EFAULT;
-	}
+	img = qseecom_copy_image(&load);
+	if (IS_ERR(img))
+		return PTR_ERR(img);
 
 	mutex_lock(&priv->lock);
 	if (priv->app_id || priv->loading) {
@@ -646,6 +679,8 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_load(priv, argp);
 	case QCOM_QSEECOM_IOC_SEND_DATA:
 		return qseecom_ioc_send_data(argp);
+	case QCOM_QSEECOM_IOC_LOAD_CMNLIB:
+		return qseecom_ioc_load_cmnlib(argp);
 	default:
 		return -ENOTTY;
 	}

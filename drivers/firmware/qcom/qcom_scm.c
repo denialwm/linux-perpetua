@@ -138,6 +138,7 @@ enum qcom_scm_qseecom_tz_cmd_listener {
 enum qcom_scm_qseecom_tz_cmd_app_mgr {
 	QSEECOM_TZ_CMD_APP_START		= 1,
 	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
+	QSEECOM_TZ_CMD_APP_LOAD_CMNLIB		= 7,
 };
 
 enum qcom_scm_qseecom_tz_cmd_info {
@@ -2605,6 +2606,90 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
 	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
+
+/**
+ * qcom_scm_qseecom_load_cmnlib() - Load the applications' common library.
+ * @img:	the image: an .mdt followed by its .bNN segments, or an ELF
+ * @mdt_len:	length of the .mdt part, or 0 for a plain ELF
+ * @img_len:	length of the whole image
+ *
+ * 32-bit applications link against cmnlib. Where the bootloader does not load
+ * it, this has to happen before the first such application starts. The secure
+ * world keeps its own copy until the next boot, so a second call does nothing.
+ *
+ * Return: Zero on success, nonzero on failure.
+ */
+int qcom_scm_qseecom_load_cmnlib(const void *img, size_t mdt_len, size_t img_len)
+{
+	struct qcom_tzmem_pool_config config = {
+		.policy = QCOM_TZMEM_POLICY_STATIC,
+	};
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	struct qcom_tzmem_pool *pool;
+	static bool loaded;
+	phys_addr_t phys;
+	void *buf;
+	int ret;
+
+	if (!img_len || mdt_len > img_len)
+		return -EINVAL;
+
+	guard(mutex)(&qcom_scm_qseecom_send_lock);
+
+	if (loaded)
+		return 0;
+
+	/* Needed once per boot: not worth a place in the SCM's own pool. */
+	config.initial_size = PAGE_ALIGN(img_len);
+	config.max_size = config.initial_size;
+	pool = qcom_tzmem_pool_new(&config);
+	if (IS_ERR(pool))
+		return PTR_ERR(pool);
+	buf = qcom_tzmem_alloc(pool, img_len, GFP_KERNEL);
+	if (!buf) {
+		ret = -ENOMEM;
+		goto out_pool;
+	}
+	memcpy(buf, img, img_len);
+	phys = qcom_tzmem_to_phys(buf);
+	if (phys > U32_MAX) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_APP_LOAD_CMNLIB;
+	desc.arginfo = QCOM_SCM_ARGS(3);
+	desc.args[0] = mdt_len;
+	desc.args[1] = img_len;
+	desc.args[2] = phys;
+
+	ret = qcom_scm_clk_enable();
+	if (ret)
+		goto out_free;
+	ret = qcom_scm_bw_enable();
+	if (!ret) {
+		ret = qcom_scm_qseecom_call_listeners(&desc, &res, NULL, NULL);
+		qcom_scm_bw_disable();
+	}
+	qcom_scm_clk_disable();
+
+	if (!ret && res.result != QSEECOM_RESULT_SUCCESS) {
+		dev_err(__scm->dev, "qseecom: cmnlib refused (result %#llx type %#llx data %#llx)\n",
+			res.result, res.resp_type, res.data);
+		ret = -EIO;
+	}
+	if (!ret)
+		loaded = true;
+out_free:
+	qcom_tzmem_free(buf);
+out_pool:
+	qcom_tzmem_pool_free(pool);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_load_cmnlib);
 
 /*
  * We do not yet support re-entrant calls via the qseecom interface. To prevent
