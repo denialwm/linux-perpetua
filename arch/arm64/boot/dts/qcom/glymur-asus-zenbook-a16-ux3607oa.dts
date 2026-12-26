@@ -178,9 +178,18 @@
 
 				port@1 {
 					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
 
-					pmic_glink_ss_in: endpoint {
+					pmic_glink_ss_in: endpoint@0 {
+						reg = <0>;
 						remote-endpoint = <&usb_0_qmpphy_out>;
+					};
+
+					/* USB4 host router 0 takes tunnelling requests for this port. */
+					pmic_glink_usb4_in: endpoint@1 {
+						reg = <1>;
+						remote-endpoint = <&usb4_0_typec_out>;
 					};
 				};
 			};
@@ -1476,6 +1485,49 @@
 			bias-pull-up;
 		};
 	};
+
+	usb4_0_sbrx_prepare: usb4-0-sbrx-prepare-state {
+		pins = "gpio163";
+		function = "gpio";
+		bias-pull-down;
+		output-disable;
+	};
+
+	usb4_0_sbtx_b_prepare: usb4-0-sbtx-b-prepare-state {
+		pins = "gpio165";
+		function = "gpio";
+		drive-strength = <10>;
+		output-high;
+	};
+
+	usb4_0_sbtx_a_prepare: usb4-0-sbtx-a-prepare-state {
+		pins = "gpio164";
+		function = "gpio";
+		drive-strength = <10>;
+		bias-pull-down;
+		output-disable;
+	};
+
+	usb4_0_sbrx_active: usb4-0-sbrx-active-state {
+		pins = "gpio163";
+		function = "usb0_sbrx";
+		bias-disable;
+		output-disable;
+	};
+
+	usb4_0_sbtx_b_active: usb4-0-sbtx-b-active-state {
+		pins = "gpio165";
+		function = "usb0_sbtx";
+		drive-strength = <10>;
+	};
+
+	usb4_0_sbtx_a_active: usb4-0-sbtx-a-active-state {
+		pins = "gpio164";
+		function = "usb0_sbtx";
+		drive-strength = <10>;
+		bias-pull-up;
+		output-disable;
+	};
 };
 
 &uart14 {
@@ -1496,6 +1548,7 @@
 	/delete-property/ usb-role-switch;
 	dr_mode = "host";
 	snps,parkmode-disable-hs-quirk;
+	usb4-host-interface = <&usb4_0>;
 
 	status = "okay";
 };
@@ -1517,12 +1570,40 @@
 	vdda-phy-supply = <&vreg_l3f_e0>;
 	vdda-pll-supply = <&vreg_l4c_e0>;
 	refgen-supply = <&vreg_l2f_e0>;
+	qcom,usb4-rx-eq = <0x04>;
 
 	status = "okay";
 };
 
 &usb_0_qmpphy_out {
 	remote-endpoint = <&pmic_glink_ss_in>;
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&pcie0_port0 {
+	usb4-host-interface = <&usb4_0>;
+};
+
+&usb4_0 {
+	pinctrl-names = "rx-prepare", "txb-prepare", "txa-prepare",
+			"rx-active", "txb-active", "txa-active";
+	pinctrl-0 = <&usb4_0_sbrx_prepare>;
+	pinctrl-1 = <&usb4_0_sbtx_b_prepare>;
+	pinctrl-2 = <&usb4_0_sbtx_a_prepare>;
+	pinctrl-3 = <&usb4_0_sbrx_active>;
+	pinctrl-4 = <&usb4_0_sbtx_b_active>;
+	pinctrl-5 = <&usb4_0_sbtx_a_active>;
+
+	firmware-name = "qcom/glymur/ASUSTeK/UX3607OA/usb4-router-legacy.bin";
+
+	status = "okay";
+};
+
+&usb4_0_typec_out {
+	remote-endpoint = <&pmic_glink_usb4_in>;
 };
 
 &usb_1 {
@@ -1550,6 +1631,7 @@
 	vdda-phy-supply = <&vreg_l1c_e0>;
 	vdda-pll-supply = <&vreg_l4c_e0>;
 	refgen-supply = <&vreg_l2f_e0>;
+	qcom,usb4-rx-eq = <0x04>;
 
 	status = "okay";
 };
