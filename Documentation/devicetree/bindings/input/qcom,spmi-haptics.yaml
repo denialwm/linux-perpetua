@@ -99,6 +99,15 @@ properties:
     maximum: 10000000
     multipleOf: 50000
 
+  qcom,click-vmax-microvolt:
+    description:
+      Optional transient peak driving voltage in microvolts for short clicks
+      (25 ms or less), must be a multiple of 50,000 uV. Longer effects remain
+      clamped to qcom,vmax-microvolt to protect the LRA thermally.
+    minimum: 50000
+    maximum: 10000000
+    multipleOf: 50000
+
   qcom,lra-period-us:
     description:
       LRA actuator initial resonance period in microseconds
