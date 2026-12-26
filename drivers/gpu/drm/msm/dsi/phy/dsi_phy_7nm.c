@@ -1149,6 +1149,8 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	 * itself and the PHY it clocks, so that stopping it shuts it down.
 	 */
 	if (pll->handover) {
+		dsi_7nm_phy_save_boot_timing(phy, clk_req);
+		dsi_7nm_phy_load_boot_timing(phy, clk_req);
 		pll->handover = false;
 		if (dsi_phy_hw_v4_0_is_pll_on(phy)) {
 			dsi_pll_7nm_take_bias(pll, 1);
