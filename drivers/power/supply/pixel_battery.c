@@ -118,6 +118,21 @@ static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
 	if (ret)
 		return ret;
 
+	/*
+	 * The OCV table is open-circuit voltage, while vbat_sns is the
+	 * terminal voltage. Subtract the drop across the cell's internal
+	 * resistance: current is negative while discharging, so this raises
+	 * the voltage, and positive while charging, so it lowers it.
+	 */
+	if (info && info->factory_internal_resistance_uohm && b->regmap) {
+		int current_ua;
+
+		if (!pixel_battery_current(b, &current_ua))
+			uv -= div_s64((s64)current_ua *
+				      info->factory_internal_resistance_uohm,
+				      1000000);
+	}
+
 	if (info && info->ocv_table[0]) {
 		if (b->temp) {
 			ret = pixel_battery_temp(b, &temp_mc);
