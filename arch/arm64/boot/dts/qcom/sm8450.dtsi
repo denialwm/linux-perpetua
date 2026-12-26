@@ -60,6 +60,8 @@
 			power-domains = <&cpu_pd0>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 0>;
 			l2_0: l2-cache {
@@ -84,6 +86,8 @@
 			power-domains = <&cpu_pd1>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 0>;
 			l2_100: l2-cache {
@@ -103,6 +107,8 @@
 			power-domains = <&cpu_pd2>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 0>;
 			l2_200: l2-cache {
@@ -122,6 +128,8 @@
 			power-domains = <&cpu_pd3>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 0>;
 			l2_300: l2-cache {
@@ -141,6 +149,8 @@
 			power-domains = <&cpu_pd4>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 1>;
+			capacity-dmips-mhz = <2253>;
+			dynamic-power-coefficient = <259>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 1>;
 			l2_400: l2-cache {
@@ -160,6 +170,8 @@
 			power-domains = <&cpu_pd5>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 1>;
+			capacity-dmips-mhz = <2253>;
+			dynamic-power-coefficient = <259>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 1>;
 			l2_500: l2-cache {
@@ -179,6 +191,8 @@
 			power-domains = <&cpu_pd6>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 1>;
+			capacity-dmips-mhz = <2253>;
+			dynamic-power-coefficient = <259>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 1>;
 			l2_600: l2-cache {
@@ -198,6 +212,8 @@
 			power-domains = <&cpu_pd7>;
 			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 2>;
+			capacity-dmips-mhz = <2386>;
+			dynamic-power-coefficient = <450>;
 			#cooling-cells = <2>;
 			clocks = <&cpufreq_hw 2>;
 			l2_700: l2-cache {
@@ -2440,6 +2456,10 @@
 			qcom,gmu = <&gmu>;
 			#cooling-cells = <2>;
 
+			interconnects = <&gem_noc MASTER_GFX3D QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "gfx-mem";
+
 			status = "disabled";
 
 			gpu_zap_shader: zap-shader {
@@ -2452,61 +2472,73 @@
 				opp-818000000 {
 					opp-hz = /bits/ 64 <818000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+					opp-peak-kBps = <13085937>;
 				};
 
 				opp-791000000 {
 					opp-hz = /bits/ 64 <791000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+					opp-peak-kBps = <13085937>;
 				};
 
 				opp-734000000 {
 					opp-hz = /bits/ 64 <734000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
+					opp-peak-kBps = <12484375>;
 				};
 
 				opp-640000000 {
 					opp-hz = /bits/ 64 <640000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
+					opp-peak-kBps = <12484375>;
 				};
 
 				opp-599000000 {
 					opp-hz = /bits/ 64 <599000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
+					opp-peak-kBps = <8171875>;
 				};
 
 				opp-545000000 {
 					opp-hz = /bits/ 64 <545000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L0>;
+					opp-peak-kBps = <8171875>;
 				};
 
 				opp-492000000 {
 					opp-hz = /bits/ 64 <492000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_SVS>;
+					opp-peak-kBps = <6074218>;
 				};
 
 				opp-421000000 {
 					opp-hz = /bits/ 64 <421000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_L1>;
+					opp-peak-kBps = <6074218>;
 				};
 
 				opp-350000000 {
 					opp-hz = /bits/ 64 <350000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+					opp-peak-kBps = <2136718>;
 				};
 
 				opp-317000000 {
 					opp-hz = /bits/ 64 <317000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+					opp-peak-kBps = <2136718>;
 				};
 
 				opp-285000000 {
 					opp-hz = /bits/ 64 <285000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
+					opp-peak-kBps = <1761718>;
 				};
 
 				opp-220000000 {
 					opp-hz = /bits/ 64 <220000000>;
 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
+					opp-peak-kBps = <781250>;
 				};
 			};
 		};
@@ -5684,7 +5716,7 @@
 				<0 0>,
 				<0 0>,
 				<75000000 300000000>,
-				<75000000 300000000>,
+				<0 0>,
 				<0 0>,
 				<0 0>,
 				<0 0>;
