@@ -8571,6 +8571,7 @@ MODULE_DEVICE_TABLE(of, gcc_glymur_match_table);
 struct glymur_usb4_gcc_regs {
 	u32 ctrl;
 	u32 sys;
+	u32 uc_hrr;
 	u32 pipe;
 	u32 rx_gate[2];
 	u32 rx_mux[2];
@@ -8587,6 +8588,7 @@ static const struct glymur_usb4_gcc_regs glymur_usb4_gcc_regs[] = {
 	[1] = {
 		.ctrl = 0x600ac,
 		.sys = 0x2d05c,
+		.uc_hrr = 0x2d06c,
 		.pipe = 0x2d0e0,
 		.rx_gate = { 0x2d0e8, 0x2d0fc },
 		.rx_mux = { 0x2d0e4, 0x2d0f8 },
@@ -8659,11 +8661,17 @@ EXPORT_SYMBOL_GPL(glymur_gcc_usb4_ctrl_bit);
 int glymur_gcc_usb4_sys_force_mem(unsigned int port, bool on)
 {
 	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+	u32 val = on ? CBCR_FORCE_MEM_CORE_ON : 0;
+	int ret;
 
 	if (!r)
 		return -ENODEV;
-	return regmap_update_bits(glymur_gcc_regmap, r->sys, CBCR_FORCE_MEM_CORE_ON,
-				  on ? CBCR_FORCE_MEM_CORE_ON : 0);
+	ret = regmap_update_bits(glymur_gcc_regmap, r->sys,
+				 CBCR_FORCE_MEM_CORE_ON, val);
+	if (ret || !r->uc_hrr)
+		return ret;
+	return regmap_update_bits(glymur_gcc_regmap, r->uc_hrr,
+				  CBCR_FORCE_MEM_CORE_ON, val);
 }
 EXPORT_SYMBOL_GPL(glymur_gcc_usb4_sys_force_mem);
 
