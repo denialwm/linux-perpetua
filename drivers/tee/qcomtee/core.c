@@ -124,11 +124,12 @@ static void qcomtee_object_release(struct kref *refcount)
 	object = container_of(refcount, struct qcomtee_object, refcount);
 
 	/*
-	 * qcomtee_object_get() is called in a RCU read lock. synchronize_rcu()
-	 * to avoid releasing the object while it is being accessed in
-	 * qcomtee_object_get().
+	 * qcomtee_object_get() is called in a RCU read lock. Wait for an
+	 * expedited grace period to avoid releasing the object while it is
+	 * being accessed in qcomtee_object_get(), without stalling sequential
+	 * QTEE invocations by ~6 ms per released object.
 	 */
-	synchronize_rcu();
+	synchronize_rcu_expedited();
 
 	switch (typeof_qcomtee_object(object)) {
 	case QCOMTEE_OBJECT_TYPE_TEE:

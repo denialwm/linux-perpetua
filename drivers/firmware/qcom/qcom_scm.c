@@ -19,6 +19,7 @@
 #include <linux/init.h>
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -31,6 +32,7 @@
 #include <linux/remoteproc.h>
 #include <linux/sizes.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 
@@ -57,6 +59,8 @@ struct qcom_scm {
 	/* control access to the interconnect path */
 	struct mutex scm_bw_lock;
 	int scm_vote_count;
+	bool scm_bw_enabled;
+	struct delayed_work scm_bw_work;
 
 	u64 dload_mode_addr;
 	void __iomem *minidump_sram;
@@ -223,6 +227,20 @@ static void qcom_scm_clk_disable(void)
 	clk_disable_unprepare(__scm->bus_clk);
 }
 
+#define QCOM_SCM_BW_AUTOSUSPEND_MS	50
+
+static void qcom_scm_bw_disable_work(struct work_struct *work)
+{
+	struct qcom_scm *scm = container_of(to_delayed_work(work),
+					    struct qcom_scm, scm_bw_work);
+
+	guard(mutex)(&scm->scm_bw_lock);
+	if (!scm->scm_vote_count && scm->scm_bw_enabled) {
+		icc_set_bw(scm->path, 0, 0);
+		scm->scm_bw_enabled = false;
+	}
+}
+
 static int qcom_scm_bw_enable(void)
 {
 	int ret = 0;
@@ -232,12 +250,13 @@ static int qcom_scm_bw_enable(void)
 
 	guard(mutex)(&__scm->scm_bw_lock);
 
-	if (!__scm->scm_vote_count) {
+	if (!__scm->scm_bw_enabled) {
 		ret = icc_set_bw(__scm->path, 0, UINT_MAX);
 		if (ret < 0) {
 			dev_err(__scm->dev, "failed to set bandwidth request\n");
 			return ret;
 		}
+		__scm->scm_bw_enabled = true;
 	}
 	__scm->scm_vote_count++;
 
@@ -249,10 +268,10 @@ static void qcom_scm_bw_disable(void)
 	if (!__scm->path)
 		return;
 
-	mutex_lock(&__scm->scm_bw_lock);
+	guard(mutex)(&__scm->scm_bw_lock);
 	if (__scm->scm_vote_count-- == 1)
-		icc_set_bw(__scm->path, 0, 0);
-	mutex_unlock(&__scm->scm_bw_lock);
+		mod_delayed_work(system_dfl_wq, &__scm->scm_bw_work,
+				 msecs_to_jiffies(QCOM_SCM_BW_AUTOSUSPEND_MS));
 }
 
 enum qcom_scm_convention qcom_scm_convention = SMC_CONVENTION_UNKNOWN;
@@ -3094,6 +3113,7 @@ static int qcom_scm_probe(struct platform_device *pdev)
 				     "Failed to map minidump SRAM\n");
 
 	mutex_init(&scm->scm_bw_lock);
+	INIT_DELAYED_WORK(&scm->scm_bw_work, qcom_scm_bw_disable_work);
 
 	scm->path = devm_of_icc_get(&pdev->dev, NULL);
 	if (IS_ERR(scm->path))
@@ -3234,6 +3254,14 @@ static void qcom_scm_shutdown(struct platform_device *pdev)
 	/* Clean shutdown, disable download mode to allow normal restart */
 	qcom_scm_set_download_mode(__scm, QCOM_DLOAD_NODUMP);
 	qcom_pas_ops_unregister();
+	if (__scm->path) {
+		cancel_delayed_work_sync(&__scm->scm_bw_work);
+		guard(mutex)(&__scm->scm_bw_lock);
+		if (!__scm->scm_vote_count && __scm->scm_bw_enabled) {
+			icc_set_bw(__scm->path, 0, 0);
+			__scm->scm_bw_enabled = false;
+		}
+	}
 }
 
 static const struct of_device_id qcom_scm_dt_match[] = {
