@@ -11121,6 +11121,12 @@ L:	linux-kernel@vger.kernel.org
 S:	Maintained
 F:	drivers/fwctl/pds/
 
+GALAXYCORE GC02M1 AND GC02M1B CAMERA SENSOR DRIVER
+L:	linux-media@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc02m1.yaml
+F:	drivers/media/i2c/gc02m1.c
+
 GALAXYCORE GC0308 CAMERA SENSOR DRIVER
 M:	Sebastian Reichel <sre@kernel.org>
 L:	linux-media@vger.kernel.org
@@ -20803,6 +20809,12 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/i2c/ov05c10.c
 
+OMNIVISION OV08A10 SENSOR DRIVER
+L:	linux-media@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/media/i2c/ovti,ov08a10.yaml
+F:	drivers/media/i2c/ov08a10.c
+
 OMNIVISION OV08D10 SENSOR DRIVER
 M:	Jimmy Su <jimmy.su@intel.com>
 R:	Matthias Fend <matthias.fend@emfend.at>
@@ -21034,7 +21046,9 @@ ONEPLUS 9 DISPLAY PANEL
 L:	dri-devel@lists.freedesktop.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb670yf01.yaml
 F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
+F:	drivers/gpu/drm/panel/panel-samsung-amb670yf01.c
 
 ONEPLUS ALERT SLIDER DRIVER
 L:	linux-input@vger.kernel.org
@@ -21042,13 +21056,22 @@ S:	Odd Fixes
 F:	Documentation/devicetree/bindings/input/oneplus,alert-slider.yaml
 F:	drivers/input/misc/oneplus-alert-slider.c
 
+ONEPLUS 9 PRO ULTRAWIDE FOCUS ASSEMBLY
+L:	linux-media@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/media/i2c/oneplus,lemonadep-uw-vcm.yaml
+F:	drivers/media/i2c/lemonadep-uw-vcm.c
+
 ONEPLUS 9 PLATFORM SUPPORT
 L:	devicetree@vger.kernel.org
 L:	linux-arm-msm@vger.kernel.org
 S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade-common.dtsi
 F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade.dts
+F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonadep.dts
 F:	arch/arm64/configs/sm8350.config
 F:	devices/lemonade/
+F:	devices/lemonadep/
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
@@ -22455,6 +22478,7 @@ M:	Sebastian Reichel <sre@kernel.org>
 L:	linux-pm@vger.kernel.org
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/sre/linux-power-supply.git
+F:	Documentation/ABI/testing/sysfs-bus-i2c-devices-bq28z610
 F:	Documentation/ABI/testing/sysfs-class-power
 F:	Documentation/devicetree/bindings/power/supply/
 F:	drivers/power/supply/
@@ -27324,6 +27348,13 @@ M:	Icenowy Zheng <icenowy@aosc.io>
 S:	Maintained
 F:	Documentation/devicetree/bindings/regulator/silergy,sy8106a.yaml
 F:	drivers/regulator/sy8106a-regulator.c
+
+SYNAPTICS TOUCHCOMM TOUCHSCREEN DRIVER
+L:	linux-input@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/ABI/testing/sysfs-driver-syna-s3908
+F:	Documentation/devicetree/bindings/input/touchscreen/syna,s3908.yaml
+F:	drivers/input/touchscreen/synaptics_tcm.c
 
 SYNC FILE FRAMEWORK
 M:	Sumit Semwal <sumit.semwal@linaro.org>

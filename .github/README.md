@@ -23,6 +23,7 @@ Each release has its own branch, `perpetua/v<version>`: the upstream tag
 | `instantnoodle` | OnePlus 8                   | Qualcomm SM8250             |
 | `ivan`          | OnePlus Nord CE 2 5G        | MediaTek MT6877             |
 | `lavender`      | Xiaomi Redmi Note 7         | Qualcomm SDM660             |
+| `lemonadep`     | OnePlus 9 Pro (LE2120)      | Qualcomm SM8350             |
 | `nx809j`        | Nubia RedMagic 11 Pro       | Qualcomm Kaanapali (SM8850) |
 | `oriole`        | Google Pixel 6              | Google Tensor (GS101)       |
 | `p3mini`        | DOOGEE T20 Mini             | Unisoc UMS9230              |

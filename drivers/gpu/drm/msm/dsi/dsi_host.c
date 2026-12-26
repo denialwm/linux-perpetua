@@ -167,6 +167,7 @@ struct msm_dsi_host {
 	struct drm_display_mode *mode;
 	struct drm_dsc_config *dsc;
 	unsigned int dsc_slice_per_pkt;
+	bool dsc_panel_rc;
 
 	/* connected device info */
 	unsigned int channel;
@@ -1823,6 +1824,9 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->mode_flags = dsi->mode_flags;
 	if (dsi->dsc) {
 		msm_host->dsc = dsi->dsc;
+		/* Sample this before the first modeset fills in the host defaults. */
+		msm_host->dsc_panel_rc = dsi->dsc->initial_xmit_delay &&
+			dsi->dsc->rc_range_params[DSC_NUM_BUF_RANGES - 1].range_max_qp;
 		if (dsi->mode_flags & MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT)
 			msm_host->dsc_slice_per_pkt = dsi->dsc->slice_count;
 		else
@@ -2032,10 +2036,13 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_rc_buf_thresh(dsc);
 
 	/*
-	 * A DSC 1.2 panel gets the 1.2 parameter set, as the downstream driver
-	 * and the bootloader program it; with the pre-SCR set a 1.2 decoder
-	 * showed slice errors in busy pictures. A 1.1 panel is pre-SCR.
+	 * The DSC minor version cannot distinguish a 1.1 SCR decoder from a
+	 * pre-SCR one. Keep a rate control table supplied by the panel so the
+	 * encoder matches the PPS sent to the decoder, including on resume.
 	 */
+	if (msm_host->dsc_panel_rc)
+		goto compute;
+
 	if (dsc->dsc_version_minor == 2)
 		ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_2_444);
 	else
@@ -2058,6 +2065,7 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 		dsc->rc_range_params[0].range_max_qp = 8;
 	}
 
+compute:
 	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);
 	dsc->line_buf_depth = dsc->bits_per_component + 1;
 

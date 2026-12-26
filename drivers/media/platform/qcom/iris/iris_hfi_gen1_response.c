@@ -106,9 +106,37 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	pixmp_ip->width = event.width;
 	pixmp_ip->height = event.height;
 
-	pixmp_op->width = ALIGN(event.width, 128);
-	pixmp_op->height = ALIGN(event.height, 32);
-	pixmp_op->plane_fmt[0].bytesperline = ALIGN(event.width, 128);
+	/*
+	 * 10-bit streams decode into TP10 UBWC references and P010 (or
+	 * QC10C) output; follow the stream's depth like the gen2 path does.
+	 */
+	if (event.bit_depth == HFI_BIT_DEPTH_10_10) {
+		inst->fw_caps[BIT_DEPTH].value = BIT_DEPTH_10;
+		if (!iris_fmt_is_10bit(pixmp_op->pixelformat))
+			pixmp_op->pixelformat = V4L2_PIX_FMT_P010;
+	} else if (event.bit_depth == HFI_BIT_DEPTH_8_8) {
+		inst->fw_caps[BIT_DEPTH].value = BIT_DEPTH_8;
+		if (!iris_fmt_is_8bit(pixmp_op->pixelformat))
+			pixmp_op->pixelformat = V4L2_PIX_FMT_NV12;
+	}
+
+	switch (pixmp_op->pixelformat) {
+	case V4L2_PIX_FMT_P010:
+		pixmp_op->width = ALIGN(event.width, 128);
+		pixmp_op->height = ALIGN(event.height, 32);
+		pixmp_op->plane_fmt[0].bytesperline = ALIGN(event.width * 2, 256);
+		break;
+	case V4L2_PIX_FMT_QC10C:
+		pixmp_op->width = roundup(event.width, 192);
+		pixmp_op->height = ALIGN(event.height, 16);
+		pixmp_op->plane_fmt[0].bytesperline = ALIGN(event.width * 4 / 3, 256);
+		break;
+	default:
+		pixmp_op->width = ALIGN(event.width, 128);
+		pixmp_op->height = ALIGN(event.height, 32);
+		pixmp_op->plane_fmt[0].bytesperline = ALIGN(event.width, 128);
+		break;
+	}
 	pixmp_op->plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_OUTPUT);
 
 	matrix_coeff =  FIELD_GET(GENMASK(7, 0), event.colour_space);
@@ -165,7 +193,8 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	dst_q = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
 	dst_q->min_reqbufs_allocation = inst->buffers[BUF_OUTPUT].min_count;
 
-	if (event.bit_depth || !event.pic_struct) {
+	if ((event.bit_depth != HFI_BIT_DEPTH_8_8 && event.bit_depth != HFI_BIT_DEPTH_10_10) ||
+	    !event.pic_struct) {
 		dev_err(core->dev, "unsupported content, bit depth: %x, pic_struct = %x\n",
 			event.bit_depth, event.pic_struct);
 		iris_inst_change_state(inst, IRIS_INST_ERROR);
@@ -364,8 +393,16 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
 
 	if (pkt->shdr.error_type == HFI_ERR_SESSION_UNSUPPORTED_STREAM) {
 		buf->flags = V4L2_BUF_FLAG_ERROR;
-		iris_vb2_queue_error(inst);
-		iris_inst_change_state(inst, IRIS_INST_ERROR);
+
+		/* A VP9 header timeout can reject a single frame mid-stream. */
+		if (inst->domain == DECODER && inst->codec == V4L2_PIX_FMT_VP9 &&
+		    inst->sequence_cap) {
+			dev_warn_ratelimited(inst->core->dev, "rejected VP9 frame at %llu us\n",
+					     div_u64(buf->timestamp, NSEC_PER_USEC));
+		} else {
+			iris_vb2_queue_error(inst);
+			iris_inst_change_state(inst, IRIS_INST_ERROR);
+		}
 	}
 
 	if (!(buf->attr & BUF_ATTR_QUEUED))
@@ -383,6 +420,19 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
 error:
 	iris_inst_change_state(inst, IRIS_INST_ERROR);
 	dev_err(inst->core->dev, "error in etb done\n");
+}
+
+/* The client's timestamp for an encoder input frame (iris_hfi_gen1_enc_fw_ts()) */
+static u64 iris_hfi_gen1_enc_client_ts(struct iris_inst *inst, u64 fw_ts)
+{
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(inst->enc_ts); i++) {
+		if (i < inst->enc_ts_count && inst->enc_ts[i].fw == fw_ts)
+			return inst->enc_ts[i].client;
+	}
+
+	return fw_ts * NSEC_PER_USEC;
 }
 
 static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
@@ -478,6 +528,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 	if (filled_len) {
 		timestamp_us = timestamp_hi;
 		timestamp_us = (timestamp_us << 32) | timestamp_lo;
+		if (inst->domain == ENCODER)
+			timestamp_us = iris_hfi_gen1_enc_client_ts(inst, timestamp_us);
 	} else {
 		if (inst->domain == DECODER && uncom_pkt->stream_id == 1 &&
 		    !inst->last_buffer_dequeued) {
@@ -756,17 +808,18 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
 
 static void iris_hfi_gen1_flush_debug_queue(struct iris_core *core, u8 *packet)
 {
-	struct hfi_msg_sys_coverage_pkt *pkt;
+	struct hfi_msg_sys_debug_pkt *pkt = (void *)packet;
 
 	while (!iris_hfi_queue_dbg_read(core, packet)) {
-		pkt = (struct hfi_msg_sys_coverage_pkt *)packet;
+		int len;
 
-		if (pkt->hdr.pkt_type != HFI_MSG_SYS_COV) {
-			struct hfi_msg_sys_debug_pkt *pkt =
-				(struct hfi_msg_sys_debug_pkt *)packet;
+		if (pkt->hdr.pkt_type == HFI_MSG_SYS_COV ||
+		    pkt->hdr.size <= sizeof(*pkt) || pkt->hdr.size > IFACEQ_CORE_PKT_SIZE)
+			continue;
 
-			dev_dbg(core->dev, "%s", pkt->msg_data);
-		}
+		len = min_t(u32, pkt->msg_size, pkt->hdr.size - sizeof(*pkt));
+		if (len)
+			dev_dbg_ratelimited(core->dev, "firmware: %.*s", len, pkt->msg_data);
 	}
 }
 

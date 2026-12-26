@@ -366,9 +366,31 @@ void iris_vdec_src_change(struct iris_inst *inst)
 	v4l2_event_queue_fh(&inst->fh, &event);
 }
 
+/*
+ * Stopping the input while the capture queue runs flushes the firmware, which
+ * also returns the DPB buffers. Nothing else requeues them on a seek, and with
+ * no reference buffers the decoder stalls after a few frames, so defer them
+ * here for iris_vb2_start_streaming() to queue.
+ */
+static void iris_vdec_defer_returned_dpb_buffers(struct iris_inst *inst)
+{
+	struct iris_buffer *buffer;
+
+	list_for_each_entry(buffer, &inst->buffers[BUF_DPB].list, list) {
+		if (buffer->attr & (BUF_ATTR_QUEUED | BUF_ATTR_PENDING_RELEASE))
+			continue;
+		buffer->attr &= ~(BUF_ATTR_DEQUEUED | BUF_ATTR_BUFFER_DONE);
+		buffer->attr |= BUF_ATTR_DEFERRED;
+	}
+}
+
 int iris_vdec_streamon_input(struct iris_inst *inst)
 {
 	int ret;
+
+	if (inst->state == IRIS_INST_OUTPUT_STREAMING &&
+	    inst->core->iris_firmware_data == &iris_hfi_gen1_data)
+		iris_vdec_defer_returned_dpb_buffers(inst);
 
 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
 	if (ret)
@@ -479,6 +501,7 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	enum iris_inst_sub_state clear_sub_state = 0;
 	struct vb2_queue *dst_vq;
+	bool requeue_dpb = false;
 	int ret;
 
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
@@ -487,6 +510,7 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+		requeue_dpb = inst->core->iris_firmware_data == &iris_hfi_gen1_data;
 
 		if (inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
 			ret = hfi_ops->session_resume_drc(inst,
@@ -534,7 +558,34 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 		return -EBUSY;
 	}
 
-	return iris_inst_change_sub_state(inst, clear_sub_state, 0);
+	ret = iris_inst_change_sub_state(inst, clear_sub_state, 0);
+	if (ret || !requeue_dpb)
+		return ret;
+
+	/*
+	 * Resuming after a source change that keeps the format skips the capture
+	 * restart that normally requeues buffers. The source change flushed the
+	 * firmware's capture side, so wait for that to finish, then give the DPB
+	 * buffers back along with whatever was deferred during the pause.
+	 */
+	if (inst->flush_responses_pending) {
+		reinit_completion(&inst->flush_completion);
+		ret = iris_wait_for_session_response(inst, true);
+		if (ret)
+			return ret;
+		if (inst->state == IRIS_INST_ERROR)
+			return -EIO;
+	}
+
+	iris_vdec_defer_returned_dpb_buffers(inst);
+	ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+	if (ret)
+		return ret;
+	ret = iris_queue_deferred_buffers(inst, BUF_INPUT);
+	if (ret)
+		return ret;
+
+	return iris_queue_deferred_buffers(inst, BUF_OUTPUT);
 }
 
 int iris_vdec_stop_cmd(struct iris_inst *inst)

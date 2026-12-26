@@ -555,6 +555,16 @@ static void dpu_hw_intf_vsync_sel_v8(struct dpu_hw_intf *intf,
 	dpu_hw_intf_vsync_sel(intf, cfg);
 }
 
+static int dpu_hw_intf_wait_for_refresh(struct dpu_hw_intf *intf, u16 vdisplay)
+{
+	u16 line;
+
+	/* The low half of LINE_COUNT holds the write pointer. */
+	return read_poll_timeout(DPU_REG_READ, line, !line || line >= vdisplay,
+				 100, KICKOFF_TIMEOUT_MS * USEC_PER_MSEC, false,
+				 &intf->hw, INTF_TEAR_LINE_COUNT);
+}
+
 static void dpu_hw_intf_disable_autorefresh(struct dpu_hw_intf *intf,
 					    uint32_t encoder_id, u16 vdisplay)
 {
@@ -602,7 +612,8 @@ static void dpu_hw_intf_disable_autorefresh(struct dpu_hw_intf *intf,
 static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 					     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg)
 {
-	u32 intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
+	/* Do not carry video timing gates such as DATA_HCTL_EN into CMD. */
+	u32 intf_cfg2 = 0;
 
 	if (cmd_mode_cfg->data_compress)
 		intf_cfg2 |= INTF_CFG2_DCE_DATA_COMPRESS;
@@ -726,6 +737,9 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 			c->ops.vsync_sel = dpu_hw_intf_vsync_sel_v8;
 		else
 			c->ops.vsync_sel = dpu_hw_intf_vsync_sel;
+		c->ops.setup_autorefresh = dpu_hw_intf_setup_autorefresh_config;
+		c->ops.get_autorefresh = dpu_hw_intf_get_autorefresh_config;
+		c->ops.wait_for_refresh = dpu_hw_intf_wait_for_refresh;
 		c->ops.disable_autorefresh = dpu_hw_intf_disable_autorefresh;
 		c->ops.setup_avr = dpu_hw_intf_setup_avr;
 		c->ops.avr_ctrl = dpu_hw_intf_avr_ctrl;

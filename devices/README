@@ -86,17 +86,14 @@ The bootloader keeps booting its own images. The kernel replaces the
 bootloader's device tree with its built-in one (ARM64_FDT_HANDOFF), and
 devices/boot holds one tool per boot chain that writes the images:
 
-  android-gki   The GKI layout of Android 13 and later: a boot image with
-                only the kernel and an init_boot image with only the
-                ramdisk. It writes either from the device's own stock
-                image, keeping its header and AVB properties. A device
-                with no init_boot partition (launched with Android 12)
-                gets the ramdisk in boot, after the kernel (--ramdisk),
-                and --lz4 writes the kernel as legacy LZ4 for a
-                bootloader that wants it so. A device launched with
-                Android 12 and a version 3 boot image, which keeps its
-                ramdisks in vendor_boot, gets only the kernel in boot.
-
+  android-gki   Android header version 3 or 4. It writes boot or init_boot
+                from the device's own stock image, keeping the header and
+                AVB properties. For devices with a separate init_boot,
+                boot carries just the kernel and init_boot carries the
+                ramdisk. On devices such as the OnePlus 9 Pro, --ramdisk
+                places the ramdisk after the kernel in boot. Omit it when
+                all ramdisks are in vendor_boot. Use --lz4 for a
+                bootloader that expects a legacy LZ4 kernel.
 
   android-legacy  Android header version 0 or 1: a gzip kernel followed by
                   the device's vendor DTBs, plus a ramdisk in the same boot

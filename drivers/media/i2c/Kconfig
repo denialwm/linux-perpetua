@@ -81,11 +81,11 @@ config VIDEO_GC0310
 	  module will be called gc0310.
 
 config VIDEO_GC02M1
-	tristate "GalaxyCore GC02M1 sensor support"
+	tristate "GalaxyCore GC02M1 and GC02M1B sensor support"
 	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the GalaxyCore GC02M1
-	  2MP camera.
+	  Bayer and GC02M1B monochrome 2 MP image sensors.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc02m1.
@@ -667,6 +667,17 @@ config VIDEO_OV05C10
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov05c10.
+
+config VIDEO_OV08A10
+	tristate "OmniVision OV08A10 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV08A10 8 MP camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov08a10.
 
 config VIDEO_OV08D10
         tristate "OmniVision OV08D10 sensor support"
@@ -1283,6 +1294,17 @@ config VIDEO_LC898217
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called lc898217.
+
+config VIDEO_LEMONADEP_UW_VCM
+	tristate "OnePlus 9 Pro ultrawide lens voice coil support"
+	select V4L2_CCI_I2C
+	help
+	  Expose the 10-bit focus motor of the Sunny IMX766 module in the
+	  OnePlus 9 Pro. The module EEPROM selects LC898229 or AK7375C.
+	  Unknown modules remain usable as fixed-focus cameras.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called lemonadep-uw-vcm.
 
 config VIDEO_AK7375
 	tristate "AK7375 lens voice coil support"

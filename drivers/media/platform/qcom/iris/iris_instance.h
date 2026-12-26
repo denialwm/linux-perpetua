@@ -67,6 +67,10 @@ struct iris_hfi_session_ops;
  * @enc_scale_height: scale height for encoder instance
  * @hfi_layer_type: hierarchical coding layer type
  * @hfi_layer_count: hierarchical coding layer count
+ * @enc_ts: gen1 encoder: timestamp sent to the firmware for an input frame
+ *	    (fw, in microseconds) and the client's timestamp it stands for
+ * @enc_ts_count: gen1 encoder: input frames sent since the input stream started
+ * @enc_ts_next: gen1 encoder: next timestamp for a constant frame rate stream
  */
 
 struct iris_inst {
@@ -115,6 +119,12 @@ struct iris_inst {
 	u32				enc_scale_height;
 	u32				hfi_layer_type;
 	u32				hfi_layer_count;
+	struct {
+		u64 fw;
+		u64 client;
+	}				enc_ts[VIDEO_MAX_FRAME];
+	u32				enc_ts_count;
+	u64				enc_ts_next;
 };
 
 #endif

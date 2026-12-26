@@ -169,6 +169,7 @@ enum dpu_intr_idx {
  * @enc_spinlock:	Virtual-Encoder-Wide Spin Lock for IRQ purposes
  * @enable_state:	Enable state tracking
  * @vblank_refcount:	Reference count of vblank request
+ * @vblank_crtcs:	CRTC references held by the ordered vblank worker
  * @vsync_cnt:		Vsync count for the physical encoder
  * @underrun_cnt:	Underrun count for the physical encoder
  * @pending_kickoff_cnt:	Atomic counter tracking the number of kickoffs
@@ -180,6 +181,7 @@ enum dpu_intr_idx {
  * @pending_kickoff_wq:		Wait queue for blocking until kickoff completes
  * @irq:			IRQ indices
  * @has_intf_te:		Interface TE configuration support
+ * @autorefresh:		Repeat the most recent command-mode frame at every TE
  * @refresh_flush:		A refresh switch waits for the next kickoff to flush
  *			the interface
  */
@@ -201,6 +203,7 @@ struct dpu_encoder_phys {
 	spinlock_t *enc_spinlock;
 	enum dpu_enc_enable_state enable_state;
 	int vblank_refcount;
+	u32 vblank_crtcs;
 	atomic_t vsync_cnt;
 	atomic_t underrun_cnt;
 	atomic_t pending_ctlstart_cnt;
@@ -208,6 +211,7 @@ struct dpu_encoder_phys {
 	wait_queue_head_t pending_kickoff_wq;
 	unsigned int irq[INTR_IDX_MAX];
 	bool has_intf_te;
+	bool autorefresh;
 	bool refresh_flush;
 	struct drm_connector *connector;
 	bool avr_enabled;

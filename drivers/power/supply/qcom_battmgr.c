@@ -92,7 +92,7 @@ enum qcom_battmgr_variant {
 #define BATT_CHG_CTRL_EN		24
 #define BATT_CHG_CTRL_START_THR		25
 #define BATT_CHG_CTRL_END_THR		26
-/* The OnePlus SM8750 firmware numbers its own properties from slot 24. */
+/* The OnePlus SM8350 and SM8750 firmwares use slot 24 for the charge switch. */
 #define BATT_OPLUS_CHG_EN		24
 #define BATT_OPLUS_SET_PDO		25
 /*
@@ -465,6 +465,7 @@ struct qcom_battmgr_oplus {
 	bool otg_on;
 	bool otg_fault;
 	bool input_suspended;
+	bool chg_en_timed_out;
 	u32 value;
 	/* The host's charge voltage limit in mV, 0 for the firmware's own. */
 	u32 voltage_mv;
@@ -2304,6 +2305,54 @@ static const struct power_supply_desc oplus_kaanapali_bat_psy_desc = {
  * not registered: the charger's state and controls go onto the gauge's
  * battery, as other charge controls go onto a battery they do not measure.
  */
+static const enum power_supply_property oplus_sm8350_gauge_ext_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+};
+
+/*
+ * SM8350 has a charge switch in the firmware, but the pack gauge can
+ * only tell which way current flows. Report the two independently.
+ */
+static int qcom_battmgr_sm8350_gauge_get(struct power_supply *psy,
+					 const struct power_supply_ext *ext, void *data,
+					 enum power_supply_property psp,
+					 union power_supply_propval *val)
+{
+	struct qcom_battmgr *battmgr = data;
+	int ret;
+
+	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return -EINVAL;
+
+	guard(mutex)(&battmgr->lock);
+	if (!READ_ONCE(battmgr->service_up) || READ_ONCE(battmgr->oplus.chg_en_timed_out))
+		return -ENODATA;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+					    BATT_OPLUS_CHG_EN, 0);
+	/*
+	 * The reply has no sequence number. After a timeout we cannot
+	 * distinguish it from the next one until the service restarts.
+	 */
+	if (ret == -ETIMEDOUT)
+		WRITE_ONCE(battmgr->oplus.chg_en_timed_out, true);
+	if (ret || battmgr->oplus.value > 1)
+		return -ENODATA;
+
+	val->intval = battmgr->oplus.value ? POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
+					     POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+	return 0;
+}
+
+static const struct power_supply_ext oplus_sm8350_gauge_ext = {
+	.name = "qcom-battmgr",
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.properties = oplus_sm8350_gauge_ext_props,
+	.num_properties = ARRAY_SIZE(oplus_sm8350_gauge_ext_props),
+	.get_property = qcom_battmgr_sm8350_gauge_get,
+};
+
 static const enum power_supply_property oplus_sm8750_gauge_ext_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -2785,19 +2834,38 @@ static const u8 sm8350_wls_prop_map[] = {
 };
 
 static int qcom_battmgr_wls_sm8350_update(struct qcom_battmgr *battmgr,
-					  enum power_supply_property psp)
+					  enum power_supply_property psp,
+					  struct qcom_battmgr_wireless *sample)
 {
 	unsigned int prop;
 	int ret;
 
-	if (psp >= ARRAY_SIZE(sm8350_wls_prop_map))
+	if ((unsigned int)psp >= ARRAY_SIZE(sm8350_wls_prop_map))
 		return -EINVAL;
 
 	prop = sm8350_wls_prop_map[psp];
+	if (prop == WLS_ONLINE && psp != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
 
-	mutex_lock(&battmgr->lock);
+	guard(mutex)(&battmgr->lock);
+	/*
+	 * OnePlus SM8350 reports USB input current on the wireless channel
+	 * even with the receiver offline. Sample presence and the requested
+	 * property together. Leave the cache alone on a failed request.
+	 */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8350 && prop != WLS_ONLINE) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET,
+						    WLS_ONLINE, 0);
+		if (ret)
+			return ret;
+		if (!battmgr->wireless.online) {
+			*sample = (struct qcom_battmgr_wireless) {};
+			return 0;
+		}
+	}
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_WLS_PROPERTY_GET, prop, 0);
-	mutex_unlock(&battmgr->lock);
+	if (!ret)
+		*sample = battmgr->wireless;
 
 	return ret;
 }
@@ -2807,34 +2875,37 @@ static int qcom_battmgr_wls_get_property(struct power_supply *psy,
 					 union power_supply_propval *val)
 {
 	struct qcom_battmgr *battmgr = power_supply_get_drvdata(psy);
+	struct qcom_battmgr_wireless sample;
 	int ret;
 
 	if (!qcom_battmgr_service_wait(battmgr))
 		return -EAGAIN;
 
 	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
-	    battmgr->variant == QCOM_BATTMGR_X1E80100)
+	    battmgr->variant == QCOM_BATTMGR_X1E80100) {
 		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
-	else
-		ret = qcom_battmgr_wls_sm8350_update(battmgr, psp);
+		sample = battmgr->wireless;
+	} else {
+		ret = qcom_battmgr_wls_sm8350_update(battmgr, psp, &sample);
+	}
 	if (ret < 0)
 		return ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = battmgr->wireless.online;
+		val->intval = sample.online;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		val->intval = battmgr->wireless.voltage_now;
+		val->intval = sample.voltage_now;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-		val->intval = battmgr->wireless.voltage_max;
+		val->intval = sample.voltage_max;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		val->intval = battmgr->wireless.current_now;
+		val->intval = sample.current_now;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		val->intval = battmgr->wireless.current_max;
+		val->intval = sample.current_max;
 		break;
 	default:
 		return -EINVAL;
@@ -3336,6 +3407,13 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		case BATT_CHG_CTRL_END_THR:
 			battmgr->info.charge_ctrl_end = le32_to_cpu(resp->intval.value);
 			break;
+		case BATT_OPLUS_CHG_EN:
+			if (battmgr->variant != OPLUS_BATTMGR_SM8350 ||
+			    le32_to_cpu(resp->hdr.type) != PMIC_GLINK_REQ_RESP) {
+				battmgr->error = -ENODATA;
+				break;
+			}
+			fallthrough;
 		case BATT_KAANAPALI_CHG_LIMIT_EN:
 			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
 			break;
@@ -4975,6 +5053,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	battmgr->service_up = false;
 	if (READ_ONCE(battmgr->wls_boost_on))
 		schedule_work(&battmgr->wls_boost_work);
+	WRITE_ONCE(battmgr->oplus.chg_en_timed_out, false);
 
 	/* A stopped firmware never answers: fail the waiter now. */
 	spin_lock_irqsave(&battmgr->rx_lock, flags);
@@ -5164,6 +5243,11 @@ static int qcom_battmgr_get_gauge(struct qcom_battmgr *battmgr)
 	dev_info(dev, "battery measured by %s\n", psy->desc->name);
 
 	return 0;
+}
+
+static void qcom_battmgr_sm8350_unregister_ext(void *data)
+{
+	power_supply_unregister_extension(data, &oplus_sm8350_gauge_ext);
 }
 
 static void qcom_battmgr_gauge_unregister_ext(void *data)
@@ -5452,6 +5536,17 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
 	smp_store_release(&battmgr->service_waitable, true);
+
+	/* Remove the firmware-backed reader before freeing the GLink client. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8350 && battmgr->gauge) {
+		ret = power_supply_register_extension(battmgr->gauge, &oplus_sm8350_gauge_ext,
+						      dev, battmgr);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to extend the pack gauge\n");
+
+		return devm_add_action_or_reset(dev, qcom_battmgr_sm8350_unregister_ext,
+						battmgr->gauge);
+	}
 
 	return 0;
 }

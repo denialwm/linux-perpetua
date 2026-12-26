@@ -43,6 +43,7 @@ properties:
               - qcom,sm6350-cci
               - qcom,sm7250-cci
               - qcom,sm8250-cci
+              - qcom,sm8350-cci
               - qcom,sm8450-cci
               - qcom,sm8550-cci
               - qcom,sm8650-cci
@@ -239,6 +240,7 @@ allOf:
               - qcom,sc7280-cci
               - qcom,sm7250-cci
               - qcom,sm8250-cci
+              - qcom,sm8350-cci
               - qcom,sm8450-cci
     then:
       properties:

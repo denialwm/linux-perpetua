@@ -27,6 +27,12 @@ properties:
     maxItems: 2
     description: Interrupt lines for the upper and lower Hall sensors.
 
+  vdd-supply:
+    description: Power supply shared by both Hall sensors.
+
+  vio-supply:
+    description: I/O supply shared by both Hall sensors.
+
 required:
   - compatible
   - reg

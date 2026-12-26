@@ -37,6 +37,8 @@
 		.mux_bit = 2,			\
 		.pull_bit = 0,			\
 		.drv_bit = 6,			\
+		.egpio_enable = 12,		\
+		.egpio_present = 11,		\
 		.oe_bit = 9,			\
 		.in_bit = 0,			\
 		.out_bit = 1,			\
@@ -1621,6 +1623,7 @@ static const struct msm_pinctrl_soc_data sm8350_tlmm = {
 	.ngpios = 204,
 	.wakeirq_map = sm8350_pdc_map,
 	.nwakeirq_map = ARRAY_SIZE(sm8350_pdc_map),
+	.egpio_func = 9,
 };
 
 static int sm8350_tlmm_probe(struct platform_device *pdev)

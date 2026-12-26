@@ -17,7 +17,9 @@
 #include <linux/of_irq.h>
 #include <linux/module.h>
 #include <linux/pm.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 
 #define IST8801_REG_PERSINT		0x00
@@ -35,12 +37,16 @@
 #define IST8801_REG_DID			0x09
 #define IST8801_DID			0x81
 #define IST8801_REG_ST1			0x10
+#define IST8801_ST1_DRDY		BIT(0)
+#define IST8801_ST1_DORZ		BIT(2)
 #define IST8801_REG_IFCNTL		0x40
 #define IST8801_IFCNTL_I2C_ONLY		BIT(2)
 #define IST8801_REG_OSRCNTL		0x6c
 #define IST8801_REG_TSTCNTL		0x76
 
 #define SLIDER_NUM_SENSORS		2
+#define SLIDER_START_MS			250
+#define SLIDER_SAMPLE_MS		110
 #define SLIDER_DEBOUNCE_MS		50
 /* The sensor interrupts once a reading leaves this window */
 #define SLIDER_THRESH_MARGIN		22
@@ -57,7 +63,6 @@ enum slider_position {
 struct slider_sensor {
 	struct regmap *regmap;
 	int irq;
-	bool irq_disabled;
 };
 
 struct alert_slider {
@@ -66,7 +71,12 @@ struct alert_slider {
 	struct slider_sensor sensors[SLIDER_NUM_SENSORS]; /* up, down */
 	struct delayed_work work;
 	spinlock_t lock;
+	bool masked;
+	bool restart;
+	bool inverted;
+	int delay_ms;
 	int position;
+	int pending;
 };
 
 static const struct regmap_config ist8801_regmap_config = {
@@ -86,6 +96,10 @@ static int ist8801_read(struct slider_sensor *sensor, s16 *val)
 	if (ret)
 		return ret;
 
+	/* A data overrun also leaves a complete, newer conversion. */
+	if (!(buf[0] & (IST8801_ST1_DRDY | IST8801_ST1_DORZ)))
+		return -ENODATA;
+
 	memcpy(&raw, &buf[1], sizeof(raw));
 	*val = le16_to_cpu(raw);
 
@@ -94,8 +108,8 @@ static int ist8801_read(struct slider_sensor *sensor, s16 *val)
 
 static int ist8801_set_window(struct slider_sensor *sensor, s16 val)
 {
-	u16 low = val - SLIDER_THRESH_MARGIN;
-	u16 high = val + SLIDER_THRESH_MARGIN;
+	u16 low = max_t(int, S16_MIN, val - SLIDER_THRESH_MARGIN);
+	u16 high = min_t(int, S16_MAX, val + SLIDER_THRESH_MARGIN);
 	const struct reg_sequence seq[] = {
 		{ IST8801_REG_LTHL, low & 0xff },
 		{ IST8801_REG_LTHL + 1, low >> 8 },
@@ -161,39 +175,65 @@ static int slider_classify(int position, int diff)
 	return position;
 }
 
-static int slider_update(struct alert_slider *slider)
+static int slider_update(struct alert_slider *slider, bool initial)
 {
 	s16 val[SLIDER_NUM_SENSORS];
-	int i, ret;
+	int diff, next, i, ret;
 
+	/* Do not acknowledge either interrupt until we have a fresh pair. */
 	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
 		ret = ist8801_read(&slider->sensors[i], &val[i]);
 		if (ret)
 			return ret;
+	}
 
+	/*
+	 * Establish magnet polarity at probe. Keep using the signed difference
+	 * so a common external field cancels even if one reading crosses zero.
+	 */
+	if (initial)
+		slider->inverted = val[0] + val[1] < 0;
+	diff = val[0] - val[1];
+	next = slider_classify(slider->position, slider->inverted ? -diff : diff);
+	if (next != slider->pending) {
+		slider->pending = next;
+		return -EINPROGRESS;
+	}
+
+	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
 		ret = ist8801_set_window(&slider->sensors[i], val[i]);
 		if (ret)
 			return ret;
 	}
 
-	slider->position = slider_classify(slider->position, val[0] - val[1]);
+	slider->position = next;
+	return 0;
+}
+
+static int slider_set_mode(struct alert_slider *slider, unsigned int mode)
+{
+	int i, ret;
+
+	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
+		ret = regmap_write(slider->sensors[i].regmap, IST8801_REG_OPF, mode);
+		if (ret)
+			return ret;
+	}
 
 	return 0;
 }
 
 static void slider_enable_irqs(struct alert_slider *slider)
 {
-	unsigned long flags;
 	int i;
 
-	spin_lock_irqsave(&slider->lock, flags);
-	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
-		if (slider->sensors[i].irq_disabled) {
-			slider->sensors[i].irq_disabled = false;
-			enable_irq(slider->sensors[i].irq);
-		}
-	}
-	spin_unlock_irqrestore(&slider->lock, flags);
+	guard(spinlock_irqsave)(&slider->lock);
+	if (!slider->masked)
+		return;
+
+	slider->masked = false;
+	for (i = 0; i < SLIDER_NUM_SENSORS; i++)
+		enable_irq(slider->sensors[i].irq);
 }
 
 static void slider_work(struct work_struct *work)
@@ -202,76 +242,107 @@ static void slider_work(struct work_struct *work)
 						   struct alert_slider, work);
 	int ret;
 
-	ret = slider_update(slider);
-	if (ret) {
-		dev_err_ratelimited(slider->dev, "failed to read sensors: %d\n", ret);
+	if (slider->restart) {
+		ret = slider_set_mode(slider, IST8801_OPF_10HZ);
+		if (!ret) {
+			slider->restart = false;
+			slider->delay_ms = SLIDER_START_MS;
+			goto requeue;
+		}
 	} else {
-		input_report_abs(slider->input, ABS_MISC, slider->position);
-		input_sync(slider->input);
+		ret = slider_update(slider, false);
+		if (!ret) {
+			input_report_abs(slider->input, ABS_MISC, slider->position);
+			input_sync(slider->input);
+			slider_enable_irqs(slider);
+			return;
+		}
 	}
 
-	slider_enable_irqs(slider);
+	if (ret == -EINPROGRESS) {
+		/* Confirm changes with a separate 10 Hz conversion. */
+		slider->delay_ms = SLIDER_SAMPLE_MS;
+	} else {
+		/* Keep asserted lines masked until both sensors have recovered. */
+		slider->pending = slider->position;
+		slider->delay_ms = clamp(slider->delay_ms * 2, SLIDER_SAMPLE_MS, 5000);
+		if (ret != -ENODATA)
+			dev_err_ratelimited(slider->dev, "failed to update sensors: %d\n", ret);
+	}
+requeue:
+	mod_delayed_work(system_percpu_wq, &slider->work, msecs_to_jiffies(slider->delay_ms));
 }
 
-/* The line stays low until the sensor is cleared, which needs I2C, so do that later */
+/* Either line may stay low until both windows have been updated over I2C. */
 static irqreturn_t slider_irq(int irq, void *data)
 {
 	struct alert_slider *slider = data;
-	unsigned long flags;
 	int i;
 
-	spin_lock_irqsave(&slider->lock, flags);
-	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
-		if (slider->sensors[i].irq == irq && !slider->sensors[i].irq_disabled) {
-			slider->sensors[i].irq_disabled = true;
-			disable_irq_nosync(irq);
-		}
-	}
-	spin_unlock_irqrestore(&slider->lock, flags);
+	guard(spinlock_irqsave)(&slider->lock);
+	if (slider->masked)
+		return IRQ_HANDLED;
 
+	slider->masked = true;
+	for (i = 0; i < SLIDER_NUM_SENSORS; i++)
+		disable_irq_nosync(slider->sensors[i].irq);
+
+	slider->delay_ms = 0;
 	mod_delayed_work(system_percpu_wq, &slider->work, msecs_to_jiffies(SLIDER_DEBOUNCE_MS));
-
 	return IRQ_HANDLED;
 }
 
-static int slider_suspend(struct device *dev)
+static void slider_stop(struct alert_slider *slider)
 {
-	struct alert_slider *slider = dev_get_drvdata(dev);
 	int i;
 
 	for (i = 0; i < SLIDER_NUM_SENSORS; i++)
 		disable_irq(slider->sensors[i].irq);
 
 	cancel_delayed_work_sync(&slider->work);
+	/* Drop the worker's mask, leaving one disable per line. */
 	slider_enable_irqs(slider);
-
-	for (i = 0; i < SLIDER_NUM_SENSORS; i++)
-		regmap_write(slider->sensors[i].regmap, IST8801_REG_OPF, IST8801_OPF_STANDBY);
-
-	return 0;
 }
 
 static int slider_resume(struct device *dev)
 {
 	struct alert_slider *slider = dev_get_drvdata(dev);
-	int i;
 
-	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
-		regmap_write(slider->sensors[i].regmap, IST8801_REG_OPF, IST8801_OPF_10HZ);
-		enable_irq(slider->sensors[i].irq);
-	}
-
-	/* It may have moved during sleep, so read once a fresh sample is ready */
-	mod_delayed_work(system_percpu_wq, &slider->work, msecs_to_jiffies(250));
+	/* Pass the two masked interrupts to the worker until a fresh sample. */
+	slider->masked = true;
+	slider->restart = true;
+	slider->pending = slider->position;
+	slider->delay_ms = 0;
+	mod_delayed_work(system_percpu_wq, &slider->work, 0);
 
 	return 0;
 }
 
+static int slider_suspend(struct device *dev)
+{
+	struct alert_slider *slider = dev_get_drvdata(dev);
+	int ret;
+
+	slider_stop(slider);
+	ret = slider_set_mode(slider, IST8801_OPF_STANDBY);
+	if (ret)
+		slider_resume(dev);
+
+	return ret;
+}
+
 static DEFINE_SIMPLE_DEV_PM_OPS(slider_pm_ops, slider_suspend, slider_resume);
 
-static void slider_cancel_work(void *data)
+static void ist8801_standby(void *data)
 {
-	cancel_delayed_work_sync(data);
+	struct slider_sensor *sensor = data;
+
+	regmap_write(sensor->regmap, IST8801_REG_OPF, IST8801_OPF_STANDBY);
+}
+
+static void slider_shutdown(void *data)
+{
+	slider_stop(data);
 }
 
 static int slider_probe(struct i2c_client *client)
@@ -287,9 +358,22 @@ static int slider_probe(struct i2c_client *client)
 
 	slider->dev = dev;
 	slider->position = SLIDER_MIDDLE;
+	slider->pending = -1;
+	slider->masked = true;
 	spin_lock_init(&slider->lock);
 	INIT_DELAYED_WORK(&slider->work, slider_work);
 	i2c_set_clientdata(client, slider);
+
+	if (device_property_present(dev, "vdd-supply")) {
+		ret = devm_regulator_get_enable(dev, "vdd");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VDD\n");
+	}
+	if (device_property_present(dev, "vio-supply")) {
+		ret = devm_regulator_get_enable(dev, "vio");
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable VIO\n");
+	}
 
 	clients[0] = client;
 	clients[1] = devm_i2c_new_dummy_device(dev, client->adapter, client->addr - 1);
@@ -305,12 +389,23 @@ static int slider_probe(struct i2c_client *client)
 		ret = ist8801_init(&slider->sensors[i]);
 		if (ret)
 			return dev_err_probe(dev, ret, "failed to set up sensor %d\n", i);
+
+		ret = devm_add_action_or_reset(dev, ist8801_standby, &slider->sensors[i]);
+		if (ret)
+			return ret;
 	}
 
 	/* First samples at 10 Hz */
-	msleep(250);
-
-	ret = slider_update(slider);
+	msleep(SLIDER_START_MS);
+	for (i = 0; i < 4; i++) {
+		if (i)
+			msleep(SLIDER_SAMPLE_MS);
+		ret = slider_update(slider, true);
+		if (ret == -ENODATA)
+			slider->pending = -1;
+		else if (ret != -EINPROGRESS)
+			break;
+	}
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read position\n");
 
@@ -326,22 +421,24 @@ static int slider_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = devm_add_action_or_reset(dev, slider_cancel_work, &slider->work);
-	if (ret)
-		return ret;
-
 	for (i = 0; i < SLIDER_NUM_SENSORS; i++) {
 		int irq = of_irq_get(dev->of_node, i);
 
-		if (irq < 0)
-			return dev_err_probe(dev, irq, "failed to get interrupt %d\n", i);
+		if (irq <= 0)
+			return dev_err_probe(dev, irq ?: -EINVAL, "missing IRQ %d\n", i);
 
 		slider->sensors[i].irq = irq;
-		ret = devm_request_irq(dev, irq, slider_irq, 0, "alert-slider", slider);
+		ret = devm_request_irq(dev, irq, slider_irq, IRQF_NO_AUTOEN,
+				       "alert-slider", slider);
 		if (ret)
 			return dev_err_probe(dev, ret, "failed to request interrupt %d\n", i);
 	}
 
+	ret = devm_add_action_or_reset(dev, slider_shutdown, slider);
+	if (ret)
+		return ret;
+
+	slider_enable_irqs(slider);
 	return 0;
 }
 

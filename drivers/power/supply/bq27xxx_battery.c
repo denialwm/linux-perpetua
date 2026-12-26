@@ -83,6 +83,8 @@
 #define BQ27Z561_FLAG_FDC	BIT(4) /* Battery fully discharged */
 #define BQ27Z561_FLAG_FC	BIT(5) /* Battery fully charged */
 #define BQ27Z561_FLAG_DIS_CH	BIT(6) /* Battery is discharging */
+#define BQ28Z610_FLAG_OTA	BIT(12) /* Overtemperature alarm */
+#define BQ28Z610_FLAG_OCA	BIT(15) /* Overcharged alarm */
 
 /* control register params */
 #define BQ27XXX_SEALED			0x20
@@ -107,6 +109,7 @@ enum bq27xxx_reg_index {
 	BQ27XXX_REG_TEMP,	/* Temperature */
 	BQ27XXX_REG_INT_TEMP,	/* Internal Temperature */
 	BQ27XXX_REG_VOLT,	/* Voltage */
+	BQ27XXX_REG_INSTCURR,	/* Instantaneous Current */
 	BQ27XXX_REG_AI,		/* Average Current */
 	BQ27XXX_REG_FLAGS,	/* Flags */
 	BQ27XXX_REG_TTE,	/* Time-to-Empty */
@@ -119,6 +122,7 @@ enum bq27xxx_reg_index {
 	BQ27XXX_REG_CYCT,	/* Cycle Count */
 	BQ27XXX_REG_AE,		/* Available Energy */
 	BQ27XXX_REG_SOC,	/* State-of-Charge */
+	BQ27XXX_REG_SOH,	/* State-of-Health */
 	BQ27XXX_REG_DCAP,	/* Design Capacity */
 	BQ27XXX_REG_AP,		/* Average Power */
 	BQ27XXX_DM_CTRL,	/* Block Data Control */
@@ -510,6 +514,7 @@ static u8
 		[BQ27XXX_REG_TEMP] = 0x06,
 		[BQ27XXX_REG_INT_TEMP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_VOLT] = 0x08,
+		[BQ27XXX_REG_INSTCURR] = 0x0c,
 		[BQ27XXX_REG_AI] = 0x14,
 		[BQ27XXX_REG_FLAGS] = 0x0a,
 		[BQ27XXX_REG_TTE] = 0x16,
@@ -522,6 +527,7 @@ static u8
 		[BQ27XXX_REG_CYCT] = 0x2a,
 		[BQ27XXX_REG_AE] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_SOC] = 0x2c,
+		[BQ27XXX_REG_SOH] = 0x2e,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
 		BQ27XXX_DM_REG_ROWS,
@@ -848,6 +854,7 @@ static enum power_supply_property bq28z610_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CURRENT_AVG,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 	POWER_SUPPLY_PROP_TEMP,
@@ -860,6 +867,7 @@ static enum power_supply_property bq28z610_props[] = {
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_POWER_AVG,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 };
 
@@ -1789,6 +1797,8 @@ static int bq27xxx_battery_read_time(struct bq27xxx_device_info *di, u8 reg,
  */
 static bool bq27xxx_battery_overtemp(struct bq27xxx_device_info *di, u16 flags)
 {
+	if (di->chip == BQ28Z610)
+		return flags & BQ28Z610_FLAG_OTA;
 	if (di->opts & BQ27XXX_O_OTDC)
 		return flags & (BQ27XXX_FLAG_OTC | BQ27XXX_FLAG_OTD);
         if (di->opts & BQ27XXX_O_UTOT)
@@ -1843,6 +1853,9 @@ static int bq27xxx_battery_read_health(struct bq27xxx_device_info *di,
 		health = POWER_SUPPLY_HEALTH_OVERHEAT;
 	else if (unlikely(bq27xxx_battery_undertemp(di, di->cache.flags)))
 		health = POWER_SUPPLY_HEALTH_COLD;
+	else if (di->chip == BQ28Z610 && (di->cache.flags & BQ28Z610_FLAG_OCA))
+		/* Overcharge does not necessarily mean overvoltage. */
+		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
 	else if (unlikely(bq27xxx_battery_dead(di, di->cache.flags)))
 		health = POWER_SUPPLY_HEALTH_DEAD;
 	else if (unlikely(bq27xxx_battery_capacity_inaccurate(di, di->cache.flags)))
@@ -2157,6 +2170,16 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 		val->intval = di->cache.flags < 0 ? 0 : 1;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		if (di->chip == BQ28Z610) {
+			ret = bq27xxx_read(di, BQ27XXX_REG_INSTCURR, false);
+			if (ret < 0)
+				return ret;
+
+			val->intval = (s16)ret * 1000;
+			return 0;
+		}
+		fallthrough;
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
 		ret = bq27xxx_battery_current_and_status(di, val, NULL, NULL);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
@@ -2219,6 +2242,15 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		ret = bq27xxx_battery_read_health(di, val);
 		break;
+	case POWER_SUPPLY_PROP_STATE_OF_HEALTH:
+		if (di->chip != BQ28Z610)
+			return -EINVAL;
+		ret = bq27xxx_read(di, BQ27XXX_REG_SOH, false);
+		/* An unavailable estimate must not suppress the battery uevent. */
+		if (ret < 0 || ret > 100)
+			return -ENODATA;
+		val->intval = ret;
+		return 0;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = BQ27XXX_MANUFACTURER;
 		break;
