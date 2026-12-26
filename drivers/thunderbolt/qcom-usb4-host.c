@@ -26,6 +26,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/pci.h>
 #include <linux/phy/phy.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
@@ -183,11 +184,14 @@ struct qcom_usb4_host {
 	struct notifier_block pm_nb;
 	bool pm_nb_registered;
 	/*
-	 * The controller whose ports this router tunnels, and its xHCI, held
-	 * runtime-active while the router runs (see qcom_usb4_host_hold_xhci()).
+	 * The controllers whose ports this router tunnels: the USB controller
+	 * (and its xHCI, held runtime-active while the router runs) and the
+	 * PCIe root complex (reset before hot-replug to clear PARF FLUSH_MODE).
 	 */
 	struct device *tunnel_ctrl;
+	struct device *pcie_ctrl;
 	struct device *xhci;
+	bool pcie_reset_needed;
 	struct notifier_block bus_nb;
 	struct mutex lifecycle_lock;
 	struct delayed_work lifecycle_work;
@@ -471,8 +475,10 @@ static void qcom_usb4_host_apply_link(struct qcom_usb4_host *host)
 		break;
 	case QCOM_USB4_LINK_DISCONNECT:
 		if (host->connected &&
-		    !qcom_usb4_host_send_command(host, host->pending_command, "disconnect"))
+		    !qcom_usb4_host_send_command(host, host->pending_command, "disconnect")) {
 			host->connected = false;
+			host->pcie_reset_needed = true;
+		}
 		break;
 	default:
 		break;
@@ -540,13 +546,18 @@ static int qcom_usb4_host_mux_set(struct typec_mux_dev *mux, struct typec_mux_st
 		command, host->started ? "" : " (deferred until router startup)");
 	host->pending = request;
 	host->pending_command = command;
-	qcom_usb4_host_apply_link(host);
-	if (!host->removing) {
-		if (request == QCOM_USB4_LINK_CONNECT && host->released)
+	if (request == QCOM_USB4_LINK_CONNECT && host->started && host->pcie_reset_needed) {
+		if (!host->removing)
 			mod_delayed_work(system_long_wq, &host->lifecycle_work, 0);
-		else if (request == QCOM_USB4_LINK_DISCONNECT && host->started)
-			mod_delayed_work(system_long_wq, &host->lifecycle_work,
-					 msecs_to_jiffies(QCOM_USB4_IDLE_STOP_MS));
+	} else {
+		qcom_usb4_host_apply_link(host);
+		if (!host->removing) {
+			if (request == QCOM_USB4_LINK_CONNECT && host->released)
+				mod_delayed_work(system_long_wq, &host->lifecycle_work, 0);
+			else if (request == QCOM_USB4_LINK_DISCONNECT && host->started)
+				mod_delayed_work(system_long_wq, &host->lifecycle_work,
+						 msecs_to_jiffies(QCOM_USB4_IDLE_STOP_MS));
+		}
 	}
 	mutex_unlock(&host->lock);
 	return 0;
@@ -716,8 +727,67 @@ static void qcom_usb4_host_stop_hardware(struct qcom_usb4_host *host)
 	host->mcu_halted = false;
 	host->started = false;
 	host->connected = false;
+	host->pcie_reset_needed = true;
 	qcom_usb4_host_release_xhci(host);
 	mutex_unlock(&host->lock);
+}
+
+/*
+ * Reset the tunneled PCIe Root Port before re-establishing a PCIe tunnel on
+ * hot-replug. When a USB4/TBT3 PCIe partner unplugs, the Glymur PCIe PARF
+ * latches FLUSH_MODE (BIT(11) in PARF_LTSSM), preventing subsequent link
+ * training until the Root Port is cleanly reset with SW_CLEAR_FLUSH_MODE.
+ */
+static void qcom_usb4_host_reset_pcie(struct qcom_usb4_host *host)
+{
+	struct pci_bus *bus = NULL;
+	struct pci_host_bridge *bridge = NULL;
+	struct pci_dev *rp;
+	int ret;
+
+	if (!host->pcie_ctrl)
+		return;
+
+	pci_lock_rescan_remove();
+	while ((bus = pci_find_next_bus(bus)) != NULL) {
+		struct pci_host_bridge *hb = to_pci_host_bridge(bus->bridge);
+
+		if (hb && hb->dev.parent == host->pcie_ctrl) {
+			bridge = hb;
+			break;
+		}
+	}
+	if (!bridge || !bridge->reset_root_port) {
+		pci_unlock_rescan_remove();
+		return;
+	}
+
+	list_for_each_entry(rp, &bridge->bus->devices, bus_list) {
+		if (pci_pcie_type(rp) != PCI_EXP_TYPE_ROOT_PORT)
+			continue;
+		if (rp->subordinate && !list_empty(&rp->subordinate->devices))
+			continue;
+
+		ret = pci_save_state(rp);
+		if (ret) {
+			dev_warn(host->dev, "failed to save PCIe root port state: %d\n", ret);
+			continue;
+		}
+
+		ret = bridge->reset_root_port(bridge, rp);
+		if (ret)
+			dev_warn(host->dev, "PCIe root port reset failed: %d\n", ret);
+		else
+			pci_restore_state(rp);
+	}
+	pci_unlock_rescan_remove();
+}
+
+static bool qcom_usb4_host_nhi_add_links(struct tb_nhi *nhi)
+{
+	struct qcom_usb4_host *host = qcom_usb4_host_from_nhi(nhi);
+
+	return host->tunnel_ctrl || host->pcie_ctrl;
 }
 
 static void qcom_usb4_host_nhi_shutdown(struct tb_nhi *nhi)
@@ -746,6 +816,7 @@ static const struct tb_nhi_ops qcom_usb4_host_nhi_ops = {
 	.release_ring_irq = qcom_usb4_nhi_release_ring_irq,
 	.ring_interrupt_mask = qcom_usb4_nhi_ring_interrupt_mask,
 	.disable_interrupts = qcom_usb4_nhi_disable_interrupts,
+	.add_links = qcom_usb4_host_nhi_add_links,
 	.runtime_suspend = qcom_usb4_host_runtime_suspend,
 	.shutdown = qcom_usb4_host_nhi_shutdown,
 	.is_present = qcom_usb4_host_nhi_present,
@@ -1051,6 +1122,11 @@ static int qcom_usb4_host_acquire(struct qcom_usb4_host *host)
 	qcom_usb4_host_update_router(host, QCOM_USB4_MCU_IRQ_ENABLE, BIT(0), BIT(0));
 	qcom_usb4_dp_restart(host->dp);
 
+	if (host->pcie_reset_needed) {
+		qcom_usb4_host_reset_pcie(host);
+		host->pcie_reset_needed = false;
+	}
+
 	ret = qcom_usb4_host_probe_nhi(host);
 	if (ret) {
 		dev_err(host->dev, "NHI probe failed: %d\n", ret);
@@ -1078,13 +1154,17 @@ static void qcom_usb4_host_lifecycle_work(struct work_struct *work)
 {
 	struct qcom_usb4_host *host = container_of(to_delayed_work(work),
 						   struct qcom_usb4_host, lifecycle_work);
-	bool release, acquire;
+	bool release, acquire, reconnect_reset;
 
 	mutex_lock(&host->lifecycle_lock);
 	for (;;) {
 		mutex_lock(&host->lock);
+		reconnect_reset = !host->removing && !host->suspending && host->started &&
+				  host->pending == QCOM_USB4_LINK_CONNECT &&
+				  host->pcie_reset_needed;
 		/* A router kept for system sleep is released only after resume. */
-		release = !host->removing && !host->kept && host->started && !host->connected;
+		release = !reconnect_reset && !host->removing && !host->kept &&
+			  host->started && !host->connected;
 		/* DRM stops the tunnel's producer first; the router must outlive it. */
 		if (release && qcom_usb4_dp_active(host->dp)) {
 			dev_dbg(host->dev, "DisplayPort tunnel still active; delaying stop\n");
@@ -1099,10 +1179,17 @@ static void qcom_usb4_host_lifecycle_work(struct work_struct *work)
 			host->started = false;
 		mutex_unlock(&host->lock);
 
-		if (release)
+		if (reconnect_reset) {
+			qcom_usb4_host_reset_pcie(host);
+			mutex_lock(&host->lock);
+			host->pcie_reset_needed = false;
+			qcom_usb4_host_apply_link(host);
+			mutex_unlock(&host->lock);
+		} else if (release) {
 			qcom_usb4_host_release(host);
-		else if (!acquire || qcom_usb4_host_acquire(host))
+		} else if (!acquire || qcom_usb4_host_acquire(host)) {
 			break;
+		}
 	}
 	mutex_unlock(&host->lifecycle_lock);
 }
@@ -1487,26 +1574,41 @@ static int qcom_usb4_host_link_controller(struct qcom_usb4_host *host)
 
 	for_each_node_with_property(np, "usb4-host-interface") {
 		struct device_node *router = of_parse_phandle(np, "usb4-host-interface", 0);
-		struct platform_device *usb;
+		struct platform_device *ctrl;
+		bool is_pcie = false;
 
 		of_node_put(router);
 		if (router != host->dev->of_node)
 			continue;
-		usb = of_find_device_by_node(np);
-		if (!usb)
+		ctrl = of_find_device_by_node(np);
+		if (!ctrl) {
+			struct device_node *parent = of_get_parent(np);
+
+			if (parent) {
+				ctrl = of_find_device_by_node(parent);
+				of_node_put(parent);
+				is_pcie = ctrl != NULL;
+			}
+		}
+		if (!ctrl)
 			continue;
-		link = device_link_add(host->dev, &usb->dev, DL_FLAG_STATELESS);
+		link = device_link_add(host->dev, &ctrl->dev, DL_FLAG_STATELESS);
 		if (!link)
-			dev_warn(host->dev, "device link to %s failed\n", dev_name(&usb->dev));
+			dev_warn(host->dev, "device link to %s failed\n", dev_name(&ctrl->dev));
 		else
 			ret = devm_add_action_or_reset(host->dev, qcom_usb4_host_unlink, link);
-		if (link && !ret && !host->tunnel_ctrl) {
+		if (link && !ret && is_pcie && !host->pcie_ctrl) {
 			ret = devm_add_action_or_reset(host->dev, qcom_usb4_host_put_ctrl,
-						       &usb->dev);
+						       &ctrl->dev);
 			if (!ret)
-				host->tunnel_ctrl = &usb->dev;
+				host->pcie_ctrl = &ctrl->dev;
+		} else if (link && !ret && !is_pcie && !host->tunnel_ctrl) {
+			ret = devm_add_action_or_reset(host->dev, qcom_usb4_host_put_ctrl,
+						       &ctrl->dev);
+			if (!ret)
+				host->tunnel_ctrl = &ctrl->dev;
 		} else {
-			put_device(&usb->dev);
+			put_device(&ctrl->dev);
 		}
 		if (ret) {
 			of_node_put(np);
