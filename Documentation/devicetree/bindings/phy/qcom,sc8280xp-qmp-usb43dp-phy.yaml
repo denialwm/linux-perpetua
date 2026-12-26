@@ -50,7 +50,17 @@ properties:
           - qcom,x1e80100-qmp-usb3-dp-phy
 
   reg:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
+
+  reg-names:
+    items:
+      - const: phy
+      - const: usb4-dp-aux
+
+  qcom,usb4-rx-eq:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Optional USB4 RX equalizer setting.
 
   clocks:
     minItems: 4
@@ -191,6 +201,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - qcom,glymur-qmp-usb3-dp-phy
               - qcom,x1e80100-qmp-usb3-dp-phy
     then:
       properties:
@@ -229,6 +240,7 @@ allOf:
           compatible:
             contains:
               enum:
+                - qcom,glymur-qmp-usb3-dp-phy
                 - qcom,x1e80100-qmp-usb3-dp-phy
                 - qcom,sc7180-qmp-usb3-dp-phy
                 - qcom,sdm845-qmp-usb3-dp-phy
@@ -275,6 +287,10 @@ allOf:
         - refgen-supply
     else:
       properties:
+        reg:
+          maxItems: 1
+        reg-names: false
+        qcom,usb4-rx-eq: false
         refgen-supply: false
 
 additionalProperties: false
