@@ -15,6 +15,14 @@
 			regulator-max-microvolt = <4000000>;
 		};
 
+		/* PM8550 LDO1 (AK09970 alert slider) */
+		vreg_l1b_1p8: ldo1 {
+			regulator-name = "vreg_l1b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		/* PM8550 LDO4 */
 		vreg_l4b_1p8: ldo4 {
 			regulator-name = "vreg_l4b_1p8";
