@@ -73,6 +73,9 @@ properties:
               - mediatek,mt6797-evb
           - const: mediatek,mt6797
       - items:
+          - const: xiaomi,bomb
+          - const: mediatek,mt6873
+      - items:
           - enum:
               - oneplus,ivan
               - xiaomi,pissarro
