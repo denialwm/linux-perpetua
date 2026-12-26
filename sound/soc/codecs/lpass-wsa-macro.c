@@ -2823,6 +2823,14 @@ static int wsa_macro_probe(struct platform_device *pdev)
 	regmap_update_bits(wsa->regmap, CDC_WSA_CLK_RST_CTRL_SWR_CONTROL,
 			   CDC_WSA_SWR_RST_EN_MASK, CDC_WSA_SWR_RST_DISABLE);
 
+	/*
+	 * SoundWire frame gen needs the WSA digital MCLK gate, not only
+	 * the Q6 AFE clocks. DAPM would enable it at first playback, which
+	 * is too late for slave attach.
+	 */
+	wsa_macro_mclk_enable(wsa, true);
+	pm_runtime_forbid(dev);
+
 	ret = devm_snd_soc_register_component(dev, &wsa_macro_component_drv,
 					      wsa_macro_dai,
 					      ARRAY_SIZE(wsa_macro_dai));

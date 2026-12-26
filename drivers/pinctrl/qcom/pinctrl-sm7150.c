@@ -949,11 +949,11 @@ static const char * const wlan2_adc1_groups[] = {
 };
 
 static const char * const wsa_clk_groups[] = {
-	"gpio49",
+	"gpio49", "gpio111",
 };
 
 static const char * const wsa_data_groups[] = {
-	"gpio50",
+	"gpio50", "gpio110",
 };
 
 static const struct pinfunction sm7150_functions[] = {
@@ -1186,8 +1186,8 @@ static const struct msm_pingroup sm7150_groups[] = {
 	[107] = PINGROUP(107, WEST, _, nav_pps_in, nav_pps_out, gps_tx, _, _, _, _, _),
 	[108] = PINGROUP(108, SOUTH, mss_lte, _, _, _, _, _, _, _, _),
 	[109] = PINGROUP(109, SOUTH, mss_lte, gps_tx, _, _, _, _, _, _, _),
-	[110] = PINGROUP(110, NORTH, _, _, qup14, _, _, _, _, _, _),
-	[111] = PINGROUP(111, NORTH, _, _, qup14, _, _, _, _, _, _),
+	[110] = PINGROUP(110, NORTH, wsa_data, _, qup14, _, _, _, _, _, _),
+	[111] = PINGROUP(111, NORTH, wsa_clk, _, qup14, _, _, _, _, _, _),
 	[112] = PINGROUP(112, NORTH, _, qup14, _, _, _, _, _, _, _),
 	[113] = PINGROUP(113, NORTH, _, qup14, _, _, _, _, _, _, _),
 	[114] = PINGROUP(114, NORTH, _, _, _, _, _, _, _, _, _),

@@ -1150,6 +1150,12 @@ static int wsa881x_probe(struct sdw_slave *pdev,
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
+	/*
+	 * Autosuspend pulls SD_N and waits for SoundWire re-attach on
+	 * resume. After the SM7150 ADSP sensor PD watchdog, that attach
+	 * never completes and mixer/PA writes deadlock the bus.
+	 */
+	pm_runtime_forbid(dev);
 
 	return devm_snd_soc_register_component(dev,
 					       &wsa881x_component_drv,

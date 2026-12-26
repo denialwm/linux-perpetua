@@ -9,6 +9,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -104,6 +105,9 @@ struct wcd937x_priv {
 
 	struct gpio_desc *us_euro_gpio;
 	struct gpio_desc *reset_gpio;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *pins_reset_sleep;
+	struct pinctrl_state *pins_reset_active;
 
 	atomic_t rx_clk_cnt;
 	atomic_t ana_clk_count;
@@ -240,10 +244,21 @@ static const struct regmap_irq_chip wcd937x_regmap_irq_chip = {
 
 static void wcd937x_reset(struct wcd937x_priv *wcd937x)
 {
-	gpiod_set_value(wcd937x->reset_gpio, 1);
-	usleep_range(20, 30);
-	gpiod_set_value(wcd937x->reset_gpio, 0);
-	usleep_range(20, 30);
+	/* Stock msm_cdc_pinctrl: sleep=output-low then active=output-high. */
+	if (wcd937x->pins_reset_sleep && wcd937x->pins_reset_active) {
+		pinctrl_select_state(wcd937x->pinctrl, wcd937x->pins_reset_sleep);
+		fsleep(1000);
+		pinctrl_select_state(wcd937x->pinctrl, wcd937x->pins_reset_active);
+		fsleep(1000);
+		return;
+	}
+
+	if (wcd937x->reset_gpio) {
+		gpiod_set_value_cansleep(wcd937x->reset_gpio, 1);
+		fsleep(1000);
+		gpiod_set_value_cansleep(wcd937x->reset_gpio, 0);
+		fsleep(1000);
+	}
 }
 
 static void wcd937x_io_init(struct regmap *regmap)
@@ -1201,29 +1216,48 @@ static int wcd937x_codec_enable_micbias_pullup(struct snd_soc_dapm_widget *w,
 	return __wcd937x_codec_enable_micbias_pullup(w, event);
 }
 
-static int wcd937x_connect_port(struct wcd937x_sdw_priv *wcd, u8 port_idx, u8 ch_id, bool enable)
+static int wcd937x_rebuild_swr_port(struct wcd937x_sdw_priv *wcd, u8 port_num)
 {
-	struct sdw_port_config *port_config = &wcd->port_config[port_idx - 1];
-	const struct wcd_sdw_ch_info *ch_info = &wcd->ch_info[ch_id];
-	u8 port_num = ch_info->port_num;
-	u8 ch_mask = ch_info->ch_mask;
-	u8 mstr_port_num, mstr_ch_mask;
+	struct sdw_port_config *port_config;
 	struct sdw_slave *sdev = wcd->sdev;
+	unsigned int master_map = 0;
+	unsigned int ch_mask = 0;
+	u8 mstr_port_num;
+	int ch;
 
+	if (!port_num || port_num > WCD937X_MAX_SWR_PORTS)
+		return -EINVAL;
+
+	port_config = &wcd->port_config[port_num - 1];
 	port_config->num = port_num;
 
-	mstr_port_num = sdev->m_port_map[port_num];
-	mstr_ch_mask = ch_info->master_ch_mask;
-
-	if (enable) {
-		port_config->ch_mask |= ch_mask;
-		wcd->master_channel_map[mstr_port_num] |= mstr_ch_mask;
-	} else {
-		port_config->ch_mask &= ~ch_mask;
-		wcd->master_channel_map[mstr_port_num] &= ~mstr_ch_mask;
+	for (ch = 0; ch < wcd->num_ch; ch++) {
+		if (!wcd->port_enable[ch])
+			continue;
+		if (wcd->ch_info[ch].port_num != port_num)
+			continue;
+		ch_mask |= wcd->ch_info[ch].ch_mask;
+		master_map |= wcd->ch_info[ch].master_ch_mask;
 	}
 
+	port_config->ch_mask = ch_mask;
+	mstr_port_num = sdev->m_port_map[port_num];
+	if (!mstr_port_num)
+		mstr_port_num = port_num;
+	wcd->master_channel_map[mstr_port_num] = master_map;
+
 	return 0;
+}
+
+static int wcd937x_connect_port(struct wcd937x_sdw_priv *wcd, u8 port_idx, u8 ch_id, bool enable)
+{
+	if (ch_id >= wcd->num_ch)
+		return -EINVAL;
+
+	wcd->port_enable[ch_id] = enable;
+	if (!port_idx)
+		port_idx = wcd->ch_info[ch_id].port_num;
+	return wcd937x_rebuild_swr_port(wcd, port_idx);
 }
 
 static int wcd937x_rx_hph_mode_get(struct snd_kcontrol *kcontrol,
@@ -1329,12 +1363,12 @@ static int wcd937x_get_swr_port(struct snd_kcontrol *kcontrol,
 	struct wcd937x_sdw_priv *wcd;
 	int dai_id = mixer->shift;
 	int ch_idx = mixer->reg;
-	int portidx;
 
 	wcd = wcd937x->sdw_priv[dai_id];
-	portidx = wcd->ch_info[ch_idx].port_num;
+	if (ch_idx >= wcd->num_ch)
+		return -EINVAL;
 
-	ucontrol->value.integer.value[0] = wcd->port_enable[portidx];
+	ucontrol->value.integer.value[0] = wcd->port_enable[ch_idx];
 
 	return 0;
 }
@@ -1348,22 +1382,18 @@ static int wcd937x_set_swr_port(struct snd_kcontrol *kcontrol,
 	struct wcd937x_sdw_priv *wcd;
 	int dai_id = mixer->shift;
 	int ch_idx = mixer->reg;
-	int portidx;
 	bool enable;
 
 	wcd = wcd937x->sdw_priv[dai_id];
-
-	portidx = wcd->ch_info[ch_idx].port_num;
+	if (ch_idx >= wcd->num_ch)
+		return -EINVAL;
 
 	enable = ucontrol->value.integer.value[0];
 
-	if (enable == wcd->port_enable[portidx]) {
-		wcd937x_connect_port(wcd, portidx, ch_idx, enable);
+	if (enable == wcd->port_enable[ch_idx])
 		return 0;
-	}
 
-	wcd->port_enable[portidx] = enable;
-	wcd937x_connect_port(wcd, portidx, ch_idx, enable);
+	wcd937x_connect_port(wcd, wcd->ch_info[ch_idx].port_num, ch_idx, enable);
 
 	return 1;
 }
@@ -2920,10 +2950,29 @@ static int wcd937x_probe(struct platform_device *pdev)
 	wcd937x->common.dev = dev;
 	wcd937x->common.max_bias = 3;
 
-	wcd937x->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
+	wcd937x->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(wcd937x->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(wcd937x->reset_gpio),
 				     "failed to reset wcd gpio\n");
+
+	wcd937x->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(wcd937x->pinctrl)) {
+		wcd937x->pins_reset_active =
+			pinctrl_lookup_state(wcd937x->pinctrl, "default");
+		wcd937x->pins_reset_sleep =
+			pinctrl_lookup_state(wcd937x->pinctrl, "sleep");
+		if (IS_ERR(wcd937x->pins_reset_active) ||
+		    IS_ERR(wcd937x->pins_reset_sleep)) {
+			wcd937x->pins_reset_active = NULL;
+			wcd937x->pins_reset_sleep = NULL;
+		}
+	} else {
+		wcd937x->pinctrl = NULL;
+	}
+
+	if (!wcd937x->reset_gpio && !wcd937x->pins_reset_active)
+		return dev_err_probe(dev, -ENODEV,
+				     "WCD reset gpio/pinctrl missing\n");
 
 	wcd937x->us_euro_gpio = devm_gpiod_get_optional(dev, "us-euro", GPIOD_OUT_LOW);
 	if (IS_ERR(wcd937x->us_euro_gpio))

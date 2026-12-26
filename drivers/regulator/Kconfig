@@ -1251,6 +1251,15 @@ config REGULATOR_QCOM_SPMI
 	  Qualcomm SPMI PMICs as a module. The module will be named
 	  "qcom_spmi-regulator".
 
+config REGULATOR_QCOM_SPMI_VIB_LDO
+	tristate "Qualcomm PMI632/PM6150 vibrator LDO regulator"
+	depends on SPMI || COMPILE_TEST
+	help
+	  HAP LDO at the PMIC vibrator peripheral (0x5300). Some boards
+	  wire it as camera VAF.
+
+	  Say M here for the module qcom-spmi-vib-ldo.
+
 config REGULATOR_QCOM_USB_VBUS
 	tristate "Qualcomm USB Vbus regulator driver"
 	depends on SPMI || COMPILE_TEST

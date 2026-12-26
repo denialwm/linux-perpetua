@@ -12,6 +12,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/soundwire/sdw.h>
 #include <linux/soundwire/sdw_registers.h>
 #include <linux/soundwire/sdw_type.h>
@@ -19,7 +20,7 @@
 #include <sound/soc.h>
 #include "wcd937x.h"
 
-static struct wcd_sdw_ch_info wcd937x_sdw_rx_ch_info[] = {
+static const struct wcd_sdw_ch_info wcd937x_sdw_rx_ch_info[] = {
 	WCD_SDW_CH(WCD937X_HPH_L, WCD937X_HPH_PORT, BIT(0)),
 	WCD_SDW_CH(WCD937X_HPH_R, WCD937X_HPH_PORT, BIT(1)),
 	WCD_SDW_CH(WCD937X_CLSH, WCD937X_CLSH_PORT, BIT(0)),
@@ -30,7 +31,7 @@ static struct wcd_sdw_ch_info wcd937x_sdw_rx_ch_info[] = {
 	WCD_SDW_CH(WCD937X_DSD_R, WCD937X_DSD_PORT, BIT(1)),
 };
 
-static struct wcd_sdw_ch_info wcd937x_sdw_tx_ch_info[] = {
+static const struct wcd_sdw_ch_info wcd937x_sdw_tx_ch_info[] = {
 	WCD_SDW_CH(WCD937X_ADC1, WCD937X_ADC_1_PORT, BIT(0)),
 	WCD_SDW_CH(WCD937X_ADC2, WCD937X_ADC_2_3_PORT, BIT(0)),
 	WCD_SDW_CH(WCD937X_ADC3, WCD937X_ADC_2_3_PORT, BIT(0)),
@@ -1022,9 +1023,13 @@ static int wcd9370_probe(struct sdw_slave *pdev,
 	if (wcd->is_tx) {
 		pdev->prop.source_ports = GENMASK(WCD937X_MAX_TX_SWR_PORTS, 0);
 		pdev->prop.src_dpn_prop = wcd937x_dpn_prop;
-		wcd->ch_info = &wcd937x_sdw_tx_ch_info[0];
+		wcd->num_ch = ARRAY_SIZE(wcd937x_sdw_tx_ch_info);
+		wcd->ch_info = devm_kmemdup(dev, wcd937x_sdw_tx_ch_info,
+					    sizeof(wcd937x_sdw_tx_ch_info), GFP_KERNEL);
+		if (!wcd->ch_info)
+			return -ENOMEM;
 
-		for (i = 0; i < master_ch_mask_size; i++)
+		for (i = 0; i < master_ch_mask_size && i < wcd->num_ch; i++)
 			wcd->ch_info[i].master_ch_mask = WCD937X_SWRM_CH_MASK(master_ch_mask[i]);
 
 		pdev->prop.wake_capable = true;
@@ -1039,9 +1044,13 @@ static int wcd9370_probe(struct sdw_slave *pdev,
 	} else {
 		pdev->prop.sink_ports = GENMASK(WCD937X_MAX_SWR_PORTS - 1, 0);
 		pdev->prop.sink_dpn_prop = wcd937x_dpn_prop;
-		wcd->ch_info = &wcd937x_sdw_rx_ch_info[0];
+		wcd->num_ch = ARRAY_SIZE(wcd937x_sdw_rx_ch_info);
+		wcd->ch_info = devm_kmemdup(dev, wcd937x_sdw_rx_ch_info,
+					    sizeof(wcd937x_sdw_rx_ch_info), GFP_KERNEL);
+		if (!wcd->ch_info)
+			return -ENOMEM;
 
-		for (i = 0; i < master_ch_mask_size; i++)
+		for (i = 0; i < master_ch_mask_size && i < wcd->num_ch; i++)
 			wcd->ch_info[i].master_ch_mask = WCD937X_SWRM_CH_MASK(master_ch_mask[i]);
 	}
 

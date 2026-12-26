@@ -129,6 +129,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_ES7241
 	imply SND_SOC_FRAMER
 	imply SND_SOC_FS210X
+	imply SND_SOC_FS1815
 	imply SND_SOC_GTM601
 	imply SND_SOC_HDAC_HDMI
 	imply SND_SOC_HDAC_HDA
@@ -1387,6 +1388,16 @@ config SND_SOC_FRAMER
 config SND_SOC_FS_AMP_LIB
 	select CRC16
 	tristate
+
+config SND_SOC_FS1815
+	tristate "FourSemi FS1815 analog-in smart PA"
+	depends on I2C
+	select GPIOLIB
+	select REGMAP_I2C
+	help
+	  Analog-input class-G smart PA (I2C only, no DAI). Used as an
+	  ASoC aux-dev after a WCD EAR/AUX DAC. Do not enable for the
+	  digital-in FS2104/5S (SND_SOC_FS210X).
 
 config SND_SOC_FS210X
 	tristate 'FourSemi FS2104/5S digital audio amplifier'
