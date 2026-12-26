@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/xiaomi,sweet-k6a-k6.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Xiaomi Redmi Note 12 Pro 4G K6 38 0e 0b 1080x2400 AMOLED DSI panel
+
+maintainers:
+  - Ilgın Kanat <nightfullstar@users.noreply.github.com>
+
+description:
+  The 6.67 inch 1080x2400 video mode DSC AMOLED panel of the Xiaomi Redmi
+  Note 12 Pro 4G (sweet_k6a), which Xiaomi names K6 38 0e 0b.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: xiaomi,sweet-k6a-k6-38-0e-0b
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: 1.8 V I/O power supply.
+
+  vdd3p3-supply:
+    description: 3.0 V analog power supply.
+
+  reset-gpios: true
+  port: true
+
+required:
+  - compatible
+  - reg
+  - vddio-supply
+  - vdd3p3-supply
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "xiaomi,sweet-k6a-k6-38-0e-0b";
+            reg = <0>;
+
+            vddio-supply = <&vreg_l13a_1p8>;
+            vdd3p3-supply = <&vreg_l18a_2p8>;
+            reset-gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_LOW>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+
+...
