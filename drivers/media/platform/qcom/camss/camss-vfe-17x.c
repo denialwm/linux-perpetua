@@ -293,12 +293,23 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 		 * write master's write path down for the rest of the
 		 * stream.
 		 */
-		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
-				pairs, ARRAY_SIZE(pairs) / 2,
-				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
-		camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
-				enable, ARRAY_SIZE(enable) / 2,
-				VFE_REG_UPDATE_CMD, REG_UPDATE_RDI(line->id));
+		int ret;
+
+		ret = camss_cdm_write(vfe->camss->cdm, vfe->res->cdm_base,
+				      pairs, ARRAY_SIZE(pairs) / 2,
+				      VFE_REG_UPDATE_CMD,
+				      REG_UPDATE_RDI(line->id));
+		/* Never enable the write master on an address not latched */
+		if (!ret)
+			ret = camss_cdm_write(vfe->camss->cdm,
+					      vfe->res->cdm_base, enable,
+					      ARRAY_SIZE(enable) / 2,
+					      VFE_REG_UPDATE_CMD,
+					      REG_UPDATE_RDI(line->id));
+		if (ret)
+			dev_err_ratelimited(vfe->camss->dev,
+					    "WM %u: CDM update failed: %d\n",
+					    wm, ret);
 		return;
 	}
 
@@ -536,6 +547,16 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 		goto out_unlock;
 	}
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
+
+	/*
+	 * The frame a write master was writing can complete after
+	 * vfe_disable_output() stopped it. Its buffers are then
+	 * vfe_flush_buffers()' to return: handing them out here returns them
+	 * twice, and giving the write master the next buffer's address would,
+	 * through the CDM, also enable it again after the stop.
+	 */
+	if (output->state != VFE_OUTPUT_ON)
+		goto out_unlock;
 
 	ready_buf = output->buf[0];
 	if (!ready_buf) {
