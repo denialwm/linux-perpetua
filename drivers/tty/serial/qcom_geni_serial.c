@@ -1509,6 +1509,7 @@ static void qcom_geni_serial_set_termios(struct uart_port *uport,
 	u32 rx_trans_cfg;
 	u32 rx_parity_cfg;
 	u32 stop_bit_len;
+	unsigned long flags;
 	int ret = 0;
 
 	/* baud rate */
@@ -1569,6 +1570,19 @@ static void qcom_geni_serial_set_termios(struct uart_port *uport,
 		tx_trans_cfg |= UART_CTS_MASK;
 		port->manual_flow = true;
 	}
+
+	/*
+	 * The engine holds TX off by itself while CTS is deasserted, and the
+	 * driver gets no CTS change interrupt. Without UPSTAT_AUTOCTS the
+	 * serial core samples CTS once here and, if it is deasserted at that
+	 * moment, stops TX until a CTS change that is never reported.
+	 */
+	uart_port_lock_irqsave(uport, &flags);
+	if (termios->c_cflag & CRTSCTS)
+		uport->status |= UPSTAT_AUTOCTS;
+	else
+		uport->status &= ~UPSTAT_AUTOCTS;
+	uart_port_unlock_irqrestore(uport, flags);
 
 	if (baud) {
 		uart_update_timeout(uport, termios->c_cflag, baud);
