@@ -998,6 +998,21 @@
 	};
 };
 
+/* AK09970 3-position alert slider */
+&i2c_hub_9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	hall-sensor@10 {
+		compatible = "asahi-kasei,ak09970-slider";
+		reg = <0x10>;
+		vcc-supply = <&vreg_l1b_1p8>;
+		oneplus,calibration = <6857 12169 (-1267)
+				       (-155) 17663 (-2152)
+				       (-6765) 12759 (-1388)>;
+	};
+};
+
 /* Top-edge MOSI-only IR blaster */
 &spi5 {
 	pinctrl-0 = <&ir_spi_mosi_default>;
