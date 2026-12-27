@@ -1460,8 +1460,8 @@ static struct clk_branch cam_cc_gdsc_clk = {
 				&cam_cc_xo_clk_src.clkr.hw
 			},
 			.num_parents = 1,
-			.flags = CLK_IS_CRITICAL | CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_branch2_aon_ops,
 		},
 	},
 };
@@ -2434,6 +2434,9 @@ static int cam_cc_sm8250_probe(struct platform_device *pdev)
 	clk_zonda_pll_configure(&cam_cc_pll2, regmap, &cam_cc_pll2_config);
 	clk_lucid_pll_configure(&cam_cc_pll3, regmap, &cam_cc_pll3_config);
 	clk_lucid_pll_configure(&cam_cc_pll4, regmap, &cam_cc_pll4_config);
+
+	/* Keep the GDSC branch on without pinning its XO parent. */
+	qcom_branch_set_clk_en(regmap, cam_cc_gdsc_clk.clkr.enable_reg);
 
 	return qcom_cc_really_probe(&pdev->dev, &cam_cc_sm8250_desc, regmap);
 }
