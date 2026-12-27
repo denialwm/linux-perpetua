@@ -381,7 +381,6 @@
 		gpio = <&tlmm 24 GPIO_ACTIVE_HIGH>;
 		regulator-enable-ramp-delay = <135>;
 		enable-active-high;
-		regulator-always-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam_front_avdd_default>;
 	};
@@ -394,7 +393,6 @@
 		gpio = <&tlmm 156 GPIO_ACTIVE_HIGH>;
 		regulator-enable-ramp-delay = <135>;
 		enable-active-high;
-		regulator-always-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam_main_avdd2_default>;
 	};
@@ -407,7 +405,6 @@
 		gpio = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		regulator-enable-ramp-delay = <135>;
 		enable-active-high;
-		regulator-always-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam_main_avdd_default>;
 	};
@@ -1951,15 +1948,13 @@
 		pins = "gpio26";
 		function = "gpio";
 		drive-strength = <2>;
-		output-high;
 	};
 
 	cam_main_avdd2_default: cam-main-avdd2-default-state {
 		pins = "gpio156";
 		function = "gpio";
 		drive-strength = <16>;
-		output-high;
-		bias-pull-up;
+		bias-pull-down;
 	};
 
 	cam_front_default: cam-front-default-state {
@@ -1982,7 +1977,6 @@
 		pins = "gpio24";
 		function = "gpio";
 		drive-strength = <2>;
-		output-high;
 	};
 };
 
