@@ -2546,10 +2546,14 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
  * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started
  * with qcom_scm_qseecom_app_start().
  * @app_id: its ID
+ * @cb:     serves the listener requests the application makes while it
+ *          stops (may be NULL), as for qcom_scm_qseecom_app_send_cb()
+ * @ctx:    passed to @cb
  *
  * Return: zero on success.
  */
-int qcom_scm_qseecom_app_shutdown(u32 app_id)
+int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
+				  void *ctx)
 {
 	struct qcom_scm_desc desc = {};
 	struct qcom_scm_qseecom_resp res = {};
@@ -2562,7 +2566,7 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id)
 	desc.args[0] = app_id;
 
 	mutex_lock(&qcom_scm_qseecom_send_lock);
-	ret = qcom_scm_qseecom_call(&desc, &res);
+	ret = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
 	mutex_unlock(&qcom_scm_qseecom_send_lock);
 	if (ret)
 		return ret;
