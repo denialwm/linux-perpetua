@@ -12,6 +12,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-cci.h>
@@ -29,6 +30,9 @@
 #define S5KJN5_REG_STREAMING		CCI_REG8(0x0100)
 #define S5KJN5_STREAMING_ON		0x01
 #define S5KJN5_STREAMING_OFF		0x00
+
+#define S5KJN5_REG_ORIENTATION		CCI_REG8(0x0101)
+#define S5KJN5_ORIENTATION_HVFLIP	0x03
 
 #define S5KJN5_REG_CSI_DATA_FORMAT	CCI_REG16(0x0112)
 #define S5KJN5_CSI_DATA_FORMAT_RAW10	0x0a0a
@@ -4420,6 +4424,8 @@ struct s5kjn5 {
 	struct gpio_desc	*reset_gpio;
 	const struct s5kjn5_link *link;
 	const struct s5kjn5_mode *mode;
+	u32			code;
+	bool			no_mirror;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(s5kjn5_supply_names)];
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl	*link_freq;
@@ -4573,6 +4579,19 @@ static int s5kjn5_check_hwcfg(struct s5kjn5 *s5kjn5, struct device *dev)
 	if (!ret) {
 		s5kjn5->link = link;
 		s5kjn5->mode = &link->modes[0];
+		s5kjn5->no_mirror = device_property_read_bool(dev,
+							      "samsung,no-mirror");
+		/*
+		 * The C-PHY tables default to V-flip only (0x0101 = 0x02) for
+		 * folded periscope modules. Direct-axis lenses set
+		 * samsung,no-mirror to enable H+V flip (0x0101 = 0x03), which
+		 * shifts the Bayer order horizontally to GBRG.
+		 */
+		if (s5kjn5->no_mirror &&
+		    link->bus_type == V4L2_MBUS_CSI2_CPHY)
+			s5kjn5->code = MEDIA_BUS_FMT_SGBRG10_1X10;
+		else
+			s5kjn5->code = link->code;
 	}
 
 out:
@@ -4590,8 +4609,17 @@ static int s5kjn5_init(struct s5kjn5 *s5kjn5,
 	if (ret)
 		return ret;
 
-	return cci_multi_reg_write(s5kjn5->regmap, mode->regs,
-				   mode->num_regs, NULL);
+	ret = cci_multi_reg_write(s5kjn5->regmap, mode->regs,
+				  mode->num_regs, NULL);
+	if (ret)
+		return ret;
+
+	if (s5kjn5->no_mirror &&
+	    s5kjn5->link->bus_type == V4L2_MBUS_CSI2_CPHY)
+		return cci_write(s5kjn5->regmap, S5KJN5_REG_ORIENTATION,
+				 S5KJN5_ORIENTATION_HVFLIP, NULL);
+
+	return 0;
 }
 
 static const char * const s5kjn5_test_pattern_menu[] = {
@@ -4814,7 +4842,7 @@ static int s5kjn5_enum_mbus_code(struct v4l2_subdev *sd,
 	if (code->index != 0)
 		return -EINVAL;
 
-	code->code = s5kjn5->link->code;
+	code->code = s5kjn5->code;
 
 	return 0;
 }
@@ -4823,9 +4851,10 @@ static int s5kjn5_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_frame_size_enum *fse)
 {
-	const struct s5kjn5_link *link = sd_to_s5kjn5(sd)->link;
+	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
+	const struct s5kjn5_link *link = s5kjn5->link;
 
-	if (fse->code != link->code || fse->index >= link->num_modes)
+	if (fse->code != s5kjn5->code || fse->index >= link->num_modes)
 		return -EINVAL;
 
 	fse->min_width  = link->modes[fse->index].width;
@@ -4836,13 +4865,13 @@ static int s5kjn5_enum_frame_size(struct v4l2_subdev *sd,
 	return 0;
 }
 
-static void s5kjn5_fill_format(const struct s5kjn5_link *link,
+static void s5kjn5_fill_format(const struct s5kjn5 *s5kjn5,
 			       const struct s5kjn5_mode *mode,
 			       struct v4l2_mbus_framefmt *fmt)
 {
 	fmt->width	= mode->width;
 	fmt->height	= mode->height;
-	fmt->code	= link->code;
+	fmt->code	= s5kjn5->code;
 	fmt->field	= V4L2_FIELD_NONE;
 	fmt->colorspace	= V4L2_COLORSPACE_RAW;
 	fmt->ycbcr_enc	= V4L2_YCBCR_ENC_DEFAULT;
@@ -4897,7 +4926,7 @@ static int s5kjn5_set_fmt(struct v4l2_subdev *sd,
 	if (mode == &link->modes[0] && s5kjn5->mode == link->crop_mode)
 		mode = link->crop_mode;
 
-	s5kjn5_fill_format(link, mode, &fmt->format);
+	s5kjn5_fill_format(s5kjn5, mode, &fmt->format);
 
 	format = v4l2_subdev_state_get_format(state, 0);
 	*format = fmt->format;
@@ -4963,11 +4992,11 @@ static int s5kjn5_get_selection(struct v4l2_subdev *sd,
 static int s5kjn5_init_state(struct v4l2_subdev *sd,
 			     struct v4l2_subdev_state *state)
 {
+	struct s5kjn5 *s5kjn5 = sd_to_s5kjn5(sd);
 	struct v4l2_mbus_framefmt *fmt =
 		v4l2_subdev_state_get_format(state, 0);
 
-	s5kjn5_fill_format(sd_to_s5kjn5(sd)->link,
-			   &sd_to_s5kjn5(sd)->link->modes[0], fmt);
+	s5kjn5_fill_format(s5kjn5, &s5kjn5->link->modes[0], fmt);
 
 	return 0;
 }

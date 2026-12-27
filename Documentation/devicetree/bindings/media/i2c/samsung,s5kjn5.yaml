@@ -55,6 +55,13 @@ properties:
   afvdd-supply:
     description: Autofocus actuator voltage supply, 2.8-3.0 volts.
 
+  samsung,no-mirror:
+    type: boolean
+    description:
+      Direct-axis lens without a periscope mirror on a C-PHY link; selects
+      unmirrored 180-degree readout (0x0101 = 0x03, GBRG Bayer order) instead
+      of the V-flip-only periscope readout.
+
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base
     additionalProperties: false
