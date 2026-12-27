@@ -20,10 +20,12 @@
 #include <linux/bitops.h>
 #include <linux/iio/consumer.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -50,6 +52,13 @@
 #define PIXEL_BATTERY_MINF_LEN		32
 #define PIXEL_BATTERY_CNTB_BINS		8
 #define PIXEL_BATTERY_CELL_COS		2
+/*
+ * An OCV lookup follows the terminal voltage, so load and charging steps on an
+ * aged pack make it jump several points. Move the reported capacity by at most
+ * one point per ten seconds, and at most three points after a long gap.
+ */
+#define PIXEL_BATTERY_CAP_STEP_MS	10000
+#define PIXEL_BATTERY_CAP_MAX_STEPS	3
 
 struct pixel_battery {
 	struct iio_channel *vbat;
@@ -73,6 +82,9 @@ struct pixel_battery {
 	char model_name[PIXEL_BATTERY_GPN_LEN + 2];
 	char serial[PIXEL_BATTERY_MINF_LEN + 1];
 	int cycle_count;
+	struct mutex cap_lock;
+	int reported_cap;
+	ktime_t cap_time;
 };
 
 static int pixel_battery_voltage(struct pixel_battery *b, int *uv)
@@ -109,7 +121,7 @@ static int pixel_battery_temp(struct pixel_battery *b, int *temp_mc)
 	return iio_read_channel_processed(b->temp, temp_mc);
 }
 
-static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
+static int pixel_battery_raw_capacity(struct pixel_battery *b, int *percent)
 {
 	struct power_supply_battery_info *info = b->info;
 	int uv, temp_mc, temp_c = 25, cap, ret;
@@ -124,7 +136,7 @@ static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
 	 * resistance: current is negative while discharging, so this raises
 	 * the voltage, and positive while charging, so it lowers it.
 	 */
-	if (info && info->factory_internal_resistance_uohm && b->regmap) {
+	if (info && info->factory_internal_resistance_uohm > 0 && b->regmap) {
 		int current_ua;
 
 		if (!pixel_battery_current(b, &current_ua))
@@ -154,6 +166,45 @@ static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
 	else
 		*percent = (uv - b->min_uv) * 100 /
 			   (b->max_uv - b->min_uv);
+	return 0;
+}
+
+static int pixel_battery_capacity(struct pixel_battery *b, int *percent)
+{
+	ktime_t now;
+	int raw, ret, delta, cap;
+
+	ret = pixel_battery_raw_capacity(b, &raw);
+	if (ret)
+		return ret;
+
+	now = ktime_get();
+	mutex_lock(&b->cap_lock);
+	if (b->reported_cap < 0) {
+		b->reported_cap = raw;
+		b->cap_time = now;
+	} else {
+		s64 elapsed = ktime_ms_delta(now, b->cap_time);
+
+		delta = raw - b->reported_cap;
+		if (elapsed > 0 && delta) {
+			s64 max_step = elapsed / PIXEL_BATTERY_CAP_STEP_MS;
+
+			max_step = min_t(s64, max_step,
+					 PIXEL_BATTERY_CAP_MAX_STEPS);
+			if (max_step > 0) {
+				int step = clamp_t(int, delta,
+						   -(int)max_step,
+						   (int)max_step);
+
+				b->reported_cap += step;
+				b->cap_time = now;
+			}
+		}
+	}
+	cap = b->reported_cap;
+	mutex_unlock(&b->cap_lock);
+	*percent = cap;
 	return 0;
 }
 
@@ -668,6 +719,8 @@ static int pixel_battery_probe(struct platform_device *pdev)
 	b = devm_kzalloc(dev, sizeof(*b), GFP_KERNEL);
 	if (!b)
 		return -ENOMEM;
+	mutex_init(&b->cap_lock);
+	b->reported_cap = -1;
 
 	if (device_property_present(dev, "io-channel-names"))
 		b->vbat = devm_iio_channel_get(dev, "vbat");
