@@ -19,5 +19,6 @@ obj-$(CONFIG_SND_SOC_QDSP6_APM_DAI) += q6apm-dai.o
 obj-$(CONFIG_SND_SOC_QDSP6_APM_LPASS_DAI) += q6apm-lpass-dais.o
 obj-$(CONFIG_SND_SOC_QDSP6_PRM) += q6prm.o
 obj-$(CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS) += q6prm-clocks.o
+obj-$(CONFIG_SND_SOC_QDSP6_BT_CP) += q6bt-cp.o
 obj-$(CONFIG_SND_SOC_QDSP6_USB) += q6usb.o
 obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += snd-q6voice.o

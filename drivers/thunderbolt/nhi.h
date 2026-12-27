@@ -31,12 +31,26 @@ int nhi_mailbox_cmd(struct tb_nhi *nhi, enum nhi_mailbox_cmd cmd, u32 data);
 enum nhi_fw_mode nhi_mailbox_mode(struct tb_nhi *nhi);
 void nhi_enable_int_throttling(struct tb_nhi *nhi);
 void nhi_disable_interrupts(struct tb_nhi *nhi);
+bool nhi_handle_interrupt(struct tb_nhi *nhi, unsigned int cause);
 void nhi_interrupt_work(struct work_struct *work);
 irqreturn_t nhi_msi(int irq, void *data);
 irqreturn_t ring_msix(int irq, void *data);
+/*
+ * The caller must configure streaming and coherent DMA masks on dma_dev
+ * (or dev when dma_dev is NULL) before probing. Keep the DMA device, its
+ * DMA configuration and IOMMU attachment valid until all users are drained
+ * and nhi_remove() has returned. Do not change dma_dev while users are active.
+ */
 int nhi_probe(struct tb_nhi *nhi);
+void nhi_remove(struct tb_nhi *nhi);
 void nhi_shutdown(struct tb_nhi *nhi);
 extern const struct dev_pm_ops nhi_pm_ops;
+
+#if IS_ENABLED(CONFIG_USB4_QCOM)
+struct platform_driver;
+extern struct platform_driver qcom_usb4_host_driver;
+extern struct platform_driver qcom_usb4_dp_driver;
+#endif
 
 /**
  * struct tb_nhi_ops - NHI specific optional operations
@@ -53,6 +67,14 @@ extern const struct dev_pm_ops nhi_pm_ops;
  * @release_ring_irq: NHI specific interrupt release hook
  * @is_present: Whether the device is currently present on the parent bus
  * @init_interrupts: NHI specific interrupt initialization hook
+ * @disable_interrupts: Optional controller-wide interrupt mask/clear transport.
+ *	  Called during init (before @init_interrupts) and shutdown without
+ *	  the NHI lock held. The caller must keep MMIO accessible and serialize
+ *	  against interrupt rearming. Does not release IRQs or drain work.
+ * @ring_interrupt_mask: Optional per-cause mask/unmask transport. Used for
+ *	  ring activation, stop and polling; %true masks, %false unmasks.
+ *	  Called with the NHI lock held and must not sleep. Does not configure
+ *	  vectors, acknowledge status or replace controller-wide IRQ shutdown.
  */
 struct tb_nhi_ops {
 	int (*init)(struct tb_nhi *nhi);
@@ -68,6 +90,9 @@ struct tb_nhi_ops {
 	void (*release_ring_irq)(struct tb_ring *ring);
 	bool (*is_present)(struct tb_nhi *nhi);
 	int (*init_interrupts)(struct tb_nhi *nhi);
+	void (*disable_interrupts)(struct tb_nhi *nhi);
+	void (*ring_interrupt_mask)(struct tb_nhi *nhi, unsigned int cause,
+				    bool mask);
 };
 
 /*

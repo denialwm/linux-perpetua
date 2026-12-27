@@ -286,9 +286,14 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct v4l2_subdev *subdev;
 	int ret;
 
+	ret = camss_stream_acquire(video->camss);
+	if (ret < 0)
+		goto flush_buffers;
+
 	ret = video_device_pipeline_alloc_start(vdev);
 	if (ret < 0) {
 		dev_err(video->camss->dev, "Failed to start media pipeline: %d\n", ret);
+		camss_stream_release(video->camss);
 		goto flush_buffers;
 	}
 
@@ -321,6 +326,7 @@ stop_subdevs:
 	video_stop_started_subdevs(video, started);
 error:
 	video_device_pipeline_stop(vdev);
+	camss_stream_release(video->camss);
 
 flush_buffers:
 	video->ops->flush_buffers(video, VB2_BUF_STATE_QUEUED);
@@ -354,11 +360,13 @@ static void video_stop_streaming(struct vb2_queue *q)
 
 		if (ret) {
 			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+			camss_stream_release(video->camss);
 			return;
 		}
 	}
 
 	video_device_pipeline_stop(vdev);
+	camss_stream_release(video->camss);
 
 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
 }

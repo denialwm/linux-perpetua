@@ -42,6 +42,7 @@ config EC_ASUS_GLYMUR
 	depends on PM
 	select NEW_LEDS
 	select LEDS_CLASS
+	select ACPI_PLATFORM_PROFILE
 	help
 	  Say M or Y here to enable the EC driver for the Qualcomm Snapdragon-
 	  based ASUS Zenbook A16 (UX3607OA) and similar machines. It provides

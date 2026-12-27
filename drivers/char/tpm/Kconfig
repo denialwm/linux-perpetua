@@ -253,5 +253,16 @@ config TCG_SVSM
 	  level (usually VMPL0).  To compile this driver as a module, choose M
 	  here; the module will be called tpm_svsm.
 
+config TCG_QCOM_QSEECOM
+	tristate "Qualcomm QSEECOM firmware TPM 2.0 interface"
+	depends on QCOM_QSEECOM
+	help
+	  This driver interfaces with the Qualcomm QSEECOM firmware TPM 2.0
+	  trusted application (qcom.tz.tpm) via its shared-memory Command
+	  Response Buffer, exposing /dev/tpm0 and /dev/tpmrm0.
+
+	  To compile this driver as a module, choose M here; the module will
+	  be called tpm_qcom_qseecom.
+
 source "drivers/char/tpm/st33zp24/Kconfig"
 endif # TCG_TPM

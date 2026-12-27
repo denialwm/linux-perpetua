@@ -262,6 +262,13 @@ struct apm_codec_dma_module_intf_cfg {
 
 #define APM_CDMA_INTF_CFG_PSIZE ALIGN(sizeof(struct apm_codec_dma_module_intf_cfg), 8)
 
+struct apm_slimbus_module_intf_cfg {
+	struct apm_module_param_data param_data;
+	struct param_id_slimbus_cfg cfg;
+} __packed;
+
+#define APM_SLIMBUS_INTF_CFG_PSIZE ALIGN(sizeof(struct apm_slimbus_module_intf_cfg), 8)
+
 struct apm_display_port_module_intf_cfg {
 	struct apm_module_param_data param_data;
 	struct param_id_display_port_intf_cfg cfg;
@@ -1132,6 +1139,71 @@ static int audioreach_codec_dma_set_media_format(struct q6apm_graph *graph,
 	param_data->param_id = PARAM_ID_HW_EP_POWER_MODE_CFG;
 	param_data->param_size = pm_sz - APM_MODULE_PARAM_DATA_SIZE;
 	pm_cfg->power_mode.power_mode = 0;
+
+	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+}
+
+static int audioreach_slimbus_set_media_format(struct q6apm_graph *graph,
+					       const struct audioreach_module *module,
+					       const struct audioreach_module_config *cfg)
+{
+	struct apm_module_frame_size_factor_cfg *fs_cfg;
+	struct apm_slimbus_module_intf_cfg *intf_cfg;
+	struct apm_module_param_data *param_data;
+	struct apm_module_hw_ep_mf_cfg *hw_cfg;
+	int ic_sz = APM_SLIMBUS_INTF_CFG_PSIZE;
+	int ep_sz = APM_HW_EP_CFG_PSIZE;
+	int fs_sz = APM_FS_CFG_PSIZE;
+	int size = ic_sz + ep_sz + fs_sz;
+	u8 shared_chan;
+	void *p;
+
+	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(size, APM_CMD_SET_CFG, 0);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+
+	hw_cfg = p;
+	param_data = &hw_cfg->param_data;
+	param_data->module_instance_id = module->instance_id;
+	param_data->error_code = 0;
+	param_data->param_id = PARAM_ID_HW_EP_MF_CFG;
+	param_data->param_size = ep_sz - APM_MODULE_PARAM_DATA_SIZE;
+
+	hw_cfg->mf.sample_rate = cfg->sample_rate;
+	hw_cfg->mf.bit_width = cfg->bit_width;
+	hw_cfg->mf.num_channels = cfg->num_channels;
+	hw_cfg->mf.data_format = module->data_format ? module->data_format :
+				 DATA_FORMAT_FIXED_POINT;
+	p += ep_sz;
+
+	fs_cfg = p;
+	param_data = &fs_cfg->param_data;
+	param_data->module_instance_id = module->instance_id;
+	param_data->error_code = 0;
+	param_data->param_id = PARAM_ID_HW_EP_FRAME_SIZE_FACTOR;
+	param_data->param_size = fs_sz - APM_MODULE_PARAM_DATA_SIZE;
+	fs_cfg->frame_size_factor = 1;
+	p += fs_sz;
+
+	intf_cfg = p;
+	param_data = &intf_cfg->param_data;
+	param_data->module_instance_id = module->instance_id;
+	param_data->error_code = 0;
+	param_data->param_id = PARAM_ID_SLIMBUS_CONFIG;
+	param_data->param_size = sizeof(intf_cfg->cfg);
+
+	intf_cfg->cfg.slimbus_dev_id = module->hw_interface_type;
+	memset(intf_cfg->cfg.shared_channel_mapping, AR_SLIMBUS_UNUSED_CHAN,
+	       AR_SLIMBUS_MAX_CHANNELS);
+	if (module->hw_interface_idx)
+		shared_chan = (u8)module->hw_interface_idx;
+	else if (module->module_id == MODULE_ID_SLIMBUS_SINK)
+		shared_chan = AR_SLIMBUS_BT_SCO_RX_CHAN;
+	else
+		shared_chan = AR_SLIMBUS_BT_SCO_TX_CHAN;
+	intf_cfg->cfg.shared_channel_mapping[0] = shared_chan;
 
 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
 }
@@ -2219,6 +2291,10 @@ int audioreach_set_media_format(struct q6apm_graph *graph,
 	case MODULE_ID_CODEC_DMA_SINK:
 	case MODULE_ID_CODEC_DMA_SOURCE:
 		rc = audioreach_codec_dma_set_media_format(graph, module, cfg);
+		break;
+	case MODULE_ID_SLIMBUS_SINK:
+	case MODULE_ID_SLIMBUS_SOURCE:
+		rc = audioreach_slimbus_set_media_format(graph, module, cfg);
 		break;
 	case MODULE_ID_SAL:
 		rc = audioreach_sal_set_media_format(graph, module, cfg);

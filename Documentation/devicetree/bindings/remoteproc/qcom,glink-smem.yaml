@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/remoteproc/qcom,glink-smem.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Standalone G-Link SMEM Transport
+
+maintainers:
+  - Bjorn Andersson <bjorn.andersson@linaro.org>
+
+description:
+  Qualcomm standalone G-Link over SMEM transport node for firmware-booted
+  subsystems (such as SPSS) that expose an SMEM GLINK edge directly without
+  a Linux remoteproc parent node.
+
+properties:
+  compatible:
+    const: qcom,glink-smem
+
+  interrupts:
+    maxItems: 1
+
+  label:
+    description:
+      Name of the edge, used for debugging and identification purposes.
+
+  mboxes:
+    maxItems: 1
+
+  qcom,remote-pid:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      SMEM host ID of the remote subsystem for this GLINK edge.
+
+required:
+  - compatible
+  - interrupts
+  - label
+  - mboxes
+  - qcom,remote-pid
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/mailbox/qcom-ipcc.h>
+
+    spss-glink {
+        compatible = "qcom,glink-smem";
+        interrupts-extended = <&ipcc IPCC_MPROC_SPSS
+                                     IPCC_MPROC_SIGNAL_GLINK_QMP
+                                     IRQ_TYPE_EDGE_RISING>;
+        mboxes = <&ipcc IPCC_MPROC_SPSS
+                        IPCC_MPROC_SIGNAL_GLINK_QMP>;
+
+        label = "spss";
+        qcom,remote-pid = <8>;
+    };

@@ -110,6 +110,7 @@ static const struct qcom_clk_ref_desc * const tcsr_cc_glymur_clk_descs[] = {
 	[TCSR_EDP_CLKREF_EN] = &(const struct qcom_clk_ref_desc) {
 		.name = "tcsr_edp_clkref_en",
 		.offset = 0x60,
+		.flags = CLK_IGNORE_UNUSED,
 		.regulator_names = glymur_tcsr_tx1_rpt0_rx0_regulators,
 		.num_regulators = ARRAY_SIZE(glymur_tcsr_tx1_rpt0_rx0_regulators),
 	},
@@ -191,6 +192,7 @@ static const struct qcom_clk_ref_desc * const tcsr_cc_mahua_clk_descs[] = {
 	[TCSR_EDP_CLKREF_EN] = &(const struct qcom_clk_ref_desc) {
 		.name = "tcsr_edp_clkref_en",
 		.offset = 0x60,
+		.flags = CLK_IGNORE_UNUSED,
 		.regulator_names = mahua_tcsr_tx1_rpt0_rx0_regulators,
 		.num_regulators = ARRAY_SIZE(mahua_tcsr_tx1_rpt0_rx0_regulators),
 	},

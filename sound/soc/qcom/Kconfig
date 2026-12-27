@@ -132,6 +132,15 @@ config SND_SOC_QDSP6_PRM
 config SND_SOC_QCOM_OFFLOAD_UTILS
 	tristate
 
+config SND_SOC_QDSP6_BT_CP
+	tristate "Qualcomm QDSP6 Bluetooth co-processor GLINK control"
+	depends on RPMSG
+	help
+	  Adds support for the Qualcomm ADSP bt_cp_ctrl RPMSG/GLINK control
+	  channel used to coordinate Bluetooth HFP/SCO and A2DP/LE Audio
+	  hardware offload streams between the host, Bluetooth controller,
+	  and Audio DSP.
+
 config SND_SOC_QDSP6_USB
     tristate "SoC ALSA USB offloading backing for QDSP6"
     depends on SND_SOC_USB

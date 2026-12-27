@@ -22,6 +22,8 @@ struct xhci_plat_priv {
 	int (*suspend_quirk)(struct usb_hcd *);
 	int (*resume_quirk)(struct usb_hcd *);
 	int (*post_resume_quirk)(struct usb_hcd *);
+	/* Platform report of a root port's USB4 tunnel state (optional). */
+	enum usb_link_tunnel_mode (*tunnel_mode)(struct usb_hcd *, unsigned int port);
 };
 
 #define hcd_to_xhci_priv(h) ((struct xhci_plat_priv *)hcd_to_xhci(h)->priv)

@@ -7,6 +7,8 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <media/v4l2-cci.h>
@@ -389,6 +391,11 @@ struct ov02c10 {
 	/* MIPI lane info */
 	u32 link_freq_index;
 	u8 mipi_lanes;
+
+	/* Always-On Sensing (AON) proxy power coordination */
+	struct mutex aon_lock;
+	bool aon_power;
+	bool streaming;
 };
 
 static inline struct ov02c10 *to_ov02c10(struct v4l2_subdev *subdev)
@@ -590,9 +597,21 @@ static int ov02c10_enable_streams(struct v4l2_subdev *sd,
 	const struct reg_sequence *reg_sequence;
 	int ret, sequence_length;
 
+	mutex_lock(&ov02c10->aon_lock);
+	if (ov02c10->aon_power) {
+		mutex_unlock(&ov02c10->aon_lock);
+		return -EBUSY;
+	}
+	ov02c10->streaming = true;
+	mutex_unlock(&ov02c10->aon_lock);
+
 	ret = pm_runtime_resume_and_get(ov02c10->dev);
-	if (ret)
+	if (ret) {
+		mutex_lock(&ov02c10->aon_lock);
+		ov02c10->streaming = false;
+		mutex_unlock(&ov02c10->aon_lock);
 		return ret;
+	}
 
 	reg_sequence = mode->reg_sequence;
 	sequence_length = mode->sequence_length;
@@ -618,8 +637,12 @@ static int ov02c10_enable_streams(struct v4l2_subdev *sd,
 
 	ret = cci_write(ov02c10->regmap, OV02C10_REG_STREAM_CONTROL, 1, NULL);
 out:
-	if (ret)
+	if (ret) {
 		pm_runtime_put(ov02c10->dev);
+		mutex_lock(&ov02c10->aon_lock);
+		ov02c10->streaming = false;
+		mutex_unlock(&ov02c10->aon_lock);
+	}
 
 	return ret;
 }
@@ -632,6 +655,10 @@ static int ov02c10_disable_streams(struct v4l2_subdev *sd,
 
 	cci_write(ov02c10->regmap, OV02C10_REG_STREAM_CONTROL, 0, NULL);
 	pm_runtime_put(ov02c10->dev);
+
+	mutex_lock(&ov02c10->aon_lock);
+	ov02c10->streaming = false;
+	mutex_unlock(&ov02c10->aon_lock);
 
 	return 0;
 }
@@ -676,6 +703,13 @@ static int ov02c10_power_on(struct device *dev)
 	struct ov02c10 *ov02c10 = to_ov02c10(sd);
 	int ret;
 
+	mutex_lock(&ov02c10->aon_lock);
+	if (ov02c10->aon_power) {
+		mutex_unlock(&ov02c10->aon_lock);
+		return -EBUSY;
+	}
+	mutex_unlock(&ov02c10->aon_lock);
+
 	ret = clk_prepare_enable(ov02c10->img_clk);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable imaging clock: %d", ret);
@@ -699,6 +733,99 @@ static int ov02c10_power_on(struct device *dev)
 
 	return 0;
 }
+
+static int ov02c10_set_aon_power_locked(struct ov02c10 *ov02c10, bool enable)
+{
+	int ret;
+
+	if (enable == ov02c10->aon_power)
+		return 0;
+
+	if (enable) {
+		if (ov02c10->streaming ||
+		    !pm_runtime_status_suspended(ov02c10->dev))
+			return -EBUSY;
+
+		ret = regulator_bulk_enable(ARRAY_SIZE(ov02c10_supply_names),
+					    ov02c10->supplies);
+		if (ret < 0) {
+			dev_err(ov02c10->dev,
+				"failed to enable AON regulators: %d\n", ret);
+			return ret;
+		}
+
+		if (ov02c10->reset) {
+			usleep_range(2000, 2200);
+			gpiod_set_value_cansleep(ov02c10->reset, 0);
+			usleep_range(5000, 5100);
+		}
+
+		ret = pinctrl_pm_select_sleep_state(ov02c10->dev);
+		if (ret < 0) {
+			dev_err(ov02c10->dev,
+				"failed to select AON pinctrl state: %d\n", ret);
+			gpiod_set_value_cansleep(ov02c10->reset, 1);
+			regulator_bulk_disable(ARRAY_SIZE(ov02c10_supply_names),
+					       ov02c10->supplies);
+			return ret;
+		}
+
+		ov02c10->aon_power = true;
+	} else {
+		pinctrl_pm_select_default_state(ov02c10->dev);
+		gpiod_set_value_cansleep(ov02c10->reset, 1);
+		regulator_bulk_disable(ARRAY_SIZE(ov02c10_supply_names),
+				       ov02c10->supplies);
+		ov02c10->aon_power = false;
+	}
+
+	return 0;
+}
+
+static ssize_t aon_power_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct ov02c10 *ov02c10 = to_ov02c10(sd);
+	bool enabled;
+
+	mutex_lock(&ov02c10->aon_lock);
+	enabled = ov02c10->aon_power;
+	mutex_unlock(&ov02c10->aon_lock);
+
+	return sysfs_emit(buf, "%u\n", enabled);
+}
+
+static ssize_t aon_power_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct ov02c10 *ov02c10 = to_ov02c10(sd);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ov02c10->aon_lock);
+	ret = ov02c10_set_aon_power_locked(ov02c10, enable);
+	mutex_unlock(&ov02c10->aon_lock);
+
+	return ret ? ret : count;
+}
+
+static DEVICE_ATTR_RW(aon_power);
+
+static struct attribute *ov02c10_aon_attrs[] = {
+	&dev_attr_aon_power.attr,
+	NULL,
+};
+
+static const struct attribute_group ov02c10_aon_attr_group = {
+	.attrs = ov02c10_aon_attrs,
+};
 
 static int ov02c10_set_format(struct v4l2_subdev *sd,
 			      const struct v4l2_subdev_client_info *ci,
@@ -864,6 +991,11 @@ static void ov02c10_remove(struct i2c_client *client)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct ov02c10 *ov02c10 = to_ov02c10(sd);
 
+	mutex_lock(&ov02c10->aon_lock);
+	if (ov02c10->aon_power)
+		ov02c10_set_aon_power_locked(ov02c10, false);
+	mutex_unlock(&ov02c10->aon_lock);
+
 	v4l2_async_unregister_subdev(sd);
 	v4l2_subdev_cleanup(sd);
 	media_entity_cleanup(&sd->entity);
@@ -886,6 +1018,7 @@ static int ov02c10_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ov02c10->dev = &client->dev;
+	mutex_init(&ov02c10->aon_lock);
 
 	ov02c10->img_clk = devm_v4l2_sensor_clk_get(ov02c10->dev, NULL);
 	if (IS_ERR(ov02c10->img_clk))
@@ -956,6 +1089,14 @@ static int ov02c10_probe(struct i2c_client *client)
 	if (ret < 0) {
 		dev_err(ov02c10->dev, "failed to register V4L2 subdev: %d",
 			ret);
+		goto probe_error_v4l2_subdev_cleanup;
+	}
+
+	ret = devm_device_add_group(ov02c10->dev, &ov02c10_aon_attr_group);
+	if (ret < 0) {
+		dev_err(ov02c10->dev, "failed to add aon_power sysfs: %d\n",
+			ret);
+		v4l2_async_unregister_subdev(&ov02c10->sd);
 		goto probe_error_v4l2_subdev_cleanup;
 	}
 

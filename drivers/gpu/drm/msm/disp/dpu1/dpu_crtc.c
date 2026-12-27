@@ -11,8 +11,11 @@
 #include <linux/debugfs.h>
 #include <linux/ktime.h>
 #include <linux/bits.h>
+#include <linux/mutex.h>
+#include <linux/uaccess.h>
 
 #include <drm/drm_atomic.h>
+#include <drm/drm_managed.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_color_mgmt.h>
 #include <drm/drm_crtc.h>
@@ -867,16 +870,35 @@ static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
 static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 {
 	struct drm_crtc_state *state = crtc->state;
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 	struct dpu_crtc_mixer *mixer = cstate->mixers;
 	struct dpu_hw_pcc_cfg cfg;
 	struct dpu_hw_gc_lut *gc_lut;
+	struct dpu_hw_ltm_cfg *ltm_cfg = NULL;
 	struct dpu_hw_ctl *ctl;
 	struct dpu_hw_dspp *dspp;
+	bool needs_modeset = drm_atomic_crtc_needs_modeset(state);
+	bool update_ltm = false;
 	int i;
 
+	mutex_lock(&dpu_crtc->ltm_lock);
+	if (dpu_crtc->ltm_vlut && (dpu_crtc->ltm_dirty || needs_modeset)) {
+		update_ltm = true;
+		if (dpu_crtc->ltm_enabled) {
+			ltm_cfg = kzalloc_obj(*ltm_cfg);
+			if (ltm_cfg)
+				memcpy(ltm_cfg->vlut, dpu_crtc->ltm_vlut,
+				       sizeof(ltm_cfg->vlut));
+			else
+				update_ltm = false;
+		}
+		if (update_ltm)
+			dpu_crtc->ltm_dirty = false;
+	}
+	mutex_unlock(&dpu_crtc->ltm_lock);
 
-	if (!state->color_mgmt_changed && !drm_atomic_crtc_needs_modeset(state))
+	if (!state->color_mgmt_changed && !needs_modeset && !update_ltm)
 		return;
 
 	for (i = 0; i < cstate->num_mixers; i++) {
@@ -886,7 +908,8 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 		if (!dspp)
 			continue;
 
-		if (dspp->ops.setup_pcc) {
+		if ((state->color_mgmt_changed || needs_modeset) &&
+		    dspp->ops.setup_pcc) {
 			if (!state->ctm) {
 				dspp->ops.setup_pcc(dspp, NULL);
 			} else {
@@ -899,7 +922,8 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 				mixer[i].hw_dspp->idx, DPU_DSPP_PCC);
 		}
 
-		if (dspp->ops.setup_gc) {
+		if ((state->color_mgmt_changed || needs_modeset) &&
+		    dspp->ops.setup_gc) {
 			if (!state->gamma_lut) {
 				dspp->ops.setup_gc(dspp, NULL);
 			} else {
@@ -915,7 +939,22 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 			ctl->ops.update_pending_flush_dspp(ctl,
 				mixer[i].hw_dspp->idx, DPU_DSPP_GC);
 		}
+
+		if (update_ltm && dspp->ops.setup_ltm) {
+			if (ltm_cfg) {
+				ltm_cfg->width = drm_rect_width(&cstate->lm_bounds[i]);
+				ltm_cfg->height = drm_rect_height(&cstate->lm_bounds[i]);
+				dspp->ops.setup_ltm(dspp, ltm_cfg);
+			} else {
+				dspp->ops.setup_ltm(dspp, NULL);
+			}
+
+			ctl->ops.update_pending_flush_dspp(ctl,
+				mixer[i].hw_dspp->idx, DPU_DSPP_LTM);
+		}
 	}
+
+	kfree(ltm_cfg);
 }
 
 static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
@@ -1604,7 +1643,8 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	 * LUT put on or taken off later needs no modeset (which blanks the
 	 * panel). Without free ones they go without, unless color is wanted now.
 	 */
-	color = crtc_state->ctm || crtc_state->gamma_lut;
+	color = crtc_state->ctm || crtc_state->gamma_lut ||
+		to_dpu_crtc(crtc)->ltm_enabled || to_dpu_crtc(crtc)->ltm_dirty;
 	topology = dpu_crtc_get_topology(crtc, dpu_kms, crtc_state,
 					 dpu_kms->catalog->dspp_count > 0);
 	ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
@@ -2011,6 +2051,145 @@ static int dpu_crtc_debugfs_state_show(struct seq_file *s, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(dpu_crtc_debugfs_state);
 
+static int dpu_crtc_ltm_commit(struct drm_crtc *crtc)
+{
+	struct drm_device *dev = crtc->dev;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_commit *state;
+	struct drm_crtc_state *crtc_state;
+	int ret;
+
+	drm_modeset_acquire_init(&ctx, 0);
+retry:
+	state = drm_atomic_commit_alloc(dev);
+	if (!state) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	state->acquire_ctx = &ctx;
+
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	if (IS_ERR(crtc_state)) {
+		ret = PTR_ERR(crtc_state);
+		goto fail;
+	}
+
+	if (!crtc_state->enable || !crtc_state->active) {
+		ret = 0;
+		goto fail;
+	}
+
+	crtc_state->color_mgmt_changed = true;
+	ret = drm_atomic_commit(state);
+
+fail:
+	if (ret == -EDEADLK) {
+		drm_atomic_commit_clear(state);
+		drm_atomic_commit_put(state);
+		drm_modeset_backoff(&ctx);
+		goto retry;
+	}
+	drm_atomic_commit_put(state);
+out:
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+	return ret;
+}
+
+static int dpu_crtc_debugfs_ltm_show(struct seq_file *s, void *v)
+{
+	struct drm_crtc *crtc = s->private;
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+	struct dpu_crtc_state *cstate;
+	int i;
+
+	mutex_lock(&dpu_crtc->ltm_lock);
+	seq_printf(s, "enabled: %u\n", dpu_crtc->ltm_enabled);
+	seq_printf(s, "dirty: %u\n", dpu_crtc->ltm_dirty);
+	seq_printf(s, "vlut_entries: %u\n", DPU_LTM_VLUT_SIZE);
+	mutex_unlock(&dpu_crtc->ltm_lock);
+
+	drm_modeset_lock(&crtc->mutex, NULL);
+	cstate = to_dpu_crtc_state(crtc->state);
+	seq_printf(s, "num_mixers: %u\n", cstate->num_mixers);
+	for (i = 0; i < cstate->num_mixers; i++) {
+		struct dpu_hw_dspp *dspp = cstate->mixers[i].hw_dspp;
+
+		seq_printf(s, "mixer[%d]: dspp=%d has_ltm=%u lm=%dx%d\n",
+			   i, dspp ? dspp->idx : -1,
+			   dspp && dspp->ops.setup_ltm ? 1 : 0,
+			   drm_rect_width(&cstate->lm_bounds[i]),
+			   drm_rect_height(&cstate->lm_bounds[i]));
+	}
+	drm_modeset_unlock(&crtc->mutex);
+
+	return 0;
+}
+
+static int dpu_crtc_debugfs_ltm_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, dpu_crtc_debugfs_ltm_show, inode->i_private);
+}
+
+static ssize_t dpu_crtc_debugfs_ltm_write(struct file *file,
+					  const char __user *ubuf,
+					  size_t count, loff_t *ppos)
+{
+	struct seq_file *s = file->private_data;
+	struct drm_crtc *crtc = s->private;
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+	const size_t vlut_bytes = DPU_LTM_VLUT_SIZE * sizeof(u32);
+	int ret;
+
+	if (!dpu_crtc->ltm_vlut)
+		return -ENODEV;
+
+	if (count <= 8) {
+		char cmd[9] = { 0 };
+
+		if (copy_from_user(cmd, ubuf, count))
+			return -EFAULT;
+		strim(cmd);
+		if (strcmp(cmd, "off") && strcmp(cmd, "0"))
+			return -EINVAL;
+
+		mutex_lock(&dpu_crtc->ltm_lock);
+		dpu_crtc->ltm_enabled = false;
+		dpu_crtc->ltm_dirty = true;
+		mutex_unlock(&dpu_crtc->ltm_lock);
+	} else if (count == vlut_bytes) {
+		u32 *tmp;
+
+		tmp = memdup_user(ubuf, vlut_bytes);
+		if (IS_ERR(tmp))
+			return PTR_ERR(tmp);
+
+		mutex_lock(&dpu_crtc->ltm_lock);
+		memcpy(dpu_crtc->ltm_vlut, tmp, vlut_bytes);
+		dpu_crtc->ltm_enabled = true;
+		dpu_crtc->ltm_dirty = true;
+		mutex_unlock(&dpu_crtc->ltm_lock);
+		kfree(tmp);
+	} else {
+		return -EINVAL;
+	}
+
+	ret = dpu_crtc_ltm_commit(crtc);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations dpu_crtc_debugfs_ltm_fops = {
+	.owner = THIS_MODULE,
+	.open = dpu_crtc_debugfs_ltm_open,
+	.read = seq_read,
+	.write = dpu_crtc_debugfs_ltm_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static int _dpu_crtc_init_debugfs(struct drm_crtc *crtc)
 {
 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
@@ -2022,6 +2201,11 @@ static int _dpu_crtc_init_debugfs(struct drm_crtc *crtc)
 			crtc->debugfs_entry,
 			&dpu_crtc->base,
 			&dpu_crtc_debugfs_state_fops);
+	if (dpu_crtc->ltm_vlut)
+		debugfs_create_file("ltm_vlut", 0600,
+				crtc->debugfs_entry,
+				&dpu_crtc->base,
+				&dpu_crtc_debugfs_ltm_fops);
 
 	return 0;
 }
@@ -2093,6 +2277,7 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 	crtc->dev = dev;
 
 	spin_lock_init(&dpu_crtc->spin_lock);
+	mutex_init(&dpu_crtc->ltm_lock);
 	atomic_set(&dpu_crtc->frame_pending, 0);
 
 	init_completion(&dpu_crtc->frame_done_comp);
@@ -2117,6 +2302,15 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 			drm_crtc_enable_color_mgmt(crtc, 0, true, DPU_GAMMA_LUT_SIZE);
 		} else {
 			drm_crtc_enable_color_mgmt(crtc, 0, true, 0);
+		}
+
+		if (dspp->ltm_base) {
+			dpu_crtc->ltm_vlut = drmm_kcalloc(dev,
+							  DPU_LTM_VLUT_SIZE,
+							  sizeof(u32),
+							  GFP_KERNEL);
+			if (!dpu_crtc->ltm_vlut)
+				return ERR_PTR(-ENOMEM);
 		}
 	}
 

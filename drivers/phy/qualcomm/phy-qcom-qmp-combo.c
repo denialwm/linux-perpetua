@@ -119,6 +119,7 @@ enum qphy_reg_layout {
 
 	QPHY_AON_TOGGLE_ENABLE,
 	QPHY_DP_AON_TOGGLE_ENABLE,
+	QPHY_USB4_AON_TOGGLE_ENABLE,
 	/* Keep last to ensure regs_layout arrays are properly initialized */
 	QPHY_LAYOUT_SIZE
 };
@@ -322,8 +323,10 @@ static const unsigned int qmp_v8_n3_usb43dpphy_regs_layout[QPHY_LAYOUT_SIZE] = {
 	[QPHY_PCS_LFPS_RXTERM_IRQ_CLEAR]	= QPHY_V8_PCS_USB_LFPS_RXTERM_IRQ_CLEAR,
 
 	[QPHY_PCS_CLAMP_ENABLE]			= QPHY_V8_PCS_AON_USB3_AON_CLAMP_ENABLE,
+	[QPHY_PCS_USB4_CLAMP_ENABLE]		= QPHY_V8_PCS_AON_USB4_AON_CLAMP_ENABLE,
 	[QPHY_AON_TOGGLE_ENABLE]		= QPHY_V8_PCS_AON_USB3_AON_TOGGLE_ENABLE,
 	[QPHY_DP_AON_TOGGLE_ENABLE]		= QPHY_V8_PCS_AON_DP_AON_TOGGLE_ENABLE,
+	[QPHY_USB4_AON_TOGGLE_ENABLE]		= QPHY_V8_PCS_AON_USB4_AON_TOGGLE_ENABLE,
 
 	[QPHY_COM_RESETSM_CNTRL]		= QSERDES_V8_COM_RESETSM_CNTRL,
 	[QPHY_COM_C_READY_STATUS]		= QSERDES_V8_COM_C_READY_STATUS,
@@ -2559,6 +2562,7 @@ struct qmp_phy_cfg {
 	void (*configure_dp_tx)(struct qmp_combo *qmp);
 	int (*calibrate_dp_phy)(struct qmp_combo *qmp);
 	void (*dp_aux_init)(struct qmp_combo *qmp);
+	int (*configure_usb4_phy)(struct qmp_combo *qmp);
 
 	/* USB4 specifics */
 	const struct qmp_phy_init_tbl *usb4_serdes_tbl;
@@ -2616,6 +2620,8 @@ struct qmp_combo {
 
 	void __iomem *usb4_serdes;
 	void __iomem *usb4_pcs;
+	void __iomem *usb4_dp_aux;
+	u32 usb4_rx_eq;
 
 	struct clk *pipe_clk;
 	struct clk_bulk_data *clks;
@@ -2626,7 +2632,10 @@ struct qmp_combo {
 
 	struct mutex phy_mutex;
 	int init_count;
+	bool com_powered_on;
 	enum qmpphy_mode qmpphy_mode;
+	enum qmpphy_mode typec_mode;
+	bool typec_mode_pending;
 
 	struct phy *usb_phy;
 	enum phy_mode phy_mode;
@@ -2665,6 +2674,7 @@ static int qmp_v4_configure_dp_phy(struct qmp_combo *qmp);
 static void qmp_v8_dp_aux_init(struct qmp_combo *qmp);
 static int qmp_v8_configure_dp_clocks(struct qmp_combo *qmp);
 static int qmp_v8_configure_dp_phy(struct qmp_combo *qmp);
+static int qmp_v8_configure_usb4_phy(struct qmp_combo *qmp);
 
 /* list of clocks required by phy */
 static const char * const qmp_combo_phy_clk_l[] = {
@@ -2773,6 +2783,8 @@ static const struct qmp_combo_offsets qmp_combo_usb43dp_offsets_v8 = {
 	.dp_dp_phy	= 0x2400,
 	.txa		= 0x4000,
 	.txb		= 0x5000,
+	.usb4_serdes	= 0x3000,
+	.usb4_pcs	= 0x3800,
 };
 
 static const struct qmp_phy_cfg sar2130p_usb3dpphy_cfg = {
@@ -3423,6 +3435,7 @@ static const struct qmp_phy_cfg glymur_usb3dpphy_cfg = {
 	.configure_dp_tx	= qmp_v4_configure_dp_tx,
 	.configure_dp_clocks	= qmp_v8_configure_dp_clocks,
 	.configure_dp_phy	= qmp_v8_configure_dp_phy,
+	.configure_usb4_phy	= qmp_v8_configure_usb4_phy,
 
 	.regs			= qmp_v8_n3_usb43dpphy_regs_layout,
 	.reset_list		= msm8996_usb3phy_reset_l,
@@ -4069,7 +4082,9 @@ static int qmp_combo_dp_configure(struct phy *phy, union phy_configure_opts *opt
 
 	memcpy(&qmp->dp_opts, dp_opts, sizeof(*dp_opts));
 	if (qmp->dp_opts.set_voltages) {
-		cfg->configure_dp_tx(qmp);
+		/* USB4 owns the physical lanes; DP uses only its PLL. */
+		if (qmp->qmpphy_mode != QMPPHY_MODE_USB4)
+			cfg->configure_dp_tx(qmp);
 		qmp->dp_opts.set_voltages = 0;
 	}
 
@@ -4086,7 +4101,7 @@ static int qmp_combo_dp_calibrate(struct phy *phy)
 
 	mutex_lock(&qmp->phy_mutex);
 
-	if (cfg->calibrate_dp_phy)
+	if (qmp->qmpphy_mode != QMPPHY_MODE_USB4 && cfg->calibrate_dp_phy)
 		ret = cfg->calibrate_dp_phy(qmp);
 
 	mutex_unlock(&qmp->phy_mutex);
@@ -4103,9 +4118,9 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
 	void __iomem *com = qmp->com;
 	void __iomem *aon_toggle;
 	int ret;
-	u32 val;
+	u32 val, usb4_mode = USB4_MODE;
 
-	if (!force && qmp->init_count++)
+	if (!force && qmp->init_count++ && qmp->com_powered_on)
 		return 0;
 
 	if (qmp->aon_toggle)
@@ -4115,11 +4130,13 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
 
 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
 		pcs = qmp->usb4_pcs;
+		usb4_mode |= readl(com + QPHY_V3_DP_COM_PHY_MODE_CTRL) &
+			     DP_TUNNELING_CLOCK_GEN_EN;
 
 		qphy_setbits(pcs_aon, cfg->regs[QPHY_PCS_USB4_CLAMP_ENABLE], CLAMP_EN);
 
 		/* Do not disturb the DP PLL in case there's an active DP tunnel */
-		if (readl(com + QPHY_V3_DP_COM_RESET_OVRD_CTRL) & DP_TUNNELING_CLOCK_GEN_EN)
+		if (usb4_mode & DP_TUNNELING_CLOCK_GEN_EN)
 			dp_reset_val &= ~SW_DPPHY_RESET_MUX;
 	}
 
@@ -4206,7 +4223,7 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
 				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
 		break;
 	case QMPPHY_MODE_USB4:
-		writel(USB4_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+		writel(usb4_mode, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
 
 		/* bring both QMP USB and QMP DP PHYs PCS block out of reset */
 		/*
@@ -4224,6 +4241,8 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
 
 	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
 			SW_PWRDN);
+
+	qmp->com_powered_on = true;
 
 	return 0;
 
@@ -4245,6 +4264,10 @@ static int qmp_combo_com_exit(struct qmp_combo *qmp, bool force)
 
 	if (!force && --qmp->init_count)
 		return 0;
+
+	if (!qmp->com_powered_on)
+		return 0;
+	qmp->com_powered_on = false;
 
 	reset_control_bulk_assert(cfg->num_resets, qmp->resets);
 
@@ -4298,8 +4321,38 @@ static int qmp_combo_dp_power_on(struct phy *phy)
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
 	void __iomem *tx = qmp->dp_tx;
 	void __iomem *tx2 = qmp->dp_tx2;
+	int ret;
 
 	mutex_lock(&qmp->phy_mutex);
+
+	/*
+	 * DisplayPort tunneling bring-up: while the PHY is in USB4 mode the
+	 * lanes belong to the router, and the DP block only has to run its
+	 * PLL and clock generation for the router's DP IN adapter. Skip every
+	 * lane write and keep the DP PLL bit that qmp_combo_com_init()
+	 * preserves across USB4 re-initialization.
+	 */
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
+		qphy_setbits(qmp->com, QPHY_V3_DP_COM_PHY_MODE_CTRL,
+			     DP_TUNNELING_CLOCK_GEN_EN);
+		qmp_combo_dp_serdes_init(qmp);
+		ret = cfg->configure_dp_phy(qmp);
+		if (ret)
+			dev_err(qmp->dev, "tunneled DP PLL configuration failed: %d\n", ret);
+		else
+			qmp->dp_powered_on = true;
+		dev_dbg(qmp->dev, "tunneled DP PLL: rate %u lanes %u ret %d mode_ctrl %#x\n",
+			qmp->dp_opts.link_rate, qmp->dp_opts.lanes, ret,
+			readl(qmp->com + QPHY_V3_DP_COM_PHY_MODE_CTRL));
+		mutex_unlock(&qmp->phy_mutex);
+		return ret;
+	}
+
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB3_ONLY) {
+		dev_dbg(qmp->dev, "DP power-on refused in USB3-only mode\n");
+		mutex_unlock(&qmp->phy_mutex);
+		return -ENOLINK;
+	}
 
 	qmp_combo_dp_serdes_init(qmp);
 
@@ -4326,13 +4379,131 @@ static int qmp_combo_dp_power_off(struct phy *phy)
 	mutex_lock(&qmp->phy_mutex);
 
 	/* Assert DP PHY power down */
-	writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
+	if (qmp->com_powered_on)
+		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
+
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4 && qmp->com_powered_on)
+		qphy_clrbits(qmp->com, QPHY_V3_DP_COM_PHY_MODE_CTRL,
+			     DP_TUNNELING_CLOCK_GEN_EN);
 
 	qmp->dp_powered_on = false;
 
 	mutex_unlock(&qmp->phy_mutex);
 
 	return 0;
+}
+
+#include "phy-qcom-qmp-glymur-usb4-tables.h"
+
+/* Status bit use established by the Glymur driver, not the USB3 PCS layout. */
+#define QPHY_V8_USB4_PCS_STATUS_1C	0x1c
+#define QPHY_V8_USB4_IVCM_RECALIBRATE	GENMASK(2, 1)
+#define QPHY_V8_USB4_IVCM_RESULT_MASK	GENMASK(5, 0)
+#define QPHY_V8_USB4_IVCM_EXPECTED	0x20
+/* Shared USB4 DP producer/AUX block offsets/values recovered from the Windows driver. */
+#define QMP_USB4_DP_AUX_MODE		0x1c
+#define QMP_USB4_DP_AUX_CFG1		0x24
+#define QMP_USB4_DP_AUX_CFG1_VAL	0x4e
+
+static int qmp_v8_usb4_wait_ready(struct qmp_combo *qmp)
+{
+	u32 status;
+
+	return readl_poll_timeout(qmp->usb4_pcs + qmp->cfg->regs[QPHY_PCS_STATUS],
+				  status, !(status & PHYSTATUS), 1000,
+				  PHY_INIT_COMPLETE_TIMEOUT);
+}
+
+static int qmp_v8_usb4_calibrate(struct qmp_combo *qmp)
+{
+	void __iomem *pcs = qmp->usb4_pcs;
+	u32 lane_a, lane_b;
+	int attempt, ret;
+
+	usleep_range(100, 110);
+	if (!(readl(pcs + QPHY_V8_USB4_PCS_STATUS_1C) &
+	      QPHY_V8_USB4_IVCM_RECALIBRATE))
+		return 0;
+
+	writel(0x22, qmp->tx + QSERDES_V8_LALB_RX_IVCM_CAL_CTRL1);
+	writel(0x22, qmp->tx2 + QSERDES_V8_LALB_RX_IVCM_CAL_CTRL1);
+
+	ret = -EIO;
+	for (attempt = 0; attempt < 2; attempt++) {
+		writel(SW_RESET, pcs + qmp->cfg->regs[QPHY_SW_RESET]);
+		udelay(1);
+		writel(0, pcs + qmp->cfg->regs[QPHY_SW_RESET]);
+
+		ret = qmp_v8_usb4_wait_ready(qmp);
+		if (ret)
+			break;
+
+		lane_a = readl(qmp->tx + QSERDES_V8_LALB_IVCM_CAL_STATUS);
+		lane_b = readl(qmp->tx2 + QSERDES_V8_LALB_IVCM_CAL_STATUS);
+		if ((lane_a & QPHY_V8_USB4_IVCM_RESULT_MASK) == QPHY_V8_USB4_IVCM_EXPECTED &&
+		    (lane_b & QPHY_V8_USB4_IVCM_RESULT_MASK) == QPHY_V8_USB4_IVCM_EXPECTED)
+			break;
+		ret = -EIO;
+	}
+
+	writel(0, qmp->tx + QSERDES_V8_LALB_RX_IVCM_CAL_CTRL1);
+	writel(0, qmp->tx2 + QSERDES_V8_LALB_RX_IVCM_CAL_CTRL1);
+	return ret;
+}
+
+static int qmp_v8_configure_usb4_phy(struct qmp_combo *qmp)
+{
+	const struct qmp_phy_init_tbl *table;
+	unsigned int count;
+	u32 tunnel_clock;
+	int ret;
+
+	if (qmp->usb4_rx_eq > 0xff)
+		return -EINVAL;
+
+	switch (qmp->usb4_phy_submode) {
+	case PHY_SUBMODE_USB4:
+		table = glymur_usb4_init_tbl;
+		count = ARRAY_SIZE(glymur_usb4_init_tbl);
+		break;
+	case PHY_SUBMODE_TBT3:
+		table = glymur_tbt3_init_tbl;
+		count = ARRAY_SIZE(glymur_tbt3_init_tbl);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (qmp->usb4_dp_aux) {
+		writel(0, qmp->usb4_dp_aux + QMP_USB4_DP_AUX_MODE);
+		writel(QMP_USB4_DP_AUX_CFG1_VAL, qmp->usb4_dp_aux + QMP_USB4_DP_AUX_CFG1);
+	}
+
+	/* Clock and regulator ownership remains with qmp_combo_com_init(). */
+	tunnel_clock = readl(qmp->com + QPHY_V3_DP_COM_PHY_MODE_CTRL) &
+		       DP_TUNNELING_CLOCK_GEN_EN;
+	writel(SW_RESET, qmp->com + QPHY_V3_DP_COM_SW_RESET);
+	writel(SW_RESET, qmp->pcs + qmp->cfg->regs[QPHY_SW_RESET]);
+
+	/* First record preserves the DP tunnel clock bit; retain all other order. */
+	writel(table[0].val | tunnel_clock, qmp->com + table[0].offset);
+	qmp_configure(qmp->dev, qmp->com, table + 1, count - 1);
+
+	/* Board RXEQ tuning overrides the same register on both lanes. */
+	writel(qmp->usb4_rx_eq, qmp->tx + QSERDES_V8_LALB_RX_MODE_RATE3_B4);
+	writel(qmp->usb4_rx_eq, qmp->tx2 + QSERDES_V8_LALB_RX_MODE_RATE3_B4);
+
+	writel(0, qmp->com + QPHY_V3_DP_COM_SW_RESET);
+	writel(0, qmp->usb4_pcs + qmp->cfg->regs[QPHY_SW_RESET]);
+	writel(SERDES_START | PCS_START,
+	       qmp->usb4_pcs + qmp->cfg->regs[QPHY_START_CTRL]);
+	usleep_range(1000, 1100);
+
+	ret = qmp_v8_usb4_wait_ready(qmp);
+	if (ret)
+		return ret;
+
+	return qmp_v8_usb4_calibrate(qmp);
 }
 
 static int qmp_combo_usb_power_on(struct phy *phy)
@@ -4354,6 +4525,9 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	int pcs_tbl_num, rx_tbl_num, serdes_tbl_num, tx_tbl_num;
 	unsigned int val;
 	int ret;
+
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4 && cfg->configure_usb4_phy)
+		return cfg->configure_usb4_phy(qmp);
 
 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
 		pcs = qmp->usb4_pcs;
@@ -4532,13 +4706,15 @@ static void qmp_combo_set_mode(struct qmp_combo *qmp, enum qmpphy_mode mode)
 
 static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new_mode)
 {
+	int ret;
+
 	dev_dbg(qmp->dev, "qmp_combo_reconfigure_phy: switching from qmpphy mode %d to %d\n",
 		qmp->qmpphy_mode, new_mode);
 
 	if (qmp->usb_init_count || qmp->usb4_init_count)
 		qmp_combo_usb_power_off(qmp->usb_phy);
 
-	if (qmp->dp_init_count)
+	if (qmp->dp_init_count && qmp->com_powered_on)
 		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
 
 	qmp_combo_com_exit(qmp, true);
@@ -4551,11 +4727,20 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
 	qmp_combo_set_mode(qmp, new_mode);
 
 	/* Now everything's powered down, power up the right PHYs */
-	qmp_combo_com_init(qmp, true);
+	ret = qmp_combo_com_init(qmp, true);
+	if (ret)
+		return ret;
 
+	/* First USB4 initialization is performed once by usb4_init(). */
 	if ((qmp->usb_init_count || qmp->usb4_init_count) &&
-	    new_mode != QMPPHY_MODE_DP_ONLY)
-		qmp_combo_usb_power_on(qmp->usb_phy);
+	    new_mode != QMPPHY_MODE_DP_ONLY &&
+	    (new_mode != QMPPHY_MODE_USB4 || qmp->usb4_init_count)) {
+		ret = qmp_combo_usb_power_on(qmp->usb_phy);
+		if (ret) {
+			qmp_combo_com_exit(qmp, true);
+			return ret;
+		}
+	}
 
 	if ((new_mode == QMPPHY_MODE_USB3DP || new_mode == QMPPHY_MODE_DP_ONLY) &&
 	    qmp->dp_init_count)
@@ -4567,9 +4752,15 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
 static int qmp_combo_usb4_init(struct phy *phy)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
-	int ret;
+	enum qmpphy_mode old_mode;
+	int restore_ret, ret;
 
 	guard(mutex)(&qmp->phy_mutex);
+	old_mode = qmp->qmpphy_mode;
+
+	if (qmp->cfg->configure_usb4_phy && qmp->usb4_rx_eq > 0xff)
+		return dev_err_probe(qmp->dev, -EINVAL,
+				     "USB4 requires qcom,usb4-rx-eq board tuning\n");
 
 	if (!qmp->p2rr2p_pipe_clk) {
 		dev_err(qmp->dev, "missing p2rr2p_pipe clock handle. Update your Device Tree.\n");
@@ -4590,18 +4781,12 @@ static int qmp_combo_usb4_init(struct phy *phy)
 
 	/* USB4 mode takes precedence to USB3(+DP), force reconfigure the PHY */
 	ret = qmp_combo_reconfigure_phy(qmp, QMPPHY_MODE_USB4);
-	if (ret) {
-		clk_disable_unprepare(qmp->p2rr2p_pipe_clk);
-		qmp_combo_com_exit(qmp, false);
-		return ret;
-	}
+	if (ret)
+		goto err_restore;
 
 	ret = qmp_combo_usb_power_on(phy);
-	if (ret) {
-		clk_disable_unprepare(qmp->p2rr2p_pipe_clk);
-		qmp_combo_com_exit(qmp, false);
-		return ret;
-	}
+	if (ret)
+		goto err_restore;
 
 	/*
 	 * Due to the SoC design, the PHY only has a single valid consumer and
@@ -4611,6 +4796,18 @@ static int qmp_combo_usb4_init(struct phy *phy)
 	WARN_ON(qmp->usb4_init_count++);
 
 	return 0;
+
+err_restore:
+	qmp_combo_com_exit(qmp, false);
+	if (qmp->init_count) {
+		restore_ret = qmp_combo_reconfigure_phy(qmp, old_mode);
+		if (restore_ret)
+			dev_err(qmp->dev, "failed to restore native PHY: %d\n", restore_ret);
+	} else {
+		qmp->qmpphy_mode = old_mode;
+	}
+	clk_disable_unprepare(qmp->p2rr2p_pipe_clk);
+	return ret;
 }
 
 static int qmp_combo_usb4_exit(struct phy *phy)
@@ -4624,17 +4821,39 @@ static int qmp_combo_usb4_exit(struct phy *phy)
 	if (ret)
 		return ret;
 
+	/*
+	 * Hand the USB4 PCS back to always-on hardware control before exiting
+	 * so native USB3 recovers cleanly after a CX power collapse.
+	 */
+	if (qmp->pcs_aon && qmp->cfg->regs[QPHY_USB4_AON_TOGGLE_ENABLE])
+		qphy_setbits(qmp->pcs_aon, qmp->cfg->regs[QPHY_USB4_AON_TOGGLE_ENABLE], 0x1);
+
 	ret = qmp_combo_com_exit(qmp, false);
 	if (ret)
 		return ret;
 
-	/*
-	 * Mark the USB4 PHY uninitialized and wait for a mux_set event to determine the correct
-	 * setting. This will always be possible because USB4 requires Type-C.
-	 */
 	qmp->usb4_init_count--;
 
 	clk_disable_unprepare(qmp->p2rr2p_pipe_clk);
+
+	if (!qmp->typec_mode_pending)
+		return 0;
+	qmp->typec_mode_pending = false;
+
+	if (!qmp->init_count) {
+		qmp->qmpphy_mode = qmp->typec_mode;
+		return 0;
+	}
+
+	if (qmp->dp_powered_on) {
+		dev_dbg(qmp->dev, "usb4_exit: DP PHY is still in use, delaying switch\n");
+		return 0;
+	}
+
+	ret = qmp_combo_reconfigure_phy(qmp, qmp->typec_mode);
+	if (ret)
+		dev_err(qmp->dev, "failed to restore Type-C mode %d: %d\n",
+			qmp->typec_mode, ret);
 
 	return 0;
 }
@@ -4750,6 +4969,9 @@ static int __maybe_unused qmp_combo_runtime_suspend(struct device *dev)
 		dev_vdbg(dev, "PHY not initialized, bailing out\n");
 		return 0;
 	}
+
+	if (!qmp->usb_phy->power_count)
+		return -EBUSY;
 
 	qmp_combo_enable_autonomous_mode(qmp);
 
@@ -5155,14 +5377,6 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	 * After the QMPPHY has been turned off through phy_exit(usb4_phy), the next mux_set
 	 * will initialize it in the right mode.
 	 */
-	if (qmp->usb4_init_count)
-		return 0;
-
-	/*
-	 * Explicitly ignore TBT/USB4 mode requests that may come if the USB4 PHY hasn't been
-	 * initialized, either due to the USB4 drivers being disabled or due to this PHY instance
-	 * lacking USB4 support.
-	 */
 	if (svid == USB_TYPEC_TBT_SID || (!state->alt && state->mode == TYPEC_MODE_USB4))
 		return 0;
 
@@ -5188,7 +5402,14 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		new_mode = QMPPHY_MODE_USB3_ONLY;
 	}
 
-	if (new_mode == qmp->qmpphy_mode) {
+	if (qmp->usb4_init_count) {
+		qmp->typec_mode = new_mode;
+		qmp->typec_mode_pending = true;
+		return 0;
+	}
+	qmp->typec_mode_pending = false;
+
+	if (new_mode == qmp->qmpphy_mode && qmp->com_powered_on) {
 		qmp_combo_set_mode(qmp, new_mode);
 		dev_dbg(qmp->dev, "typec_mux_set: same qmpphy mode, bail out\n");
 		return 0;
@@ -5418,6 +5639,17 @@ static int qmp_combo_parse_dt(struct qmp_combo *qmp)
 	qmp->usb4_serdes = base + offs->usb4_serdes;
 	qmp->usb4_pcs = base + offs->usb4_pcs;
 
+	{
+		struct resource *res;
+
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "usb4-dp-aux");
+		if (res) {
+			qmp->usb4_dp_aux = devm_ioremap(dev, res->start, resource_size(res));
+			if (!qmp->usb4_dp_aux)
+				return -ENOMEM;
+		}
+	}
+
 	ret = qmp_combo_clk_init(qmp);
 	if (ret)
 		return ret;
@@ -5432,6 +5664,15 @@ static int qmp_combo_parse_dt(struct qmp_combo *qmp)
 	if (IS_ERR(qmp->p2rr2p_pipe_clk)) {
 		return dev_err_probe(dev, PTR_ERR(qmp->p2rr2p_pipe_clk),
 				     "failed to get p2rr2p_pipe clock\n");
+	}
+
+	qmp->usb4_rx_eq = U32_MAX;
+	if (qmp->cfg->configure_usb4_phy &&
+	    of_property_present(dev->of_node, "qcom,usb4-rx-eq")) {
+		ret = of_property_read_u32(dev->of_node, "qcom,usb4-rx-eq",
+					   &qmp->usb4_rx_eq);
+		if (ret || qmp->usb4_rx_eq > 0xff)
+			return dev_err_probe(dev, -EINVAL, "invalid USB4 RXEQ tuning\n");
 	}
 
 	return 0;
@@ -5665,7 +5906,7 @@ static int qmp_combo_probe(struct platform_device *pdev)
 	phy_set_bus_width(qmp->dp_phy,
 			  qmp->qmpphy_mode == QMPPHY_MODE_USB3DP ? 2 : 4);
 
-	if (qmp->cfg->usb4_serdes_tbl) {
+	if (qmp->cfg->usb4_serdes_tbl || qmp->cfg->configure_usb4_phy) {
 		qmp->usb4_phy = devm_phy_create(dev, dev->of_node, &qmp_combo_usb4_phy_ops);
 		if (IS_ERR(qmp->usb4_phy)) {
 			ret = PTR_ERR(qmp->usb4_phy);

@@ -34,6 +34,12 @@ enum domain_type {
 	DECODER	= BIT(1),
 };
 
+enum iris_vcodec_core_id {
+	IRIS_VCODEC0 = 1,
+	IRIS_VCODEC1,
+};
+
+struct qcom_pas_context;
 struct qcom_ubwc_cfg_data;
 
 /**
@@ -42,6 +48,8 @@ struct qcom_ubwc_cfg_data;
  * @dev: reference to device structure
  * @np_dev: reference to non-pixel device structure
  * @p_dev: reference to pixel device structure
+ * @fw_dev: reference to firmware context bank device structure
+ * @pas_ctx: PAS context for authenticated firmware load and shutdown
  * @arp_dev: isolated CP_NON_PIXEL DMA device for Iris2 encoder ARP buffers
  * @reg_base: IO memory base address
  * @irq: iris irq
@@ -92,6 +100,8 @@ struct iris_core {
 	struct device				*dev;
 	struct device				*np_dev;
 	struct device				*p_dev;
+	struct device				*fw_dev;
+	struct qcom_pas_context			*pas_ctx;
 	struct device				*arp_dev;
 	void __iomem				*reg_base;
 	int					irq;

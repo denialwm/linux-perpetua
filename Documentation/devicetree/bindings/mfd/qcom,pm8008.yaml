@@ -16,7 +16,9 @@ description: |
 
 properties:
   compatible:
-    const: qcom,pm8008
+    enum:
+      - qcom,pm8008
+      - qcom,pm8010-i2c
 
   reg:
     maxItems: 1
@@ -88,17 +90,25 @@ properties:
 required:
   - compatible
   - reg
-  - vdd-l1-l2-supply
-  - vdd-l3-l4-supply
-  - vdd-l5-supply
-  - vdd-l6-supply
-  - vdd-l7-supply
-  - gpio-controller
-  - "#gpio-cells"
-  - gpio-ranges
-  - interrupt-controller
-  - "#interrupt-cells"
-  - "#thermal-sensor-cells"
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,pm8008
+    then:
+      required:
+        - vdd-l1-l2-supply
+        - vdd-l3-l4-supply
+        - vdd-l5-supply
+        - vdd-l6-supply
+        - vdd-l7-supply
+        - gpio-controller
+        - "#gpio-cells"
+        - gpio-ranges
+        - interrupt-controller
+        - "#interrupt-cells"
+        - "#thermal-sensor-cells"
 
 additionalProperties: false
 

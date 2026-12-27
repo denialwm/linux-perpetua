@@ -503,6 +503,10 @@ void tb_service_properties_changed(struct tb_service *svc);
  * @lock: Must be held during ring creation/destruction. Is acquired by
  *	  interrupt_work when dispatching interrupts to individual rings.
  * @dev: Device associated with this NHI instance
+ * @dma_dev: Device used for DMA allocations and mappings. If NULL, nhi_probe()
+ *	   uses @dev. The caller must keep this device and its DMA configuration
+ *	   valid until all users are drained and NHI teardown has completed.
+ *	   Must not change while users are active.
  * @ops: NHI specific optional ops
  * @iobase: MMIO space of the NHI
  * @tx_rings: All Tx rings available on this host controller
@@ -525,6 +529,7 @@ void tb_service_properties_changed(struct tb_service *svc);
 struct tb_nhi {
 	spinlock_t lock;
 	struct device *dev;
+	struct device *dma_dev;
 	const struct tb_nhi_ops *ops;
 	void __iomem *iobase;
 	struct tb_ring **tx_rings;
@@ -557,8 +562,9 @@ struct tb_nhi {
  * @running: Is the ring running
  * @notify_pending: Controller has not been notified about the posted
  *		    descriptors yet
- * @irq: MSI-X irq number if the ring uses MSI-X. %0 otherwise.
- * @vector: MSI-X vector number the ring uses (only set if @irq is > 0)
+ * @irq: Linux IRQ number when the ring uses a dedicated or shared interrupt
+ *	 with a message ID. %0 otherwise. The NHI callbacks own IRQ lifetime.
+ * @vector: Hardware message ID used by the ring (only set if @irq is > 0)
  * @flags: Ring specific flags
  * @e2e_tx_hop: Transmit HopID when E2E is enabled. Only applicable to
  *		RX ring. For TX ring this should be set to %0.
@@ -773,7 +779,7 @@ int tb_ring_throttling(struct tb_ring *ring, unsigned int interval_nsec);
  */
 static inline struct device *tb_ring_dma_device(struct tb_ring *ring)
 {
-	return ring->nhi->dev;
+	return ring->nhi->dma_dev;
 }
 
 bool usb4_usb3_port_match(struct device *usb4_port_dev,

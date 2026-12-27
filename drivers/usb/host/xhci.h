@@ -1658,6 +1658,8 @@ struct xhci_hcd {
 	struct xhci_port	*hw_ports;
 	struct xhci_hub		usb2_rhub;
 	struct xhci_hub		usb3_rhub;
+	/* Platform-specific USB4 tunnel state report for a root port */
+	enum usb_link_tunnel_mode (*port_tunnel_mode)(struct usb_hcd *hcd, unsigned int port);
 	/* support xHCI 1.0 spec USB2 hardware LPM */
 	unsigned		hw_lpm_support:1;
 	/* Broken Suspend flag for SNPS Suspend resume issue */

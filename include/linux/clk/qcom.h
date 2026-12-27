@@ -20,12 +20,14 @@ struct regulator_bulk_data;
  * struct qcom_clk_ref_desc - descriptor for a clkref_en gate clock
  * @name: clock name exposed to the common clock framework
  * @offset: clkref_en register offset from the block base
+ * @flags: common clock framework flags (e.g. CLK_IGNORE_UNUSED)
  * @regulator_names: optional supply names enabled while preparing the clock
  * @num_regulators: number of entries in @regulator_names
  */
 struct qcom_clk_ref_desc {
 	const char *name;
 	u32 offset;
+	unsigned long flags;
 	const char * const *regulator_names;
 	unsigned int num_regulators;
 };

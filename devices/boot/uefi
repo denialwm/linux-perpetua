@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Stages a UEFI boot bundle (kernel, external DTB, systemd-boot entry, and
+SHA256SUMS) into an output directory.
+
+Usage: devices/boot/uefi KERNEL DTB OUTPUT
+           [--title TITLE] [--options CMDLINE] [--initrd FILE]
+           [--entry-name NAME] [--kernel-name NAME] [--dtb-name NAME]
+
+KERNEL is the built arm64 EFI zboot image (vmlinuz.efi) or raw Image.
+DTB is the compiled device tree blob for the board.
+OUTPUT is a directory that receives:
+  <kernel-name>                  (default: KERNEL basename)
+  <dtb-name>                     (default: DTB basename)
+  loader/entries/<entry-name>.conf
+  SHA256SUMS
+"""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+
+DEFAULT_OPTIONS = 'root=PARTUUID=<ROOT_PARTUUID> rootfstype=btrfs rw quiet loglevel=3'
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main():
+    args = sys.argv[1:]
+    opts = {}
+    for flag in ('--title', '--options', '--initrd', '--entry-name',
+                 '--kernel-name', '--dtb-name'):
+        if flag in args:
+            at = args.index(flag)
+            if at + 1 >= len(args):
+                sys.exit(__doc__)
+            opts[flag] = args[at + 1]
+            del args[at:at + 2]
+    if len(args) != 3:
+        sys.exit(__doc__)
+
+    src_kernel, src_dtb, outdir = map(Path, args)
+    if not src_kernel.is_file():
+        sys.exit(f'devices/boot/uefi: {src_kernel} not found')
+    if not src_dtb.is_file():
+        sys.exit(f'devices/boot/uefi: {src_dtb} not found')
+
+    outdir.mkdir(parents=True, exist_ok=True)
+    entries_dir = outdir / 'loader/entries'
+    entries_dir.mkdir(parents=True, exist_ok=True)
+
+    dst_kernel = outdir / opts.get('--kernel-name', src_kernel.name)
+    dst_dtb = outdir / opts.get('--dtb-name', src_dtb.name)
+    shutil.copyfile(src_kernel, dst_kernel)
+    shutil.copyfile(src_dtb, dst_dtb)
+
+    staged = [dst_kernel, dst_dtb]
+    entry_name = opts.get('--entry-name', dst_dtb.stem)
+    initrd_line = ''
+    if '--initrd' in opts:
+        src_initrd = Path(opts['--initrd'])
+        if not src_initrd.is_file():
+            sys.exit(f'devices/boot/uefi: initrd {src_initrd} not found')
+        dst_initrd = outdir / f'initramfs-{entry_name}.img'
+        shutil.copyfile(src_initrd, dst_initrd)
+        assert dst_initrd.read_bytes() == src_initrd.read_bytes(), 'staged initrd differs'
+        staged.append(dst_initrd)
+        initrd_line = f'initrd     /{dst_initrd.name}\n'
+
+    title = opts.get('--title', entry_name)
+    cmdline = opts.get('--options', DEFAULT_OPTIONS)
+    dst_entry = entries_dir / f'{entry_name}.conf'
+    dst_entry.write_text(
+        f'title      {title}\n'
+        f'linux      /{dst_kernel.name}\n'
+        f'{initrd_line}'
+        f'devicetree /{dst_dtb.name}\n'
+        f'options    {cmdline}\n'
+    )
+    staged.append(dst_entry)
+
+    kernel_bytes = dst_kernel.read_bytes()
+    dtb_bytes = dst_dtb.read_bytes()
+    assert kernel_bytes == src_kernel.read_bytes(), 'staged kernel differs'
+    assert dtb_bytes == src_dtb.read_bytes(), 'staged dtb differs'
+    if src_kernel.suffix == '.efi' or dst_kernel.name.startswith('vmlinuz'):
+        assert kernel_bytes[:2] == b'MZ', f'{src_kernel.name} missing PE/COFF MZ header'
+
+    sums_lines = [f'{sha256(p.read_bytes())}  {p.relative_to(outdir)}\n' for p in staged]
+    sums_file = outdir / 'SHA256SUMS'
+    sums_file.write_text(''.join(sums_lines))
+
+    for line in sums_file.read_text().splitlines():
+        digest, rel = line.split('  ', 1)
+        assert sha256((outdir / rel).read_bytes()) == digest, f'checksum mismatch for {rel}'
+
+    print(json.dumps({
+        'kernel': dst_kernel.name,
+        'kernel_bytes': len(kernel_bytes),
+        'kernel_sha256': sha256(kernel_bytes),
+        'dtb': dst_dtb.name,
+        'dtb_bytes': len(dtb_bytes),
+        'dtb_sha256': sha256(dtb_bytes),
+        'entry': str(dst_entry.relative_to(outdir)),
+        'sha256sums': sha256(sums_file.read_bytes()),
+    }))
+
+
+if __name__ == '__main__':
+    main()

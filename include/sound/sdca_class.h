@@ -17,7 +17,9 @@
 struct device;
 struct regmap;
 struct sdw_slave;
+struct sdca_class_drv;
 struct sdca_function_data;
+struct snd_soc_jack;
 
 /**
  * struct sdca_class_ops - optional codec-provided class callbacks
@@ -26,10 +28,14 @@ struct sdca_function_data;
  *           DT/non-DisCo platforms.  Called once per SDCA function with
  *           @dev pointing at that function's device.  Pure data source;
  *           performs no bus I/O.  Return 0 on success or a negative errno.
+ * @set_jack: optional hook called after sdca_jack_set_jack() attaches or
+ *           detaches an ASoC jack on a function component.
  */
 struct sdca_class_ops {
 	int (*populate_function)(struct device *dev,
 				 struct sdca_function_data *function);
+	int (*set_jack)(struct sdca_class_drv *drv,
+			struct snd_soc_jack *jack);
 };
 
 struct sdca_class_drv {

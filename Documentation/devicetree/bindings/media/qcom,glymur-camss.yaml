@@ -17,9 +17,11 @@ properties:
     const: qcom,glymur-camss
 
   reg:
-    maxItems: 13
+    minItems: 13
+    maxItems: 14
 
   reg-names:
+    minItems: 13
     items:
       - const: csid_wrapper
       - const: csid0
@@ -34,6 +36,7 @@ properties:
       - const: vfe1
       - const: vfe_lite0
       - const: vfe_lite1
+      - const: cpas_top
 
   clocks:
     maxItems: 20
@@ -91,16 +94,20 @@ properties:
       - description: S1 HLOS IFE and IFE_LITE non-protected
 
   power-domains:
+    minItems: 3
     items:
       - description: IFE0 GDSC - Image Front End, Global Distributed Switch Controller.
       - description: IFE1 GDSC - Image Front End, Global Distributed Switch Controller.
       - description: Titan Top GDSC - Titan ISP Block, Global Distributed Switch Controller.
+      - description: CX power domain - holds CX above collapse during AON_CAM operation.
 
   power-domain-names:
+    minItems: 3
     items:
       - const: ife0
       - const: ife1
       - const: top
+      - const: cx
 
   ports:
     $ref: /schemas/graph.yaml#/properties/ports

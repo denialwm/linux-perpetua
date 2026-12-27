@@ -83,6 +83,8 @@ struct dwc3_qcom {
 	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
+	bool			probe_completed;
+	bool			host_init_seen;
 	struct icc_path		*icc_path_ddr;
 	struct icc_path		*icc_path_apps;
 
@@ -90,6 +92,15 @@ struct dwc3_qcom {
 	enum usb_role		current_role;
 	bool			role_pm_enabled;
 	bool			device_pm_held;
+	bool			power_lost_in_suspend;
+};
+
+struct dwc3_qcom_priv_data {
+	bool			power_lost_in_suspend;
+};
+
+static const struct dwc3_qcom_priv_data sa8255p_dwc3_qcom_priv_data = {
+	.power_lost_in_suspend	= true,
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -244,6 +255,9 @@ static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, i
 	 * FIXME: Fix this layering violation.
 	 */
 	hcd = platform_get_drvdata(dwc->xhci);
+	/* The xHCI device exists even when its probe failed. */
+	if (!hcd)
+		return USB_SPEED_UNKNOWN;
 
 #ifdef CONFIG_USB
 	udev = usb_hub_find_child(hcd->self.root_hub, port_index + 1);
@@ -258,11 +272,16 @@ static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, i
 
 static void dwc3_qcom_enable_wakeup_irq(int irq, unsigned int polarity)
 {
+	int ret;
+
 	if (!irq)
 		return;
 
-	if (polarity)
-		irq_set_irq_type(irq, polarity);
+	if (polarity) {
+		ret = irq_set_irq_type(irq, polarity);
+		if (ret)
+			pr_err("failed to set wake IRQ %d type: %d\n", irq, ret);
+	}
 
 	enable_irq(irq);
 	enable_irq_wake(irq);
@@ -692,21 +711,70 @@ static int dwc3_qcom_core_reset(struct dwc3 *dwc)
 	return 0;
 }
 
+static int dwc3_qcom_prepare_connect_irq(struct dwc3_qcom *qcom, int irq)
+{
+	int ret;
+
+	if (!irq)
+		return 0;
+
+	ret = irq_set_irq_type(irq, IRQ_TYPE_EDGE_RISING);
+	if (ret)
+		dev_err(qcom->dev, "failed to prepare connection IRQ %d: %d\n", irq, ret);
+	return ret;
+}
+
+static int dwc3_qcom_pre_host_init(struct dwc3 *dwc)
+{
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	int i, ret;
+
+	/* Preserve the firmware trigger policy for initial host startup. */
+	if (!READ_ONCE(qcom->host_init_seen)) {
+		WRITE_ONCE(qcom->host_init_seen, true);
+		return 0;
+	}
+
+	/* Preserve firmware IRQ types until probe can no longer defer. */
+	if (!READ_ONCE(qcom->probe_completed))
+		return 0;
+
+	/*
+	 * Changing a PDC trigger can clear a pending connection event. Select
+	 * the disconnected-port polarity before the new host starts, while
+	 * xHCI will still be able to observe any already-connected device.
+	 * Wake IRQs remain disabled until the controller suspends.
+	 */
+	for (i = 0; i < qcom->num_ports; i++) {
+		ret = dwc3_qcom_prepare_connect_irq(qcom, qcom->ports[i].dp_hs_phy_irq);
+		if (ret)
+			return ret;
+		ret = dwc3_qcom_prepare_connect_irq(qcom, qcom->ports[i].dm_hs_phy_irq);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_set_role	= dwc3_qcom_set_role_notifier,
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 	.core_reset	= dwc3_qcom_core_reset,
+	.pre_host_init	= dwc3_qcom_pre_host_init,
 };
 
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
 	struct device		*dev = &pdev->dev;
+	const struct dwc3_qcom_priv_data *priv_data;
 	struct dwc3_qcom	*qcom;
 	struct resource		res;
 	struct resource		*r;
 	int			ret;
 	bool			wakeup_source;
+	bool			glymur;
 
 	qcom = devm_kzalloc_obj(&pdev->dev, *qcom);
 	if (!qcom)
@@ -714,6 +782,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 
 	qcom->dev = &pdev->dev;
 	mutex_init(&qcom->role_lock);
+
+	priv_data = of_device_get_match_data(dev);
+	if (priv_data)
+		qcom->power_lost_in_suspend = priv_data->power_lost_in_suspend;
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
@@ -796,6 +868,16 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	probe_data.res = &res;
 	probe_data.ignore_clocks_and_resets = true;
 	probe_data.properties = DWC3_DEFAULT_PROPERTIES;
+	/* Controller loses power on system suspend, even with wakeup enabled */
+	probe_data.properties.needs_full_reinit = qcom->power_lost_in_suspend;
+	probe_data.properties.xhci_reset_on_resume = qcom->power_lost_in_suspend;
+
+	/* Glymur powers the controllers down in s2idle: xHCI state is lost. */
+	glymur = of_device_is_compatible(dev->of_node, "qcom,glymur-dwc3") ||
+		 of_device_is_compatible(dev->of_node, "qcom,glymur-dwc3-mp");
+	if (glymur)
+		probe_data.properties.xhci_reset_on_resume = true;
+
 	ret = dwc3_core_probe(&probe_data);
 	if (ret)  {
 		ret = dev_err_probe(dev, ret, "failed to register DWC3 Core\n");
@@ -806,10 +888,13 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_core;
 
-	wakeup_source = of_property_read_bool(dev->of_node, "wakeup-source");
+	/* A controller that loses power in s2idle cannot wake the system. */
+	wakeup_source = !glymur &&
+			of_property_read_bool(dev->of_node, "wakeup-source");
 	device_init_wakeup(&pdev->dev, wakeup_source);
 
 	qcom->is_suspended = false;
+	WRITE_ONCE(qcom->probe_completed, true);
 
 	/*
 	 * A role switch can resume us on cable insertion. Hold a reference in
@@ -978,6 +1063,7 @@ static const struct dev_pm_ops dwc3_qcom_dev_pm_ops = {
 };
 
 static const struct of_device_id dwc3_qcom_of_match[] = {
+	{ .compatible = "qcom,sa8255p-dwc3", .data = &sa8255p_dwc3_qcom_priv_data },
 	{ .compatible = "qcom,snps-dwc3" },
 	{ }
 };

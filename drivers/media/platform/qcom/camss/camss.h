@@ -11,6 +11,8 @@
 #define QC_MSM_CAMSS_H
 
 #include <linux/device.h>
+#include <linux/mutex.h>
+#include <linux/pm_qos.h>
 #include <linux/types.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-device.h>
@@ -150,6 +152,14 @@ struct camss {
 	struct vfe_device *vfe;
 	void __iomem *csid_wrapper_base;
 	void __iomem *top_base;
+	void __iomem *cpas_top_base;
+	struct clk *core_ahb_clk;
+	struct clk *cpas_ahb_clk;
+	struct clk *cpas_fast_ahb_clk;
+	struct device *aon_cx_pd;
+	struct mutex aon_lock;
+	unsigned int stream_count;
+	bool aon_enabled;
 	atomic_t ref_count;
 	int genpd_num;
 	struct device *genpd;
@@ -211,5 +221,7 @@ void camss_reg_update(struct camss *camss, int hw_id,
 		      int port_id, bool is_clear);
 void camss_addr_update(struct camss *camss, int hw_id,
 		       int port_id, bool is_clear);
+int camss_stream_acquire(struct camss *camss);
+void camss_stream_release(struct camss *camss);
 
 #endif /* QC_MSM_CAMSS_H */

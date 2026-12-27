@@ -15,6 +15,8 @@
 #define QCOM_TMD_CDSP_SW_HVX	1
 #define QCOM_TMD_CDSP_SW_HMX	2
 #define QCOM_TMD_CDSP_HW	3
+#define QCOM_TMD_CDSP_HW_HVX	4
+#define QCOM_TMD_CDSP_HW_HMX	5
 
 /* Modem thermal mitigation device id */
 #define QCOM_TMD_PA	0

@@ -8,6 +8,7 @@
 
 #include "iris_instance.h"
 #include "iris_utils.h"
+#include "iris_vpu_common.h"
 
 bool iris_res_is_less_than(u32 width, u32 height,
 			   u32 ref_width, u32 ref_height)
@@ -107,13 +108,28 @@ struct iris_inst *iris_get_instance(struct iris_core *core, u32 session_id)
 	return NULL;
 }
 
+u32 iris_get_mbps(struct iris_inst *inst)
+{
+	u32 fps = max(inst->frame_rate, inst->operating_rate);
+
+	return iris_get_mbpf(inst) * fps;
+}
+
 int iris_check_core_mbpf(struct iris_inst *inst)
 {
+	const struct vpu_ops *vpu_ops = inst->core->iris_platform_data->vpu_ops;
 	struct iris_core *core = inst->core;
 	struct iris_inst *instance;
 	u32 total_mbpf = 0;
+	int ret = 0;
 
 	mutex_lock(&core->lock);
+	if (vpu_ops->check_core_load) {
+		ret = vpu_ops->check_core_load(inst, true);
+		mutex_unlock(&core->lock);
+		return ret;
+	}
+
 	list_for_each_entry(instance, &core->instances, list)
 		total_mbpf += iris_get_mbpf(instance);
 	mutex_unlock(&core->lock);
@@ -126,15 +142,21 @@ int iris_check_core_mbpf(struct iris_inst *inst)
 
 int iris_check_core_mbps(struct iris_inst *inst)
 {
+	const struct vpu_ops *vpu_ops = inst->core->iris_platform_data->vpu_ops;
 	struct iris_core *core = inst->core;
 	struct iris_inst *instance;
-	u32 total_mbps = 0, fps = 0;
+	u32 total_mbps = 0;
+	int ret = 0;
 
 	mutex_lock(&core->lock);
-	list_for_each_entry(instance, &core->instances, list) {
-		fps = max(instance->frame_rate, instance->operating_rate);
-		total_mbps += iris_get_mbpf(instance) * fps;
+	if (vpu_ops->check_core_load) {
+		ret = vpu_ops->check_core_load(inst, false);
+		mutex_unlock(&core->lock);
+		return ret;
 	}
+
+	list_for_each_entry(instance, &core->instances, list)
+		total_mbps += iris_get_mbps(instance);
 	mutex_unlock(&core->lock);
 
 	if (total_mbps > core->iris_platform_data->max_core_mbps)

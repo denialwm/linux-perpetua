@@ -777,8 +777,11 @@ enum usb_link_tunnel_mode xhci_port_is_tunneled(struct xhci_hcd *xhci,
 	void __iomem *base;
 	u32 offset;
 
-	/* Don't try and probe this capability for non-Intel hosts */
 	hcd = xhci_to_hcd(xhci);
+	if (xhci->port_tunnel_mode)
+		return xhci->port_tunnel_mode(hcd, port->hcd_portnum);
+
+	/* Don't try and probe this capability for non-Intel hosts */
 	if (!dev_is_pci(hcd->self.controller) ||
 	    to_pci_dev(hcd->self.controller)->vendor != PCI_VENDOR_ID_INTEL)
 		return USB_LINK_UNKNOWN;

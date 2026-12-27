@@ -144,6 +144,7 @@ static int qcom_clk_ref_register(struct device *dev, struct regmap *regmap,
 		init_data.name = clk_ref->desc.name;
 		init_data.parent_data = &qcom_clk_ref_parent_data;
 		init_data.num_parents = 1;
+		init_data.flags = clk_ref->desc.flags;
 		init_data.ops = &qcom_clk_ref_ops;
 		clk_ref->hw.init = &init_data;
 

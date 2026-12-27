@@ -61,7 +61,9 @@ int sdca_jack_process(struct sdca_interrupt *interrupt)
 
 	switch (val) {
 	case SDCA_DETECTED_MODE_DETECTION_IN_PROGRESS:
-	case SDCA_DETECTED_MODE_JACK_UNKNOWN:
+	case SDCA_DETECTED_MODE_JACK_UNKNOWN: {
+		unsigned int detected = val;
+
 		/*
 		 * Selected mode is not normally marked as volatile register
 		 * (RW), but here force a read from the hardware. If the
@@ -75,12 +77,35 @@ int sdca_jack_process(struct sdca_interrupt *interrupt)
 			dev_err(dev, "failed to re-check selected mode: %d\n", ret);
 			return ret;
 		}
+
+		/*
+		 * Codecs with mechanical-only detection (e.g. WCD9378) report
+		 * JACK_UNKNOWN on plug-in without updating Selected Mode in
+		 * hardware; select Headphone mode when Selected Mode is still
+		 * Unplugged.
+		 */
+		if (detected == SDCA_DETECTED_MODE_JACK_UNKNOWN &&
+		    val == SDCA_DETECTED_MODE_JACK_UNPLUGGED) {
+			struct sdca_control_range *range =
+				sdca_selector_find_range(dev, interrupt->entity,
+							 SDCA_CTL_GE_SELECTED_MODE,
+							 SDCA_SELECTED_MODE_NCOLS, 0);
+			if (range) {
+				u32 idx = sdca_range_search(range,
+							    SDCA_SELECTED_MODE_TERM_TYPE,
+							    SDCA_TERM_TYPE_HEADPHONE_JACK,
+							    SDCA_SELECTED_MODE_INDEX);
+				if (idx)
+					val = idx;
+			}
+		}
 		break;
+	}
 	default:
 		break;
 	}
 
-	dev_dbg(dev, "%s: %#x\n", interrupt->name, val);
+	dev_dbg(dev, "%s: detected/selected mode=%#x\n", interrupt->name, val);
 
 	ucontrol = kzalloc_obj(*ucontrol);
 	if (!ucontrol)

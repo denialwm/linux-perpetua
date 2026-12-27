@@ -2,6 +2,8 @@
 #ifndef __Q6APM_LPI_H__
 #define __Q6APM_LPI_H__
 
+#define Q6APM_LPI_VA_LINK "VA LPI Capture"
+
 struct snd_soc_component;
 struct q6apm_lpi;
 

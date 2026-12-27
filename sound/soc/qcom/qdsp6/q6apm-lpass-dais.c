@@ -17,6 +17,7 @@
 #include "q6dsp-common.h"
 #include "audioreach.h"
 #include "q6apm.h"
+#include "q6bt-cp.h"
 #include "q6prm.h"
 #include "q6apm-voice-backend.h"
 
@@ -269,6 +270,19 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
 	}
 
 	cfg->direction = substream->stream;
+	if (dai->id == SLIMBUS_6_RX || dai->id == SLIMBUS_6_TX) {
+		u8 dir_id = (dai->id == SLIMBUS_6_RX) ?
+			    Q6BT_CP_STREAM_SCO_RX : Q6BT_CP_STREAM_SCO_TX;
+		u8 codec_id = (cfg->sample_rate >= 16000) ?
+			      Q6BT_CP_CODEC_MSBC_AAC : Q6BT_CP_CODEC_CVSD_SBC;
+
+		rc = q6bt_cp_prepare_stream(dir_id, cfg->sample_rate, codec_id, true);
+		if (rc) {
+			dev_err(dai->dev, "Failed to configure bt_cp_ctrl (%d)\n", rc);
+			goto err;
+		}
+	}
+
 	rc = q6apm_graph_media_format_pcm(dai_data->graph[dai->id], cfg);
 	if (rc) {
 		dev_err(dai->dev, "Failed to set media format %d\n", rc);
@@ -453,6 +467,14 @@ static const struct snd_soc_dai_ops q6hdmi_ops = {
 	.trigger	= q6apm_lpass_dai_trigger,
 };
 
+static const struct snd_soc_dai_ops q6slim_ops = {
+	.prepare	= q6apm_lpass_dai_prepare,
+	.startup	= q6apm_lpass_dai_startup,
+	.shutdown	= q6apm_lpass_dai_shutdown,
+	.hw_params	= q6dma_hw_params,
+	.trigger	= q6apm_lpass_dai_trigger,
+};
+
 static const struct snd_soc_dai_ops q6tdm_ops = {
 	.prepare	= q6apm_lpass_dai_prepare,
 	.startup	= q6apm_lpass_dai_startup,
@@ -558,6 +580,7 @@ static int q6apm_lpass_dai_dev_probe(struct platform_device *pdev)
 	cfg.q6i2s_ops = &q6i2s_ops;
 	cfg.q6dma_ops = &q6dma_ops;
 	cfg.q6hdmi_ops = &q6hdmi_ops;
+	cfg.q6slim_ops = &q6slim_ops;
 	cfg.q6tdm_ops = &q6tdm_ops;
 	dais = q6dsp_audio_ports_set_config(dev, &cfg, &num_dais);
 

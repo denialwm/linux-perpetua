@@ -54,7 +54,7 @@ static int iris_init_power_domains(struct iris_core *core)
 	struct dev_pm_domain_attach_data iris_opp_pd_data = {
 		.pd_names = core->iris_platform_data->opp_pd_tbl,
 		.num_pd_names = core->iris_platform_data->opp_pd_tbl_size,
-		.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+		.pd_flags = PD_FLAG_REQUIRED_OPP,
 	};
 
 	struct dev_pm_opp_config iris_opp_clk_data = {
@@ -195,8 +195,18 @@ static int iris_init_cb_devs(struct iris_core *core)
 
 	core->p_dev = dev;
 
+	dev = iris_create_cb_dev(core, "video-firmware");
+	if (IS_ERR(dev))
+		goto unreg_p_dev;
+
+	core->fw_dev = dev;
+
 	return 0;
 
+unreg_p_dev:
+	if (core->p_dev)
+		platform_device_unregister(to_platform_device(core->p_dev));
+	core->p_dev = NULL;
 unreg_np_dev:
 	if (core->np_dev)
 		platform_device_unregister(to_platform_device(core->np_dev));
@@ -207,6 +217,8 @@ unreg_np_dev:
 
 static void iris_deinit_cb_devs(struct iris_core *core)
 {
+	if (core->fw_dev)
+		platform_device_unregister(to_platform_device(core->fw_dev));
 	if (core->p_dev)
 		platform_device_unregister(to_platform_device(core->p_dev));
 	if (core->np_dev)
@@ -543,6 +555,9 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
 exit:
 	mutex_unlock(&core->lock);
 
+	if (!ret)
+		synchronize_irq(core->irq);
+
 	return ret;
 }
 
@@ -576,6 +591,10 @@ static const struct of_device_id iris_dt_match[] = {
 	{
 		.compatible = "qcom,eliza-iris",
 		.data = &eliza_data,
+	},
+	{
+		.compatible = "qcom,glymur-iris",
+		.data = &glymur_data,
 	},
 	{
 		.compatible = "qcom,kaanapali-iris",

@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/soc/qcom/glymur-usb4.h>
 
 #include <dt-bindings/clock/qcom,glymur-gcc.h>
 
@@ -7628,7 +7629,7 @@ static struct gdsc gcc_pcie_3a_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_3a_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7642,7 +7643,7 @@ static struct gdsc gcc_pcie_3a_phy_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_3a_phy_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7656,7 +7657,7 @@ static struct gdsc gcc_pcie_3b_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_3b_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7670,7 +7671,7 @@ static struct gdsc gcc_pcie_3b_phy_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_3b_phy_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7684,7 +7685,7 @@ static struct gdsc gcc_pcie_4_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_4_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7698,7 +7699,7 @@ static struct gdsc gcc_pcie_4_phy_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_4_phy_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7712,7 +7713,7 @@ static struct gdsc gcc_pcie_5_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_5_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7726,7 +7727,7 @@ static struct gdsc gcc_pcie_5_phy_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_5_phy_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7740,7 +7741,7 @@ static struct gdsc gcc_pcie_6_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_6_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7754,7 +7755,7 @@ static struct gdsc gcc_pcie_6_phy_gdsc = {
 	.pd = {
 		.name = "gcc_pcie_6_phy_gdsc",
 	},
-	.pwrsts = PWRSTS_OFF_ON,
+	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
 };
 
@@ -7861,6 +7862,8 @@ static struct gdsc gcc_usb4_0_gdsc = {
 	.clk_dis_wait_val = 0xf,
 	.pd = {
 		.name = "gcc_usb4_0_gdsc",
+		/* A router kept across system sleep holds its state here. */
+		.flags = GENPD_FLAG_ACTIVE_WAKEUP,
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
@@ -7897,6 +7900,8 @@ static struct gdsc gcc_usb_0_phy_gdsc = {
 	.clk_dis_wait_val = 0x2,
 	.pd = {
 		.name = "gcc_usb_0_phy_gdsc",
+		/* And its PHY, which stays initialized with it. */
+		.flags = GENPD_FLAG_ACTIVE_WAKEUP,
 	},
 	.pwrsts = PWRSTS_RET_ON,
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
@@ -8469,6 +8474,11 @@ static const struct qcom_reset_map gcc_glymur_resets[] = {
 	[GCC_VIDEO_AXI1_CLK_ARES] = { 0x32044, 2 },
 	[GCC_VIDEO_BCR] = { 0x32000 },
 	[GCC_VIDEO_AXI0C_CLK_ARES] = { 0x32030, 2 },
+	[GCC_USB4PHY_0_PHY_PRIM_BCR] = { 0xdb01c },
+	[GCC_USB4PHY_1_PHY_SEC_BCR] = { 0x2c01c },
+	[GCC_USB4PHY_2_PHY_TERT_BCR] = { 0xbe01c },
+	[GCC_USB4_1_DP0_PHY_SEC_BCR] = { 0x2c010 },
+	[GCC_USB4_2_DP0_PHY_TERT_BCR] = { 0xbe010 },
 };
 
 static const struct clk_rcg_dfs_data gcc_dfs_clocks[] = {
@@ -8551,9 +8561,152 @@ static const struct of_device_id gcc_glymur_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_glymur_match_table);
 
+/*
+ * USB4 host router startup operations. The router frontend cannot express
+ * these through clock or reset consumers: the RX muxes must run from TCXO
+ * with their gates enabled across the router reset, the memory-force and
+ * clock-gating bits are toggled at fixed points of the firmware sequence,
+ * and the opaque control bit has no verified signal name.
+ */
+struct glymur_usb4_gcc_regs {
+	u32 ctrl;
+	u32 sys;
+	u32 uc_hrr;
+	u32 pipe;
+	u32 rx_gate[2];
+	u32 rx_mux[2];
+};
+
+static const struct glymur_usb4_gcc_regs glymur_usb4_gcc_regs[] = {
+	[0] = {
+		.ctrl = 0x600c0,
+		.sys = 0x2b05c,
+		.pipe = 0x2b0bc,
+		.rx_gate = { 0x2b0c4, 0x2b0d8 },
+		.rx_mux = { 0x2b0c0, 0x2b0d4 },
+	},
+	[1] = {
+		.ctrl = 0x600ac,
+		.sys = 0x2d05c,
+		.uc_hrr = 0x2d06c,
+		.pipe = 0x2d0e0,
+		.rx_gate = { 0x2d0e8, 0x2d0fc },
+		.rx_mux = { 0x2d0e4, 0x2d0f8 },
+	},
+};
+
+#define GLYMUR_USB4_RX_MUX_MASK		GENMASK(1, 0)
+#define GLYMUR_USB4_RX_MUX_PHY		0
+#define GLYMUR_USB4_RX_MUX_TCXO		2
+#define GLYMUR_USB4_CTRL_BIT		BIT(3)
+#define GLYMUR_USB4_PIPE_HWCG_BIT	BIT(1)
+
+static struct regmap *glymur_gcc_regmap;
+
+static const struct glymur_usb4_gcc_regs *glymur_usb4_regs(unsigned int port)
+{
+	if (!glymur_gcc_regmap || port >= ARRAY_SIZE(glymur_usb4_gcc_regs))
+		return NULL;
+	return &glymur_usb4_gcc_regs[port];
+}
+
+int glymur_gcc_usb4_rx_select(unsigned int port, bool phy)
+{
+	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+	u32 want = phy ? GLYMUR_USB4_RX_MUX_PHY : GLYMUR_USB4_RX_MUX_TCXO;
+	u32 cur[2];
+	int i, ret;
+
+	if (!r)
+		return -ENODEV;
+	for (i = 0; i < 2; i++) {
+		ret = regmap_read(glymur_gcc_regmap, r->rx_mux[i], &cur[i]);
+		if (ret)
+			return ret;
+	}
+	if ((cur[0] & GLYMUR_USB4_RX_MUX_MASK) == want &&
+	    (cur[1] & GLYMUR_USB4_RX_MUX_MASK) == want)
+		return 0;
+	for (i = 0; i < 2; i++) {
+		ret = regmap_update_bits(glymur_gcc_regmap, r->rx_gate[i], BIT(0), 0);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < 2; i++) {
+		ret = regmap_update_bits(glymur_gcc_regmap, r->rx_mux[i],
+					 GLYMUR_USB4_RX_MUX_MASK, want);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < 2; i++) {
+		ret = regmap_update_bits(glymur_gcc_regmap, r->rx_gate[i], BIT(0), BIT(0));
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(glymur_gcc_usb4_rx_select);
+
+int glymur_gcc_usb4_ctrl_bit(unsigned int port, bool set)
+{
+	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+
+	if (!r)
+		return -ENODEV;
+	return regmap_update_bits(glymur_gcc_regmap, r->ctrl, GLYMUR_USB4_CTRL_BIT,
+				  set ? GLYMUR_USB4_CTRL_BIT : 0);
+}
+EXPORT_SYMBOL_GPL(glymur_gcc_usb4_ctrl_bit);
+
+int glymur_gcc_usb4_sys_force_mem(unsigned int port, bool on)
+{
+	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+	u32 val = on ? CBCR_FORCE_MEM_CORE_ON : 0;
+	int ret;
+
+	if (!r)
+		return -ENODEV;
+	ret = regmap_update_bits(glymur_gcc_regmap, r->sys,
+				 CBCR_FORCE_MEM_CORE_ON, val);
+	if (ret || !r->uc_hrr)
+		return ret;
+	return regmap_update_bits(glymur_gcc_regmap, r->uc_hrr,
+				  CBCR_FORCE_MEM_CORE_ON, val);
+}
+EXPORT_SYMBOL_GPL(glymur_gcc_usb4_sys_force_mem);
+
+int glymur_gcc_usb4_pipe_hwcg(unsigned int port, bool enable)
+{
+	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+
+	if (!r)
+		return -ENODEV;
+	return regmap_update_bits(glymur_gcc_regmap, r->pipe, GLYMUR_USB4_PIPE_HWCG_BIT,
+				  enable ? GLYMUR_USB4_PIPE_HWCG_BIT : 0);
+}
+EXPORT_SYMBOL_GPL(glymur_gcc_usb4_pipe_hwcg);
+
+int glymur_gcc_usb4_sys_ready(unsigned int port, unsigned int timeout_us)
+{
+	const struct glymur_usb4_gcc_regs *r = glymur_usb4_regs(port);
+	u32 val;
+
+	if (!r)
+		return -ENODEV;
+	return regmap_read_poll_timeout(glymur_gcc_regmap, r->sys, val,
+					!(val & CBCR_CLK_OFF), 10, timeout_us);
+}
+EXPORT_SYMBOL_GPL(glymur_gcc_usb4_sys_ready);
+
 static int gcc_glymur_probe(struct platform_device *pdev)
 {
-	return qcom_cc_probe(pdev, &gcc_glymur_desc);
+	int ret;
+
+	ret = qcom_cc_probe(pdev, &gcc_glymur_desc);
+	if (ret)
+		return ret;
+	glymur_gcc_regmap = dev_get_regmap(&pdev->dev, NULL);
+	return 0;
 }
 
 static struct platform_driver gcc_glymur_driver = {

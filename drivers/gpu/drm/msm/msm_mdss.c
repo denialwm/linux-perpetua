@@ -6,6 +6,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/interconnect.h>
 #include <linux/irq.h>
 #include <linux/irqchip.h>
@@ -279,6 +280,38 @@ static void msm_mdss_power_domains_off(struct msm_mdss *msm_mdss, int num)
 		pm_runtime_put_sync(msm_mdss->pd_list->pd_devs[num]);
 }
 
+static void msm_mdss_quiesce_boot_panel(void)
+{
+	static bool quiesced;
+	struct device_node *panel_np;
+
+	if (quiesced)
+		return;
+
+	panel_np = of_find_compatible_node(NULL, NULL, "samsung,atna33xc20");
+	if (!panel_np) {
+		quiesced = true;
+		return;
+	}
+
+	{
+		struct gpio_desc *el_on3;
+
+		el_on3 = fwnode_gpiod_get_index(of_fwnode_handle(panel_np),
+						"enable", 0, GPIOD_ASIS,
+						"mdss-pre-reset");
+		if (!IS_ERR(el_on3)) {
+			gpiod_direction_output(el_on3, 0);
+			msleep(20);
+			gpiod_put(el_on3);
+			quiesced = true;
+		} else if (PTR_ERR(el_on3) != -EPROBE_DEFER) {
+			quiesced = true;
+		}
+	}
+	of_node_put(panel_np);
+}
+
 static int msm_mdss_enable(struct msm_mdss *msm_mdss)
 {
 	int ret, i;
@@ -435,6 +468,7 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	int irq;
 
 	if (!late_reset) {
+		msm_mdss_quiesce_boot_panel();
 		ret = msm_mdss_reset(&pdev->dev);
 		if (ret)
 			return ERR_PTR(ret);
