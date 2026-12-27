@@ -37,6 +37,17 @@
 		serial1 = &uart18;
 	};
 
+	/* Qualcomm QFS4008 ultrasonic sensor under the panel; its SPI bus belongs to QTEE. */
+	fingerprint {
+		compatible = "qcom,qfs4008";
+		interrupt-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l9b_3p3>;
+		vio-supply = <&vreg_l10b_1p8>;
+
+		pinctrl-0 = <&fingerprint_irq_default>;
+		pinctrl-names = "default";
+	};
+
 	wcd939x: audio-codec {
 		compatible = "qcom,wcd9395-codec", "qcom,wcd9390-codec";
 
@@ -1827,6 +1838,13 @@
 		pins = "gpio16";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-pull-down;
+	};
+
+	fingerprint_irq_default: fingerprint-irq-state {
+		pins = "gpio99";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-pull-down;
 	};
 };
