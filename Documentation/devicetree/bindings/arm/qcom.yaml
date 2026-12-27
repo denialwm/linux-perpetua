@@ -1260,6 +1260,7 @@ properties:
               - oneplus,erhai
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
+              - xiaomi,bixi
           - const: qcom,sm8750
 
       - items:
