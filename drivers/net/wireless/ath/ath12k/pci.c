@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/msi.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
@@ -949,7 +950,8 @@ static void ath12k_pci_update_qrtr_node_id(struct ath12k_base *ab)
 
 static void ath12k_pci_aspm_restore(struct ath12k_pci *ab_pci)
 {
-	if (ab_pci->ab->hw_params->supports_aspm &&
+	if (!ab_pci->ab->disable_aspm_ps &&
+	    ab_pci->ab->hw_params->supports_aspm &&
 	    test_and_clear_bit(ATH12K_PCI_ASPM_RESTORE, &ab_pci->flags))
 		pcie_capability_clear_and_set_word(ab_pci->pdev, PCI_EXP_LNKCTL,
 						   PCI_EXP_LNKCTL_ASPMC,
@@ -1555,6 +1557,8 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	}
 
 	ab->dev = &pdev->dev;
+	ab->disable_aspm_ps = of_property_read_bool(ab->dev->of_node,
+						    "qcom,disable-aspm");
 	host = pci_find_host_bridge(pdev->bus);
 	ab->suspend_keeps_link = host->suspend_keeps_link;
 	ab->suspend_drops_link = !host->suspend_keeps_link &&
