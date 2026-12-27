@@ -279,6 +279,7 @@ static struct clk_regmap_phy_mux gcc_pcie_0_pipe_clk_src = {
 				.index = DT_PCIE_0_PIPE_CLK,
 			},
 			.num_parents = 1,
+			.flags = CLK_HANDOFF_PARENT,
 			.ops = &clk_regmap_phy_mux_ops,
 		},
 	},
@@ -1679,6 +1680,53 @@ static struct clk_branch gcc_pcie_0_phy_rchng_clk = {
 	},
 };
 
+static int gcc_kaanapali_pipe_handoff(struct clk_hw *hw)
+{
+	struct clk_regmap *clkr = to_clk_regmap(hw);
+	int ret;
+
+	/* Other masters may keep PIPE running. Check only the AP vote. */
+	ret = regmap_clear_bits(clkr->regmap, clkr->enable_reg, clkr->enable_mask);
+	if (ret)
+		return ret;
+
+	ret = clk_is_enabled_regmap(hw);
+	if (ret < 0)
+		return ret;
+	if (ret)
+		return -EIO;
+
+	return 0;
+}
+
+/* Reassert only after the host has regained control of the hardware. */
+static int gcc_kaanapali_pipe_recover(struct clk_hw *hw)
+{
+	struct clk_regmap *clkr = to_clk_regmap(hw);
+	u32 vote;
+	int ret;
+
+	ret = clk_enable_regmap(hw);
+	if (ret)
+		return ret;
+	ret = regmap_read(clkr->regmap, clkr->enable_reg, &vote);
+	if (ret)
+		return ret;
+	if (vote == ~0U || !(vote & clkr->enable_mask))
+		return -EIO;
+
+	return 0;
+}
+
+/* BRANCH_HALT_SKIP makes the normal branch operations plain votes. */
+static const struct clk_ops gcc_kaanapali_pipe_ops = {
+	.enable = clk_enable_regmap,
+	.disable = clk_disable_regmap,
+	.is_enabled = clk_is_enabled_regmap,
+	.handoff = gcc_kaanapali_pipe_handoff,
+	.recover_handoff = gcc_kaanapali_pipe_recover,
+};
+
 static struct clk_branch gcc_pcie_0_pipe_clk = {
 	.halt_reg = 0x6b064,
 	.halt_check = BRANCH_HALT_SKIP,
@@ -1692,7 +1740,7 @@ static struct clk_branch gcc_pcie_0_pipe_clk = {
 			},
 			.num_parents = 1,
 			.flags = CLK_SET_RATE_PARENT,
-			.ops = &clk_branch2_ops,
+			.ops = &gcc_kaanapali_pipe_ops,
 		},
 	},
 };
@@ -3140,7 +3188,7 @@ static struct gdsc gcc_pcie_0_gdsc = {
 		.name = "gcc_pcie_0_gdsc",
 	},
 	.pwrsts = PWRSTS_RET_ON,
-	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE,
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | VOTABLE | HW_CTRL_VOTE,
 };
 
 static struct gdsc gcc_pcie_0_phy_gdsc = {
