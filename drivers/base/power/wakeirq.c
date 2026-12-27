@@ -352,6 +352,30 @@ void dev_pm_enable_wake_irq_complete(struct device *dev)
 }
 
 /**
+ * dev_pm_skip_wake_irq - Suppress system wake on a dedicated IRQ
+ * @dev: Device owning the IRQ
+ * @skip: Whether to skip arming the IRQ
+ *
+ * A bridge may forward wake requests only when a downstream device
+ * needs them. Set this before wake IRQs are armed and clear it after
+ * disarm. Runtime wake and the user's wakeup policy are unaffected.
+ */
+void dev_pm_skip_wake_irq(struct device *dev, bool skip)
+{
+	struct wake_irq *wirq;
+
+	guard(spinlock_irqsave)(&dev->power.lock);
+	wirq = dev->power.wakeirq;
+	if (!wirq || !(wirq->status & WAKE_IRQ_DEDICATED_ALLOCATED))
+		return;
+
+	if (skip)
+		wirq->status |= WAKE_IRQ_SKIP;
+	else
+		wirq->status &= ~WAKE_IRQ_SKIP;
+}
+
+/**
  * dev_pm_arm_wake_irq - Arm device wake-up
  * @wirq: Device wake-up interrupt
  *
@@ -360,7 +384,7 @@ void dev_pm_enable_wake_irq_complete(struct device *dev)
  */
 void dev_pm_arm_wake_irq(struct wake_irq *wirq)
 {
-	if (!wirq)
+	if (!wirq || (wirq->status & WAKE_IRQ_SKIP))
 		return;
 
 	if (device_may_wakeup(wirq->dev)) {
@@ -381,7 +405,7 @@ void dev_pm_arm_wake_irq(struct wake_irq *wirq)
  */
 void dev_pm_disarm_wake_irq(struct wake_irq *wirq)
 {
-	if (!wirq)
+	if (!wirq || (wirq->status & WAKE_IRQ_SKIP))
 		return;
 
 	if (device_may_wakeup(wirq->dev)) {
