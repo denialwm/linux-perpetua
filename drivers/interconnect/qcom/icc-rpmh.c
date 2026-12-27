@@ -331,6 +331,13 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	if (IS_ERR(qp->voter))
 		return PTR_ERR(qp->voter);
 
+	/* A failed vote must leave shared ICC nodes untouched for reprobe. */
+	if (desc->alc_vote) {
+		ret = qcom_icc_bcm_set_alc(qp->voter, desc->alc_vote);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to set ALC vote\n");
+	}
+
 	for (i = 0; i < qp->num_bcms; i++) {
 		qcom_icc_bcm_init(qp->bcms[i], dev);
 		qcom_icc_bcm_get_bw(qp->voter, qp->bcms[i]);

@@ -1842,6 +1842,8 @@ static struct qcom_icc_node * const mc_virt_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8250_mc_virt = {
+	/* Kona APPS latency vote while the CPUs are active. */
+	.alc_vote = 12,
 	.nodes = mc_virt_nodes,
 	.num_nodes = ARRAY_SIZE(mc_virt_nodes),
 	.bcms = mc_virt_bcms,
