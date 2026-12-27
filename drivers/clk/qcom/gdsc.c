@@ -163,6 +163,13 @@ static int gdsc_toggle_logic(struct gdsc *sc, enum gdsc_status status,
 	}
 
 	/*
+	 * While a HW_CTRL_VOTE GDSC is in HW mode its APCS vote stays
+	 * withdrawn: the other voter powers it up and down.
+	 */
+	if (status == GDSC_ON && sc->hwmode_vote)
+		return 0;
+
+	/*
 	 * A GDSC that software never takes out of HW control is powered by
 	 * its hardware trigger; writing SW_COLLAPSE and polling the status
 	 * would race the hardware.
@@ -468,6 +475,63 @@ static bool gdsc_get_hwmode(struct generic_pm_domain *domain, struct device *dev
 	return !!(val & HW_CONTROL_MASK);
 }
 
+/*
+ * A votable GDSC that a hardware block votes for too (HW_CTRL_VOTE). In HW
+ * mode the APCS vote is withdrawn and the GDSC follows the other voter, which
+ * powers it down and up on its own; genpd power on and off leave the vote
+ * alone meanwhile. Back in SW mode the APCS vote is cast again and the GDSC
+ * is on before this returns. The vote is shared by all devices in the domain.
+ */
+static int gdsc_set_hwmode_vote(struct generic_pm_domain *domain,
+				struct device *dev, bool mode)
+{
+	struct gdsc *sc = domain_to_gdsc(domain);
+	int ret;
+
+	ret = gdsc_update_collapse_bit(sc, mode);
+	if (ret)
+		return ret;
+
+	sc->hwmode_vote = mode;
+	if (mode) {
+		/* As in gdsc_toggle_logic(): no new vote right after a withdrawal */
+		udelay(TIMEOUT_US);
+		return 0;
+	}
+
+	return gdsc_poll_status(sc, GDSC_ON);
+}
+
+/* A withdrawn APCS vote does not tell us whether another voter kept power on. */
+static int gdsc_check_hwmode_on(struct generic_pm_domain *domain, bool hwmode)
+{
+	struct gdsc *sc = domain_to_gdsc(domain);
+	u32 vote, power, cfg;
+	int ret;
+
+	if (sc->hwmode_vote != hwmode)
+		return -EIO;
+
+	ret = regmap_read(sc->regmap, sc->collapse_ctrl, &vote);
+	if (ret)
+		return ret;
+	ret = regmap_read(sc->regmap, sc->gdscr, &power);
+	if (ret)
+		return ret;
+	ret = regmap_read(sc->regmap, sc->gdscr + CFG_GDSCR_OFFSET, &cfg);
+	if (ret)
+		return ret;
+
+	if (vote == ~0U || power == ~0U || cfg == ~0U)
+		return -EIO;
+	if ((vote & sc->collapse_mask) != (hwmode ? sc->collapse_mask : 0))
+		return -EIO;
+	if (!(power & PWR_ON_MASK) || !(cfg & GDSC_POWER_UP_COMPLETE))
+		return -EIO;
+
+	return 0;
+}
+
 static int gdsc_init(struct gdsc *sc)
 {
 	u32 mask, val;
@@ -564,6 +628,14 @@ static int gdsc_init(struct gdsc *sc)
 	if (sc->flags & HW_CTRL_TRIGGER) {
 		sc->pd.set_hwmode_dev = gdsc_set_hwmode;
 		sc->pd.get_hwmode_dev = gdsc_get_hwmode;
+	} else if (sc->flags & HW_CTRL_VOTE) {
+		if (WARN_ON(!(sc->flags & VOTABLE) || !sc->collapse_mask)) {
+			ret = -EINVAL;
+			goto err_disable_supply;
+		}
+		sc->pd.set_hwmode_dev = gdsc_set_hwmode_vote;
+		if (sc->flags & POLL_CFG_GDSCR)
+			sc->pd.check_hwmode_on = gdsc_check_hwmode_on;
 	}
 
 	ret = pm_genpd_init(&sc->pd, NULL, !on);
