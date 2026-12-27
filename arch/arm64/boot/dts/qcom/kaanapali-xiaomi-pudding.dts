@@ -10,6 +10,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/thermal/thermal.h>
 /*
@@ -267,6 +268,51 @@
 		mode-bootloader = <0x02>;
 	};
 
+	/* Telephoto analog supply, a GPIO-switched 2.2 V LDO fed by BOB2 */
+	vreg_cam_tele_avdd: regulator-cam-tele-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_cam_tele_avdd";
+		regulator-min-microvolt = <2200000>;
+		regulator-max-microvolt = <2200000>;
+		gpio = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <100>;
+		vin-supply = <&vreg_bob2>;
+
+		pinctrl-0 = <&cam_tele_avdd_default>;
+		pinctrl-names = "default";
+	};
+
+	/* Main wide analog supply, a GPIO-switched 2.8 V LDO fed by BOB2 */
+	vreg_cam_wide_avdd: regulator-cam-wide-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_cam_wide_avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <100>;
+		vin-supply = <&vreg_bob2>;
+
+		pinctrl-0 = <&cam_wide_avdd_default>;
+		pinctrl-names = "default";
+	};
+
+	/* Main wide secondary analog supply, a GPIO-switched 1.8 V LDO fed by BOB2 */
+	vreg_cam_wide_avdd1: regulator-cam-wide-avdd1 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_cam_wide_avdd1";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 116 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <100>;
+		vin-supply = <&vreg_bob2>;
+
+		pinctrl-0 = <&cam_wide_avdd1_default>;
+		pinctrl-names = "default";
+	};
+
 	/* Panel core supply, a GPIO-switched rail the bootloader leaves on */
 	vreg_panel_vddd: regulator-panel-vddd {
 		compatible = "regulator-fixed";
@@ -519,10 +565,11 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		/* Stock 3.296 V sits between pmic5_bob's 32 mV steps; pin to on-grid 3.288 V. */
 		vreg_bob2: bob2 {
 			regulator-name = "vreg_bob2";
-			regulator-min-microvolt = <2704000>;
-			regulator-max-microvolt = <3296000>;
+			regulator-min-microvolt = <3288000>;
+			regulator-max-microvolt = <3288000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -668,6 +715,17 @@
 						   RPMH_REGULATOR_MODE_AUTO>;
 		};
 
+		/* Telephoto VCM supply (stock 3.104 V) */
+		vreg_l16b_3p1: ldo16 {
+			regulator-name = "vreg_l16b_3p1";
+			regulator-min-microvolt = <3104000>;
+			regulator-max-microvolt = <3104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		vreg_l17b_2p5: ldo17 {
 			regulator-name = "vreg_l17b_2p5";
 			regulator-min-microvolt = <2504000>;
@@ -771,14 +829,15 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		/* Main wide camera DVDD (stock 1.112 V) */
 		vreg_l1f_1p2: ldo1 {
 			regulator-name = "vreg_l1f_1p2";
-			regulator-min-microvolt = <1200000>;
-			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-min-microvolt = <1112000>;
+			regulator-max-microvolt = <1112000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
-						   RPMH_REGULATOR_MODE_AUTO>;
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2f_1p2: ldo2 {
@@ -1029,10 +1088,14 @@
 		compatible = "qcom,pm8010-rpmh-regulators";
 		qcom,pmic-id = "M_E1";
 
+		vdd-l3-l4-supply = <&vreg_bob2>;
+		vdd-l6-supply = <&vreg_bob2>;
+		vdd-l7-supply = <&vreg_bob2>;
+
 		vreg_l1m_1p0: ldo1 {
 			regulator-name = "vreg_l1m_1p0";
-			regulator-min-microvolt = <1000000>;
-			regulator-max-microvolt = <1100000>;
+			regulator-min-microvolt = <1096000>;
+			regulator-max-microvolt = <1104000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
@@ -1052,12 +1115,20 @@
 		vreg_l3m_2p8: ldo3 {
 			regulator-name = "vreg_l3m_2p8";
 			regulator-min-microvolt = <2800000>;
-			regulator-max-microvolt = <2900000>;
+			regulator-max-microvolt = <2800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4m_1p8: ldo4 {
 			regulator-name = "vreg_l4m_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Shared camera DOVDD / VCM I/O and passive 1.2 V IOVDD LDO input */
+		vreg_l5m_1p8: ldo5 {
+			regulator-name = "vreg_l5m_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -1139,6 +1210,221 @@
 	};
 };
 
+&camss {
+	status = "okay";
+};
+
+&camss_csiphy1_in_port {
+	camss_csiphy1_inep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&csiphy1_out_ep>;
+	};
+};
+
+&camss_csiphy2_in_port {
+	camss_csiphy2_inep: endpoint {
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy2_out_ep>;
+	};
+};
+
+&camss_csiphy3_in_port {
+	camss_csiphy3_inep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&csiphy3_out_ep>;
+	};
+};
+
+&camss_csiphy4_in_port {
+	camss_csiphy4_inep: endpoint {
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&csiphy4_out_ep>;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	/* Telephoto focus motor (GT9764V) */
+	camera_tele_vcm: actuator@c {
+		compatible = "xiaomi,pudding-gt9764v";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l16b_3p1>;
+		vddio-supply = <&vreg_l5m_1p8>;
+	};
+
+	/* Telephoto (60 mm eq, direct-axis floating lens) */
+	camera@2d {
+		compatible = "samsung,s5kjn5";
+		reg = <0x2d>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&vreg_l5m_1p8>;
+		vddd-supply = <&vreg_l18b_1p0>;
+		vddm-supply = <&vreg_l4m_1p8>;
+		vdda-supply = <&vreg_cam_tele_avdd>;
+		afvdd-supply = <&vreg_l16b_3p1>;
+
+		samsung,no-mirror;
+		lens-focus = <&camera_tele_vcm>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		pinctrl-0 = <&cam_mclk3_default>, <&cam_tele_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			s5kjn5_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <998400000>;
+				remote-endpoint = <&csiphy1_in_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	/* Main wide focus motor (AK7316, protocol-compatible with AK7375) */
+	camera_wide_vcm: actuator@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l2b_3p3>;
+		vio-supply = <&vreg_l5m_1p8>;
+	};
+
+	/* Main wide (23 mm eq, OVX9500 / Light Hunter 950) */
+	camera@10 {
+		compatible = "ovti,ovx9500";
+		reg = <0x10>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK5_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK5_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_cam_wide_avdd>;
+		avdd1-supply = <&vreg_cam_wide_avdd1>;
+		dovdd-supply = <&vreg_l5m_1p8>;
+		dvdd-supply = <&vreg_l1f_1p2>;
+		afvdd-supply = <&vreg_l2b_3p3>;
+
+		lens-focus = <&camera_wide_vcm>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		pinctrl-0 = <&cam_mclk5_default>, <&cam_wide_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			ovx9500_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1650000000>;
+				remote-endpoint = <&csiphy3_in_ep>;
+			};
+		};
+	};
+};
+
+&csiphy1 {
+	vdda-0p9-supply = <&vreg_l3i_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy1_in_port {
+	csiphy1_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&s5kjn5_ep>;
+	};
+};
+
+&csiphy1_out_port {
+	csiphy1_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy1_inep>;
+	};
+};
+
+&csiphy2 {
+	vdda-0p9-supply = <&vreg_l3d_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy2_in_port {
+	csiphy2_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&ov50m40_ultra_ep>;
+	};
+};
+
+&csiphy2_out_port {
+	csiphy2_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy2_inep>;
+	};
+};
+
+&csiphy3 {
+	vdda-0p9-supply = <&vreg_l3i_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy3_in_port {
+	csiphy3_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+		data-lanes = <1 2 3>;
+		remote-endpoint = <&ovx9500_ep>;
+	};
+};
+
+&csiphy3_out_port {
+	csiphy3_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy3_inep>;
+	};
+};
+
+&csiphy4 {
+	vdda-0p9-supply = <&vreg_l3d_0p8>;
+	vdda-1p2-supply = <&vreg_l1d_1p2>;
+
+	status = "okay";
+};
+
+&csiphy4_in_port {
+	csiphy4_in_ep: endpoint {
+		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+		clock-lanes = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&ov50m40_front_ep>;
+	};
+};
+
+&csiphy4_out_port {
+	csiphy4_out_ep: endpoint {
+		remote-endpoint = <&camss_csiphy4_inep>;
+	};
+};
+
 &gpu_zap_shader {
 	firmware-name = "qcom/kaanapali/xiaomi/pudding/gen80200_zap.mbn";
 };
@@ -1205,6 +1491,91 @@
 		southchip,vbus-ovp-microvolt = <12000000>;
 		southchip,vusb-ovp-microvolt = <14000000>;
 		southchip,ibus-ocp-microamp = <5500000>;
+	};
+};
+
+&i2c8 {
+	clock-frequency = <1000000>;
+
+	status = "okay";
+
+	/* Ultrawide (17 mm eq, fixed focus) */
+	camera@36 {
+		compatible = "ovti,ov50m40";
+		reg = <0x36>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK2_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 3 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l6m_2p8>;
+		dovdd-supply = <&vreg_l5m_1p8>;
+		dvdd-supply = <&vreg_l2m_1p0>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		pinctrl-0 = <&cam_mclk2_default>, <&cam_ultra_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			ov50m40_ultra_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <1164000000>;
+				remote-endpoint = <&csiphy2_in_ep>;
+			};
+		};
+	};
+};
+
+&i2c9 {
+	clock-frequency = <1000000>;
+
+	status = "okay";
+
+	/* Front focus motor (AW86016CSR) */
+	camera_front_vcm: actuator@c {
+		compatible = "xiaomi,pudding-aw86016";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_l7m_2p8>;
+		vddio-supply = <&vreg_l5m_1p8>;
+	};
+
+	/* Front (21 mm eq) */
+	camera@10 {
+		compatible = "ovti,ov50m40";
+		reg = <0x10>;
+
+		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l3m_2p8>;
+		dovdd-supply = <&vreg_l5m_1p8>;
+		dvdd-supply = <&vreg_l1m_1p0>;
+		afvdd-supply = <&vreg_l7m_2p8>;
+
+		lens-focus = <&camera_front_vcm>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		pinctrl-0 = <&cam_mclk4_default>, <&cam_front_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			ov50m40_front_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <1250000000>;
+				remote-endpoint = <&csiphy4_in_ep>;
+			};
+		};
 	};
 };
 
@@ -1658,6 +2029,55 @@
 &tlmm {
 	/* From qcom,gpios-reserved in the stock device tree */
 	gpio-reserved-ranges = <36 8>, <74 1>, <119 2>, <144 4>;
+
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_tele_avdd_default: cam-tele-avdd-default-state {
+		pins = "gpio113";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_tele_reset_default: cam-tele-reset-default-state {
+		pins = "gpio105";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_ultra_reset_default: cam-ultra-reset-default-state {
+		pins = "gpio3";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_wide_avdd_default: cam-wide-avdd-default-state {
+		pins = "gpio148";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_wide_avdd1_default: cam-wide-avdd1-default-state {
+		pins = "gpio116";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_wide_reset_default: cam-wide-reset-default-state {
+		pins = "gpio106";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	cp_int_default: cp-int-default-state {
 		pins = "gpio68";
