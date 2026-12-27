@@ -85,6 +85,12 @@ static const struct hfi_core_ops venus_core_ops = {
 
 #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
 
+/* A core can come up with only one of the decoder and encoder. */
+static bool venus_dev_active(struct device *dev)
+{
+	return dev && pm_runtime_active(dev);
+}
+
 static void venus_sys_error_handler(struct work_struct *work)
 {
 	struct venus_core *core =
@@ -104,7 +110,7 @@ static void venus_sys_error_handler(struct work_struct *work)
 	core->state = CORE_UNINIT;
 
 	for (i = 0; i < max_attempts; i++) {
-		if (!pm_runtime_active(core->dev_dec) && !pm_runtime_active(core->dev_enc))
+		if (!venus_dev_active(core->dev_dec) && !venus_dev_active(core->dev_enc))
 			break;
 		msleep(10);
 	}
