@@ -862,8 +862,7 @@ static int ath12k_pci_wake_irq_request(struct ath12k_pci *ab_pci)
 	}
 
 	ab_pci->wake_irq = irq;
-	ab->wake_msi = ab_pci->msi_ep_base_data + vector;
-	ab->wake_msi_valid = true;
+	ab_pci->wake_vector = vector;
 
 	return 0;
 }
@@ -886,11 +885,14 @@ static int ath12k_pci_config_msi_data(struct ath12k_pci *ab_pci)
 	msi_desc = irq_get_msi_desc(ab_pci->pdev->irq);
 	if (!msi_desc) {
 		ath12k_err(ab_pci->ab, "msi_desc is NULL!\n");
-		pci_free_irq_vectors(ab_pci->pdev);
 		return -EINVAL;
 	}
 
 	ab_pci->msi_ep_base_data = msi_desc->msg.data;
+	if (ab_pci->wake_irq) {
+		ab_pci->ab->wake_msi = ab_pci->msi_ep_base_data + ab_pci->wake_vector;
+		ab_pci->ab->wake_msi_valid = true;
+	}
 
 	ath12k_dbg(ab_pci->ab, ATH12K_DBG_PCI, "pci after request_irq msi_ep_base_data %d\n",
 		   ab_pci->msi_ep_base_data);
@@ -1197,9 +1199,11 @@ int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
-	ath12k_mhi_resume(ar_pci);
+	/* A failed host reclaim leaves config blocked. Do not ring MHI. */
+	if (ab->suspend_keeps_link_always && !pci_device_is_present(ar_pci->pdev))
+		return -ENODEV;
 
-	return 0;
+	return ath12k_mhi_resume(ar_pci);
 }
 
 void ath12k_pci_stop(struct ath12k_base *ab)
@@ -1596,11 +1600,24 @@ ath12k_get_device_family(const struct pci_device_id *pci_dev)
 	return ATH12K_DEVICE_FAMILY_MAX;
 }
 
+/* A root port reset may have changed the host's suspend policy. */
+static int ath12k_pci_pm_prepare(struct device *dev)
+{
+	struct ath12k_base *ab = dev_get_drvdata(dev);
+	struct pci_host_bridge *host = pci_find_host_bridge(to_pci_dev(dev)->bus);
+
+	ab->suspend_keeps_link = host->suspend_keeps_link;
+	ab->suspend_keeps_link_always = host->suspend_keeps_link_always;
+	ab->suspend_drops_link = !host->suspend_keeps_link &&
+				 dev_of_node(host->dev.parent);
+
+	return 0;
+}
+
 static int ath12k_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *pci_dev)
 {
 	enum ath12k_device_family device_id;
-	struct pci_host_bridge *host;
 	struct ath12k_pci *ab_pci;
 	struct ath12k_base *ab;
 	int ret;
@@ -1612,11 +1629,6 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	}
 
 	ab->dev = &pdev->dev;
-	host = pci_find_host_bridge(pdev->bus);
-	ab->suspend_keeps_link = host->suspend_keeps_link;
-	ab->suspend_keeps_link_always = host->suspend_keeps_link_always;
-	ab->suspend_drops_link = !host->suspend_keeps_link &&
-				 dev_of_node(host->dev.parent);
 	ab_pci = ath12k_pci_priv(ab);
 	ab_pci->dev_id = pci_dev->device;
 	ab_pci->ab = ab;
@@ -1624,6 +1636,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	ab->hif.ops = &ath12k_pci_hif_ops;
 	ab->fw_mode = ATH12K_QMI_FIRMWARE_MODE_NORMAL;
 	pci_set_drvdata(pdev, ab);
+	ath12k_pci_pm_prepare(ab->dev);
 	spin_lock_init(&ab_pci->window_lock);
 
 	ret = ath12k_pci_claim(ab_pci, pdev);
@@ -1889,6 +1902,7 @@ static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)
 }
 
 static const struct dev_pm_ops __maybe_unused ath12k_pci_pm_ops = {
+	.prepare = ath12k_pci_pm_prepare,
 	SET_SYSTEM_SLEEP_PM_OPS(ath12k_pci_pm_suspend,
 				ath12k_pci_pm_resume)
 	SET_LATE_SYSTEM_SLEEP_PM_OPS(ath12k_pci_pm_suspend_late,
