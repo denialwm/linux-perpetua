@@ -86,7 +86,7 @@
 		ranges;
 
 		stdout-path = "serial0:115200n8";
-		bootargs = "clk_ignore_unused pd_ignore_unused";
+		bootargs = "mem_sleep_default=s2idle";
 
 		fdt-handoff {
 			stock-compatible = "qcom,kona";
