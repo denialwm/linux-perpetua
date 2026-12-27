@@ -105,6 +105,7 @@ enum qca_flags {
 	QCA_DEBUGFS_CREATED,
 	QCA_POWERING_OFF,
 	QCA_CRASH_REQUESTED,
+	QCA_IBS_DEVICE_SLEEPS,	/* The controller has sent a SLEEP_IND since it started */
 };
 
 enum qca_capabilities {
@@ -296,6 +297,9 @@ static void qca_ibs_enable(struct hci_uart *hu)
 {
 	struct qca_data *qca = hu->priv;
 
+	/* It starts awake, and may never use in-band sleep on its side */
+	clear_bit(QCA_IBS_DEVICE_SLEEPS, &qca->flags);
+
 	if (!qca_no_ibs(hu))
 		clear_bit(QCA_IBS_DISABLED, &qca->flags);
 }
@@ -374,23 +378,35 @@ static void qca_uart_clock_on(struct hci_uart *hu)
 	mutex_unlock(&qca->clk_vote_lock);
 }
 
+/*
+ * What wakes a sleeping port is lost. A controller that uses in-band sleep
+ * repeats its WAKE_IND until it is answered, one that does not just loses its
+ * event: let the port sleep only once the controller has said that it sleeps.
+ */
+static bool qca_uart_may_sleep(struct hci_uart *hu)
+{
+	struct qca_data *qca = hu->priv;
+
+	return !test_bit(QCA_SUSPENDING, &qca->flags) &&
+	       !test_bit(QCA_IBS_DISABLED, &qca->flags) &&
+	       test_bit(QCA_IBS_DEVICE_SLEEPS, &qca->flags) &&
+	       test_bit(HCI_UART_PROTO_READY, &hu->flags);
+}
+
 static void qca_uart_clock_off(struct hci_uart *hu)
 {
 	struct qca_data *qca = hu->priv;
 	struct device *dev = qca_uart_dev(hu);
 
-	if (!dev || test_bit(QCA_SUSPENDING, &qca->flags) ||
-	    test_bit(QCA_IBS_DISABLED, &qca->flags) ||
-	    !test_bit(HCI_UART_PROTO_READY, &hu->flags))
+	/* No waiting on a port that is off: that reads its registers */
+	if (!dev || qca->uart_clk_off || !qca_uart_may_sleep(hu))
 		return;
 
 	serdev_device_wait_until_sent(hu->serdev, CMD_TRANS_TIMEOUT);
 
 	mutex_lock(&qca->clk_vote_lock);
 	if (!qca->uart_clk_off && !(qca->rx_vote | qca->tx_vote) &&
-	    !test_bit(QCA_SUSPENDING, &qca->flags) &&
-	    !test_bit(QCA_IBS_DISABLED, &qca->flags) &&
-	    test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
+	    qca_uart_may_sleep(hu)) {
 		qca->uart_clk_off = true;
 		pm_runtime_mark_last_busy(dev);
 		pm_runtime_put_autosuspend(dev);
@@ -587,6 +603,10 @@ static void qca_wq_serial_rx_clock_vote_off(struct work_struct *work)
 		return;
 
 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_OFF, hu);
+
+	/* The first SLEEP_IND changes no vote when TX went idle before it */
+	if (!qca->tx_vote)
+		__serial_clock_off(hu);
 }
 
 static void qca_wq_serial_tx_clock_vote_off(struct work_struct *work)
@@ -973,12 +993,14 @@ static void device_want_to_sleep(struct hci_uart *hu)
 {
 	unsigned long flags;
 	struct qca_data *qca = hu->priv;
+	bool first;
 
 	BT_DBG("hu %p want to sleep in %d state", hu, qca->rx_ibs_state);
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 
 	qca->ibs_recv_slps++;
+	first = !test_and_set_bit(QCA_IBS_DEVICE_SLEEPS, &qca->flags);
 
 	switch (qca->rx_ibs_state) {
 	case HCI_IBS_RX_AWAKE:
@@ -990,6 +1012,8 @@ static void device_want_to_sleep(struct hci_uart *hu)
 		break;
 
 	case HCI_IBS_RX_ASLEEP:
+		if (first && !test_bit(QCA_POWERING_OFF, &qca->flags))
+			queue_work(qca->workqueue, &qca->ws_rx_vote_off);
 		break;
 
 	default:
