@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-/* GT9764 in the liuqin Q-Tech S5KJN1 module. */
+/* GT9764 / AW86016 compatible 10-bit VCM lens driver. */
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-cci.h>
@@ -13,11 +14,54 @@
 #define GT9764_MOVE_US 7000
 #define GT9764_PARK_STEP 16
 
+struct gt9764_cfg {
+	const struct cci_reg_sequence *init;
+	unsigned int n_init;
+};
+
+static const struct cci_reg_sequence gt9764_liuqin_init[] = {
+	{ CCI_REG8(0x02), 0x02 },
+	{ CCI_REG8(0x06), 0x40 },
+	{ CCI_REG8(0x07), 0x6a },
+};
+
+static const struct gt9764_cfg gt9764_liuqin_cfg = {
+	.init = gt9764_liuqin_init,
+	.n_init = ARRAY_SIZE(gt9764_liuqin_init),
+};
+
+static const struct cci_reg_sequence gt9764_pudding_gt9764v_init[] = {
+	{ CCI_REG8(0x02), 0x00 },
+	{ CCI_REG8(0x0b), 0x23 },
+	{ CCI_REG8(0x02), 0x02 },
+	{ CCI_REG8(0x06), 0x80 },
+	{ CCI_REG8(0x07), 0x63 },
+};
+
+static const struct gt9764_cfg gt9764_pudding_gt9764v_cfg = {
+	.init = gt9764_pudding_gt9764v_init,
+	.n_init = ARRAY_SIZE(gt9764_pudding_gt9764v_init),
+};
+
+static const struct cci_reg_sequence gt9764_pudding_aw86016_init[] = {
+	{ CCI_REG8(0x02), 0x01 },
+	{ CCI_REG8(0x02), 0x00 },
+	{ CCI_REG8(0x02), 0x02 },
+	{ CCI_REG8(0x06), 0x40 },
+	{ CCI_REG8(0x07), 0x67 },
+};
+
+static const struct gt9764_cfg gt9764_pudding_aw86016_cfg = {
+	.init = gt9764_pudding_aw86016_init,
+	.n_init = ARRAY_SIZE(gt9764_pudding_aw86016_init),
+};
+
 struct gt9764 {
 	struct v4l2_subdev sd;
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *focus;
 	struct regmap *regmap;
+	const struct gt9764_cfg *cfg;
 	struct regulator_bulk_data supplies[2];
 	u16 position;
 };
@@ -56,19 +100,19 @@ static int gt9764_ramp(struct gt9764 *lens, unsigned int target)
 static int gt9764_resume(struct device *dev)
 {
 	struct gt9764 *lens = to_gt9764(dev_get_drvdata(dev));
+	unsigned int i;
 	int ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(lens->supplies), lens->supplies);
 	if (ret)
 		return ret;
 	usleep_range(3000, 3500);
-	/* Q-Tech actuatorDriverData: each write is followed by 100 us. */
-	cci_write(lens->regmap, CCI_REG8(0x02), 0x02, &ret);
-	usleep_range(100, 200);
-	cci_write(lens->regmap, CCI_REG8(0x06), 0x40, &ret);
-	usleep_range(100, 200);
-	cci_write(lens->regmap, CCI_REG8(0x07), 0x6a, &ret);
-	usleep_range(100, 200);
+	/* Stock actuatorDriverData: each init write is followed by 100 us. */
+	for (i = 0; i < lens->cfg->n_init && !ret; i++) {
+		cci_write(lens->regmap, lens->cfg->init[i].reg,
+			  lens->cfg->init[i].val, &ret);
+		usleep_range(100, 200);
+	}
 	lens->position = 0;
 	if (!ret)
 		ret = gt9764_ramp(lens, lens->focus->val);
@@ -133,6 +177,9 @@ static int gt9764_probe(struct i2c_client *client)
 	lens = devm_kzalloc(dev, sizeof(*lens), GFP_KERNEL);
 	if (!lens)
 		return -ENOMEM;
+	lens->cfg = device_get_match_data(dev);
+	if (!lens->cfg)
+		return -EINVAL;
 	v4l2_i2c_subdev_init(&lens->sd, client, &gt9764_ops);
 	lens->regmap = devm_cci_regmap_init_i2c(client, 8);
 	if (IS_ERR(lens->regmap))
@@ -199,7 +246,9 @@ static const struct dev_pm_ops gt9764_pm_ops = {
 	SET_RUNTIME_PM_OPS(gt9764_suspend, gt9764_resume, NULL)
 };
 static const struct of_device_id gt9764_of_match[] = {
-	{ .compatible = "qtech,liuqin-gt9764" },
+	{ .compatible = "qtech,liuqin-gt9764", .data = &gt9764_liuqin_cfg },
+	{ .compatible = "xiaomi,pudding-gt9764v", .data = &gt9764_pudding_gt9764v_cfg },
+	{ .compatible = "xiaomi,pudding-aw86016", .data = &gt9764_pudding_aw86016_cfg },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gt9764_of_match);
@@ -215,5 +264,5 @@ static struct i2c_driver gt9764_driver = {
 };
 module_i2c_driver(gt9764_driver);
 
-MODULE_DESCRIPTION("GT9764 lens driver for the liuqin Q-Tech module");
+MODULE_DESCRIPTION("GT9764 / AW86016 compatible VCM lens driver");
 MODULE_LICENSE("GPL");
