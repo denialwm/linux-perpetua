@@ -15,6 +15,8 @@
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <4000000>;
+		/* Measured from the pack's voltage sag under load. */
+		factory-internal-resistance-micro-ohms = <170000>;
 		voltage-min-design-microvolt = <3300000>;
 		voltage-max-design-microvolt = <4450000>;
 		constant-charge-voltage-max-microvolt = <4450000>;
