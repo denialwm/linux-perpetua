@@ -950,11 +950,32 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto wakeup;
 	}
 
-	goto exit;
+	return 0;
 
 wakeup:
+	/* the wakeup completes with an event from the firmware */
+	ath12k_hif_ce_irq_enable(ar->ab);
+	ath12k_hif_irq_enable(ar->ab);
 	WRITE_ONCE(ar->ab->wow.wake_armed, false);
-	ath12k_wow_wakeup(ar);
+	if (ath12k_wow_wakeup(ar)) {
+		/* no power cycle on this host would bring the firmware back */
+		if (ar->ab->suspend_keeps_link_always)
+			return ret;
+		goto cleanup;
+	}
+
+	/*
+	 * Fail the suspend. The connection stays up, so undo the WoW setup;
+	 * a positive value would have mac80211 go on without WoW.
+	 */
+	ath12k_wow_nlo_cleanup(ar);
+	ath12k_wow_clear_hw_filter(ar);
+	ath12k_wow_protocol_offload(ar, false);
+	ath12k_wow_set_keepalive(ar, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+				 WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
+	ath12k_wow_cleanup(ar);
+
+	return ret;
 
 cleanup:
 	ath12k_wow_cleanup(ar);
