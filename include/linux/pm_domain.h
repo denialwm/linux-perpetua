@@ -236,6 +236,8 @@ struct generic_pm_domain {
 			      struct device *dev, bool enable);
 	bool (*get_hwmode_dev)(struct generic_pm_domain *domain,
 			      struct device *dev);
+	/* Verify the requested control mode and physical power under the domain lock. */
+	int (*check_hwmode_on)(struct generic_pm_domain *domain, bool hwmode);
 	int (*attach_dev)(struct generic_pm_domain *domain,
 			  struct device *dev);
 	void (*detach_dev)(struct generic_pm_domain *domain,
@@ -339,6 +341,7 @@ void dev_pm_genpd_synced_poweroff(struct device *dev);
 void dev_pm_genpd_release_boot_on(struct device *dev);
 int dev_pm_genpd_set_hwmode(struct device *dev, bool enable);
 bool dev_pm_genpd_get_hwmode(struct device *dev);
+int dev_pm_genpd_check_hwmode_on(struct device *dev, bool hwmode);
 int dev_pm_genpd_rpm_always_on(struct device *dev, bool on);
 bool dev_pm_genpd_is_on(struct device *dev);
 
@@ -429,6 +432,11 @@ static inline int dev_pm_genpd_set_hwmode(struct device *dev, bool enable)
 static inline bool dev_pm_genpd_get_hwmode(struct device *dev)
 {
 	return false;
+}
+
+static inline int dev_pm_genpd_check_hwmode_on(struct device *dev, bool hwmode)
+{
+	return -EOPNOTSUPP;
 }
 
 static inline int dev_pm_genpd_rpm_always_on(struct device *dev, bool on)
