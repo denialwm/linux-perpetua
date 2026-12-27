@@ -200,11 +200,25 @@
 		};
 	};
 
-	pmic-glink {
+	pmic_glink: pmic-glink {
 		compatible = "xiaomi,kaanapali-pmic-glink", "qcom,kaanapali-pmic-glink",
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
+		#cooling-cells = <2>;
+
+		xiaomi,fuel-gauge = <&fuel_gauge>;
+		xiaomi,charge-pump = <&charge_pump>;
+
+		/*
+		 * Conservative stock-matched PMIH0108 buck budgets for the
+		 * 6330 mAh single-cell ATL Si-C pack (normal FV <= 4.50 V).
+		 */
+		xiaomi,wall-input-limit-microamp = <1600000>;
+		xiaomi,pd-9v-input-limit-microamp = <1600000>;
+		xiaomi,pd-9v-charge-current-microamp = <3000000>;
+		xiaomi,max-charge-voltage-microvolt = <4500000>;
+		xiaomi,input-current-limits-microamp = <1500000 1100000 750000 500000 0>;
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -1164,16 +1178,33 @@
 
 &i2c5 {
 	/*
-	 * The SoCCP reads the gauge on this bus too. Also here: the sc8585
-	 * charge pump at 0x6e and an hl7603 at 0x77.
+	 * The SoCCP shares this bus at 100 kHz for the fuel gauge and charge
+	 * pump; keep the default bus frequency and qcom,shared-se. An hl7603
+	 * boost-bypass regulator also sits at 0x77.
 	 */
 	qcom,shared-se;
 
 	status = "okay";
 
-	fuel-gauge@55 {
+	fuel_gauge: fuel-gauge@55 {
 		compatible = "ti,bq27z561";
 		reg = <0x55>;
+	};
+
+	charge_pump: charge-pump@6e {
+		compatible = "southchip,sc8585";
+		reg = <0x6e>;
+
+		interrupts-extended = <&tlmm 68 IRQ_TYPE_EDGE_FALLING>;
+		nlpm-gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&cp_int_default>, <&cp_nlpm_default>;
+		pinctrl-names = "default";
+
+		southchip,vbat-ovp-microvolt = <4700000>;
+		southchip,vbat-ovp-alarm-microvolt = <4650000>;
+		southchip,vbus-ovp-microvolt = <12000000>;
+		southchip,vusb-ovp-microvolt = <14000000>;
+		southchip,ibus-ocp-microamp = <5500000>;
 	};
 };
 
@@ -1628,6 +1659,20 @@
 	/* From qcom,gpios-reserved in the stock device tree */
 	gpio-reserved-ranges = <36 8>, <74 1>, <119 2>, <144 4>;
 
+	cp_int_default: cp-int-default-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cp_nlpm_default: cp-nlpm-default-state {
+		pins = "gpio114";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	disp_reset_active: disp-reset-active-state {
 		pins = "gpio98";
 		function = "gpio";
@@ -1934,27 +1979,77 @@
 
 &{/thermal-zones} {
 	charger-thermal {
+		polling-delay-passive = <1000>;
 		polling-delay = <5000>;
 		thermal-sensors = <&charger_temp>;
 
 		trips {
+			charger_warm: charger-warm {
+				temperature = <55000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+
+			charger_hot: charger-hot {
+				temperature = <68000>;
+				hysteresis = <5000>;
+				type = "passive";
+			};
+
 			charger-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
 			};
 		};
+
+		cooling-maps {
+			map0 {
+				trip = <&charger_warm>;
+				cooling-device = <&pmic_glink 0 4>;
+			};
+
+			map1 {
+				trip = <&charger_hot>;
+				cooling-device = <&pmic_glink 5 5>;
+			};
+		};
 	};
 
 	conn-thermal {
+		polling-delay-passive = <1000>;
 		polling-delay = <5000>;
 		thermal-sensors = <&conn_temp>;
 
 		trips {
+			conn_alert: conn-alert {
+				temperature = <50000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			conn_cut: conn-cut {
+				temperature = <60000>;
+				hysteresis = <5000>;
+				type = "passive";
+			};
+
 			conn-critical {
 				temperature = <75000>;
 				hysteresis = <0>;
 				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&conn_alert>;
+				cooling-device = <&pmic_glink 0 4>;
+			};
+
+			map1 {
+				trip = <&conn_cut>;
+				cooling-device = <&pmic_glink 5 5>;
 			};
 		};
 	};
