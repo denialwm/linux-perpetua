@@ -3,3 +3,4 @@ name='Xiaomi 17'
 vendor=qcom
 soc=kaanapali
 boot=android-gki
+hardening=yes
