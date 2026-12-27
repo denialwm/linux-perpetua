@@ -731,7 +731,12 @@ static const struct drm_panel_funcs pudding_p3_panel_funcs = {
 static int pudding_p3_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct pudding_p3 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
+
+	/* The link is down while the panel is off; enabling it sends this. */
+	if (!ctx->panel.prepared)
+		return 0;
 
 	/* Sent in high-speed mode, big-endian, as the vendor does. */
 	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
