@@ -679,6 +679,7 @@ struct pci_host_bridge {
 						   system suspend is broken */
 	unsigned int	suspend_keeps_link:1;	/* Link held in L1SS through
 						   system suspend */
+	unsigned int	suspend_keeps_link_always:1; /* ... even if not armed */
 
 	/* Resource alignment requirements */
 	resource_size_t (*align_resource)(struct pci_dev *dev,
