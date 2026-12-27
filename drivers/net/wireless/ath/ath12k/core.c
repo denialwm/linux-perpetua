@@ -162,6 +162,76 @@ static int ath12k_core_continue_suspend_resume(struct ath12k_base *ab)
 	return 1;
 }
 
+/*
+ * A host that keeps the link through every suspend (the PCIe state manager on
+ * Kaanapali) cannot have the chip powered down underneath it, so with the
+ * device stopped the firmware is still put into WoW, without wakeup events,
+ * and MHI into M3, as the vendor host driver does.
+ */
+static bool ath12k_core_keep_fw(struct ath12k_base *ab)
+{
+	return ab->hif.bus == ATH12K_BUS_PCI && ab->suspend_keeps_link_always;
+}
+
+/* single_pdev_only chips only, see ath12k_core_continue_suspend_resume() */
+static int ath12k_core_suspend_wow(struct ath12k_base *ab)
+{
+	struct ath12k *ar = ab->pdevs[0].ar;
+	struct wiphy *wiphy = ath12k_ar_to_hw(ar)->wiphy;
+	int ret;
+
+	wiphy_lock(wiphy);
+
+	ret = ath12k_mac_wait_tx_complete(ar);
+	if (ret) {
+		ath12k_warn(ab, "failed to wait tx complete: %d\n", ret);
+		goto out;
+	}
+
+	ret = ath12k_wow_enable(ar);
+	if (ret) {
+		ath12k_warn(ab, "failed to enable wow during suspend: %d\n", ret);
+		goto out;
+	}
+
+	ath12k_hif_irq_disable(ab);
+	ath12k_hif_ce_irq_disable(ab);
+
+	ret = ath12k_hif_suspend(ab);
+	if (ret) {
+		ath12k_warn(ab, "failed to suspend hif: %d\n", ret);
+		ath12k_hif_ce_irq_enable(ab);
+		ath12k_hif_irq_enable(ab);
+		ath12k_wow_wakeup(ar);
+	}
+
+out:
+	wiphy_unlock(wiphy);
+
+	return ret;
+}
+
+static int ath12k_core_resume_wow(struct ath12k_base *ab)
+{
+	struct ath12k *ar = ab->pdevs[0].ar;
+	int ret;
+
+	ret = ath12k_hif_resume(ab);
+	if (ret) {
+		ath12k_warn(ab, "failed to resume hif: %d\n", ret);
+		return ret;
+	}
+
+	ath12k_hif_ce_irq_enable(ab);
+	ath12k_hif_irq_enable(ab);
+
+	ret = ath12k_wow_wakeup(ar);
+	if (ret)
+		ath12k_warn(ab, "failed to wake up from wow: %d\n", ret);
+
+	return ret;
+}
+
 int ath12k_core_suspend(struct ath12k_base *ab)
 {
 	struct ath12k *ar;
@@ -170,6 +240,9 @@ int ath12k_core_suspend(struct ath12k_base *ab)
 	ret = ath12k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
 		return ret;
+
+	if (ath12k_core_keep_fw(ab))
+		return ath12k_core_suspend_wow(ab);
 
 	for (i = 0; i < ab->num_radios; i++) {
 		ar = ab->pdevs[i].ar;
@@ -213,6 +286,9 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
 	if (ret <= 0)
 		return ret;
 
+	if (ath12k_core_keep_fw(ab))
+		return 0;
+
 	ath12k_acpi_stop(ab);
 
 	ath12k_hif_irq_disable(ab);
@@ -227,8 +303,13 @@ EXPORT_SYMBOL(ath12k_core_suspend_late);
 /* Suspended into wake-on-WLAN: the firmware keeps running, MHI is in M3. */
 bool ath12k_core_wow_suspended(struct ath12k_base *ab)
 {
-	return ab->hw_params->supports_suspend &&
-	       ath12k_core_continue_suspend_resume(ab) == 0;
+	struct ath12k *ar = ab->pdevs[0].ar;
+
+	if (!ab->hw_params->supports_suspend || !ar || !ar->ah)
+		return false;
+
+	return ath12k_core_continue_suspend_resume(ab) == 0 ||
+	       ath12k_core_keep_fw(ab);
 }
 EXPORT_SYMBOL(ath12k_core_wow_suspended);
 
@@ -239,6 +320,9 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 	ret = ath12k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
 		return ret;
+
+	if (ath12k_core_keep_fw(ab))
+		return 0;
 
 	reinit_completion(&ab->restart_completed);
 	WRITE_ONCE(ab->resuming, true);
@@ -315,6 +399,9 @@ int ath12k_core_resume(struct ath12k_base *ab)
 	ret = ath12k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
 		return ret;
+
+	if (ath12k_core_keep_fw(ab))
+		return ath12k_core_resume_wow(ab);
 
 	time_left = wait_for_completion_timeout(&ab->restart_completed,
 						ATH12K_RESET_TIMEOUT_HZ);
