@@ -939,6 +939,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
+	WRITE_ONCE(ar->ab->wow.wake_armed, true);
+
 	ath12k_hif_irq_disable(ar->ab);
 	ath12k_hif_ce_irq_disable(ar->ab);
 
@@ -951,6 +953,7 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	goto exit;
 
 wakeup:
+	WRITE_ONCE(ar->ab->wow.wake_armed, false);
 	ath12k_wow_wakeup(ar);
 
 cleanup:
@@ -979,6 +982,8 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
+
+	WRITE_ONCE(ar->ab->wow.wake_armed, false);
 
 	ret = ath12k_hif_resume(ar->ab);
 	if (ret) {

@@ -955,6 +955,10 @@ struct ath12k_base {
 	 * (a laptop) keeps the chip in D3hot instead.
 	 */
 	bool suspend_drops_link;
+
+	/* MSI data the firmware signals a WoW wakeup with, if it has its own */
+	bool wake_msi_valid;
+	u32 wake_msi;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;
@@ -989,6 +993,8 @@ struct ath12k_base {
 	struct {
 		struct completion wakeup_completed;
 		u32 wmi_conf_rx_decap_mode;
+		/* set while the firmware is in WoW and may wake the host */
+		bool wake_armed;
 	} wow;
 
 	struct ath12k_ce ce;
