@@ -153,6 +153,7 @@ struct qcom_geni_serial_port {
 	unsigned int tx_queued;
 	bool tx_dma_stale;
 	int wakeup_irq;
+	bool wakeup_dropped;
 	unsigned long wakeup_hold;
 	u32 suspend_rfr;
 	bool rx_tx_swap;
@@ -2186,6 +2187,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+	bool open = port->open;
 	bool rpm_held = false;
 	int ret;
 
@@ -2196,7 +2198,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	if (uart_console(uport)) {
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
 		geni_icc_set_bw(&port->se);
-	} else {
+	} else if (open) {
 		/*
 		 * Wakeup-capable ports may already be runtime-suspended while
 		 * open (e.g. Bluetooth IBS sleep). Ensure clocks and ICC are
@@ -2221,7 +2223,21 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	if (!console_suspend_enabled && uart_console(uport))
 		return 0;
 
-	return pm_runtime_force_suspend(dev);
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		return ret;
+
+	/*
+	 * Nothing can arrive on a closed port, but the line of a device that is
+	 * switched off can still raise the wakeup interrupt, which would end
+	 * every sleep at once. Such a port does not wake the system.
+	 */
+	if (!open && port->wakeup_irq > 0 && device_may_wakeup(dev)) {
+		device_set_wakeup_enable(dev, false);
+		port->wakeup_dropped = true;
+	}
+
+	return 0;
 }
 
 static int qcom_geni_serial_resume(struct device *dev)
@@ -2231,6 +2247,13 @@ static int qcom_geni_serial_resume(struct device *dev)
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
 	bool rpm_held = false;
+
+	if (port->wakeup_dropped) {
+		port->wakeup_dropped = false;
+		ret = device_set_wakeup_enable(dev, true);
+		if (ret)
+			dev_warn(dev, "failed to allow wakeup again: %d\n", ret);
+	}
 
 	if (console_suspend_enabled || !uart_console(uport)) {
 		ret = pm_runtime_force_resume(dev);
