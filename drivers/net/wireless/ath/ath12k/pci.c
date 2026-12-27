@@ -1866,8 +1866,8 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 
 	/*
 	 * Suspended into wake-on-WLAN on a host that keeps the link, the chip
-	 * stays in D0 with MHI in M3, as on the vendor stack: saving the state
-	 * keeps the PCI core from putting it and its root port into D3hot.
+	 * stays in D0, as on the vendor stack: saving the state keeps the PCI
+	 * core from putting it and its root port into D3hot.
 	 */
 	if (!ret && (ath12k_wow_d0 >= 0 ? ath12k_wow_d0 : ab->suspend_keeps_link) && /* DRV-DEBUG */
 	    ath12k_core_wow_suspended(ab))
