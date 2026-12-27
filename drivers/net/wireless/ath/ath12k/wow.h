@@ -8,7 +8,7 @@
 #define ATH12K_WOW_H
 
 #define ATH12K_WOW_RETRY_NUM		10
-#define ATH12K_WOW_RETRY_WAIT_MS	200
+#define ATH12K_WOW_RETRY_WAIT_MS	150
 #define ATH12K_WOW_PATTERNS		22
 
 struct ath12k_wow {
