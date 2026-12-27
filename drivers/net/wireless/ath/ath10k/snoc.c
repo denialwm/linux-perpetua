@@ -1865,6 +1865,14 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 		goto err_free_irq;
 	}
 
+	/* WCN3990 must be powered before WLFW can answer; the in-tree path
+	 * only powers it after the ROM reported FW_READY. */
+	ret = ath10k_hw_power_on(ar);
+	if (ret)
+		ath10k_warn(ar, "early power on failed: %d\n", ret);
+	else
+		ath10k_info(ar, "early power on ok\n");
+
 	ret = ath10k_qmi_init(ar, msa_size);
 	if (ret) {
 		ath10k_warn(ar, "failed to register wlfw qmi client: %d\n", ret);

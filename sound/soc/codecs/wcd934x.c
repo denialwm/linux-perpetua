@@ -85,10 +85,10 @@
 #define WCD934X_INVALID_ADC_MUX		9
 
 #define WCD934X_SLIM_RX_CH(p) \
-	{.port = p + WCD934X_RX_START, .shift = p,}
+	{.ch_num = 144 + (p), .port = p + WCD934X_RX_START, .shift = p,}
 
 #define WCD934X_SLIM_TX_CH(p) \
-	{.port = p, .shift = p,}
+	{.ch_num = 128 + (p), .port = p, .shift = p,}
 
 /* Feature masks to distinguish codec version */
 #define DSD_DISABLED_MASK   0
@@ -3326,8 +3326,18 @@ static int slim_rx_mux_put(struct snd_kcontrol *kc,
 			list_add_tail(&wcd->rx_chs[port_id].list,
 				      &wcd->dai[aif_id].slim_ch_list);
 		} else {
-			dev_err(wcd->dev ,"SLIM_RX%d PORT is busy\n", port_id);
-			return 0;
+			bool ok = false;
+
+			list_for_each_entry(ch, &wcd->dai[aif_id].slim_ch_list, list) {
+				if (ch->port == port_id + WCD934X_RX_START) {
+					ok = true;
+					break;
+				}
+			}
+			if (!ok) {
+				dev_err(wcd->dev, "SLIM_RX%d PORT is busy\n", port_id);
+				return 0;
+			}
 		}
 		break;
 
@@ -5756,6 +5766,19 @@ static const struct snd_soc_dapm_route wcd934x_audio_map[] = {
 
 	{"SRC0", NULL, "IIR0"},
 	{"SRC1", NULL, "IIR1"},
+
+	/*
+	 * The codec master clock and analog bias are only wired to the
+	 * playback path through RX_BIAS.  A capture-only stream (no active
+	 * playback) would leave the ADCs/decimators unclocked and deliver
+	 * all-zero data.  Keep them supplied while any capture AIF is active.
+	 */
+	{"AIF1 CAP", NULL, "MCLK"},
+	{"AIF2 CAP", NULL, "MCLK"},
+	{"AIF3 CAP", NULL, "MCLK"},
+	{"AIF1 CAP", NULL, "RX_BIAS"},
+	{"AIF2 CAP", NULL, "RX_BIAS"},
+	{"AIF3 CAP", NULL, "RX_BIAS"},
 };
 
 static int wcd934x_codec_set_jack(struct snd_soc_component *comp,
@@ -5845,7 +5868,7 @@ static int wcd934x_codec_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct wcd934x_ddata *data = dev_get_drvdata(dev->parent);
 	struct wcd934x_codec *wcd;
-	int ret, irq;
+	int ret, irq, i;
 
 	wcd = devm_kzalloc_obj(dev, *wcd);
 	if (!wcd)
@@ -5874,6 +5897,10 @@ static int wcd934x_codec_probe(struct platform_device *pdev)
 			   WCD934X_CODEC_RPM_CLK_MCLK_CFG_9P6MHZ);
 	memcpy(wcd->rx_chs, wcd934x_rx_chs, sizeof(wcd934x_rx_chs));
 	memcpy(wcd->tx_chs, wcd934x_tx_chs, sizeof(wcd934x_tx_chs));
+	for (i = 0; i < WCD934X_RX_MAX; i++)
+		INIT_LIST_HEAD(&wcd->rx_chs[i].list);
+	for (i = 0; i < WCD934X_TX_MAX; i++)
+		INIT_LIST_HEAD(&wcd->tx_chs[i].list);
 
 	irq = regmap_irq_get_virq(data->irq_data, WCD934X_IRQ_SLIMBUS);
 	if (irq < 0)

@@ -70,6 +70,41 @@ static int sdm845_slim_snd_hw_params(struct snd_pcm_substream *substream,
 	u32 rx_ch_cnt = 0, tx_ch_cnt = 0;
 	int ret = 0, i;
 
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+			ret = snd_soc_dai_get_channel_map(codec_dai,
+					&tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
+			if (ret != 0 && ret != -ENOTSUPP) {
+				pr_err("failed to get codec chan map, err:%d\n", ret);
+				return ret;
+			}
+			if (ret == -ENOTSUPP)
+				continue;
+
+			if (tx_ch_cnt) {
+				ret = snd_soc_dai_set_channel_map(cpu_dai,
+						tx_ch_cnt, tx_ch, 0, NULL);
+				if (ret != 0 && ret != -ENOTSUPP) {
+					dev_err(rtd->dev, "failed to set cpu chan map, err:%d\n", ret);
+					return ret;
+				}
+			}
+		}
+
+		/* ACP probes the capture PCM before any UCM device enables a
+		 * SLIM TX mixer; the codec map is empty then.  Fall back to
+		 * TX7 (main microphone, SLIM channel 135) so the open works. */
+		if (!tx_ch_cnt) {
+			tx_ch[0] = 135;
+			ret = snd_soc_dai_set_channel_map(cpu_dai, 1, tx_ch, 0, NULL);
+			if (ret != 0 && ret != -ENOTSUPP) {
+				dev_err(rtd->dev, "failed to set cpu chan map, err:%d\n", ret);
+				return ret;
+			}
+		}
+		return 0;
+	}
+
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
 		ret = snd_soc_dai_get_channel_map(codec_dai,
 				&tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
@@ -82,14 +117,24 @@ static int sdm845_slim_snd_hw_params(struct snd_pcm_substream *substream,
 			continue;
 		}
 
-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-			ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
-							  rx_ch_cnt, rx_ch);
-		else
-			ret = snd_soc_dai_set_channel_map(cpu_dai, tx_ch_cnt,
-							  tx_ch, 0, NULL);
+		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
+						  rx_ch_cnt, rx_ch);
 		if (ret != 0 && ret != -ENOTSUPP) {
 			dev_err(rtd->dev, "failed to set cpu chan map, err:%d\n", ret);
+			return ret;
+		}
+	}
+
+	/* Keep the SLIM RX path usable even when the codec channel map is
+	 * empty (e.g. MCLK-only routes at boot). */
+	if (!rx_ch_cnt) {
+		rx_ch[0] = 144;
+		rx_ch[1] = 145;
+		rx_ch_cnt = 2;
+		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
+						  rx_ch_cnt, rx_ch);
+		if (ret != 0 && ret != -ENOTSUPP) {
+			dev_err(rtd->dev, "failed to set fallback cpu chan map, err:%d\n", ret);
 			return ret;
 		}
 	}
