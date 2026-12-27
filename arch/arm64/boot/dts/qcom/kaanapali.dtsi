@@ -2476,13 +2476,18 @@
 			      <0x0 0x40000f20 0x0 0xa8>,
 			      <0x0 0x40001000 0x0 0x1000>,
 			      <0x0 0x40100000 0x0 0x100000>,
-			      <0x0 0x01c03000 0x0 0x1000>;
+			      <0x0 0x01c03000 0x0 0x1000>,
+			      <0x0 0x01d07000 0x0 0x2000>;
 			reg-names = "parf",
 				    "dbi",
 				    "elbi",
 				    "atu",
 				    "config",
-				    "mhi";
+				    "mhi",
+				    "pcie_sm";
+			qcom,crm = <&pcie_crm>;
+			qcom,pcie-pdc = <&pcie_pdc>;
+			qcom,clkreq-tlmm = <&tlmm>;
 			#address-cells = <3>;
 			#size-cells = <2>;
 			ranges = <0x01000000 0x0 0x00000000 0x0 0x40200000 0x0 0x100000>,
@@ -2646,6 +2651,16 @@
 			#phy-cells = <0>;
 
 			status = "disabled";
+		};
+
+		pcie_crm: power-management@1d01000 {
+			compatible = "qcom,kaanapali-pcie-crm";
+			reg = <0x0 0x01d01000 0x0 0x2000>,
+			      <0x0 0x01d03800 0x0 0x2000>,
+			      <0x0 0x01d05e00 0x0 0x200>;
+			reg-names = "base",
+				    "crm_c",
+				    "common";
 		};
 
 		ufs_mem_phy: phy@1d80000 {
@@ -5084,6 +5099,11 @@
 			#interrupt-cells = <2>;
 			interrupt-parent = <&intc>;
 			interrupt-controller;
+		};
+
+		pcie_pdc: system-controller@b370000 {
+			compatible = "qcom,kaanapali-pcie-pdc", "syscon";
+			reg = <0x0 0x0b370000 0x0 0x10000>;
 		};
 
 		tsens0: thermal-sensor@c229000 {
