@@ -1047,6 +1047,135 @@ int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl)
 }
 EXPORT_SYMBOL_GPL(mhi_pm_resume_force);
 
+/* How long to wait for the device to enter M2 by itself */
+#define MHI_FAST_SUSPEND_M2_TIMEOUT_MS	25
+
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl)
+{
+	struct device *dev = &mhi_cntrl->mhi_dev->dev;
+	struct mhi_chan *itr, *tmp;
+	int ret = 0;
+
+	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
+		return -EINVAL;
+
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		return -EIO;
+
+	/* Return busy if there are any pending resources */
+	if (atomic_read(&mhi_cntrl->dev_wake) ||
+	    atomic_read(&mhi_cntrl->pending_pkts))
+		return -EBUSY;
+
+	/* The result is checked below, under the lock */
+	wait_event_timeout(mhi_cntrl->state_event,
+			   mhi_cntrl->dev_state == MHI_STATE_M2 ||
+			   MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+			   msecs_to_jiffies(MHI_FAST_SUSPEND_M2_TIMEOUT_MS));
+
+	/* Keep the control event ring quiet across the state change */
+	tasklet_disable(&mhi_cntrl->mhi_event->task);
+	write_lock_irq(&mhi_cntrl->pm_lock);
+
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+		ret = -EIO;
+	} else if (mhi_cntrl->wake_set ||
+		   atomic_read(&mhi_cntrl->dev_wake) ||
+		   atomic_read(&mhi_cntrl->pending_pkts) ||
+		   mhi_cntrl->pm_state != MHI_PM_M2 ||
+		   mhi_cntrl->dev_state != MHI_STATE_M2) {
+		ret = -EBUSY;
+	} else if (mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0) != MHI_PM_M0 ||
+		   mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER) != MHI_PM_M3_ENTER ||
+		   mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3) != MHI_PM_M3) {
+		/* The host can only reach M3 through M0, the device stays in M2 */
+		ret = -EIO;
+	} else {
+		mhi_cntrl->dev_state = MHI_STATE_M3_FAST;
+	}
+
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	/* Check for events that came while the ring was off */
+	tasklet_enable(&mhi_cntrl->mhi_event->task);
+	mhi_irq_handler(0, mhi_cntrl->mhi_event);
+
+	if (ret) {
+		dev_dbg(dev, "No fast suspend: %d, PM state: %s, MHI state: %s\n",
+			ret, to_mhi_pm_state_str(mhi_cntrl->pm_state),
+			mhi_state_str(mhi_cntrl->dev_state));
+		return ret;
+	}
+
+	/* Notify clients about entering LPM */
+	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
+		mutex_lock(&itr->mutex);
+		if (itr->mhi_dev)
+			mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
+		mutex_unlock(&itr->mutex);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_suspend);
+
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_chan *itr, *tmp;
+
+	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
+		return 0;
+
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		return -EIO;
+
+	/* Notify clients about exiting LPM */
+	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
+		mutex_lock(&itr->mutex);
+		if (itr->mhi_dev)
+			mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
+		mutex_unlock(&itr->mutex);
+	}
+
+	tasklet_disable(&mhi_cntrl->mhi_event->task);
+	write_lock_irq(&mhi_cntrl->pm_lock);
+
+	if (mhi_cntrl->pm_state != MHI_PM_M3 ||
+	    mhi_cntrl->dev_state != MHI_STATE_M3_FAST) {
+		write_unlock_irq(&mhi_cntrl->pm_lock);
+		tasklet_enable(&mhi_cntrl->mhi_event->task);
+		return -EIO;
+	}
+
+	/*
+	 * Put back the state the device was left in. This is not in the
+	 * transition table: a device that was sent M3 leaves it through M0.
+	 */
+	mhi_cntrl->pm_state = MHI_PM_M2;
+	mhi_cntrl->dev_state = MHI_STATE_M2;
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	/* Wake the device, it reports M0 */
+	read_lock_bh(&mhi_cntrl->pm_lock);
+	mhi_cntrl->wake_get(mhi_cntrl, true);
+	mhi_cntrl->wake_put(mhi_cntrl, true);
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+
+	/* Pick up the events the device queued meanwhile */
+	tasklet_enable(&mhi_cntrl->mhi_event->task);
+	mhi_irq_handler(0, mhi_cntrl->mhi_event);
+
+	/*
+	 * The error interrupt is ignored while the host side is suspended.
+	 * Look for a device that crashed meanwhile, its driver is told through
+	 * status_cb().
+	 */
+	mhi_intvec_threaded_handler(0, mhi_cntrl);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_resume);
+
 int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
