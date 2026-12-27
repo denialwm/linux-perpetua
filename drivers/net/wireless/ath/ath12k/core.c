@@ -166,7 +166,7 @@ static int ath12k_core_continue_suspend_resume(struct ath12k_base *ab)
  * A host that keeps the link through every suspend (the PCIe state manager on
  * Kaanapali) cannot have the chip powered down underneath it, so with the
  * device stopped the firmware is still put into WoW, without wakeup events,
- * and MHI into M3, as the vendor host driver does.
+ * and MHI is suspended, as the vendor host driver does.
  */
 static bool ath12k_core_keep_fw(struct ath12k_base *ab)
 {
@@ -300,7 +300,7 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
 }
 EXPORT_SYMBOL(ath12k_core_suspend_late);
 
-/* Suspended into wake-on-WLAN: the firmware keeps running, MHI is in M3. */
+/* Suspended into wake-on-WLAN: the firmware keeps running, MHI is suspended. */
 bool ath12k_core_wow_suspended(struct ath12k_base *ab)
 {
 	struct ath12k *ar = ab->pdevs[0].ar;

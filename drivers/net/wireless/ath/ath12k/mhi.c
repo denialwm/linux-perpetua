@@ -405,19 +405,36 @@ static int ath12k_mhi_check_state_bit(struct ath12k_pci *ab_pci,
 	return -EINVAL;
 }
 
-/* A pending packet or wake vote is transient: retry before giving up */
+/*
+ * A chip in M3 cannot use the link: it neither answers ARP nor a group rekey.
+ * On a host that keeps the link usable in every suspend only the host side is
+ * suspended, and the chip stays in M2.
+ *
+ * A pending packet or wake vote is transient: retry before giving up.
+ */
 static int ath12k_mhi_pm_suspend(struct ath12k_pci *ab_pci)
 {
 	int ret, i;
 
 	for (i = 0; ; i++) {
-		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+		if (ab_pci->ab->suspend_keeps_link_always)
+			ret = mhi_pm_fast_suspend(ab_pci->mhi_ctrl);
+		else
+			ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
 		if (ret != -EBUSY || i == ATH12K_MHI_SUSPEND_RETRIES)
 			return ret;
 
 		usleep_range(ATH12K_MHI_SUSPEND_RETRY_US,
 			     ATH12K_MHI_SUSPEND_RETRY_US + 1000);
 	}
+}
+
+static int ath12k_mhi_pm_resume(struct ath12k_pci *ab_pci)
+{
+	if (ab_pci->ab->suspend_keeps_link_always)
+		return mhi_pm_fast_resume(ab_pci->mhi_ctrl);
+
+	return mhi_pm_resume(ab_pci->mhi_ctrl);
 }
 
 static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
@@ -471,7 +488,7 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		ret = ath12k_mhi_pm_suspend(ab_pci);
 		break;
 	case ATH12K_MHI_RESUME:
-		ret = mhi_pm_resume(ab_pci->mhi_ctrl);
+		ret = ath12k_mhi_pm_resume(ab_pci);
 		break;
 	case ATH12K_MHI_TRIGGER_RDDM:
 		ret = mhi_force_rddm_mode(ab_pci->mhi_ctrl);
