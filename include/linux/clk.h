@@ -91,6 +91,10 @@ struct clk_bulk_data {
 
 #ifdef CONFIG_COMMON_CLK
 
+int clk_handoff_reserve(struct clk *clk);
+int clk_handoff(struct clk *clk);
+int clk_reclaim(struct clk *clk);
+
 /**
  * clk_notifier_register - register a clock rate-change notifier callback
  * @clk: clock whose rate we are interested in
@@ -246,6 +250,21 @@ int clk_save_context(void);
 void clk_restore_context(void);
 
 #else /* !CONFIG_COMMON_CLK */
+
+static inline int clk_handoff_reserve(struct clk *clk)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int clk_handoff(struct clk *clk)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int clk_reclaim(struct clk *clk)
+{
+	return -EOPNOTSUPP;
+}
 
 static inline int clk_notifier_register(struct clk *clk,
 					struct notifier_block *nb)
