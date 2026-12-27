@@ -600,7 +600,14 @@ static int ath12k_wow_set_hw_filter(struct ath12k *ar)
 
 		arg.vdev_id = arvif->vdev_id;
 		arg.enable = true;
-		arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ICMPV6_MC;
+		/*
+		 * A chip that is not sent M3 answers ARP itself: let the
+		 * requests reach the ARP offload.
+		 */
+		if (ar->ab->suspend_keeps_link_always)
+			arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ARP_BC;
+		else
+			arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ICMPV6_MC;
 		ret = ath12k_wmi_hw_data_filter_cmd(ar, &arg);
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to set hw data filter on vdev %i: %d\n",
