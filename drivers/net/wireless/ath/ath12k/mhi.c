@@ -14,6 +14,8 @@
 #include "pci.h"
 
 #define MHI_TIMEOUT_DEFAULT_MS	90000
+#define ATH12K_MHI_SUSPEND_RETRIES	3
+#define ATH12K_MHI_SUSPEND_RETRY_US	5000
 #define OTP_INVALID_BOARD_ID	0xFFFF
 #define OTP_VALID_DUALMAC_BOARD_ID_MASK		0x1000
 #define MHI_CB_INVALID	0xff
@@ -403,6 +405,21 @@ static int ath12k_mhi_check_state_bit(struct ath12k_pci *ab_pci,
 	return -EINVAL;
 }
 
+/* A pending packet or wake vote is transient: retry before giving up */
+static int ath12k_mhi_pm_suspend(struct ath12k_pci *ab_pci)
+{
+	int ret, i;
+
+	for (i = 0; ; i++) {
+		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+		if (ret != -EBUSY || i == ATH12K_MHI_SUSPEND_RETRIES)
+			return ret;
+
+		usleep_range(ATH12K_MHI_SUSPEND_RETRY_US,
+			     ATH12K_MHI_SUSPEND_RETRY_US + 1000);
+	}
+}
+
 static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 				enum ath12k_mhi_state mhi_state)
 {
@@ -451,7 +468,7 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		ret = 0;
 		break;
 	case ATH12K_MHI_SUSPEND:
-		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+		ret = ath12k_mhi_pm_suspend(ab_pci);
 		break;
 	case ATH12K_MHI_RESUME:
 		ret = mhi_pm_resume(ab_pci->mhi_ctrl);
@@ -513,9 +530,9 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
-void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
+int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
+	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
 void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
