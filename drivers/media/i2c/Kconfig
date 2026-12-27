@@ -834,6 +834,17 @@ config VIDEO_OV50E40
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov50e40.
 
+config VIDEO_OV50M40
+	tristate "OmniVision OV50M40 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV50M40 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov50m40.
+
 config VIDEO_OV5640
 	tristate "OmniVision OV5640 sensor support"
 	depends on OF
@@ -1043,6 +1054,17 @@ config VIDEO_OV9734
 
 	  To compile this driver as a module, choose M here: the
 	  module's name is ov9734.
+
+config VIDEO_OVX9500
+	tristate "OmniVision OVX9500 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OVX9500 (Light Hunter 950) camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ovx9500.
 
 config VIDEO_RDACM20
 	tristate "IMI RDACM20 camera support"

@@ -1,0 +1,2938 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * OmniVision OV50M40 image sensor driver
+ *
+ * Register tables are from the Xiaomi 17 (pudding) stock Sunny modules:
+ * front camera (1250 MHz 4-lane D-PHY) and ultrawide camera (1164 MHz
+ * 4-lane D-PHY). Driver structure follows ov50d40.c and s5kjn5.c.
+ */
+
+#include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/i2c.h>
+#include <linux/module.h>
+#include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
+#include <linux/units.h>
+#include <media/v4l2-cci.h>
+#include <media/v4l2-ctrls.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-fwnode.h>
+
+#define OV50M40_MCLK_FREQ_19P2MHZ	(19200 * HZ_PER_KHZ)
+#define OV50M40_DATA_LANES		4
+
+#define OV50M40_LINK_FREQ_1250MHZ	(1250ULL * HZ_PER_MHZ)
+#define OV50M40_PIXEL_RATE_1250MHZ	1000000000ULL
+
+#define OV50M40_LINK_FREQ_1164MHZ	(1164ULL * HZ_PER_MHZ)
+#define OV50M40_PIXEL_RATE_1164MHZ	931200000ULL
+
+#define OV50M40_NATIVE_WIDTH		8192
+#define OV50M40_NATIVE_HEIGHT		6144
+
+#define OV50M40_REG_CHIP_ID		CCI_REG16(0x300b)
+#define OV50M40_CHIP_ID			0x504d
+
+#define OV50M40_REG_PRE_RESET		CCI_REG8(0x1001)
+#define OV50M40_REG_SOFTWARE_RESET	CCI_REG8(0x0103)
+
+#define OV50M40_REG_MODE_SELECT		CCI_REG8(0x0100)
+#define OV50M40_MODE_STREAMING		BIT(0)
+
+#define OV50M40_REG_EXPOSURE		CCI_REG24(0x3500)
+#define OV50M40_EXPOSURE_MIN		4
+#define OV50M40_EXPOSURE_STEP		1
+#define OV50M40_EXPOSURE_MARGIN		16
+
+/*
+ * Analogue gain: linear code / 256 from 0x0100 (1x) to 0x0ff0 (15.9375x).
+ * Stock clears bit 0 when writing 0x3509.
+ */
+#define OV50M40_REG_AGAIN		CCI_REG16(0x3508)
+#define OV50M40_AGAIN_MIN		0x0100
+#define OV50M40_AGAIN_MAX		0x0ff0
+#define OV50M40_AGAIN_STEP		1
+#define OV50M40_AGAIN_DEFAULT		0x0100
+
+#define OV50M40_REG_VTS_HI		CCI_REG8(0x3840)
+#define OV50M40_REG_VTS			CCI_REG16(0x380e)
+#define OV50M40_VTS_MAX			0xffff
+
+#define to_ov50m40(_sd)			container_of(_sd, struct ov50m40, sd)
+
+struct ov50m40_reg_list {
+	const struct cci_reg_sequence *regs;
+	unsigned int num_regs;
+};
+
+struct ov50m40_mode {
+	u32 width;
+	u32 height;
+	/*
+	 * Effective line length in pixel-rate clocks so that
+	 * (width + hblank) / pixel_rate matches the sensor's actual line time.
+	 */
+	u32 hts;
+	u32 vts;
+	u32 exposure;
+	struct ov50m40_reg_list reg_list;
+};
+
+struct ov50m40_link {
+	s64 link_freq;
+	u64 pixel_rate;
+	u32 code;
+	struct ov50m40_reg_list init_delta;
+	const struct ov50m40_mode *modes;
+	unsigned int num_modes;
+};
+
+/* Stock power-up order (afvdd is optional and dummy-backed on fixed-focus) */
+static const char * const ov50m40_supply_names[] = {
+	"afvdd",
+	"avdd",
+	"dovdd",
+	"dvdd",
+};
+
+#define OV50M40_NUM_SUPPLIES		ARRAY_SIZE(ov50m40_supply_names)
+
+struct ov50m40 {
+	struct device *dev;
+	struct regmap *regmap;
+	struct clk *mclk;
+	struct gpio_desc *reset_gpio;
+	struct regulator_bulk_data supplies[OV50M40_NUM_SUPPLIES];
+
+	struct v4l2_subdev sd;
+	struct media_pad pad;
+
+	struct v4l2_ctrl_handler ctrl_handler;
+	struct v4l2_ctrl *link_freq;
+	struct v4l2_ctrl *pixel_rate;
+	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *vblank;
+	struct v4l2_ctrl *exposure;
+
+	const struct ov50m40_link *link;
+	const struct ov50m40_mode *mode;
+};
+
+/* Shared global init after pre-reset (0x1001=0x04) and software reset (0x0103=0x01) */
+static const struct cci_reg_sequence ov50m40_init_common[] = {
+	{ CCI_REG8(0x0102), 0x01 },
+	{ CCI_REG8(0x0304), 0x02 },
+	{ CCI_REG8(0x0305), 0x71 },
+	{ CCI_REG8(0x0306), 0x04 },
+	{ CCI_REG8(0x0307), 0x00 },
+	{ CCI_REG8(0x0316), 0x34 },
+	{ CCI_REG8(0x0327), 0x05 },
+	{ CCI_REG8(0x032e), 0x01 },
+	{ CCI_REG8(0x0350), 0x00 },
+	{ CCI_REG8(0x3012), 0x41 },
+	{ CCI_REG8(0x3014), 0xd2 },
+	{ CCI_REG8(0x3015), 0x00 },
+	{ CCI_REG8(0x3016), 0xb0 },
+	{ CCI_REG8(0x3017), 0xf0 },
+	{ CCI_REG8(0x3019), 0xd2 },
+	{ CCI_REG8(0x301a), 0xb0 },
+	{ CCI_REG8(0x301b), 0x36 },
+	{ CCI_REG8(0x301c), 0x81 },
+	{ CCI_REG8(0x301d), 0x02 },
+	{ CCI_REG8(0x301e), 0x88 },
+	{ CCI_REG8(0x3025), 0x89 },
+	{ CCI_REG8(0x3044), 0xc2 },
+	{ CCI_REG8(0x3047), 0x07 },
+	{ CCI_REG8(0x3107), 0x86 },
+	{ CCI_REG8(0x3400), 0x0c },
+	{ CCI_REG8(0x3408), 0x08 },
+	{ CCI_REG8(0x340a), 0x03 },
+	{ CCI_REG8(0x340e), 0x60 },
+	{ CCI_REG8(0x3421), 0x01 },
+	{ CCI_REG8(0x3424), 0x01 },
+	{ CCI_REG8(0x3426), 0x40 },
+	{ CCI_REG8(0x3427), 0x00 },
+	{ CCI_REG8(0x3428), 0x50 },
+	{ CCI_REG8(0x3429), 0x10 },
+	{ CCI_REG8(0x342a), 0x04 },
+	{ CCI_REG8(0x342b), 0x00 },
+	{ CCI_REG8(0x342c), 0x00 },
+	{ CCI_REG8(0x342d), 0x00 },
+	{ CCI_REG8(0x342e), 0x00 },
+	{ CCI_REG8(0x3500), 0x00 },
+	{ CCI_REG8(0x3501), 0x02 },
+	{ CCI_REG8(0x3502), 0x00 },
+	{ CCI_REG8(0x3504), 0x4c },
+	{ CCI_REG8(0x3506), 0x30 },
+	{ CCI_REG8(0x3507), 0x00 },
+	{ CCI_REG8(0x350a), 0x01 },
+	{ CCI_REG8(0x350b), 0x00 },
+	{ CCI_REG8(0x350c), 0x00 },
+	{ CCI_REG8(0x3540), 0x00 },
+	{ CCI_REG8(0x3544), 0x48 },
+	{ CCI_REG8(0x3546), 0x30 },
+	{ CCI_REG8(0x3547), 0x00 },
+	{ CCI_REG8(0x3548), 0x01 },
+	{ CCI_REG8(0x3549), 0x00 },
+	{ CCI_REG8(0x3608), 0x8f },
+	{ CCI_REG8(0x3609), 0x0b },
+	{ CCI_REG8(0x360a), 0x21 },
+	{ CCI_REG8(0x360c), 0x00 },
+	{ CCI_REG8(0x360d), 0xe2 },
+	{ CCI_REG8(0x360e), 0x28 },
+	{ CCI_REG8(0x3610), 0x07 },
+	{ CCI_REG8(0x3611), 0x07 },
+	{ CCI_REG8(0x3621), 0x00 },
+	{ CCI_REG8(0x3622), 0x42 },
+	{ CCI_REG8(0x3624), 0x00 },
+	{ CCI_REG8(0x3625), 0x18 },
+	{ CCI_REG8(0x3627), 0xc2 },
+	{ CCI_REG8(0x3628), 0x8e },
+	{ CCI_REG8(0x3682), 0x80 },
+	{ CCI_REG8(0x3683), 0x00 },
+	{ CCI_REG8(0x3684), 0x84 },
+	{ CCI_REG8(0x3688), 0x02 },
+	{ CCI_REG8(0x3689), 0x88 },
+	{ CCI_REG8(0x368b), 0xef },
+	{ CCI_REG8(0x368e), 0xf1 },
+	{ CCI_REG8(0x3694), 0x00 },
+	{ CCI_REG8(0x3695), 0x10 },
+	{ CCI_REG8(0x3696), 0x51 },
+	{ CCI_REG8(0x369a), 0x00 },
+	{ CCI_REG8(0x36a4), 0x00 },
+	{ CCI_REG8(0x36a5), 0x00 },
+	{ CCI_REG8(0x36af), 0x01 },
+	{ CCI_REG8(0x36c2), 0x1f },
+	{ CCI_REG8(0x36ca), 0x1f },
+	{ CCI_REG8(0x36d4), 0x00 },
+	{ CCI_REG8(0x36d7), 0x00 },
+	{ CCI_REG8(0x36e0), 0x00 },
+	{ CCI_REG8(0x3710), 0x00 },
+	{ CCI_REG8(0x3711), 0x00 },
+	{ CCI_REG8(0x3713), 0x01 },
+	{ CCI_REG8(0x3716), 0x10 },
+	{ CCI_REG8(0x3718), 0x07 },
+	{ CCI_REG8(0x3720), 0x08 },
+	{ CCI_REG8(0x3721), 0x06 },
+	{ CCI_REG8(0x3727), 0x05 },
+	{ CCI_REG8(0x3728), 0x0c },
+	{ CCI_REG8(0x3729), 0x00 },
+	{ CCI_REG8(0x3760), 0x08 },
+	{ CCI_REG8(0x3761), 0x18 },
+	{ CCI_REG8(0x3762), 0x08 },
+	{ CCI_REG8(0x3763), 0x08 },
+	{ CCI_REG8(0x3764), 0x08 },
+	{ CCI_REG8(0x3765), 0x08 },
+	{ CCI_REG8(0x3766), 0x10 },
+	{ CCI_REG8(0x3767), 0x28 },
+	{ CCI_REG8(0x3768), 0x30 },
+	{ CCI_REG8(0x3769), 0x38 },
+	{ CCI_REG8(0x376c), 0x00 },
+	{ CCI_REG8(0x376f), 0x02 },
+	{ CCI_REG8(0x3770), 0x00 },
+	{ CCI_REG8(0x37a5), 0x00 },
+	{ CCI_REG8(0x37b0), 0x00 },
+	{ CCI_REG8(0x37b1), 0xab },
+	{ CCI_REG8(0x37b2), 0x01 },
+	{ CCI_REG8(0x37b3), 0x82 },
+	{ CCI_REG8(0x37b4), 0x00 },
+	{ CCI_REG8(0x37b5), 0xe4 },
+	{ CCI_REG8(0x37b6), 0x01 },
+	{ CCI_REG8(0x37b7), 0xee },
+	{ CCI_REG8(0x37b8), 0x00 },
+	{ CCI_REG8(0x37b9), 0x04 },
+	{ CCI_REG8(0x37ba), 0x04 },
+	{ CCI_REG8(0x37bb), 0x04 },
+	{ CCI_REG8(0x37bc), 0x04 },
+	{ CCI_REG8(0x37bd), 0x04 },
+	{ CCI_REG8(0x37be), 0x04 },
+	{ CCI_REG8(0x37bf), 0x04 },
+	{ CCI_REG8(0x37c0), 0x04 },
+	{ CCI_REG8(0x37c1), 0x04 },
+	{ CCI_REG8(0x37c2), 0x04 },
+	{ CCI_REG8(0x37c3), 0x04 },
+	{ CCI_REG8(0x37c4), 0x04 },
+	{ CCI_REG8(0x37c5), 0x04 },
+	{ CCI_REG8(0x37c6), 0x04 },
+	{ CCI_REG8(0x37c7), 0x04 },
+	{ CCI_REG8(0x37c8), 0x04 },
+	{ CCI_REG8(0x37c9), 0x04 },
+	{ CCI_REG8(0x37ca), 0x04 },
+	{ CCI_REG8(0x37cb), 0x04 },
+	{ CCI_REG8(0x37cc), 0x04 },
+	{ CCI_REG8(0x3828), 0x0f },
+	{ CCI_REG8(0x382a), 0x80 },
+	{ CCI_REG8(0x382e), 0x41 },
+	{ CCI_REG8(0x3830), 0x07 },
+	{ CCI_REG8(0x3837), 0x0f },
+	{ CCI_REG8(0x383a), 0x00 },
+	{ CCI_REG8(0x383b), 0x00 },
+	{ CCI_REG8(0x383c), 0x11 },
+	{ CCI_REG8(0x383e), 0x00 },
+	{ CCI_REG8(0x3840), 0x00 },
+	{ CCI_REG8(0x3847), 0x00 },
+	{ CCI_REG8(0x384a), 0x00 },
+	{ CCI_REG8(0x3858), 0x00 },
+	{ CCI_REG8(0x3859), 0x00 },
+	{ CCI_REG8(0x386d), 0x00 },
+	{ CCI_REG8(0x386f), 0x80 },
+	{ CCI_REG8(0x3885), 0x00 },
+	{ CCI_REG8(0x3888), 0x00 },
+	{ CCI_REG8(0x3889), 0x00 },
+	{ CCI_REG8(0x388a), 0x00 },
+	{ CCI_REG8(0x388b), 0x00 },
+	{ CCI_REG8(0x388c), 0x00 },
+	{ CCI_REG8(0x388d), 0x00 },
+	{ CCI_REG8(0x388e), 0x00 },
+	{ CCI_REG8(0x388f), 0x00 },
+	{ CCI_REG8(0x3894), 0x02 },
+	{ CCI_REG8(0x389f), 0x00 },
+	{ CCI_REG8(0x3a4a), 0xaa },
+	{ CCI_REG8(0x3a4b), 0xaa },
+	{ CCI_REG8(0x3a4c), 0xaa },
+	{ CCI_REG8(0x3a67), 0x77 },
+	{ CCI_REG8(0x3a68), 0x77 },
+	{ CCI_REG8(0x3a69), 0x77 },
+	{ CCI_REG8(0x3a80), 0x78 },
+	{ CCI_REG8(0x3a9a), 0x37 },
+	{ CCI_REG8(0x3a9b), 0x37 },
+	{ CCI_REG8(0x3a9c), 0x37 },
+	{ CCI_REG8(0x3a9d), 0x37 },
+	{ CCI_REG8(0x3a9e), 0x37 },
+	{ CCI_REG8(0x3a9f), 0x37 },
+	{ CCI_REG8(0x3c84), 0x00 },
+	{ CCI_REG8(0x3d8c), 0xc7 },
+	{ CCI_REG8(0x3d8d), 0x98 },
+	{ CCI_REG8(0x3f00), 0x11 },
+	{ CCI_REG8(0x3f9e), 0x03 },
+	{ CCI_REG8(0x3f9f), 0x04 },
+	{ CCI_REG8(0x4010), 0x34 },
+	{ CCI_REG8(0x4011), 0x01 },
+	{ CCI_REG8(0x4012), 0x55 },
+	{ CCI_REG8(0x4015), 0x00 },
+	{ CCI_REG8(0x4017), 0x00 },
+	{ CCI_REG8(0x401a), 0x40 },
+	{ CCI_REG8(0x4020), 0x04 },
+	{ CCI_REG8(0x4021), 0x00 },
+	{ CCI_REG8(0x4022), 0x04 },
+	{ CCI_REG8(0x4023), 0x00 },
+	{ CCI_REG8(0x4024), 0x04 },
+	{ CCI_REG8(0x4025), 0x00 },
+	{ CCI_REG8(0x4026), 0x04 },
+	{ CCI_REG8(0x4027), 0x00 },
+	{ CCI_REG8(0x4100), 0x00 },
+	{ CCI_REG8(0x4101), 0x00 },
+	{ CCI_REG8(0x4102), 0x00 },
+	{ CCI_REG8(0x4103), 0x00 },
+	{ CCI_REG8(0x4104), 0x00 },
+	{ CCI_REG8(0x4105), 0x00 },
+	{ CCI_REG8(0x4106), 0x00 },
+	{ CCI_REG8(0x4288), 0x67 },
+	{ CCI_REG8(0x4289), 0x00 },
+	{ CCI_REG8(0x428e), 0x04 },
+	{ CCI_REG8(0x4300), 0x00 },
+	{ CCI_REG8(0x4301), 0x00 },
+	{ CCI_REG8(0x4302), 0x00 },
+	{ CCI_REG8(0x4303), 0x00 },
+	{ CCI_REG8(0x4304), 0x00 },
+	{ CCI_REG8(0x4305), 0x00 },
+	{ CCI_REG8(0x4306), 0x00 },
+	{ CCI_REG8(0x4307), 0x00 },
+	{ CCI_REG8(0x4308), 0x00 },
+	{ CCI_REG8(0x4309), 0x00 },
+	{ CCI_REG8(0x430a), 0x00 },
+	{ CCI_REG8(0x430b), 0xff },
+	{ CCI_REG8(0x430c), 0xff },
+	{ CCI_REG8(0x430d), 0x00 },
+	{ CCI_REG8(0x430e), 0x00 },
+	{ CCI_REG8(0x4315), 0x00 },
+	{ CCI_REG8(0x4316), 0x00 },
+	{ CCI_REG8(0x4317), 0x00 },
+	{ CCI_REG8(0x4318), 0x00 },
+	{ CCI_REG8(0x4319), 0x00 },
+	{ CCI_REG8(0x431a), 0x00 },
+	{ CCI_REG8(0x431b), 0x00 },
+	{ CCI_REG8(0x431c), 0x00 },
+	{ CCI_REG8(0x4500), 0x07 },
+	{ CCI_REG8(0x4501), 0x00 },
+	{ CCI_REG8(0x4502), 0x26 },
+	{ CCI_REG8(0x4504), 0x80 },
+	{ CCI_REG8(0x4506), 0x01 },
+	{ CCI_REG8(0x4509), 0x01 },
+	{ CCI_REG8(0x450d), 0x20 },
+	{ CCI_REG8(0x450e), 0x00 },
+	{ CCI_REG8(0x450f), 0x00 },
+	{ CCI_REG8(0x4510), 0x00 },
+	{ CCI_REG8(0x4523), 0x00 },
+	{ CCI_REG8(0x4526), 0x00 },
+	{ CCI_REG8(0x4542), 0x00 },
+	{ CCI_REG8(0x4543), 0x00 },
+	{ CCI_REG8(0x4544), 0x30 },
+	{ CCI_REG8(0x4545), 0x20 },
+	{ CCI_REG8(0x4546), 0x00 },
+	{ CCI_REG8(0x4547), 0x10 },
+	{ CCI_REG8(0x4548), 0x33 },
+	{ CCI_REG8(0x4602), 0x00 },
+	{ CCI_REG8(0x4603), 0x15 },
+	{ CCI_REG8(0x4606), 0x00 },
+	{ CCI_REG8(0x4607), 0x12 },
+	{ CCI_REG8(0x4609), 0x10 },
+	{ CCI_REG8(0x460b), 0x07 },
+	{ CCI_REG8(0x460e), 0x00 },
+	{ CCI_REG8(0x4640), 0x00 },
+	{ CCI_REG8(0x4641), 0x40 },
+	{ CCI_REG8(0x4644), 0x40 },
+	{ CCI_REG8(0x4645), 0xb3 },
+	{ CCI_REG8(0x4648), 0x02 },
+	{ CCI_REG8(0x4649), 0x28 },
+	{ CCI_REG8(0x464a), 0x00 },
+	{ CCI_REG8(0x464b), 0x30 },
+	{ CCI_REG8(0x464c), 0x01 },
+	{ CCI_REG8(0x4683), 0x2b },
+	{ CCI_REG8(0x4686), 0x00 },
+	{ CCI_REG8(0x4687), 0x00 },
+	{ CCI_REG8(0x4691), 0x00 },
+	{ CCI_REG8(0x4692), 0x56 },
+	{ CCI_REG8(0x4696), 0x00 },
+	{ CCI_REG8(0x46c0), 0x00 },
+	{ CCI_REG8(0x46c2), 0x00 },
+	{ CCI_REG8(0x46c4), 0x00 },
+	{ CCI_REG8(0x46c5), 0x08 },
+	{ CCI_REG8(0x46c6), 0x00 },
+	{ CCI_REG8(0x46c7), 0x00 },
+	{ CCI_REG8(0x46c8), 0x00 },
+	{ CCI_REG8(0x46c9), 0x06 },
+	{ CCI_REG8(0x46ca), 0x00 },
+	{ CCI_REG8(0x46cb), 0x00 },
+	{ CCI_REG8(0x4701), 0x22 },
+	{ CCI_REG8(0x4702), 0x51 },
+	{ CCI_REG8(0x4707), 0x04 },
+	{ CCI_REG8(0x4708), 0x00 },
+	{ CCI_REG8(0x4800), 0x04 },
+	{ CCI_REG8(0x4802), 0x00 },
+	{ CCI_REG8(0x480b), 0x10 },
+	{ CCI_REG8(0x480c), 0x80 },
+	{ CCI_REG8(0x480e), 0x00 },
+	{ CCI_REG8(0x480f), 0x32 },
+	{ CCI_REG8(0x4813), 0x10 },
+	{ CCI_REG8(0x4833), 0x20 },
+	{ CCI_REG8(0x484b), 0x27 },
+	{ CCI_REG8(0x4850), 0x47 },
+	{ CCI_REG8(0x4853), 0x04 },
+	{ CCI_REG8(0x4860), 0x00 },
+	{ CCI_REG8(0x4861), 0xec },
+	{ CCI_REG8(0x4862), 0x05 },
+	{ CCI_REG8(0x4883), 0x00 },
+	{ CCI_REG8(0x4885), 0x30 },
+	{ CCI_REG8(0x4886), 0x02 },
+	{ CCI_REG8(0x4888), 0x10 },
+	{ CCI_REG8(0x4889), 0x03 },
+	{ CCI_REG8(0x4911), 0x81 },
+	{ CCI_REG8(0x4912), 0x0c },
+	{ CCI_REG8(0x491a), 0x40 },
+	{ CCI_REG8(0x4920), 0x04 },
+	{ CCI_REG8(0x4921), 0x10 },
+	{ CCI_REG8(0x4922), 0x04 },
+	{ CCI_REG8(0x4923), 0x20 },
+	{ CCI_REG8(0x4924), 0x03 },
+	{ CCI_REG8(0x4925), 0xff },
+	{ CCI_REG8(0x4926), 0x03 },
+	{ CCI_REG8(0x4927), 0xef },
+	{ CCI_REG8(0x492e), 0x00 },
+	{ CCI_REG8(0x4a00), 0x00 },
+	{ CCI_REG8(0x4d00), 0x04 },
+	{ CCI_REG8(0x4d01), 0x9a },
+	{ CCI_REG8(0x4d02), 0xbb },
+	{ CCI_REG8(0x4d03), 0x33 },
+	{ CCI_REG8(0x4d04), 0x61 },
+	{ CCI_REG8(0x4d05), 0x9b },
+	{ CCI_REG8(0x509f), 0x01 },
+	{ CCI_REG8(0x51a4), 0x07 },
+	{ CCI_REG8(0x51a6), 0x07 },
+	{ CCI_REG8(0xd4e2), 0x00 },
+	{ CCI_REG8(0xd4e3), 0x00 },
+	{ CCI_REG8(0xd4e4), 0x00 },
+	{ CCI_REG8(0xd4e5), 0x00 },
+	{ CCI_REG8(0xd4e6), 0x00 },
+	{ CCI_REG8(0xd4e7), 0x00 },
+	{ CCI_REG8(0xd4e8), 0x00 },
+	{ CCI_REG8(0xd4e9), 0x00 },
+	{ CCI_REG8(0xd4ea), 0x00 },
+	{ CCI_REG8(0xd4eb), 0x00 },
+	{ CCI_REG8(0xd4ec), 0x00 },
+	{ CCI_REG8(0xd4ed), 0x00 },
+	{ CCI_REG8(0xd4ee), 0x00 },
+	{ CCI_REG8(0xd4ef), 0x00 },
+	{ CCI_REG8(0xd4f0), 0x00 },
+	{ CCI_REG8(0xd4f1), 0x00 },
+	{ CCI_REG8(0xd4f2), 0x00 },
+	{ CCI_REG8(0xd4f3), 0x00 },
+	{ CCI_REG8(0xd4f4), 0x00 },
+	{ CCI_REG8(0xd4f5), 0x00 },
+	{ CCI_REG8(0xd4f6), 0x00 },
+	{ CCI_REG8(0xd4f7), 0x00 },
+	{ CCI_REG8(0xd4f8), 0x00 },
+	{ CCI_REG8(0xd4f9), 0x00 },
+	{ CCI_REG8(0xd4fa), 0x00 },
+	{ CCI_REG8(0xd4fb), 0x00 },
+	{ CCI_REG8(0xd4fc), 0x00 },
+	{ CCI_REG8(0xd4fd), 0x00 },
+	{ CCI_REG8(0xd4fe), 0x00 },
+	{ CCI_REG8(0xd4ff), 0x00 },
+	{ CCI_REG8(0xd500), 0x00 },
+	{ CCI_REG8(0xd501), 0x00 },
+	{ CCI_REG8(0xd502), 0x00 },
+	{ CCI_REG8(0xd503), 0x00 },
+	{ CCI_REG8(0xd504), 0x00 },
+	{ CCI_REG8(0xd505), 0x00 },
+	{ CCI_REG8(0xd9ae), 0x00 },
+	{ CCI_REG8(0xd9b2), 0x00 },
+	{ CCI_REG8(0xd9b6), 0x00 },
+	{ CCI_REG8(0xd9ba), 0x00 },
+	{ CCI_REG8(0xd9be), 0x00 },
+	{ CCI_REG8(0xd9c2), 0x00 },
+	{ CCI_REG8(0x5001), 0x00 },
+	{ CCI_REG8(0x5007), 0x10 },
+	{ CCI_REG8(0x5008), 0xb0 },
+	{ CCI_REG8(0x5034), 0x10 },
+	{ CCI_REG8(0x5035), 0x10 },
+	{ CCI_REG8(0x5050), 0x20 },
+	{ CCI_REG8(0x5051), 0x20 },
+	{ CCI_REG8(0x5052), 0x18 },
+	{ CCI_REG8(0x5053), 0x20 },
+	{ CCI_REG8(0x5054), 0x00 },
+	{ CCI_REG8(0x5055), 0x10 },
+	{ CCI_REG8(0x5056), 0x20 },
+	{ CCI_REG8(0x5057), 0x00 },
+	{ CCI_REG8(0x5058), 0x00 },
+	{ CCI_REG8(0x5059), 0x10 },
+	{ CCI_REG8(0x505a), 0x18 },
+	{ CCI_REG8(0x505b), 0x00 },
+	{ CCI_REG8(0x505c), 0x10 },
+	{ CCI_REG8(0x505d), 0x10 },
+	{ CCI_REG8(0x505e), 0x05 },
+	{ CCI_REG8(0x505f), 0x05 },
+	{ CCI_REG8(0x5060), 0x0d },
+	{ CCI_REG8(0x5061), 0x0d },
+	{ CCI_REG8(0x5062), 0x04 },
+	{ CCI_REG8(0x5063), 0x04 },
+	{ CCI_REG8(0x5064), 0x0c },
+	{ CCI_REG8(0x5065), 0x0c },
+	{ CCI_REG8(0x5066), 0x11 },
+	{ CCI_REG8(0x5067), 0xaa },
+	{ CCI_REG8(0x509f), 0x01 },
+	{ CCI_REG8(0x5101), 0x00 },
+	{ CCI_REG8(0x5135), 0x01 },
+	{ CCI_REG8(0x5150), 0xc0 },
+	{ CCI_REG8(0x5151), 0x14 },
+	{ CCI_REG8(0x5152), 0xc7 },
+	{ CCI_REG8(0x5153), 0x87 },
+	{ CCI_REG8(0x5154), 0x00 },
+	{ CCI_REG8(0x5155), 0x0b },
+	{ CCI_REG8(0x5156), 0x80 },
+	{ CCI_REG8(0x5159), 0x07 },
+	{ CCI_REG8(0x5168), 0x01 },
+	{ CCI_REG8(0x5191), 0xa3 },
+	{ CCI_REG8(0x5192), 0x0c },
+	{ CCI_REG8(0x5193), 0x0c },
+	{ CCI_REG8(0x5194), 0x0c },
+	{ CCI_REG8(0x5195), 0x0c },
+	{ CCI_REG8(0x5196), 0x0c },
+	{ CCI_REG8(0x5198), 0x0c },
+	{ CCI_REG8(0x5199), 0x0c },
+	{ CCI_REG8(0x519a), 0x0c },
+	{ CCI_REG8(0x519b), 0x0c },
+	{ CCI_REG8(0x519c), 0x03 },
+	{ CCI_REG8(0x519d), 0x08 },
+	{ CCI_REG8(0x519e), 0x0c },
+	{ CCI_REG8(0x51a0), 0x00 },
+	{ CCI_REG8(0x51a1), 0x00 },
+	{ CCI_REG8(0x51a2), 0x01 },
+	{ CCI_REG8(0x51a3), 0x02 },
+	{ CCI_REG8(0x51a8), 0x08 },
+	{ CCI_REG8(0x51a9), 0x08 },
+	{ CCI_REG8(0x51aa), 0xff },
+	{ CCI_REG8(0x51ac), 0x01 },
+	{ CCI_REG8(0x51ad), 0x04 },
+	{ CCI_REG8(0x51ae), 0x04 },
+	{ CCI_REG8(0x51af), 0x04 },
+	{ CCI_REG8(0x51b0), 0x01 },
+	{ CCI_REG8(0x51b1), 0x04 },
+	{ CCI_REG8(0x51b2), 0x04 },
+	{ CCI_REG8(0x51b3), 0x04 },
+	{ CCI_REG8(0x51d0), 0xc1 },
+	{ CCI_REG8(0x51da), 0x0c },
+	{ CCI_REG8(0x5203), 0x00 },
+	{ CCI_REG8(0x520b), 0x10 },
+	{ CCI_REG8(0x520d), 0x10 },
+	{ CCI_REG8(0x520e), 0x20 },
+	{ CCI_REG8(0x520f), 0x00 },
+	{ CCI_REG8(0x5210), 0x18 },
+	{ CCI_REG8(0x5211), 0x00 },
+	{ CCI_REG8(0x521a), 0x10 },
+	{ CCI_REG8(0x521b), 0x10 },
+	{ CCI_REG8(0x521c), 0x01 },
+	{ CCI_REG8(0x521d), 0x01 },
+	{ CCI_REG8(0x521e), 0x04 },
+	{ CCI_REG8(0x521f), 0x04 },
+	{ CCI_REG8(0x5220), 0x0c },
+	{ CCI_REG8(0x5221), 0x0c },
+	{ CCI_REG8(0x5222), 0x04 },
+	{ CCI_REG8(0x5223), 0x04 },
+	{ CCI_REG8(0x5224), 0x0c },
+	{ CCI_REG8(0x5225), 0x0c },
+	{ CCI_REG8(0x5226), 0x02 },
+	{ CCI_REG8(0x5227), 0x02 },
+	{ CCI_REG8(0x5228), 0x02 },
+	{ CCI_REG8(0x5229), 0x02 },
+	{ CCI_REG8(0x522a), 0x00 },
+	{ CCI_REG8(0x522b), 0x3f },
+	{ CCI_REG8(0x522c), 0x00 },
+	{ CCI_REG8(0x522d), 0x54 },
+	{ CCI_REG8(0x5274), 0x00 },
+	{ CCI_REG8(0x5275), 0x50 },
+	{ CCI_REG8(0x5276), 0x00 },
+	{ CCI_REG8(0x5277), 0x50 },
+	{ CCI_REG8(0x5278), 0x00 },
+	{ CCI_REG8(0x5279), 0x50 },
+	{ CCI_REG8(0x527a), 0x00 },
+	{ CCI_REG8(0x527b), 0x50 },
+	{ CCI_REG8(0x527c), 0x00 },
+	{ CCI_REG8(0x527d), 0x50 },
+	{ CCI_REG8(0x527e), 0x00 },
+	{ CCI_REG8(0x527f), 0x50 },
+	{ CCI_REG8(0x5280), 0x20 },
+	{ CCI_REG8(0x5281), 0x20 },
+	{ CCI_REG8(0x5282), 0x20 },
+	{ CCI_REG8(0x5283), 0x20 },
+	{ CCI_REG8(0x5284), 0x20 },
+	{ CCI_REG8(0x5285), 0x20 },
+	{ CCI_REG8(0x5286), 0x20 },
+	{ CCI_REG8(0x5287), 0x20 },
+	{ CCI_REG8(0x5288), 0x20 },
+	{ CCI_REG8(0x5289), 0x20 },
+	{ CCI_REG8(0x528a), 0x20 },
+	{ CCI_REG8(0x528b), 0x20 },
+	{ CCI_REG8(0x528c), 0x20 },
+	{ CCI_REG8(0x528d), 0x20 },
+	{ CCI_REG8(0x528e), 0x20 },
+	{ CCI_REG8(0x528f), 0x20 },
+	{ CCI_REG8(0x5290), 0x20 },
+	{ CCI_REG8(0x5291), 0x20 },
+	{ CCI_REG8(0x5292), 0x20 },
+	{ CCI_REG8(0x5293), 0x20 },
+	{ CCI_REG8(0x5294), 0x20 },
+	{ CCI_REG8(0x5295), 0x20 },
+	{ CCI_REG8(0x5296), 0x20 },
+	{ CCI_REG8(0x5297), 0x20 },
+	{ CCI_REG8(0x5298), 0x20 },
+	{ CCI_REG8(0x5299), 0x20 },
+	{ CCI_REG8(0x529a), 0x20 },
+	{ CCI_REG8(0x529b), 0x20 },
+	{ CCI_REG8(0x529c), 0x20 },
+	{ CCI_REG8(0x529d), 0x20 },
+	{ CCI_REG8(0x529e), 0x20 },
+	{ CCI_REG8(0x529f), 0x20 },
+	{ CCI_REG8(0x52a0), 0x01 },
+	{ CCI_REG8(0x52a7), 0x08 },
+	{ CCI_REG8(0x52a8), 0x09 },
+	{ CCI_REG8(0x52a9), 0x0a },
+	{ CCI_REG8(0x52aa), 0x07 },
+	{ CCI_REG8(0x52ab), 0x08 },
+	{ CCI_REG8(0x52ac), 0x09 },
+	{ CCI_REG8(0x52ad), 0x00 },
+	{ CCI_REG8(0x52ae), 0x01 },
+	{ CCI_REG8(0x52af), 0x0a },
+	{ CCI_REG8(0x52b0), 0x0b },
+	{ CCI_REG8(0x52b1), 0x0c },
+	{ CCI_REG8(0x52b2), 0x0d },
+	{ CCI_REG8(0x52b3), 0x00 },
+	{ CCI_REG8(0x52b4), 0x01 },
+	{ CCI_REG8(0x52b5), 0x0e },
+	{ CCI_REG8(0x52b6), 0x0f },
+	{ CCI_REG8(0x52b7), 0x10 },
+	{ CCI_REG8(0x52b8), 0x11 },
+	{ CCI_REG8(0x52b9), 0x12 },
+	{ CCI_REG8(0x52ba), 0x13 },
+	{ CCI_REG8(0x52bb), 0x14 },
+	{ CCI_REG8(0x52bc), 0x15 },
+	{ CCI_REG8(0x52bd), 0x16 },
+	{ CCI_REG8(0x52be), 0x00 },
+	{ CCI_REG8(0x52bf), 0x17 },
+	{ CCI_REG8(0x52c0), 0x18 },
+	{ CCI_REG8(0x52c1), 0x00 },
+	{ CCI_REG8(0x52c2), 0x00 },
+	{ CCI_REG8(0x52c3), 0x00 },
+	{ CCI_REG8(0x52c4), 0x03 },
+	{ CCI_REG8(0x52c5), 0xe8 },
+	{ CCI_REG8(0x5300), 0x35 },
+	{ CCI_REG8(0x5303), 0x10 },
+	{ CCI_REG8(0x5390), 0xc2 },
+	{ CCI_REG8(0x5391), 0x68 },
+	{ CCI_REG8(0x5395), 0x04 },
+	{ CCI_REG8(0x5396), 0x10 },
+	{ CCI_REG8(0x5397), 0x30 },
+	{ CCI_REG8(0x5398), 0x08 },
+	{ CCI_REG8(0x5399), 0x08 },
+	{ CCI_REG8(0x539e), 0x02 },
+	{ CCI_REG8(0x539f), 0x02 },
+	{ CCI_REG8(0x53a0), 0x06 },
+	{ CCI_REG8(0x53a1), 0x06 },
+	{ CCI_REG8(0x53a2), 0x01 },
+	{ CCI_REG8(0x53a3), 0x00 },
+	{ CCI_REG8(0x53c0), 0x10 },
+	{ CCI_REG8(0x53c1), 0x10 },
+	{ CCI_REG8(0x53c2), 0x0c },
+	{ CCI_REG8(0x53c3), 0x10 },
+	{ CCI_REG8(0x53c4), 0x00 },
+	{ CCI_REG8(0x53c5), 0x08 },
+	{ CCI_REG8(0x53c6), 0x00 },
+	{ CCI_REG8(0x53c7), 0x08 },
+	{ CCI_REG8(0x53c8), 0x10 },
+	{ CCI_REG8(0x53c9), 0x00 },
+	{ CCI_REG8(0x53ca), 0x0c },
+	{ CCI_REG8(0x53cb), 0x00 },
+	{ CCI_REG8(0x53d4), 0x02 },
+	{ CCI_REG8(0x5402), 0x4f },
+	{ CCI_REG8(0x5601), 0x00 },
+	{ CCI_REG8(0x5635), 0x01 },
+	{ CCI_REG8(0x5650), 0xc0 },
+	{ CCI_REG8(0x5651), 0x14 },
+	{ CCI_REG8(0x5652), 0xc7 },
+	{ CCI_REG8(0x5653), 0x87 },
+	{ CCI_REG8(0x5654), 0x00 },
+	{ CCI_REG8(0x5655), 0x0b },
+	{ CCI_REG8(0x5659), 0x07 },
+	{ CCI_REG8(0x5668), 0x01 },
+	{ CCI_REG8(0x5691), 0xa3 },
+	{ CCI_REG8(0x5692), 0x0c },
+	{ CCI_REG8(0x5693), 0x0c },
+	{ CCI_REG8(0x5694), 0x0c },
+	{ CCI_REG8(0x5695), 0x0c },
+	{ CCI_REG8(0x5696), 0x0c },
+	{ CCI_REG8(0x5698), 0x0c },
+	{ CCI_REG8(0x5699), 0x0c },
+	{ CCI_REG8(0x569a), 0x0c },
+	{ CCI_REG8(0x569b), 0x0c },
+	{ CCI_REG8(0x569c), 0x03 },
+	{ CCI_REG8(0x569d), 0x08 },
+	{ CCI_REG8(0x569e), 0x0c },
+	{ CCI_REG8(0x56a0), 0x00 },
+	{ CCI_REG8(0x56a1), 0x00 },
+	{ CCI_REG8(0x56a2), 0x01 },
+	{ CCI_REG8(0x56a3), 0x02 },
+	{ CCI_REG8(0x56a8), 0x08 },
+	{ CCI_REG8(0x56a9), 0x08 },
+	{ CCI_REG8(0x56aa), 0xff },
+	{ CCI_REG8(0x56ac), 0x01 },
+	{ CCI_REG8(0x56ad), 0x04 },
+	{ CCI_REG8(0x56ae), 0x04 },
+	{ CCI_REG8(0x56af), 0x04 },
+	{ CCI_REG8(0x56b0), 0x01 },
+	{ CCI_REG8(0x56b1), 0x04 },
+	{ CCI_REG8(0x56b2), 0x04 },
+	{ CCI_REG8(0x56b3), 0x04 },
+	{ CCI_REG8(0x56d0), 0xc1 },
+	{ CCI_REG8(0x5701), 0x00 },
+	{ CCI_REG8(0x572a), 0x00 },
+	{ CCI_REG8(0x57a0), 0x01 },
+	{ CCI_REG8(0x57a7), 0x08 },
+	{ CCI_REG8(0x57a8), 0x09 },
+	{ CCI_REG8(0x57a9), 0x0a },
+	{ CCI_REG8(0x57aa), 0x0b },
+	{ CCI_REG8(0x57ab), 0x0c },
+	{ CCI_REG8(0x57ac), 0x0d },
+	{ CCI_REG8(0x57c4), 0x03 },
+	{ CCI_REG8(0x57c5), 0xe8 },
+	{ CCI_REG8(0x57f1), 0x02 },
+	{ CCI_REG8(0x5891), 0x68 },
+	{ CCI_REG8(0x5895), 0x04 },
+	{ CCI_REG8(0x5896), 0x10 },
+	{ CCI_REG8(0x5897), 0x30 },
+	{ CCI_REG8(0x5898), 0x08 },
+	{ CCI_REG8(0x5899), 0x08 },
+	{ CCI_REG8(0x589e), 0x02 },
+	{ CCI_REG8(0x589f), 0x02 },
+	{ CCI_REG8(0x58a0), 0x06 },
+	{ CCI_REG8(0x58a1), 0x06 },
+	{ CCI_REG8(0x58a2), 0x01 },
+	{ CCI_REG8(0x58a3), 0x00 },
+	{ CCI_REG8(0x58c0), 0x10 },
+	{ CCI_REG8(0x58c1), 0x10 },
+	{ CCI_REG8(0x58c2), 0x0c },
+	{ CCI_REG8(0x58c3), 0x10 },
+	{ CCI_REG8(0x58c4), 0x00 },
+	{ CCI_REG8(0x58c5), 0x08 },
+	{ CCI_REG8(0x58c6), 0x00 },
+	{ CCI_REG8(0x58c7), 0x08 },
+	{ CCI_REG8(0x58c8), 0x10 },
+	{ CCI_REG8(0x58c9), 0x00 },
+	{ CCI_REG8(0x58ca), 0x0c },
+	{ CCI_REG8(0x58cb), 0x00 },
+	{ CCI_REG8(0x58d4), 0x02 },
+	{ CCI_REG8(0x5a00), 0x00 },
+	{ CCI_REG8(0x5a01), 0x18 },
+	{ CCI_REG8(0x5a1a), 0x00 },
+	{ CCI_REG8(0x5a1b), 0x00 },
+	{ CCI_REG8(0x5a1c), 0x00 },
+	{ CCI_REG8(0x5a1d), 0x00 },
+	{ CCI_REG8(0x5a1e), 0x00 },
+	{ CCI_REG8(0x5a1f), 0x00 },
+	{ CCI_REG8(0x5ac0), 0x03 },
+	{ CCI_REG8(0x5ac1), 0x02 },
+	{ CCI_REG8(0x5ac2), 0x00 },
+	{ CCI_REG8(0x3631), 0x80 },
+	{ CCI_REG8(0x4a00), 0xc2 },
+	{ CCI_REG8(0x4a01), 0x40 },
+	{ CCI_REG8(0x4a02), 0x00 },
+	{ CCI_REG8(0x4a09), 0x00 },
+	{ CCI_REG8(0x4a0a), 0x40 },
+	{ CCI_REG8(0x4a10), 0x05 },
+	{ CCI_REG8(0x4a11), 0x05 },
+	{ CCI_REG8(0x4a12), 0x0d },
+	{ CCI_REG8(0x4a13), 0x0d },
+	{ CCI_REG8(0x4a14), 0x04 },
+	{ CCI_REG8(0x4a15), 0x05 },
+	{ CCI_REG8(0x4a16), 0x0c },
+	{ CCI_REG8(0x4a17), 0x0d },
+	{ CCI_REG8(0x4a18), 0x01 },
+	{ CCI_REG8(0x4a19), 0x00 },
+	{ CCI_REG8(0x4a1a), 0x10 },
+	{ CCI_REG8(0x4a1b), 0x10 },
+	{ CCI_REG8(0x4a30), 0x05 },
+	{ CCI_REG8(0x4a31), 0x05 },
+	{ CCI_REG8(0x4a32), 0x0d },
+	{ CCI_REG8(0x4a33), 0x0d },
+	{ CCI_REG8(0x4a34), 0x04 },
+	{ CCI_REG8(0x4a35), 0x05 },
+	{ CCI_REG8(0x4a36), 0x0c },
+	{ CCI_REG8(0x4a37), 0x0d },
+	{ CCI_REG8(0x4a38), 0x01 },
+	{ CCI_REG8(0x4a39), 0x00 },
+	{ CCI_REG8(0x4a3a), 0x10 },
+	{ CCI_REG8(0x4a3b), 0x10 },
+	{ CCI_REG8(0x4a50), 0x05 },
+	{ CCI_REG8(0x4a51), 0x05 },
+	{ CCI_REG8(0x4a52), 0x0d },
+	{ CCI_REG8(0x4a53), 0x0d },
+	{ CCI_REG8(0x4a54), 0x04 },
+	{ CCI_REG8(0x4a55), 0x05 },
+	{ CCI_REG8(0x4a56), 0x0c },
+	{ CCI_REG8(0x4a57), 0x0d },
+	{ CCI_REG8(0x4a58), 0x01 },
+	{ CCI_REG8(0x4a59), 0x00 },
+	{ CCI_REG8(0x4a5a), 0x10 },
+	{ CCI_REG8(0x4a5b), 0x10 },
+	{ CCI_REG8(0x4a5c), 0x00 },
+	{ CCI_REG8(0x4a5d), 0x00 },
+	{ CCI_REG8(0x4a5e), 0x00 },
+	{ CCI_REG8(0x4a5f), 0x00 },
+	{ CCI_REG8(0x4a60), 0x00 },
+	{ CCI_REG8(0x4a61), 0x10 },
+	{ CCI_REG8(0x4a62), 0x20 },
+	{ CCI_REG8(0x4a63), 0x00 },
+	{ CCI_REG8(0x4a64), 0x00 },
+	{ CCI_REG8(0x4a65), 0x10 },
+	{ CCI_REG8(0x4a66), 0x18 },
+	{ CCI_REG8(0x4a67), 0x00 },
+	{ CCI_REG8(0x4a68), 0x20 },
+	{ CCI_REG8(0x4a69), 0x20 },
+	{ CCI_REG8(0x4a6a), 0x18 },
+	{ CCI_REG8(0x4a6b), 0x20 },
+	{ CCI_REG8(0x3d85), 0x47 },
+	{ CCI_REG8(0x3d8d), 0x98 },
+	{ CCI_REG8(0x300d), 0x11 },
+	{ CCI_REG8(0x3633), 0x50 },
+	{ CCI_REG8(0x36da), 0x01 },
+	{ CCI_REG8(0x4010), 0x34 },
+	{ CCI_REG8(0x360b), 0x0f },
+	{ CCI_REG8(0x3a53), 0x0f },
+	{ CCI_REG8(0x3a82), 0x0a },
+	{ CCI_REG8(0x3a54), 0x1f },
+	{ CCI_REG8(0x3a83), 0x0a },
+	{ CCI_REG8(0x3a55), 0x30 },
+	{ CCI_REG8(0x3a84), 0x07 },
+	{ CCI_REG8(0x3a56), 0x3f },
+	{ CCI_REG8(0x3a85), 0x04 },
+	{ CCI_REG8(0x360b), 0x0f },
+	{ CCI_REG8(0x3610), 0x07 },
+	{ CCI_REG8(0x3611), 0x07 },
+	{ CCI_REG8(0x363b), 0x08 },
+	{ CCI_REG8(0x363c), 0x1f },
+	{ CCI_REG8(0x3639), 0x68 },
+	{ CCI_REG8(0x363f), 0x6a },
+	{ CCI_REG8(0x3624), 0x00 },
+	{ CCI_REG8(0x3600), 0x15 },
+	{ CCI_REG8(0x3930), 0x00 },
+	{ CCI_REG8(0x3931), 0x00 },
+	{ CCI_REG8(0x3932), 0x00 },
+	{ CCI_REG8(0x3933), 0x00 },
+	{ CCI_REG8(0x3934), 0x00 },
+	{ CCI_REG8(0x3935), 0x00 },
+	{ CCI_REG8(0x3936), 0x00 },
+	{ CCI_REG8(0x3937), 0x00 },
+	{ CCI_REG8(0xd001), 0x4b },
+	{ CCI_REG8(0xd002), 0x0c },
+	{ CCI_REG8(0xd004), 0x67 },
+	{ CCI_REG8(0xd005), 0x17 },
+	{ CCI_REG8(0xd007), 0x7e },
+	{ CCI_REG8(0xd008), 0x1b },
+	{ CCI_REG8(0xd00a), 0x89 },
+	{ CCI_REG8(0xd00b), 0x17 },
+	{ CCI_REG8(0xd00d), 0x9b },
+	{ CCI_REG8(0xd00e), 0x0c },
+	{ CCI_REG8(0xd010), 0xa3 },
+	{ CCI_REG8(0xd011), 0x0b },
+	{ CCI_REG8(0xd013), 0xac },
+	{ CCI_REG8(0xd014), 0x17 },
+	{ CCI_REG8(0xd016), 0xbc },
+	{ CCI_REG8(0xd017), 0x22 },
+	{ CCI_REG8(0xd019), 0xc9 },
+	{ CCI_REG8(0xd01a), 0x29 },
+	{ CCI_REG8(0xd01c), 0xce },
+	{ CCI_REG8(0xd01d), 0x0c },
+	{ CCI_REG8(0xd01f), 0xd7 },
+	{ CCI_REG8(0xd020), 0x32 },
+	{ CCI_REG8(0xd022), 0xeb },
+	{ CCI_REG8(0xd023), 0x91 },
+	{ CCI_REG8(0xd025), 0xf4 },
+	{ CCI_REG8(0xd026), 0x31 },
+	{ CCI_REG8(0xd028), 0x00 },
+	{ CCI_REG8(0xd029), 0x00 },
+	{ CCI_REG8(0xd060), 0xfb },
+	{ CCI_REG8(0xd062), 0x77 },
+	{ CCI_REG8(0xd063), 0x95 },
+	{ CCI_REG8(0xd064), 0xfb },
+	{ CCI_REG8(0xd065), 0x4a },
+	{ CCI_REG8(0xd066), 0x77 },
+	{ CCI_REG8(0xd067), 0x95 },
+	{ CCI_REG8(0xd06c), 0x6d },
+	{ CCI_REG8(0xd06d), 0x80 },
+	{ CCI_REG8(0xd06e), 0x00 },
+	{ CCI_REG8(0xd06f), 0x00 },
+	{ CCI_REG8(0xd074), 0x6d },
+	{ CCI_REG8(0xd075), 0x80 },
+	{ CCI_REG8(0xd076), 0x4b },
+	{ CCI_REG8(0xd077), 0x53 },
+	{ CCI_REG8(0xd078), 0x9b },
+	{ CCI_REG8(0xd079), 0xa3 },
+	{ CCI_REG8(0xd07c), 0x4b },
+	{ CCI_REG8(0xd07d), 0xf8 },
+	{ CCI_REG8(0xd07e), 0x9b },
+	{ CCI_REG8(0xd080), 0x6b },
+	{ CCI_REG8(0xd084), 0x60 },
+	{ CCI_REG8(0xd085), 0x6a },
+	{ CCI_REG8(0xd086), 0x8b },
+	{ CCI_REG8(0xd087), 0x99 },
+	{ CCI_REG8(0xd088), 0xa5 },
+	{ CCI_REG8(0xd089), 0xaf },
+	{ CCI_REG8(0xd08a), 0xd0 },
+	{ CCI_REG8(0xd08c), 0xed },
+	{ CCI_REG8(0xd08d), 0xf8 },
+	{ CCI_REG8(0xd090), 0x60 },
+	{ CCI_REG8(0xd091), 0x6a },
+	{ CCI_REG8(0xd092), 0x8b },
+	{ CCI_REG8(0xd093), 0x99 },
+	{ CCI_REG8(0xd094), 0xa5 },
+	{ CCI_REG8(0xd095), 0xaf },
+	{ CCI_REG8(0xd096), 0xd0 },
+	{ CCI_REG8(0xd098), 0xed },
+	{ CCI_REG8(0xd099), 0xf8 },
+	{ CCI_REG8(0xd09c), 0x60 },
+	{ CCI_REG8(0xd09d), 0x6a },
+	{ CCI_REG8(0xd09e), 0x8b },
+	{ CCI_REG8(0xd09f), 0x99 },
+	{ CCI_REG8(0xd0a0), 0xa5 },
+	{ CCI_REG8(0xd0a1), 0xaf },
+	{ CCI_REG8(0xd0a2), 0xd0 },
+	{ CCI_REG8(0xd0a4), 0xed },
+	{ CCI_REG8(0xd0a5), 0xf8 },
+	{ CCI_REG8(0xd0a8), 0x60 },
+	{ CCI_REG8(0xd0a9), 0x6a },
+	{ CCI_REG8(0xd0aa), 0x8b },
+	{ CCI_REG8(0xd0ab), 0x99 },
+	{ CCI_REG8(0xd0ac), 0xa5 },
+	{ CCI_REG8(0xd0ad), 0xaf },
+	{ CCI_REG8(0xd0ae), 0xd0 },
+	{ CCI_REG8(0xd0b0), 0xed },
+	{ CCI_REG8(0xd0b1), 0xf8 },
+	{ CCI_REG8(0xd0b4), 0x60 },
+	{ CCI_REG8(0xd0b5), 0x6a },
+	{ CCI_REG8(0xd0b6), 0x8b },
+	{ CCI_REG8(0xd0b7), 0x99 },
+	{ CCI_REG8(0xd0b8), 0xa5 },
+	{ CCI_REG8(0xd0b9), 0xaf },
+	{ CCI_REG8(0xd0ba), 0xd0 },
+	{ CCI_REG8(0xd0bc), 0xed },
+	{ CCI_REG8(0xd0bd), 0xf8 },
+	{ CCI_REG8(0xd0c0), 0x60 },
+	{ CCI_REG8(0xd0c1), 0x6a },
+	{ CCI_REG8(0xd0c2), 0x8b },
+	{ CCI_REG8(0xd0c3), 0x99 },
+	{ CCI_REG8(0xd0c4), 0xa5 },
+	{ CCI_REG8(0xd0c5), 0xaf },
+	{ CCI_REG8(0xd0c6), 0xd0 },
+	{ CCI_REG8(0xd0c8), 0xed },
+	{ CCI_REG8(0xd0c9), 0xf8 },
+	{ CCI_REG8(0xd0d2), 0x4d },
+	{ CCI_REG8(0xd0d3), 0x52 },
+	{ CCI_REG8(0xd0d4), 0x9d },
+	{ CCI_REG8(0xd0d5), 0xa2 },
+	{ CCI_REG8(0xd0d6), 0xc9 },
+	{ CCI_REG8(0xd0d7), 0xce },
+	{ CCI_REG8(0xd0d8), 0xe6 },
+	{ CCI_REG8(0xd0d9), 0xeb },
+	{ CCI_REG8(0xd0da), 0x00 },
+	{ CCI_REG8(0xd0db), 0x00 },
+	{ CCI_REG8(0xd0dc), 0x00 },
+	{ CCI_REG8(0xd0dd), 0x00 },
+	{ CCI_REG8(0xd0de), 0x4d },
+	{ CCI_REG8(0xd0df), 0x52 },
+	{ CCI_REG8(0xd0e0), 0x9d },
+	{ CCI_REG8(0xd0e1), 0xa2 },
+	{ CCI_REG8(0xd0e2), 0xc9 },
+	{ CCI_REG8(0xd0e3), 0xce },
+	{ CCI_REG8(0xd0ea), 0x4d },
+	{ CCI_REG8(0xd0eb), 0x52 },
+	{ CCI_REG8(0xd0ec), 0x9d },
+	{ CCI_REG8(0xd0ed), 0xa2 },
+	{ CCI_REG8(0xd0ee), 0xc9 },
+	{ CCI_REG8(0xd0ef), 0xce },
+	{ CCI_REG8(0xd0f6), 0x4d },
+	{ CCI_REG8(0xd0f7), 0x52 },
+	{ CCI_REG8(0xd0f8), 0x9d },
+	{ CCI_REG8(0xd0f9), 0xa2 },
+	{ CCI_REG8(0xd0fa), 0xc9 },
+	{ CCI_REG8(0xd0fb), 0xce },
+	{ CCI_REG8(0xd102), 0x4d },
+	{ CCI_REG8(0xd103), 0x52 },
+	{ CCI_REG8(0xd104), 0x9d },
+	{ CCI_REG8(0xd105), 0xa2 },
+	{ CCI_REG8(0xd106), 0xc9 },
+	{ CCI_REG8(0xd107), 0xce },
+	{ CCI_REG8(0xd10e), 0x4d },
+	{ CCI_REG8(0xd10f), 0x52 },
+	{ CCI_REG8(0xd110), 0x9d },
+	{ CCI_REG8(0xd111), 0xa2 },
+	{ CCI_REG8(0xd112), 0xc9 },
+	{ CCI_REG8(0xd113), 0xce },
+	{ CCI_REG8(0xd11a), 0x70 },
+	{ CCI_REG8(0xd11b), 0x77 },
+	{ CCI_REG8(0xd11c), 0xb5 },
+	{ CCI_REG8(0xd11d), 0xbc },
+	{ CCI_REG8(0xd11e), 0x00 },
+	{ CCI_REG8(0xd11f), 0x00 },
+	{ CCI_REG8(0xd120), 0x00 },
+	{ CCI_REG8(0xd121), 0x00 },
+	{ CCI_REG8(0xd136), 0x4d },
+	{ CCI_REG8(0xd137), 0x52 },
+	{ CCI_REG8(0xd138), 0x9d },
+	{ CCI_REG8(0xd139), 0xa2 },
+	{ CCI_REG8(0xd13a), 0x4d },
+	{ CCI_REG8(0xd13b), 0x52 },
+	{ CCI_REG8(0xd13c), 0x9d },
+	{ CCI_REG8(0xd13d), 0xa2 },
+	{ CCI_REG8(0xd13e), 0x4d },
+	{ CCI_REG8(0xd13f), 0x52 },
+	{ CCI_REG8(0xd140), 0x9d },
+	{ CCI_REG8(0xd141), 0xa2 },
+	{ CCI_REG8(0xd142), 0x4d },
+	{ CCI_REG8(0xd143), 0x52 },
+	{ CCI_REG8(0xd144), 0x9d },
+	{ CCI_REG8(0xd145), 0xa2 },
+	{ CCI_REG8(0xd146), 0x4d },
+	{ CCI_REG8(0xd147), 0x52 },
+	{ CCI_REG8(0xd148), 0x9d },
+	{ CCI_REG8(0xd149), 0xa2 },
+	{ CCI_REG8(0xd14a), 0x4d },
+	{ CCI_REG8(0xd14b), 0x52 },
+	{ CCI_REG8(0xd14c), 0x9d },
+	{ CCI_REG8(0xd14d), 0xa2 },
+	{ CCI_REG8(0xd14e), 0x01 },
+	{ CCI_REG8(0xd14f), 0x08 },
+	{ CCI_REG8(0xd152), 0x01 },
+	{ CCI_REG8(0xd153), 0x08 },
+	{ CCI_REG8(0xd156), 0x67 },
+	{ CCI_REG8(0xd157), 0x69 },
+	{ CCI_REG8(0xd158), 0xac },
+	{ CCI_REG8(0xd159), 0xae },
+	{ CCI_REG8(0xd15c), 0xf4 },
+	{ CCI_REG8(0xd15d), 0xf7 },
+	{ CCI_REG8(0xd15e), 0x67 },
+	{ CCI_REG8(0xd15f), 0x69 },
+	{ CCI_REG8(0xd160), 0xac },
+	{ CCI_REG8(0xd161), 0xae },
+	{ CCI_REG8(0xd164), 0xf4 },
+	{ CCI_REG8(0xd165), 0xf7 },
+	{ CCI_REG8(0xd166), 0x67 },
+	{ CCI_REG8(0xd167), 0x69 },
+	{ CCI_REG8(0xd168), 0xac },
+	{ CCI_REG8(0xd169), 0xae },
+	{ CCI_REG8(0xd16c), 0xf4 },
+	{ CCI_REG8(0xd16d), 0xf7 },
+	{ CCI_REG8(0xd16e), 0x67 },
+	{ CCI_REG8(0xd16f), 0x69 },
+	{ CCI_REG8(0xd170), 0xac },
+	{ CCI_REG8(0xd171), 0xae },
+	{ CCI_REG8(0xd174), 0xf4 },
+	{ CCI_REG8(0xd175), 0xf7 },
+	{ CCI_REG8(0xd176), 0x67 },
+	{ CCI_REG8(0xd177), 0x69 },
+	{ CCI_REG8(0xd178), 0xac },
+	{ CCI_REG8(0xd179), 0xae },
+	{ CCI_REG8(0xd17c), 0xf4 },
+	{ CCI_REG8(0xd17d), 0xf7 },
+	{ CCI_REG8(0xd17e), 0x67 },
+	{ CCI_REG8(0xd17f), 0x69 },
+	{ CCI_REG8(0xd180), 0xac },
+	{ CCI_REG8(0xd181), 0xae },
+	{ CCI_REG8(0xd184), 0xf4 },
+	{ CCI_REG8(0xd185), 0xf7 },
+	{ CCI_REG8(0xd186), 0x67 },
+	{ CCI_REG8(0xd187), 0x69 },
+	{ CCI_REG8(0xd188), 0xac },
+	{ CCI_REG8(0xd189), 0xae },
+	{ CCI_REG8(0xd18c), 0xf4 },
+	{ CCI_REG8(0xd18d), 0xf7 },
+	{ CCI_REG8(0xd190), 0x45 },
+	{ CCI_REG8(0xd191), 0x48 },
+	{ CCI_REG8(0xd192), 0x00 },
+	{ CCI_REG8(0xd193), 0x00 },
+	{ CCI_REG8(0xd196), 0xaf },
+	{ CCI_REG8(0xd197), 0xf6 },
+	{ CCI_REG8(0xd1a2), 0x04 },
+	{ CCI_REG8(0xd1a9), 0xf9 },
+	{ CCI_REG8(0xd1ab), 0xb2 },
+	{ CCI_REG8(0xd1af), 0xb2 },
+	{ CCI_REG8(0xd1b3), 0xb2 },
+	{ CCI_REG8(0xd1b7), 0xb2 },
+	{ CCI_REG8(0xd1bb), 0xb2 },
+	{ CCI_REG8(0xd1bf), 0xb2 },
+	{ CCI_REG8(0xd1c2), 0x6e },
+	{ CCI_REG8(0xd1c4), 0xaf },
+	{ CCI_REG8(0xd1c5), 0x7e },
+	{ CCI_REG8(0xd1c6), 0xf9 },
+	{ CCI_REG8(0xd1c7), 0xc7 },
+	{ CCI_REG8(0xd1c8), 0x6e },
+	{ CCI_REG8(0xd1ca), 0xaf },
+	{ CCI_REG8(0xd1cb), 0x7e },
+	{ CCI_REG8(0xd1cc), 0xf9 },
+	{ CCI_REG8(0xd1cd), 0xc7 },
+	{ CCI_REG8(0xd1ce), 0xaf },
+	{ CCI_REG8(0xd1cf), 0x33 },
+	{ CCI_REG8(0xd1d0), 0xf7 },
+	{ CCI_REG8(0xd1d1), 0xc9 },
+	{ CCI_REG8(0xd1d4), 0xaf },
+	{ CCI_REG8(0xd1d5), 0x33 },
+	{ CCI_REG8(0xd1d6), 0xf7 },
+	{ CCI_REG8(0xd1d7), 0xc9 },
+	{ CCI_REG8(0xd1da), 0xaf },
+	{ CCI_REG8(0xd1db), 0x33 },
+	{ CCI_REG8(0xd1dc), 0xf7 },
+	{ CCI_REG8(0xd1dd), 0xc9 },
+	{ CCI_REG8(0xd1e0), 0xaf },
+	{ CCI_REG8(0xd1e1), 0x33 },
+	{ CCI_REG8(0xd1e2), 0xf7 },
+	{ CCI_REG8(0xd1e3), 0xc9 },
+	{ CCI_REG8(0xd1e6), 0xaf },
+	{ CCI_REG8(0xd1e8), 0xaf },
+	{ CCI_REG8(0xd1ea), 0xaf },
+	{ CCI_REG8(0xd1ec), 0xaf },
+	{ CCI_REG8(0xd1ee), 0xaf },
+	{ CCI_REG8(0xd1f0), 0xaf },
+	{ CCI_REG8(0xd1f3), 0xf9 },
+	{ CCI_REG8(0xd1f5), 0xf9 },
+	{ CCI_REG8(0xd1f7), 0xf9 },
+	{ CCI_REG8(0xd1f9), 0xf9 },
+	{ CCI_REG8(0xd1fb), 0xf9 },
+	{ CCI_REG8(0xd1fd), 0xf9 },
+	{ CCI_REG8(0xd1ff), 0x6e },
+	{ CCI_REG8(0xd200), 0x7d },
+	{ CCI_REG8(0xd201), 0xaf },
+	{ CCI_REG8(0xd202), 0xc7 },
+	{ CCI_REG8(0xd203), 0xf9 },
+	{ CCI_REG8(0xd205), 0x6e },
+	{ CCI_REG8(0xd206), 0x7d },
+	{ CCI_REG8(0xd207), 0xaf },
+	{ CCI_REG8(0xd208), 0xc7 },
+	{ CCI_REG8(0xd209), 0xf9 },
+	{ CCI_REG8(0xd20b), 0xaf },
+	{ CCI_REG8(0xd20c), 0xc7 },
+	{ CCI_REG8(0xd20d), 0xf9 },
+	{ CCI_REG8(0xd211), 0xaf },
+	{ CCI_REG8(0xd212), 0xc7 },
+	{ CCI_REG8(0xd213), 0xf9 },
+	{ CCI_REG8(0xd217), 0xaf },
+	{ CCI_REG8(0xd218), 0xc7 },
+	{ CCI_REG8(0xd219), 0xf9 },
+	{ CCI_REG8(0xd21d), 0xaf },
+	{ CCI_REG8(0xd21e), 0xc7 },
+	{ CCI_REG8(0xd21f), 0xf9 },
+	{ CCI_REG8(0xd226), 0x00 },
+	{ CCI_REG8(0xd227), 0x00 },
+	{ CCI_REG8(0xd228), 0x00 },
+	{ CCI_REG8(0xd229), 0x00 },
+	{ CCI_REG8(0xd22a), 0x00 },
+	{ CCI_REG8(0xd22b), 0x00 },
+	{ CCI_REG8(0xd22c), 0x00 },
+	{ CCI_REG8(0xd22d), 0x00 },
+	{ CCI_REG8(0xd22e), 0xb7 },
+	{ CCI_REG8(0xd22f), 0xbe },
+	{ CCI_REG8(0xd232), 0xb7 },
+	{ CCI_REG8(0xd233), 0xbe },
+	{ CCI_REG8(0xd1fe), 0x30 },
+	{ CCI_REG8(0xd204), 0x30 },
+	{ CCI_REG8(0xd20a), 0x30 },
+	{ CCI_REG8(0xd210), 0x30 },
+	{ CCI_REG8(0xd216), 0x30 },
+	{ CCI_REG8(0xd21c), 0x30 },
+	{ CCI_REG8(0xd02b), 0x3c },
+	{ CCI_REG8(0xd02c), 0x10 },
+	{ CCI_REG8(0xd301), 0x58 },
+	{ CCI_REG8(0xd302), 0x14 },
+	{ CCI_REG8(0xd304), 0x63 },
+	{ CCI_REG8(0xd305), 0x12 },
+	{ CCI_REG8(0xd307), 0x8a },
+	{ CCI_REG8(0xd308), 0x0d },
+	{ CCI_REG8(0xd30a), 0x8c },
+	{ CCI_REG8(0xd30b), 0x1c },
+	{ CCI_REG8(0xd30d), 0xae },
+	{ CCI_REG8(0xd30e), 0x11 },
+	{ CCI_REG8(0xd310), 0xb9 },
+	{ CCI_REG8(0xd311), 0x15 },
+	{ CCI_REG8(0xd313), 0xc4 },
+	{ CCI_REG8(0xd316), 0xc6 },
+	{ CCI_REG8(0xd319), 0xc8 },
+	{ CCI_REG8(0xd31a), 0x11 },
+	{ CCI_REG8(0xd31c), 0xd3 },
+	{ CCI_REG8(0xd31d), 0x30 },
+	{ CCI_REG8(0xd31f), 0xe0 },
+	{ CCI_REG8(0xd320), 0x0e },
+	{ CCI_REG8(0xd322), 0xe2 },
+	{ CCI_REG8(0xd323), 0x12 },
+	{ CCI_REG8(0xd325), 0xe4 },
+	{ CCI_REG8(0xd326), 0x74 },
+	{ CCI_REG8(0xd328), 0xef },
+	{ CCI_REG8(0xd329), 0x30 },
+	{ CCI_REG8(0xd35c), 0x00 },
+	{ CCI_REG8(0xd35d), 0x00 },
+	{ CCI_REG8(0xd35e), 0x00 },
+	{ CCI_REG8(0xd35f), 0x00 },
+	{ CCI_REG8(0xd360), 0x00 },
+	{ CCI_REG8(0xd361), 0x00 },
+	{ CCI_REG8(0xd362), 0x00 },
+	{ CCI_REG8(0xd363), 0x00 },
+	{ CCI_REG8(0xd364), 0x00 },
+	{ CCI_REG8(0xd365), 0x00 },
+	{ CCI_REG8(0xd366), 0x00 },
+	{ CCI_REG8(0xd367), 0x00 },
+	{ CCI_REG8(0xd368), 0x00 },
+	{ CCI_REG8(0xd369), 0x00 },
+	{ CCI_REG8(0xd36a), 0x00 },
+	{ CCI_REG8(0xd36b), 0x00 },
+	{ CCI_REG8(0xd36c), 0x00 },
+	{ CCI_REG8(0xd36d), 0x00 },
+	{ CCI_REG8(0xd36e), 0x00 },
+	{ CCI_REG8(0xd36f), 0x00 },
+	{ CCI_REG8(0xd370), 0x00 },
+	{ CCI_REG8(0xd371), 0x00 },
+	{ CCI_REG8(0xd372), 0x00 },
+	{ CCI_REG8(0xd373), 0x00 },
+	{ CCI_REG8(0xd375), 0x25 },
+	{ CCI_REG8(0xd377), 0x25 },
+	{ CCI_REG8(0xd378), 0x21 },
+	{ CCI_REG8(0xd379), 0x2d },
+	{ CCI_REG8(0xd37f), 0x25 },
+	{ CCI_REG8(0xd381), 0x25 },
+	{ CCI_REG8(0xd382), 0x21 },
+	{ CCI_REG8(0xd383), 0x2d },
+	{ CCI_REG8(0xd387), 0x31 },
+	{ CCI_REG8(0xd388), 0x68 },
+	{ CCI_REG8(0xd389), 0xe0 },
+	{ CCI_REG8(0xd38e), 0xde },
+	{ CCI_REG8(0xd38f), 0x6a },
+	{ CCI_REG8(0xd394), 0x8c },
+	{ CCI_REG8(0xd395), 0x93 },
+	{ CCI_REG8(0xd398), 0x14 },
+	{ CCI_REG8(0xd399), 0x46 },
+	{ CCI_REG8(0xd39c), 0x42 },
+	{ CCI_REG8(0xd39d), 0x4e },
+	{ CCI_REG8(0xd39e), 0x8f },
+	{ CCI_REG8(0xd39f), 0x9b },
+	{ CCI_REG8(0xd3a1), 0x63 },
+	{ CCI_REG8(0xd3a2), 0x6a },
+	{ CCI_REG8(0xd3a3), 0xb9 },
+	{ CCI_REG8(0xd3a4), 0xc4 },
+	{ CCI_REG8(0xd3a5), 0xd3 },
+	{ CCI_REG8(0xd3a6), 0xda },
+	{ CCI_REG8(0xd3a7), 0xef },
+	{ CCI_REG8(0xd3a9), 0x63 },
+	{ CCI_REG8(0xd3aa), 0x6a },
+	{ CCI_REG8(0xd3ab), 0xb9 },
+	{ CCI_REG8(0xd3ac), 0xc4 },
+	{ CCI_REG8(0xd3ad), 0xd3 },
+	{ CCI_REG8(0xd3ae), 0xda },
+	{ CCI_REG8(0xd3af), 0xef },
+	{ CCI_REG8(0xd3b1), 0x63 },
+	{ CCI_REG8(0xd3b2), 0x6a },
+	{ CCI_REG8(0xd3b3), 0xb9 },
+	{ CCI_REG8(0xd3b4), 0xc4 },
+	{ CCI_REG8(0xd3b5), 0xd3 },
+	{ CCI_REG8(0xd3b6), 0xda },
+	{ CCI_REG8(0xd3b7), 0xef },
+	{ CCI_REG8(0xd3b9), 0x63 },
+	{ CCI_REG8(0xd3ba), 0x6a },
+	{ CCI_REG8(0xd3bb), 0xb9 },
+	{ CCI_REG8(0xd3bc), 0xc4 },
+	{ CCI_REG8(0xd3bd), 0xd3 },
+	{ CCI_REG8(0xd3be), 0xda },
+	{ CCI_REG8(0xd3bf), 0xef },
+	{ CCI_REG8(0xd3c1), 0x63 },
+	{ CCI_REG8(0xd3c2), 0x6a },
+	{ CCI_REG8(0xd3c3), 0xb9 },
+	{ CCI_REG8(0xd3c4), 0xc4 },
+	{ CCI_REG8(0xd3c5), 0xd3 },
+	{ CCI_REG8(0xd3c6), 0xda },
+	{ CCI_REG8(0xd3c7), 0xef },
+	{ CCI_REG8(0xd3c9), 0x63 },
+	{ CCI_REG8(0xd3ca), 0x6a },
+	{ CCI_REG8(0xd3cb), 0xb9 },
+	{ CCI_REG8(0xd3cc), 0xc4 },
+	{ CCI_REG8(0xd3cd), 0xd3 },
+	{ CCI_REG8(0xd3ce), 0xda },
+	{ CCI_REG8(0xd3cf), 0xef },
+	{ CCI_REG8(0xd3e1), 0x25 },
+	{ CCI_REG8(0xd3e3), 0x25 },
+	{ CCI_REG8(0xd3e4), 0x21 },
+	{ CCI_REG8(0xd3e5), 0x2d },
+	{ CCI_REG8(0xd3e6), 0x00 },
+	{ CCI_REG8(0xd3e7), 0x00 },
+	{ CCI_REG8(0xd3e8), 0x00 },
+	{ CCI_REG8(0xd3e9), 0x00 },
+	{ CCI_REG8(0xd3ea), 0x00 },
+	{ CCI_REG8(0xd3eb), 0x00 },
+	{ CCI_REG8(0xd3f8), 0x00 },
+	{ CCI_REG8(0xd3f9), 0x01 },
+	{ CCI_REG8(0xd3fa), 0x00 },
+	{ CCI_REG8(0xd3fb), 0x01 },
+	{ CCI_REG8(0xd3fc), 0x00 },
+	{ CCI_REG8(0xd3fd), 0x01 },
+	{ CCI_REG8(0xd3fe), 0x00 },
+	{ CCI_REG8(0xd3ff), 0x01 },
+	{ CCI_REG8(0xd400), 0x00 },
+	{ CCI_REG8(0xd401), 0x01 },
+	{ CCI_REG8(0xd402), 0x00 },
+	{ CCI_REG8(0xd403), 0x01 },
+	{ CCI_REG8(0xd405), 0x32 },
+	{ CCI_REG8(0xd407), 0x32 },
+	{ CCI_REG8(0xd409), 0x32 },
+	{ CCI_REG8(0xd40b), 0x32 },
+	{ CCI_REG8(0xd40d), 0x32 },
+	{ CCI_REG8(0xd40f), 0x32 },
+	{ CCI_REG8(0xd410), 0x6b },
+	{ CCI_REG8(0xd411), 0x7e },
+	{ CCI_REG8(0xd412), 0x6b },
+	{ CCI_REG8(0xd413), 0x82 },
+	{ CCI_REG8(0xd414), 0x6b },
+	{ CCI_REG8(0xd415), 0x92 },
+	{ CCI_REG8(0xd416), 0x6b },
+	{ CCI_REG8(0xd417), 0x92 },
+	{ CCI_REG8(0xd418), 0x6b },
+	{ CCI_REG8(0xd419), 0x92 },
+	{ CCI_REG8(0xd41a), 0x6b },
+	{ CCI_REG8(0xd41b), 0x92 },
+	{ CCI_REG8(0xd41d), 0x36 },
+	{ CCI_REG8(0xd41f), 0x3a },
+	{ CCI_REG8(0xd421), 0x3d },
+	{ CCI_REG8(0xd423), 0x3d },
+	{ CCI_REG8(0xd425), 0x3d },
+	{ CCI_REG8(0xd427), 0x3d },
+	{ CCI_REG8(0xd428), 0x32 },
+	{ CCI_REG8(0xd429), 0x44 },
+	{ CCI_REG8(0xd42a), 0x8e },
+	{ CCI_REG8(0xd42b), 0x9a },
+	{ CCI_REG8(0xd42c), 0x2e },
+	{ CCI_REG8(0xd42d), 0x3a },
+	{ CCI_REG8(0xd42e), 0x00 },
+	{ CCI_REG8(0xd42f), 0x00 },
+	{ CCI_REG8(0xd431), 0x28 },
+	{ CCI_REG8(0xd433), 0x28 },
+	{ CCI_REG8(0xd435), 0x28 },
+	{ CCI_REG8(0xd437), 0x28 },
+	{ CCI_REG8(0xd439), 0x28 },
+	{ CCI_REG8(0xd43b), 0x28 },
+	{ CCI_REG8(0xd43c), 0x24 },
+	{ CCI_REG8(0xd43d), 0x30 },
+	{ CCI_REG8(0xd43f), 0x46 },
+	{ CCI_REG8(0xd440), 0x6b },
+	{ CCI_REG8(0xd441), 0x9c },
+	{ CCI_REG8(0xd443), 0x46 },
+	{ CCI_REG8(0xd444), 0x6b },
+	{ CCI_REG8(0xd445), 0x9c },
+	{ CCI_REG8(0xd447), 0x46 },
+	{ CCI_REG8(0xd448), 0x6b },
+	{ CCI_REG8(0xd449), 0x9c },
+	{ CCI_REG8(0xd44b), 0x46 },
+	{ CCI_REG8(0xd44c), 0x6b },
+	{ CCI_REG8(0xd44d), 0x9c },
+	{ CCI_REG8(0xd44f), 0x46 },
+	{ CCI_REG8(0xd450), 0x6b },
+	{ CCI_REG8(0xd451), 0x9c },
+	{ CCI_REG8(0xd453), 0x46 },
+	{ CCI_REG8(0xd454), 0x6b },
+	{ CCI_REG8(0xd455), 0x9c },
+	{ CCI_REG8(0xd457), 0x46 },
+	{ CCI_REG8(0xd458), 0x6b },
+	{ CCI_REG8(0xd459), 0x9c },
+	{ CCI_REG8(0xd45b), 0x46 },
+	{ CCI_REG8(0xd45c), 0x6b },
+	{ CCI_REG8(0xd45d), 0x9c },
+	{ CCI_REG8(0xd45f), 0x46 },
+	{ CCI_REG8(0xd460), 0x6b },
+	{ CCI_REG8(0xd461), 0x9c },
+	{ CCI_REG8(0xd463), 0x46 },
+	{ CCI_REG8(0xd464), 0x6b },
+	{ CCI_REG8(0xd465), 0x9c },
+	{ CCI_REG8(0xd467), 0x46 },
+	{ CCI_REG8(0xd468), 0x6b },
+	{ CCI_REG8(0xd469), 0x9c },
+	{ CCI_REG8(0xd46b), 0x46 },
+	{ CCI_REG8(0xd46c), 0x6b },
+	{ CCI_REG8(0xd46d), 0x9c },
+	{ CCI_REG8(0xd46f), 0x32 },
+	{ CCI_REG8(0xd470), 0x4c },
+	{ CCI_REG8(0xd471), 0x6a },
+	{ CCI_REG8(0xd472), 0xa2 },
+	{ CCI_REG8(0xd473), 0xf3 },
+	{ CCI_REG8(0xd47e), 0x48 },
+	{ CCI_REG8(0xd480), 0x9e },
+	{ CCI_REG8(0xd481), 0x6d },
+	{ CCI_REG8(0xd483), 0x4a },
+	{ CCI_REG8(0xd484), 0x6b },
+	{ CCI_REG8(0xd485), 0xa0 },
+	{ CCI_REG8(0xd487), 0x39 },
+	{ CCI_REG8(0xd48f), 0x3d },
+	{ CCI_REG8(0xd496), 0x36 },
+	{ CCI_REG8(0xd497), 0x58 },
+	{ CCI_REG8(0xd498), 0x6b },
+	{ CCI_REG8(0xd499), 0xae },
+	{ CCI_REG8(0xd49a), 0xc1 },
+	{ CCI_REG8(0xd49b), 0xc8 },
+	{ CCI_REG8(0xd49c), 0xe2 },
+	{ CCI_REG8(0xd49d), 0xe4 },
+	{ CCI_REG8(0xd49e), 0x3d },
+	{ CCI_REG8(0xd49f), 0x4c },
+	{ CCI_REG8(0xd4a0), 0x5a },
+	{ CCI_REG8(0xd4a1), 0x66 },
+	{ CCI_REG8(0xd4a2), 0xb0 },
+	{ CCI_REG8(0xd4a3), 0xbc },
+	{ CCI_REG8(0xd4a4), 0xca },
+	{ CCI_REG8(0xd4a5), 0xd6 },
+	{ CCI_REG8(0xd4a6), 0xe6 },
+	{ CCI_REG8(0xd4a7), 0xf2 },
+	{ CCI_REG8(0xd4a8), 0x5a },
+	{ CCI_REG8(0xd4a9), 0x66 },
+	{ CCI_REG8(0xd4aa), 0xb0 },
+	{ CCI_REG8(0xd4ab), 0xbc },
+	{ CCI_REG8(0xd4ac), 0xca },
+	{ CCI_REG8(0xd4ad), 0xd6 },
+	{ CCI_REG8(0xd4ae), 0xe6 },
+	{ CCI_REG8(0xd4af), 0xf2 },
+	{ CCI_REG8(0xd4b0), 0x5a },
+	{ CCI_REG8(0xd4b1), 0x66 },
+	{ CCI_REG8(0xd4b2), 0xb0 },
+	{ CCI_REG8(0xd4b3), 0xbc },
+	{ CCI_REG8(0xd4b4), 0xca },
+	{ CCI_REG8(0xd4b5), 0xd6 },
+	{ CCI_REG8(0xd4b6), 0xe6 },
+	{ CCI_REG8(0xd4b7), 0xf2 },
+	{ CCI_REG8(0xd4b8), 0x5a },
+	{ CCI_REG8(0xd4b9), 0x66 },
+	{ CCI_REG8(0xd4ba), 0xb0 },
+	{ CCI_REG8(0xd4bb), 0xbc },
+	{ CCI_REG8(0xd4bc), 0xca },
+	{ CCI_REG8(0xd4bd), 0xd6 },
+	{ CCI_REG8(0xd4be), 0xe6 },
+	{ CCI_REG8(0xd4bf), 0xf2 },
+	{ CCI_REG8(0xd4c0), 0x5a },
+	{ CCI_REG8(0xd4c1), 0x66 },
+	{ CCI_REG8(0xd4c2), 0xb0 },
+	{ CCI_REG8(0xd4c3), 0xbc },
+	{ CCI_REG8(0xd4c4), 0xca },
+	{ CCI_REG8(0xd4c5), 0xd6 },
+	{ CCI_REG8(0xd4c6), 0xe6 },
+	{ CCI_REG8(0xd4c7), 0xf2 },
+	{ CCI_REG8(0xd4c8), 0x5a },
+	{ CCI_REG8(0xd4c9), 0x66 },
+	{ CCI_REG8(0xd4ca), 0xb0 },
+	{ CCI_REG8(0xd4cb), 0xbc },
+	{ CCI_REG8(0xd4cc), 0xca },
+	{ CCI_REG8(0xd4cd), 0xd6 },
+	{ CCI_REG8(0xd4ce), 0xe6 },
+	{ CCI_REG8(0xd4cf), 0xf2 },
+	{ CCI_REG8(0xd4d0), 0x5e },
+	{ CCI_REG8(0xd4d1), 0x67 },
+	{ CCI_REG8(0xd4d2), 0xb4 },
+	{ CCI_REG8(0xd4d3), 0xbd },
+	{ CCI_REG8(0xd4d4), 0xce },
+	{ CCI_REG8(0xd4d5), 0xd7 },
+	{ CCI_REG8(0xd4d6), 0xea },
+	{ CCI_REG8(0xd4d7), 0xf3 },
+	{ CCI_REG8(0xd4da), 0x8a },
+	{ CCI_REG8(0xd4db), 0x9b },
+	{ CCI_REG8(0xd4df), 0x4e },
+	{ CCI_REG8(0xd508), 0x4e },
+	{ CCI_REG8(0xd509), 0x67 },
+	{ CCI_REG8(0xd50a), 0x9b },
+	{ CCI_REG8(0xd50b), 0xf3 },
+	{ CCI_REG8(0xd510), 0x35 },
+	{ CCI_REG8(0xd511), 0xf3 },
+	{ CCI_REG8(0xd513), 0xf3 },
+	{ CCI_REG8(0xd51a), 0x40 },
+	{ CCI_REG8(0xd51b), 0x67 },
+	{ CCI_REG8(0xd51c), 0x96 },
+	{ CCI_REG8(0xd51d), 0xf3 },
+	{ CCI_REG8(0xd51e), 0x40 },
+	{ CCI_REG8(0xd51f), 0x67 },
+	{ CCI_REG8(0xd520), 0x96 },
+	{ CCI_REG8(0xd521), 0xf3 },
+	{ CCI_REG8(0xd522), 0x38 },
+	{ CCI_REG8(0xd523), 0xf3 },
+	{ CCI_REG8(0xd524), 0x5e },
+	{ CCI_REG8(0xd525), 0x65 },
+	{ CCI_REG8(0xd526), 0xb4 },
+	{ CCI_REG8(0xd527), 0xbb },
+	{ CCI_REG8(0xd528), 0xce },
+	{ CCI_REG8(0xd529), 0xd5 },
+	{ CCI_REG8(0xd52a), 0xea },
+	{ CCI_REG8(0xd52b), 0xf1 },
+	{ CCI_REG8(0xd52c), 0x5e },
+	{ CCI_REG8(0xd52d), 0x65 },
+	{ CCI_REG8(0xd52e), 0xb4 },
+	{ CCI_REG8(0xd52f), 0xbb },
+	{ CCI_REG8(0xd530), 0xce },
+	{ CCI_REG8(0xd531), 0xd5 },
+	{ CCI_REG8(0xd532), 0xea },
+	{ CCI_REG8(0xd533), 0xf1 },
+	{ CCI_REG8(0xd534), 0x5e },
+	{ CCI_REG8(0xd535), 0x65 },
+	{ CCI_REG8(0xd536), 0xb4 },
+	{ CCI_REG8(0xd537), 0xbb },
+	{ CCI_REG8(0xd538), 0xce },
+	{ CCI_REG8(0xd539), 0xd5 },
+	{ CCI_REG8(0xd53a), 0xea },
+	{ CCI_REG8(0xd53b), 0xf1 },
+	{ CCI_REG8(0xd53c), 0x5e },
+	{ CCI_REG8(0xd53d), 0x65 },
+	{ CCI_REG8(0xd53e), 0xb4 },
+	{ CCI_REG8(0xd53f), 0xbb },
+	{ CCI_REG8(0xd540), 0xce },
+	{ CCI_REG8(0xd541), 0xd5 },
+	{ CCI_REG8(0xd542), 0xea },
+	{ CCI_REG8(0xd543), 0xf1 },
+	{ CCI_REG8(0xd544), 0x5e },
+	{ CCI_REG8(0xd545), 0x65 },
+	{ CCI_REG8(0xd546), 0xb4 },
+	{ CCI_REG8(0xd547), 0xbb },
+	{ CCI_REG8(0xd548), 0xce },
+	{ CCI_REG8(0xd549), 0xd5 },
+	{ CCI_REG8(0xd54a), 0xea },
+	{ CCI_REG8(0xd54b), 0xf1 },
+	{ CCI_REG8(0xd54c), 0x5e },
+	{ CCI_REG8(0xd54d), 0x65 },
+	{ CCI_REG8(0xd54e), 0xb4 },
+	{ CCI_REG8(0xd54f), 0xbb },
+	{ CCI_REG8(0xd550), 0xce },
+	{ CCI_REG8(0xd551), 0xd5 },
+	{ CCI_REG8(0xd552), 0xea },
+	{ CCI_REG8(0xd553), 0xf1 },
+	{ CCI_REG8(0xd556), 0xf3 },
+	{ CCI_REG8(0xd558), 0xf3 },
+	{ CCI_REG8(0xd32b), 0x3c },
+	{ CCI_REG8(0xd32c), 0x10 },
+	{ CCI_REG8(0xd559), 0x00 },
+	{ CCI_REG8(0xd3a1), 0x60 },
+	{ CCI_REG8(0xd3a9), 0x60 },
+	{ CCI_REG8(0xd3b1), 0x60 },
+	{ CCI_REG8(0xd3b9), 0x60 },
+	{ CCI_REG8(0xd3c1), 0x60 },
+	{ CCI_REG8(0xd3c9), 0x60 },
+	{ CCI_REG8(0xd604), 0xed },
+	{ CCI_REG8(0xd605), 0x35 },
+	{ CCI_REG8(0xd67b), 0xed },
+	{ CCI_REG8(0xd683), 0xf1 },
+	{ CCI_REG8(0xd689), 0xf1 },
+	{ CCI_REG8(0xd68f), 0xf1 },
+	{ CCI_REG8(0xd695), 0xf1 },
+	{ CCI_REG8(0xd69b), 0xf1 },
+	{ CCI_REG8(0xd6a1), 0xf1 },
+	{ CCI_REG8(0xd6ac), 0xd8 },
+	{ CCI_REG8(0xd6ad), 0xdd },
+	{ CCI_REG8(0xd6ae), 0x00 },
+	{ CCI_REG8(0xd6af), 0x00 },
+	{ CCI_REG8(0xd6b2), 0xd8 },
+	{ CCI_REG8(0xd6b3), 0xdd },
+	{ CCI_REG8(0xd6b4), 0x00 },
+	{ CCI_REG8(0xd6b5), 0x00 },
+	{ CCI_REG8(0xd6b8), 0xd8 },
+	{ CCI_REG8(0xd6b9), 0xdd },
+	{ CCI_REG8(0xd6ba), 0x00 },
+	{ CCI_REG8(0xd6bb), 0x00 },
+	{ CCI_REG8(0xd6be), 0xd8 },
+	{ CCI_REG8(0xd6bf), 0xdd },
+	{ CCI_REG8(0xd6c0), 0x00 },
+	{ CCI_REG8(0xd6c1), 0x00 },
+	{ CCI_REG8(0xd6c4), 0xd8 },
+	{ CCI_REG8(0xd6c5), 0xdd },
+	{ CCI_REG8(0xd6c6), 0x00 },
+	{ CCI_REG8(0xd6c7), 0x00 },
+	{ CCI_REG8(0xd6ca), 0xd8 },
+	{ CCI_REG8(0xd6cb), 0xdd },
+	{ CCI_REG8(0xd6cc), 0x00 },
+	{ CCI_REG8(0xd6cd), 0x00 },
+	{ CCI_REG8(0xd6d0), 0x00 },
+	{ CCI_REG8(0xd6d1), 0x00 },
+	{ CCI_REG8(0xd6d2), 0x00 },
+	{ CCI_REG8(0xd6d3), 0x00 },
+	{ CCI_REG8(0xd6d4), 0x00 },
+	{ CCI_REG8(0xd6d5), 0x00 },
+	{ CCI_REG8(0xd6d6), 0x00 },
+	{ CCI_REG8(0xd6d7), 0x00 },
+	{ CCI_REG8(0xd6d8), 0x00 },
+	{ CCI_REG8(0xd6d9), 0x00 },
+	{ CCI_REG8(0xd6da), 0x00 },
+	{ CCI_REG8(0xd6db), 0x00 },
+	{ CCI_REG8(0xd6e8), 0xf1 },
+	{ CCI_REG8(0xd6ea), 0xf1 },
+	{ CCI_REG8(0xd6ef), 0xef },
+	{ CCI_REG8(0xd6f3), 0xef },
+	{ CCI_REG8(0xd6f7), 0xef },
+	{ CCI_REG8(0xd6fb), 0xef },
+	{ CCI_REG8(0xd6ff), 0xef },
+	{ CCI_REG8(0xd703), 0xef },
+	{ CCI_REG8(0xd707), 0xef },
+	{ CCI_REG8(0xd721), 0xf0 },
+	{ CCI_REG8(0xd747), 0xf0 },
+	{ CCI_REG8(0xd749), 0xf0 },
+	{ CCI_REG8(0xd74b), 0xf0 },
+	{ CCI_REG8(0xd74d), 0xf0 },
+	{ CCI_REG8(0xd74f), 0xf0 },
+	{ CCI_REG8(0xd751), 0xf0 },
+	{ CCI_REG8(0xd753), 0xf0 },
+	{ CCI_REG8(0xd755), 0xf0 },
+	{ CCI_REG8(0xd757), 0xf0 },
+	{ CCI_REG8(0xd759), 0xf0 },
+	{ CCI_REG8(0xd75b), 0xf0 },
+	{ CCI_REG8(0xd75d), 0xf0 },
+	{ CCI_REG8(0xd761), 0xf0 },
+	{ CCI_REG8(0xd765), 0xf0 },
+	{ CCI_REG8(0xd769), 0xf0 },
+	{ CCI_REG8(0xd76d), 0xf0 },
+	{ CCI_REG8(0xd771), 0xf0 },
+	{ CCI_REG8(0xd775), 0xf0 },
+	{ CCI_REG8(0xd77a), 0x00 },
+	{ CCI_REG8(0xd77b), 0x00 },
+	{ CCI_REG8(0xd77c), 0x00 },
+	{ CCI_REG8(0xd77d), 0x00 },
+	{ CCI_REG8(0xd77e), 0x00 },
+	{ CCI_REG8(0xd77f), 0x00 },
+	{ CCI_REG8(0xd780), 0x00 },
+	{ CCI_REG8(0xd781), 0x00 },
+	{ CCI_REG8(0xd75f), 0xad },
+	{ CCI_REG8(0xd763), 0xad },
+	{ CCI_REG8(0xd767), 0xad },
+	{ CCI_REG8(0xd76b), 0xad },
+	{ CCI_REG8(0xd76f), 0xad },
+	{ CCI_REG8(0xd773), 0xad },
+	{ CCI_REG8(0xd730), 0xad },
+	{ CCI_REG8(0xd734), 0xad },
+	{ CCI_REG8(0xd738), 0xad },
+	{ CCI_REG8(0xd73c), 0xad },
+	{ CCI_REG8(0xd740), 0xad },
+	{ CCI_REG8(0xd744), 0xad },
+	{ CCI_REG8(0xd72e), 0xee },
+	{ CCI_REG8(0xd72f), 0x2b },
+	{ CCI_REG8(0xd730), 0xad },
+	{ CCI_REG8(0xd732), 0xee },
+	{ CCI_REG8(0xd733), 0x2b },
+	{ CCI_REG8(0xd734), 0xad },
+	{ CCI_REG8(0xd736), 0xee },
+	{ CCI_REG8(0xd737), 0x2b },
+	{ CCI_REG8(0xd738), 0xad },
+	{ CCI_REG8(0xd73a), 0xee },
+	{ CCI_REG8(0xd73b), 0x2b },
+	{ CCI_REG8(0xd73c), 0xad },
+	{ CCI_REG8(0xd73e), 0xee },
+	{ CCI_REG8(0xd73f), 0x2b },
+	{ CCI_REG8(0xd740), 0xad },
+	{ CCI_REG8(0xd742), 0xee },
+	{ CCI_REG8(0xd743), 0x2b },
+	{ CCI_REG8(0xd744), 0xad },
+	{ CCI_REG8(0xd8d2), 0x00 },
+	{ CCI_REG8(0xd8d3), 0x00 },
+	{ CCI_REG8(0xd8d4), 0x00 },
+	{ CCI_REG8(0xd8d5), 0x00 },
+	{ CCI_REG8(0xd8dd), 0x38 },
+	{ CCI_REG8(0xd8b0), 0x00 },
+	{ CCI_REG8(0xd8b2), 0x00 },
+	{ CCI_REG8(0xd8b4), 0x00 },
+	{ CCI_REG8(0xd8b6), 0x00 },
+	{ CCI_REG8(0xd8b8), 0x00 },
+	{ CCI_REG8(0xd8ba), 0x00 },
+	{ CCI_REG8(0xd85c), 0x00 },
+	{ CCI_REG8(0xd85e), 0x00 },
+	{ CCI_REG8(0xd860), 0x00 },
+	{ CCI_REG8(0xd862), 0x00 },
+	{ CCI_REG8(0xd864), 0x00 },
+	{ CCI_REG8(0xd866), 0x00 },
+	{ CCI_REG8(0xd67b), 0xf0 },
+	{ CCI_REG8(0xd60a), 0x00 },
+	{ CCI_REG8(0xd60b), 0x00 },
+	{ CCI_REG8(0xd605), 0x35 },
+	{ CCI_REG8(0xd607), 0x00 },
+	{ CCI_REG8(0xd608), 0x00 },
+	{ CCI_REG8(0xd602), 0x5b },
+	{ CCI_REG8(0xd80d), 0x00 },
+	{ CCI_REG8(0xd80e), 0x00 },
+	{ CCI_REG8(0xd808), 0x33 },
+	{ CCI_REG8(0xd80a), 0x00 },
+	{ CCI_REG8(0xd80b), 0x00 },
+	{ CCI_REG8(0xd805), 0x4e },
+	{ CCI_REG8(0xd60d), 0xd1 },
+	{ CCI_REG8(0xd60e), 0x05 },
+	{ CCI_REG8(0xd77a), 0xad },
+	{ CCI_REG8(0xd77b), 0xc8 },
+	{ CCI_REG8(0xd77c), 0x06 },
+	{ CCI_REG8(0xd77d), 0xac },
+	{ CCI_REG8(0xd77e), 0xc8 },
+	{ CCI_REG8(0xd77f), 0xee },
+	{ CCI_REG8(0xd780), 0xad },
+	{ CCI_REG8(0xd781), 0xd4 },
+	{ CCI_REG8(0xd786), 0xb0 },
+	{ CCI_REG8(0xd787), 0xc8 },
+	{ CCI_REG8(0xd802), 0x2a },
+	{ CCI_REG8(0xd8dd), 0x38 },
+	{ CCI_REG8(0xd8df), 0x5c },
+	{ CCI_REG8(0xd8e1), 0x5c },
+	{ CCI_REG8(0xd910), 0x58 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0323), 0x02 },
+	{ CCI_REG8(0x0324), 0x02 },
+	{ CCI_REG8(0x0343), 0x02 },
+	{ CCI_REG8(0x0344), 0x01 },
+	{ CCI_REG8(0x0345), 0x68 },
+	{ CCI_REG8(0x382b), 0x20 },
+	{ CCI_REG8(0x3200), 0x00 },
+	{ CCI_REG8(0x3201), 0x20 },
+};
+
+/* Per-link init overrides for the 1250 MHz front module */
+static const struct cci_reg_sequence ov50m40_front_init_delta[] = {
+	{ CCI_REG8(0x368a), 0x2a },
+	{ CCI_REG8(0x4503), 0x51 },
+	{ CCI_REG8(0x4680), 0x05 },
+	{ CCI_REG8(0x481b), 0x3c },
+	{ CCI_REG8(0x4837), 0x06 },
+	{ CCI_REG8(0x5201), 0x04 },
+	{ CCI_REG8(0x3640), 0x05 },
+	{ CCI_REG8(0x0304), 0x02 },
+	{ CCI_REG8(0x0305), 0x09 },
+	{ CCI_REG8(0x0325), 0xd0 },
+	{ CCI_REG8(0x4030), 0x00 },
+	{ CCI_REG8(0x4031), 0x02 },
+	{ CCI_REG8(0x4032), 0x00 },
+	{ CCI_REG8(0x4033), 0x02 },
+	{ CCI_REG8(0x4034), 0x00 },
+	{ CCI_REG8(0x4035), 0x01 },
+	{ CCI_REG8(0x4036), 0x00 },
+	{ CCI_REG8(0x4037), 0x01 },
+	{ CCI_REG8(0x4038), 0x00 },
+	{ CCI_REG8(0x4039), 0x00 },
+	{ CCI_REG8(0x403a), 0x00 },
+	{ CCI_REG8(0x403b), 0x00 },
+	{ CCI_REG8(0x403c), 0x00 },
+	{ CCI_REG8(0x403d), 0x00 },
+	{ CCI_REG8(0x403e), 0x00 },
+	{ CCI_REG8(0x403f), 0x00 },
+	{ CCI_REG8(0x4040), 0x00 },
+	{ CCI_REG8(0x4041), 0x00 },
+	{ CCI_REG8(0x4042), 0x00 },
+	{ CCI_REG8(0x4043), 0x00 },
+	{ CCI_REG8(0x4044), 0x00 },
+	{ CCI_REG8(0x4045), 0x00 },
+	{ CCI_REG8(0x4046), 0x00 },
+	{ CCI_REG8(0x4047), 0x00 },
+	{ CCI_REG8(0x4048), 0x00 },
+	{ CCI_REG8(0x4049), 0x00 },
+	{ CCI_REG8(0x404a), 0x00 },
+	{ CCI_REG8(0x404b), 0x00 },
+	{ CCI_REG8(0x404c), 0x00 },
+	{ CCI_REG8(0x404d), 0x00 },
+	{ CCI_REG8(0x404e), 0x00 },
+	{ CCI_REG8(0x404f), 0x00 },
+};
+
+/* Per-link init overrides for the 1164 MHz ultrawide module */
+static const struct cci_reg_sequence ov50m40_ultra_init_delta[] = {
+	{ CCI_REG8(0x368a), 0x2e },
+	{ CCI_REG8(0x4503), 0x26 },
+	{ CCI_REG8(0x4680), 0x11 },
+	{ CCI_REG8(0x481b), 0x50 },
+	{ CCI_REG8(0x481f), 0x28 },
+	{ CCI_REG8(0x4829), 0x70 },
+	{ CCI_REG8(0x4837), 0x07 },
+	{ CCI_REG8(0x4880), 0x08 },
+	{ CCI_REG8(0x5201), 0x00 },
+	{ CCI_REG8(0x3640), 0x08 },
+	{ CCI_REG8(0x0304), 0x01 },
+	{ CCI_REG8(0x0305), 0xe8 },
+	{ CCI_REG8(0x0325), 0xee },
+};
+
+/* 4096x3072 2x2 binned RAW10 30 fps (front, 1250 MHz D-PHY, VTS=5000) */
+static const struct cci_reg_sequence ov50m40_front_4096x3072_regs[] = {
+	{ CCI_REG8(0x4011), 0x41 },
+	{ CCI_REG8(0x0327), 0x03 },
+	{ CCI_REG8(0x0345), 0x07 },
+	{ CCI_REG8(0x0360), 0x09 },
+	{ CCI_REG8(0x3508), 0x01 },
+	{ CCI_REG8(0x3509), 0x00 },
+	{ CCI_REG8(0x3541), 0x00 },
+	{ CCI_REG8(0x3542), 0x80 },
+	{ CCI_REG8(0x3601), 0xa4 },
+	{ CCI_REG8(0x3606), 0xe1 },
+	{ CCI_REG8(0x3607), 0x7b },
+	{ CCI_REG8(0x363c), 0x1f },
+	{ CCI_REG8(0x3680), 0x20 },
+	{ CCI_REG8(0x3681), 0x00 },
+	{ CCI_REG8(0x3684), 0xc4 },
+	{ CCI_REG8(0x368a), 0x2a },
+	{ CCI_REG8(0x36d1), 0x09 },
+	{ CCI_REG8(0x36d2), 0x40 },
+	{ CCI_REG8(0x3712), 0x51 },
+	{ CCI_REG8(0x3714), 0x26 },
+	{ CCI_REG8(0x3725), 0x33 },
+	{ CCI_REG8(0x3800), 0x00 },
+	{ CCI_REG8(0x3801), 0x00 },
+	{ CCI_REG8(0x3802), 0x00 },
+	{ CCI_REG8(0x3803), 0x00 },
+	{ CCI_REG8(0x3804), 0x20 },
+	{ CCI_REG8(0x3805), 0x1f },
+	{ CCI_REG8(0x3806), 0x18 },
+	{ CCI_REG8(0x3807), 0x1f },
+	{ CCI_REG8(0x3808), 0x10 },
+	{ CCI_REG8(0x3809), 0x00 },
+	{ CCI_REG8(0x380a), 0x0c },
+	{ CCI_REG8(0x380b), 0x00 },
+	{ CCI_REG8(0x380c), 0x01 },
+	{ CCI_REG8(0x380d), 0xe0 },
+	{ CCI_REG8(0x380e), 0x13 },
+	{ CCI_REG8(0x380f), 0x88 },
+	{ CCI_REG8(0x3810), 0x00 },
+	{ CCI_REG8(0x3811), 0x09 },
+	{ CCI_REG8(0x3812), 0x00 },
+	{ CCI_REG8(0x3813), 0x08 },
+	{ CCI_REG8(0x3815), 0x11 },
+	{ CCI_REG8(0x3820), 0x06 },
+	{ CCI_REG8(0x3821), 0x10 },
+	{ CCI_REG8(0x3822), 0x00 },
+	{ CCI_REG8(0x3823), 0x04 },
+	{ CCI_REG8(0x383d), 0x11 },
+	{ CCI_REG8(0x384c), 0x01 },
+	{ CCI_REG8(0x384d), 0xe0 },
+	{ CCI_REG8(0x3856), 0x08 },
+	{ CCI_REG8(0x3857), 0x08 },
+	{ CCI_REG8(0x3861), 0x00 },
+	{ CCI_REG8(0x3862), 0x1c },
+	{ CCI_REG8(0x3886), 0xc8 },
+	{ CCI_REG8(0x3887), 0x00 },
+	{ CCI_REG8(0x3a1a), 0x58 },
+	{ CCI_REG8(0x3a1c), 0x58 },
+	{ CCI_REG8(0x3a1e), 0x58 },
+	{ CCI_REG8(0x3a20), 0x58 },
+	{ CCI_REG8(0x3a22), 0x58 },
+	{ CCI_REG8(0x3a24), 0x58 },
+	{ CCI_REG8(0x3a26), 0x58 },
+	{ CCI_REG8(0x3a28), 0x58 },
+	{ CCI_REG8(0x3a2a), 0x58 },
+	{ CCI_REG8(0x3a2c), 0x58 },
+	{ CCI_REG8(0x3a2e), 0x58 },
+	{ CCI_REG8(0x3a30), 0x58 },
+	{ CCI_REG8(0x3a59), 0x40 },
+	{ CCI_REG8(0x3a5a), 0x40 },
+	{ CCI_REG8(0x3a5b), 0x40 },
+	{ CCI_REG8(0x3a5c), 0x40 },
+	{ CCI_REG8(0x3a5d), 0x40 },
+	{ CCI_REG8(0x3a5e), 0x40 },
+	{ CCI_REG8(0x3a5f), 0x40 },
+	{ CCI_REG8(0x3a60), 0x40 },
+	{ CCI_REG8(0x3a61), 0x40 },
+	{ CCI_REG8(0x3a62), 0x40 },
+	{ CCI_REG8(0x3a63), 0x40 },
+	{ CCI_REG8(0x3a64), 0x40 },
+	{ CCI_REG8(0x3a76), 0x0c },
+	{ CCI_REG8(0x3a77), 0x14 },
+	{ CCI_REG8(0x3a78), 0x22 },
+	{ CCI_REG8(0x3a79), 0x3e },
+	{ CCI_REG8(0x3a7a), 0x3a },
+	{ CCI_REG8(0x3a7b), 0x38 },
+	{ CCI_REG8(0x3a88), 0x01 },
+	{ CCI_REG8(0x3a89), 0x13 },
+	{ CCI_REG8(0x3a8a), 0x1f },
+	{ CCI_REG8(0x3a8b), 0x23 },
+	{ CCI_REG8(0x3a8c), 0x27 },
+	{ CCI_REG8(0x3a8d), 0x27 },
+	{ CCI_REG8(0x3a8e), 0x01 },
+	{ CCI_REG8(0x3a8f), 0x13 },
+	{ CCI_REG8(0x3a90), 0x1f },
+	{ CCI_REG8(0x3a91), 0x23 },
+	{ CCI_REG8(0x3a92), 0x27 },
+	{ CCI_REG8(0x3a93), 0x27 },
+	{ CCI_REG8(0x3a94), 0x1c },
+	{ CCI_REG8(0x3a95), 0x1c },
+	{ CCI_REG8(0x3a96), 0x1c },
+	{ CCI_REG8(0x3a97), 0x1c },
+	{ CCI_REG8(0x3a98), 0x1c },
+	{ CCI_REG8(0x3a99), 0x1c },
+	{ CCI_REG8(0x3aa0), 0x60 },
+	{ CCI_REG8(0x3aa1), 0x6a },
+	{ CCI_REG8(0x4016), 0x17 },
+	{ CCI_REG8(0x4018), 0x07 },
+	{ CCI_REG8(0x40f4), 0x05 },
+	{ CCI_REG8(0x4288), 0x67 },
+	{ CCI_REG8(0x4643), 0x0c },
+	{ CCI_REG8(0x4681), 0x80 },
+	{ CCI_REG8(0x4684), 0x19 },
+	{ CCI_REG8(0x468e), 0x30 },
+	{ CCI_REG8(0x5000), 0x35 },
+	{ CCI_REG8(0x5002), 0x0f },
+	{ CCI_REG8(0x5003), 0x00 },
+	{ CCI_REG8(0x5004), 0x33 },
+	{ CCI_REG8(0x51a4), 0x08 },
+	{ CCI_REG8(0x51a6), 0x08 },
+	{ CCI_REG8(0x5000), 0x35 },
+	{ CCI_REG8(0x5068), 0x02 },
+	{ CCI_REG8(0x5200), 0x94 },
+	{ CCI_REG8(0x52a0), 0x19 },
+	{ CCI_REG8(0x52a1), 0x1b },
+	{ CCI_REG8(0x52a2), 0x00 },
+	{ CCI_REG8(0x52a3), 0x1c },
+	{ CCI_REG8(0x52a4), 0x1d },
+	{ CCI_REG8(0x52a5), 0x1a },
+	{ CCI_REG8(0x52a6), 0x00 },
+	{ CCI_REG8(0x52a7), 0x1e },
+	{ CCI_REG8(0x52a8), 0x1f },
+	{ CCI_REG8(0x52a9), 0x20 },
+	{ CCI_REG8(0x52f1), 0x02 },
+	{ CCI_REG8(0x52f2), 0x42 },
+	{ CCI_REG8(0x52f3), 0x24 },
+	{ CCI_REG8(0x5392), 0xff },
+	{ CCI_REG8(0x5393), 0x1c },
+	{ CCI_REG8(0x56da), 0x00 },
+	{ CCI_REG8(0x5700), 0xb4 },
+	{ CCI_REG8(0x5780), 0x20 },
+	{ CCI_REG8(0x5781), 0x20 },
+	{ CCI_REG8(0x5782), 0x20 },
+	{ CCI_REG8(0x5783), 0x20 },
+	{ CCI_REG8(0x5784), 0x20 },
+	{ CCI_REG8(0x5785), 0x20 },
+	{ CCI_REG8(0x5786), 0x20 },
+	{ CCI_REG8(0x5787), 0x20 },
+	{ CCI_REG8(0x5788), 0x20 },
+	{ CCI_REG8(0x5789), 0x20 },
+	{ CCI_REG8(0x578a), 0x20 },
+	{ CCI_REG8(0x578b), 0x20 },
+	{ CCI_REG8(0x578c), 0x20 },
+	{ CCI_REG8(0x578d), 0x20 },
+	{ CCI_REG8(0x578e), 0x20 },
+	{ CCI_REG8(0x578f), 0x20 },
+	{ CCI_REG8(0x5790), 0x20 },
+	{ CCI_REG8(0x5791), 0x20 },
+	{ CCI_REG8(0x5792), 0x20 },
+	{ CCI_REG8(0x5793), 0x20 },
+	{ CCI_REG8(0x5794), 0x20 },
+	{ CCI_REG8(0x5795), 0x20 },
+	{ CCI_REG8(0x5796), 0x20 },
+	{ CCI_REG8(0x5797), 0x20 },
+	{ CCI_REG8(0x5798), 0x20 },
+	{ CCI_REG8(0x5799), 0x20 },
+	{ CCI_REG8(0x579a), 0x20 },
+	{ CCI_REG8(0x579b), 0x20 },
+	{ CCI_REG8(0x579c), 0x20 },
+	{ CCI_REG8(0x579d), 0x20 },
+	{ CCI_REG8(0x579e), 0x20 },
+	{ CCI_REG8(0x579f), 0x20 },
+	{ CCI_REG8(0x57a1), 0x02 },
+	{ CCI_REG8(0x57a2), 0x03 },
+	{ CCI_REG8(0x57a3), 0x04 },
+	{ CCI_REG8(0x57a4), 0x05 },
+	{ CCI_REG8(0x57a5), 0x06 },
+	{ CCI_REG8(0x57a6), 0x07 },
+	{ CCI_REG8(0x57ad), 0x0e },
+	{ CCI_REG8(0x57ae), 0x0f },
+	{ CCI_REG8(0x57af), 0x10 },
+	{ CCI_REG8(0x57f2), 0x43 },
+	{ CCI_REG8(0x57f3), 0x45 },
+	{ CCI_REG8(0x5892), 0xff },
+	{ CCI_REG8(0x5893), 0x1c },
+	{ CCI_REG8(0x5a83), 0x00 },
+	{ CCI_REG8(0x4010), 0x34 },
+	{ CCI_REG8(0x360b), 0x0f },
+	{ CCI_REG8(0x3639), 0x68 },
+	{ CCI_REG8(0x363f), 0x6a },
+	{ CCI_REG8(0x3640), 0x05 },
+	{ CCI_REG8(0x3a53), 0x12 },
+	{ CCI_REG8(0x3a82), 0x16 },
+	{ CCI_REG8(0x3a54), 0x0f },
+	{ CCI_REG8(0x3a83), 0x13 },
+	{ CCI_REG8(0x3a55), 0x16 },
+	{ CCI_REG8(0x3a84), 0x1a },
+	{ CCI_REG8(0x3a56), 0x13 },
+	{ CCI_REG8(0x3a85), 0x17 },
+	{ CCI_REG8(0x3600), 0x24 },
+	{ CCI_REG8(0xd60a), 0x93 },
+	{ CCI_REG8(0xd60b), 0x14 },
+	{ CCI_REG8(0xd605), 0x4a },
+	{ CCI_REG8(0xd607), 0x50 },
+	{ CCI_REG8(0xd608), 0x14 },
+	{ CCI_REG8(0xd602), 0x6f },
+	{ CCI_REG8(0xd80d), 0x93 },
+	{ CCI_REG8(0xd80e), 0x14 },
+	{ CCI_REG8(0xd808), 0x46 },
+	{ CCI_REG8(0xd80a), 0x50 },
+	{ CCI_REG8(0xd80b), 0x14 },
+	{ CCI_REG8(0xd805), 0x62 },
+	{ CCI_REG8(0xd8dd), 0x38 },
+	{ CCI_REG8(0xd8df), 0x5c },
+	{ CCI_REG8(0xd8e1), 0x5c },
+	{ CCI_REG8(0xd910), 0x58 },
+	{ CCI_REG8(0x363b), 0x10 },
+	{ CCI_REG8(0x5202), 0x00 },
+	{ CCI_REG8(0x5212), 0x00 },
+	{ CCI_REG8(0x5213), 0x00 },
+	{ CCI_REG8(0x5214), 0x00 },
+	{ CCI_REG8(0x5215), 0x00 },
+	{ CCI_REG8(0x5216), 0x1f },
+	{ CCI_REG8(0x5217), 0x80 },
+	{ CCI_REG8(0x5218), 0x17 },
+	{ CCI_REG8(0x5219), 0xa0 },
+	{ CCI_REG8(0x5ac1), 0x02 },
+	{ CCI_REG8(0x4641), 0x40 },
+	{ CCI_REG8(0x4813), 0x10 },
+};
+
+/* 4096x3072 2x2 binned RAW10 30 fps (ultrawide, 1164 MHz D-PHY, VTS=5138) */
+static const struct cci_reg_sequence ov50m40_ultra_4096x3072_regs[] = {
+	{ CCI_REG8(0x0325), 0xe4 },
+	{ CCI_REG8(0x0327), 0x04 },
+	{ CCI_REG8(0x0345), 0x46 },
+	{ CCI_REG8(0x0360), 0x09 },
+	{ CCI_REG8(0x3508), 0x01 },
+	{ CCI_REG8(0x3509), 0x00 },
+	{ CCI_REG8(0x3541), 0x00 },
+	{ CCI_REG8(0x3542), 0x80 },
+	{ CCI_REG8(0x3601), 0xa4 },
+	{ CCI_REG8(0x3606), 0xe1 },
+	{ CCI_REG8(0x3607), 0x7b },
+	{ CCI_REG8(0x363a), 0x10 },
+	{ CCI_REG8(0x363b), 0x08 },
+	{ CCI_REG8(0x363c), 0x1f },
+	{ CCI_REG8(0x3680), 0x20 },
+	{ CCI_REG8(0x3681), 0x00 },
+	{ CCI_REG8(0x3684), 0x84 },
+	{ CCI_REG8(0x36d1), 0x08 },
+	{ CCI_REG8(0x36d2), 0x00 },
+	{ CCI_REG8(0x3712), 0x51 },
+	{ CCI_REG8(0x3714), 0x26 },
+	{ CCI_REG8(0x3725), 0x33 },
+	{ CCI_REG8(0x3800), 0x00 },
+	{ CCI_REG8(0x3801), 0x00 },
+	{ CCI_REG8(0x3802), 0x00 },
+	{ CCI_REG8(0x3803), 0x00 },
+	{ CCI_REG8(0x3804), 0x20 },
+	{ CCI_REG8(0x3805), 0x1f },
+	{ CCI_REG8(0x3806), 0x18 },
+	{ CCI_REG8(0x3807), 0x1f },
+	{ CCI_REG8(0x3808), 0x10 },
+	{ CCI_REG8(0x3809), 0x00 },
+	{ CCI_REG8(0x380a), 0x0c },
+	{ CCI_REG8(0x380b), 0x00 },
+	{ CCI_REG8(0x380c), 0x01 },
+	{ CCI_REG8(0x380d), 0xe0 },
+	{ CCI_REG8(0x380e), 0x14 },
+	{ CCI_REG8(0x380f), 0x12 },
+	{ CCI_REG8(0x3810), 0x00 },
+	{ CCI_REG8(0x3811), 0x09 },
+	{ CCI_REG8(0x3812), 0x00 },
+	{ CCI_REG8(0x3813), 0x08 },
+	{ CCI_REG8(0x3815), 0x11 },
+	{ CCI_REG8(0x3820), 0x02 },
+	{ CCI_REG8(0x3821), 0x14 },
+	{ CCI_REG8(0x3822), 0x00 },
+	{ CCI_REG8(0x3823), 0x04 },
+	{ CCI_REG8(0x383d), 0x11 },
+	{ CCI_REG8(0x384c), 0x01 },
+	{ CCI_REG8(0x384d), 0xe0 },
+	{ CCI_REG8(0x3856), 0x08 },
+	{ CCI_REG8(0x3857), 0x08 },
+	{ CCI_REG8(0x3861), 0x00 },
+	{ CCI_REG8(0x3862), 0x1c },
+	{ CCI_REG8(0x3886), 0xc8 },
+	{ CCI_REG8(0x3887), 0x00 },
+	{ CCI_REG8(0x3a1a), 0x58 },
+	{ CCI_REG8(0x3a1c), 0x58 },
+	{ CCI_REG8(0x3a1e), 0x58 },
+	{ CCI_REG8(0x3a20), 0x58 },
+	{ CCI_REG8(0x3a22), 0x58 },
+	{ CCI_REG8(0x3a24), 0x58 },
+	{ CCI_REG8(0x3a26), 0x58 },
+	{ CCI_REG8(0x3a28), 0x58 },
+	{ CCI_REG8(0x3a2a), 0x58 },
+	{ CCI_REG8(0x3a2c), 0x58 },
+	{ CCI_REG8(0x3a2e), 0x58 },
+	{ CCI_REG8(0x3a30), 0x58 },
+	{ CCI_REG8(0x3a59), 0x40 },
+	{ CCI_REG8(0x3a5a), 0x40 },
+	{ CCI_REG8(0x3a5b), 0x40 },
+	{ CCI_REG8(0x3a5c), 0x40 },
+	{ CCI_REG8(0x3a5d), 0x40 },
+	{ CCI_REG8(0x3a5e), 0x40 },
+	{ CCI_REG8(0x3a5f), 0x40 },
+	{ CCI_REG8(0x3a60), 0x40 },
+	{ CCI_REG8(0x3a61), 0x40 },
+	{ CCI_REG8(0x3a62), 0x40 },
+	{ CCI_REG8(0x3a63), 0x40 },
+	{ CCI_REG8(0x3a64), 0x40 },
+	{ CCI_REG8(0x3a76), 0x0c },
+	{ CCI_REG8(0x3a77), 0x14 },
+	{ CCI_REG8(0x3a78), 0x22 },
+	{ CCI_REG8(0x3a79), 0x3e },
+	{ CCI_REG8(0x3a7a), 0x3a },
+	{ CCI_REG8(0x3a7b), 0x38 },
+	{ CCI_REG8(0x3a88), 0x01 },
+	{ CCI_REG8(0x3a89), 0x13 },
+	{ CCI_REG8(0x3a8a), 0x1f },
+	{ CCI_REG8(0x3a8b), 0x23 },
+	{ CCI_REG8(0x3a8c), 0x27 },
+	{ CCI_REG8(0x3a8d), 0x27 },
+	{ CCI_REG8(0x3a8e), 0x01 },
+	{ CCI_REG8(0x3a8f), 0x13 },
+	{ CCI_REG8(0x3a90), 0x1f },
+	{ CCI_REG8(0x3a91), 0x23 },
+	{ CCI_REG8(0x3a92), 0x27 },
+	{ CCI_REG8(0x3a93), 0x27 },
+	{ CCI_REG8(0x3a94), 0x1c },
+	{ CCI_REG8(0x3a95), 0x1c },
+	{ CCI_REG8(0x3a96), 0x1c },
+	{ CCI_REG8(0x3a97), 0x1c },
+	{ CCI_REG8(0x3a98), 0x1c },
+	{ CCI_REG8(0x3a99), 0x1c },
+	{ CCI_REG8(0x3aa0), 0x60 },
+	{ CCI_REG8(0x3aa1), 0x6a },
+	{ CCI_REG8(0x4016), 0x17 },
+	{ CCI_REG8(0x4018), 0x07 },
+	{ CCI_REG8(0x40f4), 0x05 },
+	{ CCI_REG8(0x4643), 0x0c },
+	{ CCI_REG8(0x4681), 0x80 },
+	{ CCI_REG8(0x4684), 0x2b },
+	{ CCI_REG8(0x468e), 0x30 },
+	{ CCI_REG8(0x4813), 0x10 },
+	{ CCI_REG8(0x5000), 0x35 },
+	{ CCI_REG8(0x5002), 0x0f },
+	{ CCI_REG8(0x5003), 0x00 },
+	{ CCI_REG8(0x5004), 0x13 },
+	{ CCI_REG8(0x51a4), 0x08 },
+	{ CCI_REG8(0x51a6), 0x08 },
+	{ CCI_REG8(0x5000), 0x35 },
+	{ CCI_REG8(0x5068), 0x02 },
+	{ CCI_REG8(0x5200), 0x94 },
+	{ CCI_REG8(0x52a0), 0x19 },
+	{ CCI_REG8(0x52a1), 0x1b },
+	{ CCI_REG8(0x52a2), 0x00 },
+	{ CCI_REG8(0x52a3), 0x1c },
+	{ CCI_REG8(0x52a4), 0x1d },
+	{ CCI_REG8(0x52a5), 0x1a },
+	{ CCI_REG8(0x52a6), 0x00 },
+	{ CCI_REG8(0x52a7), 0x1e },
+	{ CCI_REG8(0x52a8), 0x1f },
+	{ CCI_REG8(0x52a9), 0x20 },
+	{ CCI_REG8(0x52f1), 0x02 },
+	{ CCI_REG8(0x52f2), 0x42 },
+	{ CCI_REG8(0x52f3), 0x24 },
+	{ CCI_REG8(0x5392), 0xff },
+	{ CCI_REG8(0x5393), 0x1c },
+	{ CCI_REG8(0x56da), 0x00 },
+	{ CCI_REG8(0x5700), 0xb4 },
+	{ CCI_REG8(0x5780), 0x20 },
+	{ CCI_REG8(0x5781), 0x20 },
+	{ CCI_REG8(0x5782), 0x20 },
+	{ CCI_REG8(0x5783), 0x20 },
+	{ CCI_REG8(0x5784), 0x20 },
+	{ CCI_REG8(0x5785), 0x20 },
+	{ CCI_REG8(0x5786), 0x20 },
+	{ CCI_REG8(0x5787), 0x20 },
+	{ CCI_REG8(0x5788), 0x20 },
+	{ CCI_REG8(0x5789), 0x20 },
+	{ CCI_REG8(0x578a), 0x20 },
+	{ CCI_REG8(0x578b), 0x20 },
+	{ CCI_REG8(0x578c), 0x20 },
+	{ CCI_REG8(0x578d), 0x20 },
+	{ CCI_REG8(0x578e), 0x20 },
+	{ CCI_REG8(0x578f), 0x20 },
+	{ CCI_REG8(0x5790), 0x20 },
+	{ CCI_REG8(0x5791), 0x20 },
+	{ CCI_REG8(0x5792), 0x20 },
+	{ CCI_REG8(0x5793), 0x20 },
+	{ CCI_REG8(0x5794), 0x20 },
+	{ CCI_REG8(0x5795), 0x20 },
+	{ CCI_REG8(0x5796), 0x20 },
+	{ CCI_REG8(0x5797), 0x20 },
+	{ CCI_REG8(0x5798), 0x20 },
+	{ CCI_REG8(0x5799), 0x20 },
+	{ CCI_REG8(0x579a), 0x20 },
+	{ CCI_REG8(0x579b), 0x20 },
+	{ CCI_REG8(0x579c), 0x20 },
+	{ CCI_REG8(0x579d), 0x20 },
+	{ CCI_REG8(0x579e), 0x20 },
+	{ CCI_REG8(0x579f), 0x20 },
+	{ CCI_REG8(0x57a1), 0x02 },
+	{ CCI_REG8(0x57a2), 0x03 },
+	{ CCI_REG8(0x57a3), 0x04 },
+	{ CCI_REG8(0x57a4), 0x05 },
+	{ CCI_REG8(0x57a5), 0x06 },
+	{ CCI_REG8(0x57a6), 0x07 },
+	{ CCI_REG8(0x57ad), 0x0e },
+	{ CCI_REG8(0x57ae), 0x0f },
+	{ CCI_REG8(0x57af), 0x10 },
+	{ CCI_REG8(0x57f2), 0x43 },
+	{ CCI_REG8(0x57f3), 0x45 },
+	{ CCI_REG8(0x5892), 0xff },
+	{ CCI_REG8(0x5893), 0x1c },
+	{ CCI_REG8(0x5a83), 0x00 },
+	{ CCI_REG8(0x5ac1), 0x02 },
+	{ CCI_REG8(0x4010), 0x34 },
+	{ CCI_REG8(0x360b), 0x0f },
+	{ CCI_REG8(0x363b), 0x08 },
+	{ CCI_REG8(0x3639), 0x68 },
+	{ CCI_REG8(0x363f), 0x6a },
+	{ CCI_REG8(0x3640), 0x08 },
+	{ CCI_REG8(0x3a53), 0x12 },
+	{ CCI_REG8(0x3a82), 0x16 },
+	{ CCI_REG8(0x3a54), 0x0f },
+	{ CCI_REG8(0x3a83), 0x13 },
+	{ CCI_REG8(0x3a55), 0x16 },
+	{ CCI_REG8(0x3a84), 0x1a },
+	{ CCI_REG8(0x3a56), 0x13 },
+	{ CCI_REG8(0x3a85), 0x17 },
+	{ CCI_REG8(0x3600), 0x15 },
+	{ CCI_REG8(0xd60a), 0x93 },
+	{ CCI_REG8(0xd60b), 0x14 },
+	{ CCI_REG8(0xd605), 0x4a },
+	{ CCI_REG8(0xd607), 0x50 },
+	{ CCI_REG8(0xd608), 0x14 },
+	{ CCI_REG8(0xd602), 0x6f },
+	{ CCI_REG8(0xd80d), 0x93 },
+	{ CCI_REG8(0xd80e), 0x14 },
+	{ CCI_REG8(0xd808), 0x46 },
+	{ CCI_REG8(0xd80a), 0x50 },
+	{ CCI_REG8(0xd80b), 0x14 },
+	{ CCI_REG8(0xd805), 0x62 },
+	{ CCI_REG8(0xd8dd), 0x2d },
+	{ CCI_REG8(0xd8df), 0x2e },
+	{ CCI_REG8(0xd8e1), 0x34 },
+	{ CCI_REG8(0xd910), 0x29 },
+	{ CCI_REG8(0x363b), 0x10 },
+	{ CCI_REG8(0x5202), 0x00 },
+	{ CCI_REG8(0x5212), 0x00 },
+	{ CCI_REG8(0x5213), 0x00 },
+	{ CCI_REG8(0x5214), 0x00 },
+	{ CCI_REG8(0x5215), 0x00 },
+	{ CCI_REG8(0x5216), 0x1f },
+	{ CCI_REG8(0x5217), 0x80 },
+	{ CCI_REG8(0x5218), 0x17 },
+	{ CCI_REG8(0x5219), 0xa0 },
+	{ CCI_REG8(0x4641), 0x40 },
+};
+
+static const struct ov50m40_mode ov50m40_front_modes[] = {
+	{
+		/* 30 fps: 5000 lines of 6.667 us at 1000 Mpixel/s -> hts = 6667 */
+		.width = 4096,
+		.height = 3072,
+		.hts = 6667,
+		.vts = 5000,
+		.exposure = 5000 - OV50M40_EXPOSURE_MARGIN,
+		.reg_list = {
+			.regs = ov50m40_front_4096x3072_regs,
+			.num_regs = ARRAY_SIZE(ov50m40_front_4096x3072_regs),
+		},
+	},
+};
+
+static const struct ov50m40_mode ov50m40_ultra_modes[] = {
+	{
+		/* 30 fps: 5138 lines of 6.487 us at 931.2 Mpixel/s -> hts = 6041 */
+		.width = 4096,
+		.height = 3072,
+		.hts = 6041,
+		.vts = 5138,
+		.exposure = 5138 - OV50M40_EXPOSURE_MARGIN,
+		.reg_list = {
+			.regs = ov50m40_ultra_4096x3072_regs,
+			.num_regs = ARRAY_SIZE(ov50m40_ultra_4096x3072_regs),
+		},
+	},
+};
+
+static const struct ov50m40_link ov50m40_links[] = {
+	{
+		/* Front module: 0x3820=0x06 (V-flip), 0x3821=0x10 -> RGGB */
+		.link_freq = OV50M40_LINK_FREQ_1250MHZ,
+		.pixel_rate = OV50M40_PIXEL_RATE_1250MHZ,
+		.code = MEDIA_BUS_FMT_SRGGB10_1X10,
+		.init_delta = {
+			.regs = ov50m40_front_init_delta,
+			.num_regs = ARRAY_SIZE(ov50m40_front_init_delta),
+		},
+		.modes = ov50m40_front_modes,
+		.num_modes = ARRAY_SIZE(ov50m40_front_modes),
+	},
+	{
+		/* Ultrawide module: 0x3820=0x02, 0x3821=0x14 (H-mirror) -> BGGR */
+		.link_freq = OV50M40_LINK_FREQ_1164MHZ,
+		.pixel_rate = OV50M40_PIXEL_RATE_1164MHZ,
+		.code = MEDIA_BUS_FMT_SBGGR10_1X10,
+		.init_delta = {
+			.regs = ov50m40_ultra_init_delta,
+			.num_regs = ARRAY_SIZE(ov50m40_ultra_init_delta),
+		},
+		.modes = ov50m40_ultra_modes,
+		.num_modes = ARRAY_SIZE(ov50m40_ultra_modes),
+	},
+};
+
+static int ov50m40_write_vts(struct ov50m40 *ov50m40, u32 vts)
+{
+	int ret = 0;
+
+	cci_write(ov50m40->regmap, OV50M40_REG_VTS_HI, (vts >> 16) & 0xff, &ret);
+	cci_write(ov50m40->regmap, OV50M40_REG_VTS, vts & 0xffff, &ret);
+
+	return ret;
+}
+
+static int ov50m40_set_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct ov50m40 *ov50m40 = container_of(ctrl->handler, struct ov50m40,
+					       ctrl_handler);
+	const struct ov50m40_mode *mode = ov50m40->mode;
+	s64 exposure_max;
+	int ret;
+
+	if (ctrl->id == V4L2_CID_VBLANK) {
+		exposure_max = mode->height + ctrl->val - OV50M40_EXPOSURE_MARGIN;
+		ret = __v4l2_ctrl_modify_range(ov50m40->exposure,
+					       ov50m40->exposure->minimum,
+					       exposure_max,
+					       ov50m40->exposure->step,
+					       ov50m40->exposure->default_value);
+		if (ret)
+			return ret;
+	}
+
+	if (!pm_runtime_get_if_active(ov50m40->dev))
+		return 0;
+
+	switch (ctrl->id) {
+	case V4L2_CID_ANALOGUE_GAIN:
+		ret = cci_write(ov50m40->regmap, OV50M40_REG_AGAIN,
+				ctrl->val & ~1U, NULL);
+		break;
+	case V4L2_CID_EXPOSURE:
+		ret = cci_write(ov50m40->regmap, OV50M40_REG_EXPOSURE,
+				ctrl->val, NULL);
+		break;
+	case V4L2_CID_VBLANK:
+		ret = ov50m40_write_vts(ov50m40, mode->height + ctrl->val);
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	pm_runtime_put_autosuspend(ov50m40->dev);
+
+	return ret;
+}
+
+static const struct v4l2_ctrl_ops ov50m40_ctrl_ops = {
+	.s_ctrl = ov50m40_set_ctrl,
+};
+
+static int ov50m40_init_controls(struct ov50m40 *ov50m40)
+{
+	struct v4l2_ctrl_handler *ctrl_hdlr = &ov50m40->ctrl_handler;
+	const struct ov50m40_link *link = ov50m40->link;
+	const struct ov50m40_mode *mode = ov50m40->mode;
+	struct v4l2_fwnode_device_properties props;
+	s64 hblank, vblank, exposure_max;
+	int ret;
+
+	ret = v4l2_fwnode_device_parse(ov50m40->dev, &props);
+	if (ret)
+		return ret;
+
+	v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+
+	ov50m40->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, NULL,
+						    V4L2_CID_LINK_FREQ, 0, 0,
+						    &link->link_freq);
+	if (ov50m40->link_freq)
+		ov50m40->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+
+	ov50m40->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
+						V4L2_CID_PIXEL_RATE,
+						link->pixel_rate,
+						link->pixel_rate, 1,
+						link->pixel_rate);
+
+	hblank = mode->hts - mode->width;
+	ov50m40->hblank = v4l2_ctrl_new_std(ctrl_hdlr, NULL, V4L2_CID_HBLANK,
+					    hblank, hblank, 1, hblank);
+	if (ov50m40->hblank)
+		ov50m40->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+
+	vblank = mode->vts - mode->height;
+	ov50m40->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &ov50m40_ctrl_ops,
+					    V4L2_CID_VBLANK, vblank,
+					    OV50M40_VTS_MAX - mode->height, 1,
+					    vblank);
+
+	v4l2_ctrl_new_std(ctrl_hdlr, &ov50m40_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+			  OV50M40_AGAIN_MIN, OV50M40_AGAIN_MAX,
+			  OV50M40_AGAIN_STEP, OV50M40_AGAIN_DEFAULT);
+
+	exposure_max = mode->vts - OV50M40_EXPOSURE_MARGIN;
+	ov50m40->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &ov50m40_ctrl_ops,
+					      V4L2_CID_EXPOSURE,
+					      OV50M40_EXPOSURE_MIN,
+					      exposure_max,
+					      OV50M40_EXPOSURE_STEP,
+					      mode->exposure);
+
+	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &ov50m40_ctrl_ops,
+					      &props);
+	if (ret)
+		goto error_free_hdlr;
+
+	if (ctrl_hdlr->error) {
+		ret = ctrl_hdlr->error;
+		goto error_free_hdlr;
+	}
+
+	ov50m40->sd.ctrl_handler = ctrl_hdlr;
+
+	return 0;
+
+error_free_hdlr:
+	v4l2_ctrl_handler_free(ctrl_hdlr);
+
+	return ret;
+}
+
+static int ov50m40_enable_streams(struct v4l2_subdev *sd,
+				  struct v4l2_subdev_state *state, u32 pad,
+				  u64 streams_mask)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	const struct ov50m40_link *link = ov50m40->link;
+	const struct ov50m40_reg_list *mode_regs = &ov50m40->mode->reg_list;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(ov50m40->dev);
+	if (ret < 0)
+		return ret;
+
+	ret = 0;
+	cci_write(ov50m40->regmap, OV50M40_REG_PRE_RESET, 0x04, &ret);
+	cci_write(ov50m40->regmap, OV50M40_REG_SOFTWARE_RESET, 0x01, &ret);
+	if (ret)
+		goto error;
+
+	usleep_range(5000, 5500);
+
+	cci_multi_reg_write(ov50m40->regmap, ov50m40_init_common,
+			    ARRAY_SIZE(ov50m40_init_common), &ret);
+	cci_multi_reg_write(ov50m40->regmap, link->init_delta.regs,
+			    link->init_delta.num_regs, &ret);
+	cci_multi_reg_write(ov50m40->regmap, mode_regs->regs,
+			    mode_regs->num_regs, &ret);
+	if (ret)
+		goto error;
+
+	ret = __v4l2_ctrl_handler_setup(ov50m40->sd.ctrl_handler);
+	if (ret)
+		goto error;
+
+	ret = cci_write(ov50m40->regmap, OV50M40_REG_MODE_SELECT,
+			OV50M40_MODE_STREAMING, NULL);
+	if (ret)
+		goto error;
+
+	return 0;
+
+error:
+	dev_err(ov50m40->dev, "failed to start streaming: %d\n", ret);
+	pm_runtime_put_autosuspend(ov50m40->dev);
+
+	return ret;
+}
+
+static int ov50m40_disable_streams(struct v4l2_subdev *sd,
+				   struct v4l2_subdev_state *state, u32 pad,
+				   u64 streams_mask)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	int ret;
+
+	ret = cci_write(ov50m40->regmap, OV50M40_REG_MODE_SELECT, 0, NULL);
+	if (ret)
+		dev_err(ov50m40->dev, "failed to stop streaming: %d\n", ret);
+
+	pm_runtime_put_autosuspend(ov50m40->dev);
+
+	return ret;
+}
+
+static void ov50m40_update_pad_format(const struct ov50m40_link *link,
+				      const struct ov50m40_mode *mode,
+				      struct v4l2_mbus_framefmt *fmt)
+{
+	fmt->code = link->code;
+	fmt->width = mode->width;
+	fmt->height = mode->height;
+	fmt->field = V4L2_FIELD_NONE;
+	fmt->colorspace = V4L2_COLORSPACE_RAW;
+	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+	fmt->quantization = V4L2_QUANTIZATION_DEFAULT;
+	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
+}
+
+static int ov50m40_set_pad_format(struct v4l2_subdev *sd,
+				  const struct v4l2_subdev_client_info *ci,
+				  struct v4l2_subdev_state *state,
+				  struct v4l2_subdev_format *fmt)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	const struct ov50m40_link *link = ov50m40->link;
+	const struct ov50m40_mode *mode;
+	s64 hblank, vblank, exposure_max;
+
+	mode = v4l2_find_nearest_size(link->modes, link->num_modes,
+				      width, height,
+				      fmt->format.width, fmt->format.height);
+
+	ov50m40_update_pad_format(link, mode, &fmt->format);
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || ov50m40->mode == mode)
+		goto set_format;
+
+	hblank = mode->hts - mode->width;
+	__v4l2_ctrl_modify_range(ov50m40->hblank, hblank, hblank, 1, hblank);
+
+	vblank = mode->vts - mode->height;
+	__v4l2_ctrl_modify_range(ov50m40->vblank, vblank,
+				 OV50M40_VTS_MAX - mode->height, 1, vblank);
+	__v4l2_ctrl_s_ctrl(ov50m40->vblank, vblank);
+
+	exposure_max = mode->vts - OV50M40_EXPOSURE_MARGIN;
+	__v4l2_ctrl_modify_range(ov50m40->exposure, OV50M40_EXPOSURE_MIN,
+				 exposure_max, OV50M40_EXPOSURE_STEP,
+				 mode->exposure);
+	__v4l2_ctrl_s_ctrl(ov50m40->exposure, mode->exposure);
+
+	if (ov50m40->sd.ctrl_handler->error)
+		return ov50m40->sd.ctrl_handler->error;
+
+	ov50m40->mode = mode;
+
+set_format:
+	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
+
+	return 0;
+}
+
+static int ov50m40_enum_mbus_code(struct v4l2_subdev *sd,
+				  struct v4l2_subdev_state *sd_state,
+				  struct v4l2_subdev_mbus_code_enum *code)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+
+	if (code->index > 0)
+		return -EINVAL;
+
+	code->code = ov50m40->link->code;
+
+	return 0;
+}
+
+static int ov50m40_enum_frame_size(struct v4l2_subdev *sd,
+				   struct v4l2_subdev_state *sd_state,
+				   struct v4l2_subdev_frame_size_enum *fse)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	const struct ov50m40_link *link = ov50m40->link;
+
+	if (fse->index >= link->num_modes || fse->code != link->code)
+		return -EINVAL;
+
+	fse->min_width = link->modes[fse->index].width;
+	fse->max_width = fse->min_width;
+	fse->min_height = link->modes[fse->index].height;
+	fse->max_height = fse->min_height;
+
+	return 0;
+}
+
+static int ov50m40_get_selection(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
+				 struct v4l2_subdev_state *sd_state,
+				 struct v4l2_subdev_selection *sel)
+{
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = OV50M40_NATIVE_WIDTH;
+		sel->r.height = OV50M40_NATIVE_HEIGHT;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int ov50m40_init_state(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state)
+{
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	struct v4l2_mbus_framefmt *fmt =
+		v4l2_subdev_state_get_format(state, 0);
+
+	ov50m40_update_pad_format(ov50m40->link, ov50m40->mode, fmt);
+
+	return 0;
+}
+
+static const struct v4l2_subdev_video_ops ov50m40_video_ops = {
+	.s_stream = v4l2_subdev_s_stream_helper,
+};
+
+static const struct v4l2_subdev_pad_ops ov50m40_pad_ops = {
+	.set_fmt = ov50m40_set_pad_format,
+	.get_fmt = v4l2_subdev_get_fmt,
+	.get_selection = ov50m40_get_selection,
+	.enum_mbus_code = ov50m40_enum_mbus_code,
+	.enum_frame_size = ov50m40_enum_frame_size,
+	.enable_streams = ov50m40_enable_streams,
+	.disable_streams = ov50m40_disable_streams,
+};
+
+static const struct v4l2_subdev_ops ov50m40_subdev_ops = {
+	.video = &ov50m40_video_ops,
+	.pad = &ov50m40_pad_ops,
+};
+
+static const struct v4l2_subdev_internal_ops ov50m40_internal_ops = {
+	.init_state = ov50m40_init_state,
+};
+
+static const struct media_entity_operations ov50m40_subdev_entity_ops = {
+	.link_validate = v4l2_subdev_link_validate,
+};
+
+static int ov50m40_identify_sensor(struct ov50m40 *ov50m40)
+{
+	u64 val;
+	int ret;
+
+	ret = cci_read(ov50m40->regmap, OV50M40_REG_CHIP_ID, &val, NULL);
+	if (ret) {
+		dev_err(ov50m40->dev, "failed to read chip id: %d\n", ret);
+		return ret;
+	}
+
+	if (val != OV50M40_CHIP_ID) {
+		dev_err(ov50m40->dev, "chip id mismatch: %x!=%llx\n",
+			OV50M40_CHIP_ID, val);
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+static int ov50m40_check_hwcfg(struct ov50m40 *ov50m40)
+{
+	struct fwnode_handle *fwnode = dev_fwnode(ov50m40->dev), *ep;
+	struct v4l2_fwnode_endpoint bus_cfg = {
+		.bus_type = V4L2_MBUS_CSI2_DPHY,
+	};
+	const struct ov50m40_link *link = NULL;
+	unsigned long freq_bitmap;
+	unsigned int i;
+	int ret;
+
+	if (!fwnode)
+		return -ENODEV;
+
+	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
+	if (!ep)
+		return -EINVAL;
+
+	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
+	fwnode_handle_put(ep);
+	if (ret)
+		return ret;
+
+	if (bus_cfg.bus.mipi_csi2.num_data_lanes != OV50M40_DATA_LANES) {
+		dev_err(ov50m40->dev, "invalid number of data lanes: %u\n",
+			bus_cfg.bus.mipi_csi2.num_data_lanes);
+		ret = -EINVAL;
+		goto endpoint_free;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ov50m40_links); i++) {
+		if (!v4l2_link_freq_to_bitmap(ov50m40->dev,
+					      bus_cfg.link_frequencies,
+					      bus_cfg.nr_of_link_frequencies,
+					      &ov50m40_links[i].link_freq, 1,
+					      &freq_bitmap)) {
+			link = &ov50m40_links[i];
+			break;
+		}
+	}
+
+	if (!link) {
+		dev_err(ov50m40->dev, "unsupported link frequency\n");
+		ret = -EINVAL;
+		goto endpoint_free;
+	}
+
+	ov50m40->link = link;
+	ov50m40->mode = &link->modes[0];
+
+endpoint_free:
+	v4l2_fwnode_endpoint_free(&bus_cfg);
+
+	return ret;
+}
+
+/* Stock order: rails (bob2 parent -> afvdd/avdd/dovdd/dvdd), MCLK, 1 ms, reset release, 10 ms */
+static int ov50m40_power_on(struct device *dev)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+	int ret;
+
+	ret = regulator_bulk_enable(OV50M40_NUM_SUPPLIES, ov50m40->supplies);
+	if (ret)
+		return ret;
+
+	usleep_range(2000, 2500);
+
+	ret = clk_prepare_enable(ov50m40->mclk);
+	if (ret)
+		goto disable_regulators;
+
+	usleep_range(1000, 1500);
+	gpiod_set_value_cansleep(ov50m40->reset_gpio, 0);
+	usleep_range(10000, 11000);
+
+	return 0;
+
+disable_regulators:
+	regulator_bulk_disable(OV50M40_NUM_SUPPLIES, ov50m40->supplies);
+
+	return ret;
+}
+
+static int ov50m40_power_off(struct device *dev)
+{
+	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+
+	clk_disable_unprepare(ov50m40->mclk);
+	usleep_range(1000, 1500);
+	gpiod_set_value_cansleep(ov50m40->reset_gpio, 1);
+	usleep_range(1000, 1500);
+	regulator_bulk_disable(OV50M40_NUM_SUPPLIES, ov50m40->supplies);
+
+	return 0;
+}
+
+static int ov50m40_probe(struct i2c_client *client)
+{
+	struct ov50m40 *ov50m40;
+	unsigned long freq;
+	unsigned int i;
+	int ret;
+
+	ov50m40 = devm_kzalloc(&client->dev, sizeof(*ov50m40), GFP_KERNEL);
+	if (!ov50m40)
+		return -ENOMEM;
+
+	ov50m40->dev = &client->dev;
+	v4l2_i2c_subdev_init(&ov50m40->sd, client, &ov50m40_subdev_ops);
+
+	ov50m40->regmap = devm_cci_regmap_init_i2c(client, 16);
+	if (IS_ERR(ov50m40->regmap))
+		return dev_err_probe(ov50m40->dev, PTR_ERR(ov50m40->regmap),
+				     "failed to init CCI\n");
+
+	ov50m40->mclk = devm_v4l2_sensor_clk_get(ov50m40->dev, NULL);
+	if (IS_ERR(ov50m40->mclk))
+		return dev_err_probe(ov50m40->dev, PTR_ERR(ov50m40->mclk),
+				     "failed to get MCLK clock\n");
+
+	freq = clk_get_rate(ov50m40->mclk);
+	if (freq != OV50M40_MCLK_FREQ_19P2MHZ)
+		return dev_err_probe(ov50m40->dev, -EINVAL,
+				     "MCLK clock frequency %lu is not supported\n",
+				     freq);
+
+	ret = ov50m40_check_hwcfg(ov50m40);
+	if (ret)
+		return dev_err_probe(ov50m40->dev, ret,
+				     "failed to check HW configuration\n");
+
+	ov50m40->reset_gpio = devm_gpiod_get_optional(ov50m40->dev, "reset",
+						      GPIOD_OUT_HIGH);
+	if (IS_ERR(ov50m40->reset_gpio))
+		return dev_err_probe(ov50m40->dev, PTR_ERR(ov50m40->reset_gpio),
+				     "cannot get reset GPIO\n");
+
+	for (i = 0; i < OV50M40_NUM_SUPPLIES; i++)
+		ov50m40->supplies[i].supply = ov50m40_supply_names[i];
+
+	ret = devm_regulator_bulk_get(ov50m40->dev, OV50M40_NUM_SUPPLIES,
+				      ov50m40->supplies);
+	if (ret)
+		return dev_err_probe(ov50m40->dev, ret,
+				     "failed to get supply regulators\n");
+
+	ret = ov50m40_power_on(ov50m40->dev);
+	if (ret)
+		return ret;
+
+	ret = ov50m40_identify_sensor(ov50m40);
+	if (ret) {
+		dev_err_probe(ov50m40->dev, ret, "failed to find sensor\n");
+		goto power_off;
+	}
+
+	ret = ov50m40_init_controls(ov50m40);
+	if (ret) {
+		dev_err_probe(ov50m40->dev, ret, "failed to init controls\n");
+		goto power_off;
+	}
+
+	ov50m40->sd.state_lock = ov50m40->ctrl_handler.lock;
+	ov50m40->sd.internal_ops = &ov50m40_internal_ops;
+	ov50m40->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+	ov50m40->sd.entity.ops = &ov50m40_subdev_entity_ops;
+	ov50m40->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
+	ov50m40->pad.flags = MEDIA_PAD_FL_SOURCE;
+
+	ret = media_entity_pads_init(&ov50m40->sd.entity, 1, &ov50m40->pad);
+	if (ret) {
+		dev_err_probe(ov50m40->dev, ret,
+			      "failed to init media entity pads\n");
+		goto v4l2_ctrl_handler_free;
+	}
+
+	ret = v4l2_subdev_init_finalize(&ov50m40->sd);
+	if (ret < 0) {
+		dev_err_probe(ov50m40->dev, ret, "failed to init subdev\n");
+		goto media_entity_cleanup;
+	}
+
+	pm_runtime_set_active(ov50m40->dev);
+	pm_runtime_enable(ov50m40->dev);
+
+	ret = v4l2_async_register_subdev_sensor(&ov50m40->sd);
+	if (ret < 0) {
+		dev_err_probe(ov50m40->dev, ret,
+			      "failed to register V4L2 subdev\n");
+		goto subdev_cleanup;
+	}
+
+	pm_runtime_set_autosuspend_delay(ov50m40->dev, 1000);
+	pm_runtime_use_autosuspend(ov50m40->dev);
+	pm_runtime_idle(ov50m40->dev);
+
+	return 0;
+
+subdev_cleanup:
+	v4l2_subdev_cleanup(&ov50m40->sd);
+	pm_runtime_disable(ov50m40->dev);
+	pm_runtime_set_suspended(ov50m40->dev);
+
+media_entity_cleanup:
+	media_entity_cleanup(&ov50m40->sd.entity);
+
+v4l2_ctrl_handler_free:
+	v4l2_ctrl_handler_free(ov50m40->sd.ctrl_handler);
+
+power_off:
+	ov50m40_power_off(ov50m40->dev);
+
+	return ret;
+}
+
+static void ov50m40_remove(struct i2c_client *client)
+{
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+	struct ov50m40 *ov50m40 = to_ov50m40(sd);
+
+	v4l2_async_unregister_subdev(sd);
+	v4l2_subdev_cleanup(sd);
+	media_entity_cleanup(&sd->entity);
+	v4l2_ctrl_handler_free(sd->ctrl_handler);
+
+	pm_runtime_dont_use_autosuspend(ov50m40->dev);
+	pm_runtime_disable(ov50m40->dev);
+
+	if (!pm_runtime_status_suspended(ov50m40->dev)) {
+		ov50m40_power_off(ov50m40->dev);
+		pm_runtime_set_suspended(ov50m40->dev);
+	}
+}
+
+static const struct dev_pm_ops ov50m40_pm_ops = {
+	RUNTIME_PM_OPS(ov50m40_power_off, ov50m40_power_on, NULL)
+};
+
+static const struct of_device_id ov50m40_of_match[] = {
+	{ .compatible = "ovti,ov50m40" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, ov50m40_of_match);
+
+static struct i2c_driver ov50m40_i2c_driver = {
+	.driver = {
+		.name = "ov50m40",
+		.pm = pm_ptr(&ov50m40_pm_ops),
+		.of_match_table = ov50m40_of_match,
+	},
+	.probe = ov50m40_probe,
+	.remove = ov50m40_remove,
+};
+
+module_i2c_driver(ov50m40_i2c_driver);
+
+MODULE_DESCRIPTION("OmniVision OV50M40 image sensor driver");
+MODULE_LICENSE("GPL");
