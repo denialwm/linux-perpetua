@@ -2423,7 +2423,51 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
  * memory-region and hands to the SCM, and only at a 4 MiB aligned address.
  * The tzmem pool is that memory; the alignment is checked rather than assumed
  * so a pool layout change fails the load loudly instead of in the TZ.
+ *
+ * A board without that region has a TZ that takes an image from any memory
+ * shared with it, such as SM6225's. That TZ refuses the image (-EINVAL) when
+ * the memory ends with the image's last page, so share the length of the
+ * metadata again, and a page, past it. Downstream never meets this, as it
+ * shares the whole of its 16 MiB heap.
  */
+static bool qcom_scm_has_qseecom_heap(struct device *dev)
+{
+	return of_property_match_string(dev->of_node, "memory-region-names",
+					"qseecom") >= 0;
+}
+
+static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
+					struct qcom_tzmem_pool **pool)
+{
+	size_t size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
+	struct qcom_tzmem_pool_config cfg = {
+		.policy		= QCOM_TZMEM_POLICY_STATIC,
+		.initial_size	= size,
+	};
+	void *buf;
+
+	*pool = NULL;
+	if (qcom_scm_has_qseecom_heap(__scm->dev))
+		return qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M),
+					GFP_KERNEL);
+
+	*pool = qcom_tzmem_pool_new(&cfg);
+	if (IS_ERR(*pool))
+		return NULL;
+
+	buf = qcom_tzmem_alloc(*pool, size, GFP_KERNEL);
+	if (!buf)
+		qcom_tzmem_pool_free(*pool);
+
+	return buf;
+}
+
+static void qcom_scm_qseecom_img_free(void *buf, struct qcom_tzmem_pool *pool)
+{
+	qcom_tzmem_free(buf);
+	if (pool)
+		qcom_tzmem_pool_free(pool);
+}
 
 /**
  * qcom_scm_qseecom_app_start() - Load and start a QSEE trusted application.
@@ -2442,6 +2486,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 {
 	struct qcom_scm_qseecom_resp res = {};
 	struct qcom_scm_desc desc = {};
+	struct qcom_tzmem_pool *pool;
 	phys_addr_t phys;
 	void *buf;
 	int ret;
@@ -2449,14 +2494,14 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	if (!img_len || mdt_len > img_len)
 		return -EINVAL;
 
-	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+	buf = qcom_scm_qseecom_img_alloc(mdt_len, img_len, &pool);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
 	phys = qcom_tzmem_to_phys(buf);
-	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M)) {
+	if (!pool && (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
 		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
-		qcom_tzmem_free(buf);
+		qcom_scm_qseecom_img_free(buf, pool);
 		return -ENOMEM;
 	}
 
@@ -2484,7 +2529,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	qcom_scm_bw_disable();
 	qcom_scm_clk_disable();
 out_free:
-	qcom_tzmem_free(buf);
+	qcom_scm_qseecom_img_free(buf, pool);
 	if (ret)
 		return ret;
 	if (res.result != QSEECOM_RESULT_SUCCESS) {
@@ -3166,8 +3211,8 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	pool_config.policy = QCOM_TZMEM_POLICY_ON_DEMAND;
 	/*
 	 * Only a node that hands the SCM a region named "qseecom" (its heap
-	 * for trusted-application images) loads images; other devices keep
-	 * the small pool.
+	 * for trusted-application images) loads images into this pool; other
+	 * devices keep it small.
 	 */
 	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
 				     "qseecom") >= 0)
