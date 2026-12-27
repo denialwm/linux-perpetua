@@ -182,8 +182,10 @@ static int qseecom_app_release(struct inode *inode, struct file *file)
 		wake_up_all(&l->rsp_wq);
 	}
 
-	if (priv->app_id)
-		qcom_scm_qseecom_app_shutdown(priv->app_id);
+	if (priv->app_id &&
+	    qcom_scm_qseecom_app_shutdown(priv->app_id,
+					  qseecom_dispatch_listener, NULL))
+		pr_warn("qseecom: app %u stays loaded\n", priv->app_id);
 
 	if (l) {
 

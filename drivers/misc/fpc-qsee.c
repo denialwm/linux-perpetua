@@ -882,7 +882,7 @@ err_pool:
 static void fpc_stop_ta(struct fpc_qsee *d)
 {
 	if (d->started)
-		qcom_scm_qseecom_app_shutdown(d->app_id);
+		qcom_scm_qseecom_app_shutdown(d->app_id, NULL, NULL);
 	d->started = false;
 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
 		if (d->lst_registered[i]) {
