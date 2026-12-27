@@ -16,14 +16,15 @@
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_connector.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
-#include <drm/drm_probe_helper.h>
 
 #include <video/mipi_display.h>
 
@@ -34,6 +35,7 @@
 
 struct pudding_p3 {
 	struct drm_panel panel;
+	const struct drm_edid *drm_edid;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
@@ -584,56 +586,172 @@ static int pudding_p3_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
+#define PUDDING_P3_HACTIVE	1220
+#define PUDDING_P3_HFP		62
+#define PUDDING_P3_HSW		16
+#define PUDDING_P3_HBP		80
+#define PUDDING_P3_HTOTAL	(PUDDING_P3_HACTIVE + PUDDING_P3_HFP + \
+				 PUDDING_P3_HSW + PUDDING_P3_HBP) /* 1378 */
+
+#define PUDDING_P3_VACTIVE	2656
+#define PUDDING_P3_VFP_120	53
+#define PUDDING_P3_VSW		2
+#define PUDDING_P3_VBP		25
+#define PUDDING_P3_VTOTAL_120	(PUDDING_P3_VACTIVE + PUDDING_P3_VFP_120 + \
+				 PUDDING_P3_VSW + PUDDING_P3_VBP) /* 2736 */
+
+#define PUDDING_P3_CLOCK_KHZ	(PUDDING_P3_HTOTAL * PUDDING_P3_VTOTAL_120 * 120 / 1000)
+#define PUDDING_P3_WIDTH_MM	67
+#define PUDDING_P3_HEIGHT_MM	147
+#define PUDDING_P3_VRR_MIN_HZ	30
+#define PUDDING_P3_VRR_MAX_HZ	120
+
+#define PUDDING_P3_MODE(vfp_lines, mode_type) { \
+	.clock = PUDDING_P3_CLOCK_KHZ, \
+	.hdisplay = PUDDING_P3_HACTIVE, \
+	.hsync_start = PUDDING_P3_HACTIVE + PUDDING_P3_HFP, \
+	.hsync_end = PUDDING_P3_HACTIVE + PUDDING_P3_HFP + PUDDING_P3_HSW, \
+	.htotal = PUDDING_P3_HTOTAL, \
+	.vdisplay = PUDDING_P3_VACTIVE, \
+	.vsync_start = PUDDING_P3_VACTIVE + (vfp_lines), \
+	.vsync_end = PUDDING_P3_VACTIVE + (vfp_lines) + PUDDING_P3_VSW, \
+	.vtotal = PUDDING_P3_VACTIVE + (vfp_lines) + PUDDING_P3_VSW + PUDDING_P3_VBP, \
+	.width_mm = PUDDING_P3_WIDTH_MM, \
+	.height_mm = PUDDING_P3_HEIGHT_MM, \
+	.type = (mode_type), \
+}
+
 /*
- * The refresh rate the panel offers, 120 or 60 Hz. The vendor reaches rates
- * below 120 Hz by stretching the vertical front porch at the same pixel
- * clock (its 90 Hz timing does exactly that); 60 Hz here doubles the vertical
- * total the same way. The connector reads it at its next probe, so a
- * compositor that restarts after a write gets the new mode.
+ * Lower refresh rates keep the vendor's 120 Hz horizontal timings and pixel
+ * clock and stretch the vertical front porch so the DSI host can retime the
+ * video stream between frames without a modeset and DPU HW AVR can step down
+ * to 30 Hz when idle.
  */
-static unsigned int refresh = 120;
-module_param(refresh, uint, 0644);
-MODULE_PARM_DESC(refresh, "Refresh rate in Hz: 120 (default) or 60");
-
-#define PUDDING_P3_VTOTAL_120 (2656 + 53 + 2 + 25)
-
-/* The vendor's first timing: 120 Hz, DC dimming. */
-static const struct drm_display_mode pudding_p3_mode = {
-	.clock = (1220 + 62 + 16 + 80) * PUDDING_P3_VTOTAL_120 * 120 / 1000,
-	.hdisplay = 1220,
-	.hsync_start = 1220 + 62,
-	.hsync_end = 1220 + 62 + 16,
-	.htotal = 1220 + 62 + 16 + 80,
-	.vdisplay = 2656,
-	.vsync_start = 2656 + 53,
-	.vsync_end = 2656 + 53 + 2,
-	.vtotal = PUDDING_P3_VTOTAL_120,
-	.width_mm = 67,
-	.height_mm = 147,
-	.type = DRM_MODE_TYPE_DRIVER,
+static const struct drm_display_mode pudding_p3_modes[] = {
+	/* 120 Hz: vtotal = 2736 (1x) */
+	PUDDING_P3_MODE(53, DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED),
+	/* 60 Hz: vtotal = 5472 (2x) */
+	PUDDING_P3_MODE(2789, DRM_MODE_TYPE_DRIVER),
+	/* 48 Hz: vtotal = 6840 (2.5x, 2:2 cadence for 24 fps content) */
+	PUDDING_P3_MODE(4157, DRM_MODE_TYPE_DRIVER),
+	/* 30 Hz: vtotal = 10944 (4x, matches stock QSync floor) */
+	PUDDING_P3_MODE(8261, DRM_MODE_TYPE_DRIVER),
 };
 
-/* The same timing at 60 Hz: twice the lines, the extra ones in the porch. */
-static const struct drm_display_mode pudding_p3_mode_60 = {
-	.clock = (1220 + 62 + 16 + 80) * PUDDING_P3_VTOTAL_120 * 120 / 1000,
-	.hdisplay = 1220,
-	.hsync_start = 1220 + 62,
-	.hsync_end = 1220 + 62 + 16,
-	.htotal = 1220 + 62 + 16 + 80,
-	.vdisplay = 2656,
-	.vsync_start = 2 * PUDDING_P3_VTOTAL_120 - 2 - 25,
-	.vsync_end = 2 * PUDDING_P3_VTOTAL_120 - 25,
-	.vtotal = 2 * PUDDING_P3_VTOTAL_120,
-	.width_mm = 67,
-	.height_mm = 147,
-	.type = DRM_MODE_TYPE_DRIVER,
-};
+static void pudding_p3_free_edid(void *data)
+{
+	drm_edid_free(data);
+}
+
+static const struct drm_edid *pudding_p3_build_edid(void)
+{
+	static const char name[] = "P3-pudding\n  ";
+	u8 raw[EDID_LENGTH] = { 0 };
+	unsigned int i;
+	u8 sum = 0;
+
+	/* Standard EDID 1.4 header */
+	raw[1] = 0xff;
+	raw[2] = 0xff;
+	raw[3] = 0xff;
+	raw[4] = 0xff;
+	raw[5] = 0xff;
+	raw[6] = 0xff;
+
+	/* Manufacturer "XMI" ((24 << 10) | (13 << 5) | 9 = 0x61a9) */
+	raw[8] = 0x61;
+	raw[9] = 0xa9;
+	raw[10] = 0x01;
+	raw[11] = 0x00;
+	raw[17] = 36; /* 1990 + 36 = 2026 */
+	raw[18] = 1;  /* EDID 1.4 */
+	raw[19] = 4;
+
+	/*
+	 * Digital 10-bpc display, physical size in cm, gamma 2.2, preferred
+	 * timing and continuous frequency. Leave chromaticity bytes 25..34
+	 * zero so userspace preserves its default color calibration.
+	 */
+	raw[20] = DRM_EDID_INPUT_DIGITAL | DRM_EDID_DIGITAL_DEPTH_10;
+	raw[21] = DIV_ROUND_CLOSEST(PUDDING_P3_WIDTH_MM, 10);
+	raw[22] = DIV_ROUND_CLOSEST(PUDDING_P3_HEIGHT_MM, 10);
+	raw[23] = 120;
+	raw[24] = DRM_EDID_FEATURE_PREFERRED_TIMING |
+		  DRM_EDID_FEATURE_CONTINUOUS_FREQ;
+
+	/* Unused Standard Timings entries */
+	memset(&raw[38], 0x01, 16);
+
+	/* Descriptor 0: Display Range Limits (0xFD), range limits only */
+	raw[57] = EDID_DETAIL_MONITOR_RANGE;
+	raw[59] = PUDDING_P3_VRR_MIN_HZ;
+	raw[60] = PUDDING_P3_VRR_MAX_HZ;
+	raw[61] = 30;
+	raw[62] = 255;
+	raw[63] = 255;
+	raw[64] = DRM_EDID_RANGE_LIMITS_ONLY_FLAG;
+	raw[65] = 0x0a;
+	memset(&raw[66], ' ', 6);
+
+	/* Descriptor 1: Display Product Name (0xFC) */
+	raw[75] = EDID_DETAIL_MONITOR_NAME;
+	BUILD_BUG_ON(sizeof(name) - 1 != 13);
+	memcpy(&raw[77], name, 13);
+
+	/* Descriptors 2 & 3: Dummy descriptors (0x10) */
+	raw[93] = 0x10;
+	raw[111] = 0x10;
+
+	for (i = 0; i < EDID_LENGTH - 1; i++)
+		sum += raw[i];
+	raw[EDID_LENGTH - 1] = (u8)(256 - sum);
+
+	return drm_edid_alloc(raw, sizeof(raw));
+}
 
 static int pudding_p3_get_modes(struct drm_panel *panel,
 				struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector,
-		refresh == 60 ? &pudding_p3_mode_60 : &pudding_p3_mode);
+	struct pudding_p3 *ctx = to_pudding_p3(panel);
+	struct drm_display_mode *mode;
+	unsigned int i;
+	int count = 0;
+
+	if (ctx->drm_edid)
+		drm_edid_connector_update(connector, ctx->drm_edid);
+
+	for (i = 0; i < ARRAY_SIZE(pudding_p3_modes); i++) {
+		mode = drm_mode_duplicate(connector->dev, &pudding_p3_modes[i]);
+		if (!mode)
+			return -ENOMEM;
+
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+		count++;
+	}
+
+	connector->display_info.width_mm = PUDDING_P3_WIDTH_MM;
+	connector->display_info.height_mm = PUDDING_P3_HEIGHT_MM;
+	connector->display_info.bpc = 10;
+	connector->display_info.monitor_range.min_vfreq = PUDDING_P3_VRR_MIN_HZ;
+	connector->display_info.monitor_range.max_vfreq = PUDDING_P3_VRR_MAX_HZ;
+	drm_connector_set_vrr_capable_property(connector, true);
+
+	return count;
+}
+
+/* The link's new vertical porches are the switch; the panel needs no DCS. */
+static int pudding_p3_set_refresh(struct drm_panel *panel,
+				  const struct drm_display_mode *mode)
+{
+	return 0;
+}
+
+static bool pudding_p3_can_set_refresh(struct drm_panel *panel,
+				       const struct drm_display_mode *old_mode,
+				       const struct drm_display_mode *new_mode)
+{
+	return true;
 }
 
 /*
@@ -725,6 +843,8 @@ static const struct drm_panel_funcs pudding_p3_panel_funcs = {
 	.prepare = pudding_p3_prepare,
 	.unprepare = pudding_p3_unprepare,
 	.get_modes = pudding_p3_get_modes,
+	.set_refresh = pudding_p3_set_refresh,
+	.can_set_refresh = pudding_p3_can_set_refresh,
 	.debugfs_init = pudding_p3_debugfs_init,
 };
 
@@ -808,6 +928,15 @@ static int pudding_p3_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 				     "failed to create backlight\n");
+
+	ctx->drm_edid = pudding_p3_build_edid();
+	if (!ctx->drm_edid)
+		return -ENOMEM;
+
+	ret = devm_add_action_or_reset(dev, pudding_p3_free_edid,
+				       (void *)ctx->drm_edid);
+	if (ret)
+		return ret;
 
 	drm_panel_add(&ctx->panel);
 
