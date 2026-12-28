@@ -28,6 +28,9 @@
 /* DVFSRC SMC calls */
 #define MTK_SIP_DVFSRC_VCOREFS_CONTROL	MTK_SIP_SMC_CMD(0x506)
 
+/* Low-power management (LPM) SMC calls */
+#define MTK_SIP_MTK_LPM_CONTROL		MTK_SIP_SMC_CMD(0x507)
+
 /* IOMMU related SMC call */
 #define MTK_SIP_KERNEL_IOMMU_CONTROL	MTK_SIP_SMC_CMD(0x514)
 

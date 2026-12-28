@@ -56,6 +56,17 @@ config MTK_INFRACFG
 	  INFRACFG controller contains various infrastructure registers not
 	  directly associated to any device.
 
+config MTK_LPM
+	bool "MediaTek Low-Power Management (LPM) PSCI CPU idle support"
+	depends on ARM_PSCI_CPUIDLE && HAVE_ARM_SMCCC && OF
+	help
+	  Say yes here to enable MediaTek's Low-Power Management (LPM)
+	  handshake with Trusted Firmware-A on SoCs such as MT6897.
+	  TF-A rejects PSCI CPU_SUSPEND idle states until Linux clears
+	  the CPU PM sysram, registers the SPM wake interrupt and
+	  CIRQ-preserved interrupts, configures SPM constraints, and
+	  explicitly unlocks PSCI power-state validation.
+
 config MTK_PMIC_WRAP
 	tristate "MediaTek PMIC Wrapper Support"
 	depends on RESET_CONTROLLER
