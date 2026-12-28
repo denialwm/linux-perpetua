@@ -994,8 +994,11 @@
 	};
 };
 
+&cam_vcore_pd {
+	domain-supply = <&mt6319_6_vbuck1>;
+};
+
 &seninf_top {
-	vmm-supply = <&mt6319_6_vbuck1>;
 	status = "okay";
 };
 
@@ -1028,12 +1031,10 @@
 };
 
 &camsv1 {
-	vmm-supply = <&mt6319_6_vbuck1>;
 	status = "okay";
 };
 
 &camsv2 {
-	vmm-supply = <&mt6319_6_vbuck1>;
 	status = "okay";
 };
 
@@ -1052,6 +1053,7 @@
 				regulator-name = "mt6319_6_vbuck1";
 				regulator-min-microvolt = <600000>;
 				regulator-max-microvolt = <850000>;
+				regulator-enable-ramp-delay = <256>;
 			};
 
 			vbuck2 {

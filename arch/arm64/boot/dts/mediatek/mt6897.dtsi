@@ -1236,7 +1236,7 @@
 					#power-domain-cells = <0>;
 				};
 
-				power-domain@MT6897_POWER_DOMAIN_CAM_VCORE {
+				cam_vcore_pd: power-domain@MT6897_POWER_DOMAIN_CAM_VCORE {
 					reg = <MT6897_POWER_DOMAIN_CAM_VCORE>;
 					clocks = <&topckgen CLK_TOP_CAM_SEL>,
 						 <&topckgen CLK_TOP_DPE_SEL>,
