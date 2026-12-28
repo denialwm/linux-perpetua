@@ -234,6 +234,13 @@ properties:
     description:
       VDDA regulator
 
+  qcom,no-boot-splash:
+    type: boolean
+    description:
+      Skip bootloader splash takeover on this DSI controller so
+      command-mode panels initialize on a freshly reset PHY and
+      controller link.
+
 required:
   - compatible
   - reg
