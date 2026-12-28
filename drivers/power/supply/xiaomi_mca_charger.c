@@ -143,6 +143,8 @@
 #define MCA_POLL_ONLINE_MS		5000
 #define MCA_NOTIFY_QUEUE_SIZE		32
 #define MCA_CHARGE_CTRL_DELTA_SOC	5U
+#define MCA_CHARGE_HOLD_FLOOR_MARGIN	5U
+#define MCA_HOLD_REASSERT_IBAT_MA	100
 
 #define MCA_CHARGE_BEHAVIOURS \
 	(BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) | \
@@ -168,6 +170,11 @@ static unsigned int pd_9v_fcc_ma;
 module_param(pd_9v_fcc_ma, uint, 0644);
 MODULE_PARM_DESC(pd_9v_fcc_ma,
 		 "Override 9 V PD fast-charge current in mA (0 = DT default 3000 mA, max 4000 mA)");
+
+static unsigned int charge_hold_floor = 15;
+module_param(charge_hold_floor, uint, 0444);
+MODULE_PARM_DESC(charge_hold_floor,
+		 "Battery capacity (%) below which a held charge resumes charging (0 disables, default: 15)");
 
 struct mca_glink_req {
 	struct pmic_glink_hdr hdr;
@@ -312,6 +319,7 @@ struct xiaomi_mca {
 	unsigned int start_threshold;
 	unsigned int end_threshold;
 	bool soc_limit_holding;
+	bool hold_floor_low;
 	unsigned int cooling_state;
 	unsigned int user_icl_ma;
 
@@ -823,6 +831,7 @@ static int xiaomi_mca_drop_pd_to_5v_locked(struct xiaomi_mca *mca)
 	if (ret)
 		dev_warn(mca->dev, "failed to restore 5 V PD: %d\n", ret);
 	mca->pd_9v_active = false;
+	mca->applied_valid = false;
 	return ret;
 }
 
@@ -903,6 +912,7 @@ static int xiaomi_mca_request_pd_9v_locked(struct xiaomi_mca *mca)
 			mca->bus_volt_mv = vbus_mv;
 			if (vbus_mv >= MCA_PD_9V_VERIFY_MIN_MV) {
 				mca->pd_9v_active = true;
+				mca->applied_valid = false;
 				dev_info(mca->dev,
 					 "USB-PD 9 V active (VBUS=%u mV, raw=%u)\n",
 					 vbus_mv, raw_vbus);
@@ -1094,7 +1104,7 @@ static void xiaomi_mca_update_soc_threshold_locked(struct xiaomi_mca *mca,
 
 		if ((unsigned int)soc >= end)
 			hold = true;
-		else if ((unsigned int)soc <= resume)
+		else if ((unsigned int)soc < resume)
 			hold = false;
 	}
 
@@ -1102,6 +1112,39 @@ static void xiaomi_mca_update_soc_threshold_locked(struct xiaomi_mca *mca,
 		dev_info(mca->dev, "charge limit %s at %d%% (start=%u%% end=%u%%)\n",
 			 hold ? "holding" : "resuming", soc, start, end);
 		mca->soc_limit_holding = hold;
+	}
+}
+
+/*
+ * A held charge (inhibit-charge bypass or charge limit) keeps the system on
+ * USB power only while the charger covers the load. If a heavy load on a weak
+ * charger drains the battery below charge_hold_floor, temporarily resume
+ * charging until the level climbs MCA_CHARGE_HOLD_FLOOR_MARGIN above the floor.
+ */
+static void xiaomi_mca_update_hold_floor_locked(struct xiaomi_mca *mca,
+						int soc)
+{
+	unsigned int floor = charge_hold_floor;
+	unsigned int resume = floor + MCA_CHARGE_HOLD_FLOOR_MARGIN;
+	bool want_hold = (mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) ||
+			 mca->soc_limit_holding;
+	bool low = mca->hold_floor_low;
+
+	if (!want_hold || !floor) {
+		low = false;
+	} else if (soc >= 0) {
+		if ((unsigned int)soc < floor)
+			low = true;
+		else if ((unsigned int)soc >= resume)
+			low = false;
+	}
+
+	if (low != mca->hold_floor_low) {
+		dev_info(mca->dev,
+			 "charge hold %s at %d%% (floor=%u%%, resume=%u%%)\n",
+			 low ? "released below safety floor" : "re-engaged",
+			 soc, floor, resume);
+		mca->hold_floor_low = low;
 	}
 }
 
@@ -1232,7 +1275,9 @@ static int xiaomi_mca_apply_hw_locked(struct xiaomi_mca *mca,
 static bool xiaomi_mca_read_gauge_telemetry(struct xiaomi_mca *mca,
 					    int *vbat_mv,
 					    int *temp_decidegc,
-					    int *soc)
+					    int *soc,
+					    int *ibat_ma,
+					    bool *ibat_ok)
 {
 	union power_supply_propval val;
 	bool ok = true;
@@ -1252,6 +1297,14 @@ static bool xiaomi_mca_read_gauge_telemetry(struct xiaomi_mca *mca,
 	else
 		*soc = -1;
 
+	if (!power_supply_get_property(mca->gauge, POWER_SUPPLY_PROP_CURRENT_NOW, &val)) {
+		*ibat_ma = val.intval / 1000;
+		*ibat_ok = true;
+	} else {
+		*ibat_ma = 0;
+		*ibat_ok = false;
+	}
+
 	return ok;
 }
 
@@ -1259,9 +1312,14 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 {
 	struct xiaomi_mca *mca = container_of(to_delayed_work(work),
 					      struct xiaomi_mca, policy_work);
-	int vbat_mv = 0, temp_decidegc = 250, soc = -1;
-	bool gauge_ok, telemetry_ok;
-	bool jeita_en = false, input_suspend, chg_en, online;
+	int vbat_mv = 0, temp_decidegc = 250, soc = -1, ibat_ma = 0;
+	bool gauge_ok, ibat_ok = false, telemetry_ok;
+	bool jeita_en = false, input_suspend, chg_en, online, hold_active;
+	bool prev_online, prev_pd_9v, prev_applied_valid;
+	bool prev_applied_suspend, prev_applied_chg_en;
+	bool prev_soc_hold, prev_floor_low;
+	u32 prev_usb_type, prev_applied_icl, prev_applied_fv, prev_applied_fcc;
+	bool usb_changed, gauge_changed;
 	u32 jeita_fcc_ma = 500, jeita_fv_mv = MCA_HARD_MAX_FV_MV;
 	u32 adapter_icl_ma = 500, adapter_fcc_ma = 500;
 	u32 cooling_icl_ma, final_icl_ma, final_fcc_ma;
@@ -1278,9 +1336,22 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 
 	/* Read fuel gauge over I2C BEFORE taking mca->lock (no lock inversion). */
 	gauge_ok = xiaomi_mca_read_gauge_telemetry(mca, &vbat_mv,
-						   &temp_decidegc, &soc);
+						   &temp_decidegc, &soc,
+						   &ibat_ma, &ibat_ok);
 
 	mutex_lock(&mca->lock);
+
+	prev_online = mca->usb_online;
+	prev_usb_type = mca->usb_real_type;
+	prev_pd_9v = mca->pd_9v_active;
+	prev_applied_valid = mca->applied_valid;
+	prev_applied_suspend = mca->applied_input_suspend;
+	prev_applied_chg_en = mca->applied_chg_en;
+	prev_applied_icl = mca->applied_icl_ma;
+	prev_applied_fv = mca->applied_fv_mv;
+	prev_applied_fcc = mca->applied_fcc_ma;
+	prev_soc_hold = mca->soc_limit_holding;
+	prev_floor_low = mca->hold_floor_low;
 
 	ret = xiaomi_mca_refresh_usb_telemetry_locked(mca);
 	if (ret) {
@@ -1291,23 +1362,29 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	online = mca->usb_online;
 	if (!online) {
 		bool had_9v = mca->pd_9v_active;
+		bool keep_inhibit =
+			(mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) &&
+			!mca->hold_floor_low;
+		bool want_chg_en = !keep_inhibit;
 		bool need_restore = mca->applied_valid &&
 				    (mca->applied_input_suspend ||
-				     !mca->applied_chg_en ||
+				     mca->applied_chg_en != want_chg_en ||
 				     mca->applied_icl_ma != 500 ||
 				     mca->applied_fcc_ma != 500);
 
 		if (had_9v)
 			xiaomi_mca_drop_pd_to_5v_locked(mca);
 		if (need_restore)
-			xiaomi_mca_apply_hw_locked(mca, false, true,
+			xiaomi_mca_apply_hw_locked(mca, false, want_chg_en,
 						   mca->max_fv_mv,
 						   MCA_NORMAL_ITERM_MA,
 						   500, 500);
 		xiaomi_mca_reset_attach_state_locked(mca);
 		xiaomi_mca_sync_cached_locked(mca);
+		usb_changed = prev_online || had_9v || prev_applied_valid;
 		mutex_unlock(&mca->lock);
-		power_supply_changed(mca->usb_psy);
+		if (usb_changed)
+			power_supply_changed(mca->usb_psy);
 		return;
 	}
 
@@ -1347,6 +1424,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	}
 
 	xiaomi_mca_update_soc_threshold_locked(mca, soc);
+	xiaomi_mca_update_hold_floor_locked(mca, soc);
 
 	cooling_icl_ma = xiaomi_mca_cooling_icl_ma_locked(mca);
 	input_suspend = (mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) ||
@@ -1354,10 +1432,27 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 			mca->lpd_fault ||
 			mca->cc_short_fault;
 
+	hold_active = ((mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) ||
+		       mca->soc_limit_holding) &&
+		      !mca->hold_floor_low;
+
 	chg_en = jeita_en &&
 		 !input_suspend &&
-		 (mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) &&
-		 !mca->soc_limit_holding;
+		 !hold_active &&
+		 (mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE);
+
+	/*
+	 * If SoCCP re-enabled charging internally (e.g. after APSD or a PD
+	 * source cap update) while we are holding the battery, re-assert
+	 * ENABLE_CHARGING = 0 silently without spamming uevents.
+	 */
+	if (!chg_en && !input_suspend && !READ_ONCE(read_only) &&
+	    mca->applied_valid && !mca->applied_chg_en &&
+	    ibat_ok && ibat_ma > MCA_HOLD_REASSERT_IBAT_MA) {
+		dev_dbg(mca->dev,
+			"re-asserting charge hold (gauge ibat=%d mA)\n", ibat_ma);
+		mca->applied_valid = false;
+	}
 
 	if (input_suspend) {
 		xiaomi_mca_drop_pd_to_5v_locked(mca);
@@ -1442,9 +1537,26 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	if (ret)
 		dev_warn_ratelimited(mca->dev, "failed to apply charging limits: %d\n", ret);
 
+	usb_changed = (mca->usb_online != prev_online) ||
+		      (mca->usb_real_type != prev_usb_type) ||
+		      (mca->pd_9v_active != prev_pd_9v) ||
+		      (!prev_applied_valid && mca->applied_valid) ||
+		      (mca->applied_icl_ma != prev_applied_icl) ||
+		      (mca->applied_input_suspend != prev_applied_suspend);
+
+	gauge_changed = (mca->soc_limit_holding != prev_soc_hold) ||
+			(mca->hold_floor_low != prev_floor_low) ||
+			(!prev_applied_valid && mca->applied_valid) ||
+			(mca->applied_chg_en != prev_applied_chg_en) ||
+			(mca->applied_fv_mv != prev_applied_fv) ||
+			(mca->applied_fcc_ma != prev_applied_fcc);
+
 	mutex_unlock(&mca->lock);
 
-	power_supply_changed(mca->usb_psy);
+	if (usb_changed)
+		power_supply_changed(mca->usb_psy);
+	if (gauge_changed)
+		power_supply_changed(mca->gauge);
 
 	/* Poll every 5 s while USB is online to track JEITA, OVP, and thresholds. */
 	spin_lock_irqsave(&mca->rx_lock, flags);
@@ -1511,12 +1623,19 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 			u32 online = get_unaligned_le32(&ev.data[0]);
 			u32 usb_type = get_unaligned_le32(&ev.data[4]);
 			bool ensure_ovpgate = false;
+			bool state_changed;
 
 			mutex_lock(&mca->lock);
-			dev_info(mca->dev, "USB state: online=%u type=%u (%s)\n",
-				 online, usb_type, xiaomi_mca_usb_type_name(usb_type));
+			state_changed = (mca->usb_online != !!online) ||
+					(mca->usb_real_type != usb_type);
+			if (state_changed)
+				dev_info(mca->dev, "USB state: online=%u type=%u (%s)\n",
+					 online, usb_type,
+					 xiaomi_mca_usb_type_name(usb_type));
 			if (!online && mca->usb_online)
 				xiaomi_mca_reset_attach_state_locked(mca);
+			else if (state_changed)
+				mca->applied_valid = false;
 			mca->usb_online = !!online;
 			mca->usb_real_type = usb_type;
 			if (online && !mca->otg_boost)
@@ -1528,12 +1647,14 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 				sc8585_set_ovpgate(mca->cp, true);
 
 			schedule_policy = true;
-			notify_usb = true;
+			if (state_changed)
+				notify_usb = true;
 			break;
 		}
 		case MCA_NOTIF_PD_CAP_READY:
 			mutex_lock(&mca->lock);
 			xiaomi_mca_read_pdos_locked(mca, true);
+			mca->applied_valid = false;
 			mutex_unlock(&mca->lock);
 			schedule_policy = true;
 			break;
@@ -1559,12 +1680,23 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 			schedule_policy = true;
 			break;
 		}
-		case MCA_NOTIF_CHG_STATUS:
+		case MCA_NOTIF_CHG_STATUS: {
+			bool prev_on;
+			u32 prev_type, prev_sts;
+
 			mutex_lock(&mca->lock);
+			prev_on = mca->usb_online;
+			prev_type = mca->usb_real_type;
+			prev_sts = mca->chg_status;
 			xiaomi_mca_refresh_usb_telemetry_locked(mca);
+			if (mca->usb_online != prev_on ||
+			    mca->usb_real_type != prev_type)
+				notify_usb = true;
+			if (mca->chg_status != prev_sts)
+				schedule_policy = true;
 			mutex_unlock(&mca->lock);
-			notify_usb = true;
 			break;
+		}
 		case MCA_NOTIF_CC_SHORT_VBUS: {
 			u32 cc_short = get_unaligned_le32(&ev.data[0]);
 
@@ -1716,6 +1848,7 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 {
 	struct xiaomi_mca *mca = data;
 	unsigned long flags;
+	bool changed;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
@@ -1724,7 +1857,13 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 			return -EINVAL;
 
 		mutex_lock(&mca->lock);
+		changed = (mca->behaviour != val->intval);
 		mca->behaviour = val->intval;
+		if (mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE &&
+		    !mca->soc_limit_holding)
+			mca->hold_floor_low = false;
+		if (changed)
+			mca->applied_valid = false;
 		xiaomi_mca_sync_cached_locked(mca);
 		mutex_unlock(&mca->lock);
 		break;
@@ -1734,6 +1873,7 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 			return -EINVAL;
 
 		mutex_lock(&mca->lock);
+		changed = (mca->start_threshold != (unsigned int)val->intval);
 		mca->start_threshold = val->intval;
 		xiaomi_mca_sync_cached_locked(mca);
 		mutex_unlock(&mca->lock);
@@ -1744,7 +1884,13 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 			return -EINVAL;
 
 		mutex_lock(&mca->lock);
+		changed = (mca->end_threshold != (unsigned int)val->intval);
 		mca->end_threshold = val->intval;
+		if (mca->end_threshold >= 100U) {
+			mca->soc_limit_holding = false;
+			if (mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+				mca->hold_floor_low = false;
+		}
 		xiaomi_mca_sync_cached_locked(mca);
 		mutex_unlock(&mca->lock);
 		break;
@@ -1752,6 +1898,9 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 	default:
 		return -EINVAL;
 	}
+
+	if (!changed)
+		return 0;
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
 	if (mca->service_up && !mca->detached && !mca->suspended)
@@ -2005,9 +2154,10 @@ static int xiaomi_mca_debugfs_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "safety: vbat_ovp=%d warm_hold=%d lpd=%d cc_short=%d otg_boost=%d\n",
 		   mca->vbat_ovp_tripped, mca->warm_vbat_hold,
 		   mca->lpd_fault, mca->cc_short_fault, mca->otg_boost);
-	seq_printf(s, "controls: behaviour=%d start_thr=%u end_thr=%u soc_hold=%d cooling_state=%u/%u user_icl_ma=%u\n",
+	seq_printf(s, "controls: behaviour=%d start_thr=%u end_thr=%u soc_hold=%d hold_floor_low=%d (floor=%u%%) cooling_state=%u/%u user_icl_ma=%u\n",
 		   mca->behaviour, mca->start_threshold, mca->end_threshold,
-		   mca->soc_limit_holding, mca->cooling_state,
+		   mca->soc_limit_holding, mca->hold_floor_low,
+		   charge_hold_floor, mca->cooling_state,
 		   mca->cooling_num_levels, mca->user_icl_ma);
 	seq_printf(s, "applied: valid=%d suspend=%d chg_en=%d fv=%u iterm=%u fcc=%u icl=%u\n",
 		   mca->applied_valid, mca->applied_input_suspend,
