@@ -441,11 +441,11 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 };
 
 /*
- * The Iris2 CP_NON_PIXEL context walks stage-1 tables through VMID 0xb's
- * stage 2. Keep writes private to HLOS and grant CP_NON_PIXEL read-only
- * access. Reserve the reclaim work item at allocation time so freeing a
- * table never needs either a blocking SCM call in atomic context or an
- * atomic allocation.
+ * The Iris2 and SM7250 Venus CP_NON_PIXEL contexts walk stage-1 tables
+ * through VMID 0xb's stage 2. Keep writes private to HLOS and grant
+ * CP_NON_PIXEL read-only access. Reserve the reclaim work item at
+ * allocation time so freeing a table never needs either a blocking SCM
+ * call in atomic context or an atomic allocation.
  */
 struct iris_pgtbl {
 	struct work_struct reclaim;
@@ -523,7 +523,8 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
 
-	if (dev && of_device_is_compatible(dev->of_node, "qcom,sm8450-iris-cp-nonpixel")) {
+	if (dev && (of_device_is_compatible(dev->of_node, "qcom,sm8450-iris-cp-nonpixel") ||
+		    of_device_is_compatible(dev->of_node, "qcom,sm7250-venus-cp-nonpixel"))) {
 		if (!qsmmu->iris_reclaim)
 			return -ENODEV;
 
@@ -806,7 +807,8 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 	qsmmu->data = data;
 	qsmmu->iris_reclaim = NULL;
 
-	if (of_device_is_compatible(np, "qcom,sm8450-smmu-500") &&
+	if ((of_device_is_compatible(np, "qcom,sm8450-smmu-500") ||
+	     of_device_is_compatible(np, "qcom,sm7250-smmu-500")) &&
 	    !of_device_is_compatible(np, "qcom,adreno-smmu")) {
 		qsmmu->iris_reclaim = devm_alloc_ordered_workqueue(qsmmu->smmu.dev,
 								   "iris-pgtbl", WQ_MEM_RECLAIM);
