@@ -14,8 +14,10 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/thermal/thermal.h>
 /*
- * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 105 °C is the
+ * CPU throttle temperature for kaanapali-cpu-cooling.dtsi: 105 C is the
  * thermal HAL trip of the cpu-* zones in this phone's stock device tree.
+ * The SoC is allowed to run hot for short bursts; cpu-board-thermal steps
+ * through fixed clocks under sustained load.
  */
 #define KAANAPALI_CPU_PASSIVE_MC 105000
 #include "kaanapali.dtsi"
@@ -419,6 +421,22 @@
 				sound-dai = <&q6apm>;
 			};
 		};
+	};
+
+	/*
+	 * Estimated outer case temperature from board, quiet-zone and display
+	 * IIO thermistors (40/30/30%). Read directly from IIO channels rather
+	 * than thermal zone names to avoid a lock inversion against cooling
+	 * device registration, and exclude batt_therm, charger_therm and
+	 * wireless_therm so charging current does not skew the case reading.
+	 */
+	case_temp: thermal-sensor-case {
+		compatible = "weighted-thermal-sensor";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x14d>,
+			      <&pmk8850_vadc 0x144>,
+			      <&pmk8850_vadc 0x275e>;
+		io-channel-weights = <40 30 30>;
 	};
 
 	charger_temp: thermal-sensor-charger {
@@ -2386,7 +2404,22 @@
 	remote-endpoint = <&pmic_glink_hs_in>;
 };
 
+/*
+ * Sustained thermal policy: cpu-board-thermal steps through fixed CPU/GPU
+ * clock gears on the fast-responding PCB thermistor beside the SoC (2 C
+ * steps, 2 C hysteresis) to avoid integrating-governor oscillation on lagged
+ * handset thermistors. display-thermal, quiet-thermal and wireless-thermal
+ * ease charging input if the chassis warms during combined load and charging,
+ * with front/chassis CPU/GPU backstops at 48 C. charger-thermal, conn-thermal
+ * and xo-thermal keep their hardware protection trips, while case-thermal
+ * reports a weighted chassis estimate.
+ */
 &{/thermal-zones} {
+	case-thermal {
+		polling-delay = <5000>;
+		thermal-sensors = <&case_temp>;
+	};
+
 	charger-thermal {
 		polling-delay-passive = <1000>;
 		polling-delay = <5000>;
@@ -2464,27 +2497,113 @@
 	};
 
 	cpu-board-thermal {
-		polling-delay = <5000>;
+		polling-delay-passive = <2000>;
+		polling-delay = <2000>;
 		thermal-sensors = <&cpu_board_temp>;
 
 		trips {
+			cpu_board_gear1: cpu-board-gear1 {
+				temperature = <43000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			cpu_board_gear2: cpu-board-gear2 {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			cpu_board_gear3: cpu-board-gear3 {
+				temperature = <47000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			cpu_board_gear4: cpu-board-gear4 {
+				temperature = <49000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
 			cpu-board-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
 			};
 		};
+
+		cooling-maps {
+			/* 2227 / 2438 / 1050 MHz */
+			map0 {
+				trip = <&cpu_board_gear1>;
+				cooling-device = <&cpu0 11 11>,
+						 <&cpu6 15 15>,
+						 <&gpu 1 1>;
+			};
+
+			/* 1786 / 1498 / 726 MHz */
+			map1 {
+				trip = <&cpu_board_gear2>;
+				cooling-device = <&cpu0 15 15>,
+						 <&cpu6 22 22>,
+						 <&gpu 5 5>;
+			};
+
+			/* 1325 / 1018 / 422 MHz */
+			map2 {
+				trip = <&cpu_board_gear3>;
+				cooling-device = <&cpu0 19 19>,
+						 <&cpu6 26 26>,
+						 <&gpu 10 10>;
+			};
+
+			/* lowest clocks */
+			map3 {
+				trip = <&cpu_board_gear4>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
 	};
 
 	display-thermal {
+		polling-delay-passive = <2000>;
 		polling-delay = <5000>;
 		thermal-sensors = <&display_temp>;
 
 		trips {
+			display_warm: display-warm {
+				temperature = <43000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			display_hot: display-hot {
+				temperature = <48000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
 			display-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&display_warm>;
+				cooling-device = <&pmic_glink 0 4>;
+			};
+
+			map1 {
+				trip = <&display_hot>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			};
 		};
 	};
@@ -2503,14 +2622,41 @@
 	};
 
 	quiet-thermal {
+		polling-delay-passive = <2000>;
 		polling-delay = <5000>;
 		thermal-sensors = <&quiet_temp>;
 
 		trips {
+			quiet_warm: quiet-warm {
+				temperature = <44000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			quiet_hot: quiet-hot {
+				temperature = <48000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
 			quiet-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&quiet_warm>;
+				cooling-device = <&pmic_glink 0 4>;
+			};
+
+			map1 {
+				trip = <&quiet_hot>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			};
 		};
 	};
@@ -2529,14 +2675,28 @@
 	};
 
 	wireless-thermal {
+		polling-delay-passive = <2000>;
 		polling-delay = <5000>;
 		thermal-sensors = <&wireless_temp>;
 
 		trips {
+			wireless_warm: wireless-warm {
+				temperature = <46000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+
 			wireless-critical {
 				temperature = <95000>;
 				hysteresis = <0>;
 				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&wireless_warm>;
+				cooling-device = <&pmic_glink 0 4>;
 			};
 		};
 	};
