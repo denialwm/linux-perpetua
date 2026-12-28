@@ -350,7 +350,20 @@
 		};
 	};
 
+	project-info {
+		compatible = "oneplus,project-info";
+	};
+
 	reserved-memory {
+		rmtfs_mem: rmtfs@d7c00000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0x0 0xd7c00000 0x0 0x400000>;
+			no-map;
+
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
 		/* Bootloader splash region (43 MiB) */
 		cont_splash_mem: cont-splash@fc800000 {
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
@@ -585,6 +598,12 @@
 &remoteproc_cdsp {
 	firmware-name = "qcom/sm8750/oneplus/dodge/cdsp.mdt",
 			"qcom/sm8750/oneplus/dodge/cdsp_dtb.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8750/oneplus/dodge/modem.mdt",
+			"qcom/sm8750/oneplus/dodge/modem_dtb.mdt";
 	status = "okay";
 };
 
