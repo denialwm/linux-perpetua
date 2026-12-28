@@ -1774,6 +1774,35 @@ static struct gdsc mdss_int2_gdsc = {
 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL | HW_CTRL_SKIP_DIS,
 };
 
+/*
+ * Match dispcc-kaanapali.c: clear ABL's HW_CONTROL_MASK at gdsc_init() via
+ * HW_CTRL_TRIGGER and keep collapse/restore strictly software-controlled so
+ * an unmanaged RSCC cannot stall MDSS power-on or command DMA.
+ */
+static struct gdsc mdss_gdsc_collapse = {
+	.gdscr = 0x9000,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "mdss_gdsc",
+	},
+	.pwrsts = PWRSTS_OFF_ON,
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL_TRIGGER,
+};
+
+static struct gdsc mdss_int2_gdsc_collapse = {
+	.gdscr = 0xb000,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
+	.pd = {
+		.name = "mdss_int2_gdsc",
+	},
+	.pwrsts = PWRSTS_OFF_ON,
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL_TRIGGER,
+};
+
 static struct clk_regmap *disp_cc_sm8750_clocks[] = {
 	[DISP_CC_ESYNC0_CLK] = &disp_cc_esync0_clk.clkr,
 	[DISP_CC_ESYNC0_CLK_SRC] = &disp_cc_esync0_clk_src.clkr,
@@ -1876,6 +1905,11 @@ static struct gdsc *disp_cc_sm8750_gdscs[] = {
 	[MDSS_INT2_GDSC] = &mdss_int2_gdsc,
 };
 
+static struct gdsc *disp_cc_sm8750_collapse_gdscs[] = {
+	[MDSS_GDSC] = &mdss_gdsc_collapse,
+	[MDSS_INT2_GDSC] = &mdss_int2_gdsc_collapse,
+};
+
 static const struct regmap_config disp_cc_sm8750_regmap_config = {
 	.reg_bits = 32,
 	.reg_stride = 4,
@@ -1907,6 +1941,17 @@ static const struct qcom_cc_desc disp_cc_sm8750_desc = {
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm8750_gdscs),
 };
 
+static const struct qcom_cc_desc disp_cc_sm8750_collapse_desc = {
+	.driver_data = &disp_cc_sm8750_driver_data,
+	.config = &disp_cc_sm8750_regmap_config,
+	.clks = disp_cc_sm8750_clocks,
+	.num_clks = ARRAY_SIZE(disp_cc_sm8750_clocks),
+	.resets = disp_cc_sm8750_resets,
+	.num_resets = ARRAY_SIZE(disp_cc_sm8750_resets),
+	.gdscs = disp_cc_sm8750_collapse_gdscs,
+	.num_gdscs = ARRAY_SIZE(disp_cc_sm8750_collapse_gdscs),
+};
+
 static const struct of_device_id disp_cc_sm8750_match_table[] = {
 	{ .compatible = "qcom,sm8750-dispcc" },
 	{ }
@@ -1915,8 +1960,13 @@ MODULE_DEVICE_TABLE(of, disp_cc_sm8750_match_table);
 
 static int disp_cc_sm8750_probe(struct platform_device *pdev)
 {
+	const struct qcom_cc_desc *desc = &disp_cc_sm8750_desc;
 	struct regmap *regmap;
 	int ret;
+
+	if (of_property_read_bool(pdev->dev.of_node,
+				  "qcom,allow-mdss-gdsc-collapse"))
+		desc = &disp_cc_sm8750_collapse_desc;
 
 	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)
@@ -1926,7 +1976,7 @@ static int disp_cc_sm8750_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	regmap = qcom_cc_map(pdev, &disp_cc_sm8750_desc);
+	regmap = qcom_cc_map(pdev, desc);
 	if (IS_ERR(regmap)) {
 		ret = PTR_ERR(regmap);
 		goto err_put_rpm;
@@ -1939,7 +1989,7 @@ static int disp_cc_sm8750_probe(struct platform_device *pdev)
 	/* Enable clock gating for MDP clocks */
 	regmap_update_bits(regmap, DISP_CC_MISC_CMD, 0x10, 0x10);
 
-	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8750_desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, desc, regmap);
 	if (ret)
 		goto err_put_rpm;
 
