@@ -622,11 +622,15 @@ static void mtk_vdec_vcp_wdt_cb(void *priv)
 
 	mutex_lock(&dev->ctx_mutex);
 	list_for_each_entry(ctx, &dev->ctx_list, list) {
-		if (!ctx->inst)
-			continue;
-		ctx->inst->abort = true;
-		wake_up_all(&ctx->inst->wq);
-		wake_up_all(&ctx->inst->wq_res);
+		if (ctx->inst) {
+			ctx->inst->abort = true;
+			wake_up_all(&ctx->inst->wq);
+			wake_up_all(&ctx->inst->wq_res);
+		}
+		if (ctx->m2m_ctx) {
+			vb2_queue_error(v4l2_m2m_get_src_vq(ctx->m2m_ctx));
+			vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
+		}
 	}
 	mutex_unlock(&dev->ctx_mutex);
 }

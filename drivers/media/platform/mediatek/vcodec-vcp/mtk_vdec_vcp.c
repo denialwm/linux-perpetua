@@ -505,8 +505,11 @@ static void mtk_vdec_decode_work(struct work_struct *work)
 		v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
 		mtk_vdec_clean_free_bs(ctx, &src_buf->bs);
 		v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_ERROR);
-		if (ret == -EIO)
+		if (ret == -EIO) {
 			ctx->state = MTK_VDEC_STATE_ABORT;
+			vb2_queue_error(v4l2_m2m_get_src_vq(ctx->m2m_ctx));
+			vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
+		}
 	} else if (src_chg & MTK_VDEC_RES_CHANGE) {
 		mtk_vdec_clean_free_bs(ctx, &src_buf->bs);
 		mtk_vdec_update_pic_info(ctx);
@@ -716,8 +719,11 @@ static void mtk_vdec_buf_queue(struct vb2_buffer *vb)
 			v4l2_m2m_buf_done(vbuf,
 					  (ret || (src_chg & MTK_VDEC_HW_NOT_SUPPORT)) ?
 					  VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
-		if (ret == -EIO)
+		if (ret == -EIO) {
 			ctx->state = MTK_VDEC_STATE_ABORT;
+			vb2_queue_error(v4l2_m2m_get_src_vq(ctx->m2m_ctx));
+			vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->m2m_ctx));
+		}
 		return;
 	}
 
