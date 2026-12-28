@@ -1259,7 +1259,7 @@
 
 	/* Telephoto (60 mm eq, direct-axis floating lens) */
 	camera@2d {
-		compatible = "samsung,s5kjn5";
+		compatible = "xiaomi,pudding-s5kjn5";
 		reg = <0x2d>;
 
 		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
