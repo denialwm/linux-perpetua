@@ -109,30 +109,53 @@ static int tee_fp_power_on(struct tee_fp *fp)
 
 static int tee_fp_power_off(struct tee_fp *fp)
 {
+	bool vio_ok = true;
 	int ret;
 
 	if (!fp->powered)
 		return 0;
-	disable_irq(fp->irq);
+	if (fp->suspended_wakeup)
+		disable_irq_wake(fp->irq);
+	if (!fp->suspended_powered)
+		disable_irq(fp->irq);
 	if (fp->reset)
 		gpiod_set_value_cansleep(fp->reset, 1);
 	if (fp->vio) {
 		ret = regulator_disable(fp->vio);
-		if (ret) {
-			enable_irq(fp->irq);
-			return ret;
-		}
+		if (ret)
+			goto err_restore;
 	}
 	ret = regulator_disable(fp->vdd);
 	if (ret) {
-		if (fp->vio)
-			regulator_enable(fp->vio);
-		enable_irq(fp->irq);
-		return ret;
+		if (fp->vio) {
+			int vio_ret = regulator_enable(fp->vio);
+
+			if (vio_ret) {
+				dev_err(fp->dev,
+					"Failed to re-enable vio supply: %d\n",
+					vio_ret);
+				vio_ok = false;
+			}
+		}
+		goto err_restore;
 	}
-	clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+	if (!fp->suspended_powered && !fp->suspended_wakeup)
+		clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
 	fp->powered = false;
+	fp->suspended_powered = false;
+	fp->suspended_wakeup = false;
 	return 0;
+
+err_restore:
+	if (vio_ok && fp->reset) {
+		gpiod_set_value_cansleep(fp->reset, 0);
+		usleep_range(fp->settle_us, fp->settle_us + 1000);
+	}
+	if (!fp->suspended_powered)
+		enable_irq(fp->irq);
+	if (fp->suspended_wakeup)
+		enable_irq_wake(fp->irq);
+	return ret;
 }
 
 static irqreturn_t tee_fp_irq(int irq, void *data)
@@ -381,8 +404,19 @@ static void tee_fp_remove(struct platform_device *pdev)
 	misc_deregister(&fp->misc);
 	mutex_lock(&fp->lock);
 	WRITE_ONCE(fp->removed, true);
-	if (tee_fp_power_off(fp))
+	if (tee_fp_power_off(fp)) {
 		dev_err(&pdev->dev, "Failed to disable fingerprint supply\n");
+		if (fp->suspended_wakeup) {
+			disable_irq_wake(fp->irq);
+			disable_irq(fp->irq);
+		} else if (!fp->suspended_powered) {
+			disable_irq(fp->irq);
+			clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+		}
+		fp->powered = false;
+		fp->suspended_powered = false;
+		fp->suspended_wakeup = false;
+	}
 	mutex_unlock(&fp->lock);
 	wake_up_all(&fp->wait);
 	devm_free_irq(&pdev->dev, fp->irq, fp);
@@ -426,12 +460,16 @@ static int tee_fp_resume(struct device *dev)
 		if (!ret) {
 			disable_irq_wake(fp->irq);
 			fp->suspended_wakeup = false;
+		} else if (tee_fp_power_off(fp)) {
+			dev_err(dev, "Failed to power off after resume error\n");
 		}
 	} else if (fp->suspended_powered) {
 		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
 		if (!ret) {
 			enable_irq(fp->irq);
 			fp->suspended_powered = false;
+		} else if (tee_fp_power_off(fp)) {
+			dev_err(dev, "Failed to power off after resume error\n");
 		}
 	}
 	mutex_unlock(&fp->lock);
