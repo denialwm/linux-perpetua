@@ -156,6 +156,7 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6110) += panel-visionox-vtdr6110.o
 obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
 obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
 obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
+obj-$(CONFIG_DRM_PANEL_XIAOMI_BIXI) += panel-xiaomi-bixi.o
 obj-$(CONFIG_DRM_PANEL_XIAOMI_PISSARRO_K16) += panel-xiaomi-pissarro-k16.o
 obj-$(CONFIG_DRM_PANEL_XIAOMI_PUDDING_P3) += panel-xiaomi-pudding-p3.o
 obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o

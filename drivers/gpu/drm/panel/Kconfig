@@ -1656,6 +1656,21 @@ config DRM_PANEL_WIDECHIPS_WS2401
 	  480x800 display controller used in panels such as Samsung LMS380KF01.
 	  This display is used in the Samsung Galaxy Ace 2 GT-I8160 (Codina).
 
+config DRM_PANEL_XIAOMI_BIXI
+	tristate "Xiaomi MIX Flip 2 (bixi) AMOLED DSI panels"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the 1224x2912 inner
+	  and 1208x1392 outer Command Mode DSC AMOLED panels used in the
+	  Xiaomi MIX Flip 2 (bixi).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called panel-xiaomi-bixi.
+
 config DRM_PANEL_XIAOMI_PISSARRO_K16
 	tristate "Xiaomi Redmi Note 11 Pro+ 5G (K16) AMOLED DSI panel"
 	depends on OF
