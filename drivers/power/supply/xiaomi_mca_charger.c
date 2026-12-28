@@ -2120,6 +2120,15 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	ret = xiaomi_mca_refresh_usb_telemetry_locked(mca);
 	if (ret) {
 		mutex_unlock(&mca->lock);
+		/*
+		 * The charger keeps running at the last limits: come back, or
+		 * nothing watches the battery until the next notification.
+		 */
+		spin_lock_irqsave(&mca->rx_lock, flags);
+		if (mca->service_up && !mca->detached && !mca->suspended)
+			mod_delayed_work(mca->wq, &mca->policy_work,
+					 msecs_to_jiffies(MCA_POLL_ONLINE_MS));
+		spin_unlock_irqrestore(&mca->rx_lock, flags);
 		return;
 	}
 
@@ -2183,12 +2192,20 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 					       &jeita_en, &jeita_fcc_ma,
 					       &jeita_fv_mv);
 	} else {
-		/* Fail-safe conservative envelope when battery temp/voltage unknown. */
+		/*
+		 * Fail-safe conservative envelope when battery temp/voltage
+		 * unknown. A stop stays until a reading clears it, and so does
+		 * the warm zone's lower voltage.
+		 */
 		dev_warn_ratelimited(mca->dev,
 				     "battery telemetry unavailable, capping at 500 mA\n");
-		jeita_en = true;
+		jeita_en = mca->jeita_zone != MCA_JEITA_COLD_STOP &&
+			   mca->jeita_zone != MCA_JEITA_HOT_STOP &&
+			   !mca->warm_vbat_hold && !mca->vbat_ovp_tripped;
 		jeita_fcc_ma = 500;
-		jeita_fv_mv = min(mca->max_fv_mv, MCA_HARD_MAX_FV_MV);
+		jeita_fv_mv = min(mca->max_fv_mv,
+				  mca->jeita_zone == MCA_JEITA_WARM ?
+				  MCA_WARM_FV_MV : MCA_HARD_MAX_FV_MV);
 	}
 
 	xiaomi_mca_update_soc_threshold_locked(mca, soc);
