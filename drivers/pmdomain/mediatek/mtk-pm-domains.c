@@ -1308,6 +1308,10 @@ static const struct of_device_id scpsys_of_match[] = {
 		.data = &mt6897_scpsys_data,
 	},
 	{
+		.compatible = "mediatek,mt6897-hwv-power-controller",
+		.data = &mt6897_scpsys_hwv_data,
+	},
+	{
 		.compatible = "mediatek,mt8167-power-controller",
 		.data = &mt8167_scpsys_data,
 	},
