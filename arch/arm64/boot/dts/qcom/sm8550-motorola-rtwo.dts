@@ -78,7 +78,7 @@
 		 * A panic reboots, so an unattended phone comes back. bootconfig:
 		 * the bootloader's androidboot properties, the slot among them.
 		 */
-		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig";
+		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle";
 
 		/*
 		 * The bootloader passes the vendor_boot ramdisk followed by the
@@ -539,28 +539,26 @@
 			/* As stock starts it. LDO14 makes the sensor's 3.2 V of this. */
 			regulator-min-microvolt = <3296000>;
 			regulator-max-microvolt = <3960000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_bob2: bob2 {
 			regulator-name = "vreg_bob2";
 			regulator-min-microvolt = <2704000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1b_1p8: ldo1 {
 			regulator-name = "vreg_l1b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2b_3p0: ldo2 {
 			regulator-name = "vreg_l2b_3p0";
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4b_1p8: ldo4 {
@@ -581,14 +579,12 @@
 			regulator-name = "vreg_l6b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7b_1p8: ldo7 {
 			regulator-name = "vreg_l7b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l8b_1p8: ldo8 {
@@ -655,7 +651,6 @@
 			regulator-name = "vreg_l16b_2p8";
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <2800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l17b_2p5: ldo17 {
@@ -663,6 +658,9 @@
 			regulator-min-microvolt = <2504000>;
 			regulator-max-microvolt = <2504000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -676,14 +674,12 @@
 			regulator-name = "vreg_l1c_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3c_0p91: ldo3 {
 			regulator-name = "vreg_l3c_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -698,6 +694,9 @@
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <920000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -715,14 +714,13 @@
 			regulator-name = "vreg_s4e_0p9";
 			regulator-min-microvolt = <904000>;
 			regulator-max-microvolt = <984000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5e_1p1: smps5 {
 			regulator-name = "vreg_s5e_1p1";
 			regulator-min-microvolt = <1008000>;
 			regulator-max-microvolt = <1120000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1e_0p88: ldo1 {
@@ -736,7 +734,6 @@
 			regulator-name = "vreg_l2e_0p9";
 			regulator-min-microvolt = <870000>;
 			regulator-max-microvolt = <970000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3e_1p2: ldo3 {
@@ -760,21 +757,18 @@
 			regulator-name = "vreg_s4f_0p5";
 			regulator-min-microvolt = <300000>;
 			regulator-max-microvolt = <700000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1f_0p9: ldo1 {
 			regulator-name = "vreg_l1f_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2f_0p88: ldo2 {
 			regulator-name = "vreg_l2f_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3f_0p91: ldo3 {
@@ -803,35 +797,34 @@
 			regulator-name = "vreg_s1g_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1300000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_s2g_0p8: smps2 {
 			regulator-name = "vreg_s2g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1036000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s4g_1p3: smps4 {
 			regulator-name = "vreg_s4g_1p3";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1352000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5g_0p8: smps5 {
 			regulator-name = "vreg_s5g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1004000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s6g_1p8: smps6 {
 			regulator-name = "vreg_s6g_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2000000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1g_1p2: ldo1 {
@@ -839,13 +832,15 @@
 			regulator-min-microvolt = <1144000>;
 			regulator-max-microvolt = <1256000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2g_1p2: ldo2 {
 			regulator-name = "vreg_l2g_1p2";
 			regulator-min-microvolt = <1100000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3g_1p2: ldo3 {
@@ -869,49 +864,42 @@
 			regulator-name = "vreg_l1k_0p4";
 			regulator-min-microvolt = <400000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2k_0p5: ldo2 {
 			regulator-name = "vreg_l2k_0p5";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3k_0p88: ldo3 {
 			regulator-name = "vreg_l3k_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4k_1p2: ldo4 {
 			regulator-name = "vreg_l4k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l5k_0p8: ldo5 {
 			regulator-name = "vreg_l5k_0p8";
 			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l6k_1p77: ldo6 {
 			regulator-name = "vreg_l6k_1p77";
 			regulator-min-microvolt = <1776000>;
 			regulator-max-microvolt = <1900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7k_1p2: ldo7 {
 			regulator-name = "vreg_l7k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 };
