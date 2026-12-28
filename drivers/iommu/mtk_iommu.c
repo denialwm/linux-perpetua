@@ -1161,13 +1161,18 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	 */
 	larbid = mtk_iommu_get_larbid(data->plat_data, fwspec->ids[0]);
 	if (larbid >= MTK_LARB_NR_MAX) {
-		if (!MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY))
+		if (!MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY) ||
+		    !data->smicomm_dev)
 			return ERR_PTR(-EINVAL);
 
-		/* Fake LARB (e.g. VCP): link directly to the SMI common(s). */
-		ret = mtk_iommu_link_smicomm(dev, data);
-		if (ret)
-			return ERR_PTR(ret);
+		/* Fake LARB (e.g. VCP): link only to this IOMMU's SMI common. */
+		link = device_link_add(dev, data->smicomm_dev,
+				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+		if (!link) {
+			dev_err(dev, "Unable to link %s\n",
+				dev_name(data->smicomm_dev));
+			return ERR_PTR(-ENODEV);
+		}
 		return &data->iommu;
 	}
 
@@ -1246,8 +1251,9 @@ static void mtk_iommu_release_device(struct device *dev)
 
 	larbid = mtk_iommu_get_larbid(data->plat_data, fwspec->ids[0]);
 	if (larbid >= MTK_LARB_NR_MAX) {
-		if (MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY))
-			mtk_iommu_unlink_smicomm(dev, data);
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY) &&
+		    data->smicomm_dev)
+			device_link_remove(dev, data->smicomm_dev);
 		return;
 	}
 
