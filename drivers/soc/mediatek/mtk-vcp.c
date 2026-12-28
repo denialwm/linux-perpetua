@@ -143,6 +143,7 @@ struct mtk_vcp {
 	struct mutex power_lock;
 	unsigned int power_refcnt;
 	bool ready;
+	bool wedged;
 	unsigned int generation;
 	u32 tcm_size;
 	struct completion ready_comp;
@@ -452,6 +453,11 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 	unsigned long timeout;
 	int ret, i;
 
+	if (vcp->wedged) {
+		dev_err(vcp->dev, "VCP wedged after previous halt failure\n");
+		return -EIO;
+	}
+
 	mtk_vcp_mmup_clk_enable(vcp);
 
 	ret = pm_runtime_resume_and_get(vcp->dev);
@@ -552,9 +558,10 @@ err_shutdown:
 	return ret;
 }
 
-static void mtk_vcp_halt_for_reset(struct mtk_vcp *vcp)
+static int mtk_vcp_halt_for_reset(struct mtk_vcp *vcp)
 {
-	u32 h0, h1, status;
+	u32 h0 = 0, h1 = 0, status = 0;
+	bool rdy = false, halted = false;
 	int i;
 
 	/* Trigger VCP halt ISR so both harts flush and park in WFI. */
@@ -564,17 +571,32 @@ static void mtk_vcp_halt_for_reset(struct mtk_vcp *vcp)
 		h0 = readl(vcp->cfg_core0 + VCP_GPR_C0_H0_REBOOT);
 		h1 = readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT);
 		if (h0 == VCP_CORE_RDY_TO_REBOOT &&
-		    h1 == VCP_CORE_RDY_TO_REBOOT)
+		    h1 == VCP_CORE_RDY_TO_REBOOT) {
+			rdy = true;
 			break;
+		}
 		usleep_range(500, 1000);
 	}
 
 	for (i = 0; i < 500; i++) {
 		status = readl(vcp->cfg_core0 + VCP_CORE0_STATUS);
-		if ((status & VCP_CORE_HALT_MASK) == VCP_CORE_HALT_MASK)
+		if ((status & VCP_CORE_HALT_MASK) == VCP_CORE_HALT_MASK) {
+			halted = true;
 			break;
+		}
 		usleep_range(500, 1000);
 	}
+
+	if (!rdy || !halted) {
+		dev_warn(vcp->dev,
+			 "VCP halt timeout (h0=0x%x h1=0x%x status=0x%x t0_pc=0x%x t1_pc=0x%x)\n",
+			 h0, h1, status,
+			 readl(vcp->cfg_core0 + VCP_CORE0_MON_PC),
+			 readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_PC));
+		return -ETIMEDOUT;
+	}
+
+	return 0;
 }
 
 static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
@@ -589,7 +611,17 @@ static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		disable_irq(vcp->mbox[i].irq);
 
-	mtk_vcp_halt_for_reset(vcp);
+	if (mtk_vcp_halt_for_reset(vcp)) {
+		/*
+		 * Keep MM_PROC_DORMANT powered if either RV55 hart failed to
+		 * park in WFI so in-flight bus transactions cannot wedge the
+		 * SoC interconnect on power-down.
+		 */
+		dev_err(vcp->dev,
+			"VCP failed to halt cleanly; keeping MMuP powered\n");
+		vcp->wedged = true;
+		return;
+	}
 
 	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_SET,
 		      1, 0, 0, 0, 0, 0, &res);
