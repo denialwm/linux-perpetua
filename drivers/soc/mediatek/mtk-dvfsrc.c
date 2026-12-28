@@ -24,6 +24,10 @@
 #define DVFSRC_TGT_LEVEL_IDLE		0x00
 #define DVFSRC_V1_LEVEL_CURRENT_LEVEL	GENMASK(31, 16)
 
+#define DVFSRC_V3_LEVEL_CURRENT_LEVEL	GENMASK(5, 0)
+#define DVFSRC_V3_LEVEL_TARGET_LEVEL	GENMASK(13, 8)
+#define DVFSRC_V3_LEVEL_TARGET_PRESENT	BIT(16)
+
 #define DVFSRC_V4_LEVEL_TARGET_LEVEL	GENMASK(15, 8)
 #define DVFSRC_V4_LEVEL_TARGET_PRESENT	BIT(16)
 
@@ -33,6 +37,8 @@
 
 #define DVFSRC_V2_SW_REQ_DRAM_LEVEL	GENMASK(3, 0)
 #define DVFSRC_V2_SW_REQ_VCORE_LEVEL	GENMASK(6, 4)
+
+#define DVFSRC_V3_SW_REQ_DRAM_LEVEL	GENMASK(15, 12)
 
 #define DVFSRC_V4_SW_REQ_EMI_LEVEL	GENMASK(3, 0)
 #define DVFSRC_V4_SW_REQ_DRAM_LEVEL	GENMASK(15, 12)
@@ -91,7 +97,9 @@ struct dvfsrc_soc_data {
 	const int *regs;
 	const u8 *bw_units;
 	const bool has_emi_ddr;
+	const bool keep_init_lock;
 	const struct dvfsrc_opp_desc *opps_desc;
+	u32 num_opp_desc;
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
@@ -167,6 +175,18 @@ static const int dvfsrc_mt8195_regs[] = {
 	[DVFSRC_SW_HRT_BW] = 0x290,
 	[DVFSRC_LEVEL] = 0xd44,
 	[DVFSRC_TARGET_LEVEL] = 0xd48,
+};
+
+static const int dvfsrc_mt6897_regs[] = {
+	[DVFSRC_BASIC_CONTROL] = 0x0,
+	[DVFSRC_SW_REQ] = 0x18,
+	[DVFSRC_VCORE] = 0x80,
+	[DVFSRC_SW_BW] = 0x1e8,
+	[DVFSRC_SW_PEAK_BW] = 0x1f4,
+	[DVFSRC_SW_HRT_BW] = 0x20c,
+	[DVFSRC_LEVEL] = 0x5f0,
+	[DVFSRC_TARGET_LEVEL] = 0x5f0,
+	[DVFSRC_SW_REQ2] = 0x604,
 };
 
 static const int dvfsrc_mt8196_regs[] = {
@@ -311,6 +331,37 @@ static u32 dvfsrc_get_current_level_v2(struct mtk_dvfsrc *dvfsrc)
 
 	/* Zero for level 0 or invalid level */
 	return 0;
+}
+
+static u32 dvfsrc_get_target_level_v3(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_TARGET_LEVEL);
+
+	if (val & DVFSRC_V3_LEVEL_TARGET_PRESENT)
+		return FIELD_GET(DVFSRC_V3_LEVEL_TARGET_LEVEL, val) + 1;
+	return 0;
+}
+
+static u32 dvfsrc_get_current_level_v3(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+	u32 level = FIELD_GET(DVFSRC_V3_LEVEL_CURRENT_LEVEL, val) + 1;
+
+	if (level <= dvfsrc->curr_opps->num_opp)
+		return dvfsrc->curr_opps->num_opp - level;
+
+	return 0;
+}
+
+static void dvfsrc_set_opp_level_v3(struct mtk_dvfsrc *dvfsrc, u32 level)
+{
+	const struct dvfsrc_opp *opp = &dvfsrc->curr_opps->opps[level];
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+
+	val &= ~DVFSRC_V3_SW_REQ_DRAM_LEVEL;
+	val |= FIELD_PREP(DVFSRC_V3_SW_REQ_DRAM_LEVEL, opp->dram_opp);
+
+	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
 }
 
 static u32 dvfsrc_get_target_level_v4(struct mtk_dvfsrc *dvfsrc)
@@ -663,7 +714,7 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 	if (IS_ERR(dvfsrc->regs))
 		return PTR_ERR(dvfsrc->regs);
 
-	dvfsrc->clk = devm_clk_get_enabled(&pdev->dev, NULL);
+	dvfsrc->clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
 	if (IS_ERR(dvfsrc->clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
 				     "Couldn't get and enable DVFSRC clock\n");
@@ -682,6 +733,9 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	} else {
+		if (dvfsrc->dvd->num_opp_desc &&
+		    dvfsrc->dram_type >= dvfsrc->dvd->num_opp_desc)
+			dvfsrc->dram_type = 0;
 		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
 	}
 	platform_set_drvdata(pdev, dvfsrc);
@@ -690,11 +744,22 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
 
-	/* Everything is set up - make it run! */
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
-		      0, 0, 0, 0, 0, 0, &ares);
-	if (ares.a0 & BIT(0))
-		return dev_err_probe(&pdev->dev, -EINVAL, "Cannot start DVFSRC: %lu\n", ares.a0);
+	if (!dvfsrc->dvd->keep_init_lock) {
+		/* Everything is set up - make it run! */
+		arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL,
+			      MTK_SIP_DVFSRC_START,
+			      0, 0, 0, 0, 0, 0, &ares);
+		if (ares.a0 & BIT(0))
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "Cannot start DVFSRC: %lu\n",
+					     ares.a0);
+	} else {
+		dev_info(&pdev->dev,
+			 "initialized with high-OPP lock (dram_type=%d, basic=0x%x, level=0x%x)\n",
+			 dvfsrc->dram_type,
+			 dvfsrc_readl(dvfsrc, DVFSRC_BASIC_CONTROL),
+			 dvfsrc_readl(dvfsrc, DVFSRC_LEVEL));
+	}
 
 	return 0;
 }
@@ -854,8 +919,74 @@ static const struct dvfsrc_soc_data mt8196_data = {
 	.bw_min_constraints = dvfsrc_bw_min_constr_none,
 };
 
+static const u32 dvfsrc_bw_max_constr_v3[DVFSRC_BW_MAX] = {
+	[DVFSRC_BW_AVG] = 1023,
+	[DVFSRC_BW_PEAK] = 1023,
+	[DVFSRC_BW_HRT] = 1023,
+};
+
+static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5x[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 0 },
+	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 },
+	{ 0, 2 }, { 1, 2 }, { 2, 2 }, { 3, 2 }, { 4, 2 }, { 5, 2 },
+	{ 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 4, 3 }, { 5, 3 },
+	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 },
+	{ 2, 5 }, { 3, 5 }, { 4, 5 }, { 5, 5 },
+	{ 3, 6 }, { 4, 6 }, { 5, 6 },
+	{ 4, 7 }, { 5, 7 },
+	{ 4, 7 }, { 5, 8 },
+	{ 4, 7 }, { 5, 9 },
+};
+
+static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 }, { 5, 0 },
+	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 },
+	{ 0, 2 }, { 1, 2 }, { 2, 2 }, { 3, 2 }, { 4, 2 }, { 5, 2 },
+	{ 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 3 }, { 4, 3 }, { 5, 3 },
+	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 4, 4 }, { 5, 4 },
+	{ 2, 5 }, { 3, 5 }, { 4, 5 }, { 5, 5 },
+	{ 3, 6 }, { 4, 6 }, { 5, 6 },
+	{ 4, 7 }, { 5, 7 },
+	{ 4, 8 }, { 5, 8 },
+	{ 4, 9 }, { 5, 9 },
+};
+
+static const struct dvfsrc_opp_desc dvfsrc_opp_mt6897_desc[] = {
+	[0] = {
+		.opps = dvfsrc_opp_mt6897_lp5x,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5x),
+	},
+	[1] = {
+		.opps = dvfsrc_opp_mt6897_lp5,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5),
+	},
+};
+
+static const struct dvfsrc_soc_data mt6897_data = {
+	.opps_desc = dvfsrc_opp_mt6897_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6897_desc),
+	.regs = dvfsrc_mt6897_regs,
+	.keep_init_lock = true,
+	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
+	.get_target_level = dvfsrc_get_target_level_v3,
+	.get_current_level = dvfsrc_get_current_level_v3,
+	.get_vcore_level = dvfsrc_get_vcore_level_v2,
+	.get_vscp_level = dvfsrc_get_vscp_level_v2,
+	.set_dram_bw = dvfsrc_set_dram_bw_v1,
+	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
+	.set_dram_hrt_bw = dvfsrc_set_dram_hrt_bw_v1,
+	.set_opp_level = dvfsrc_set_opp_level_v3,
+	.set_vcore_level = dvfsrc_set_vcore_level_v2,
+	.set_vscp_level = dvfsrc_set_vscp_level_v2,
+	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
+	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
+	.bw_max_constraints = dvfsrc_bw_max_constr_v3,
+	.bw_min_constraints = dvfsrc_bw_min_constr_none,
+};
+
 static const struct of_device_id mtk_dvfsrc_of_match[] = {
 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
+	{ .compatible = "mediatek,mt6897-dvfsrc", .data = &mt6897_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
 	{ .compatible = "mediatek,mt8196-dvfsrc", .data = &mt8196_data },
