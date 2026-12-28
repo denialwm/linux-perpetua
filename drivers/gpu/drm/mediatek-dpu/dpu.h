@@ -243,6 +243,7 @@ enum drm_mode_status dpu_dp_mode_valid(struct dpu_dp *dp,
 				       const struct drm_display_mode *mode);
 const struct drm_edid *dpu_dp_read_edid(struct dpu_dp *dp,
 					struct drm_connector *connector);
+void dpu_dp_edid_updated(struct dpu_dp *dp);
 int dpu_dp_enable(struct dpu_dp *dp, const struct drm_display_mode *mode);
 void dpu_dp_unmute(struct dpu_dp *dp);
 void dpu_dp_disable(struct dpu_dp *dp);

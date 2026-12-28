@@ -1075,6 +1075,7 @@ static int dpu_dp_connector_get_modes(struct drm_connector *connector)
 
 	edid = dpu_dp_read_edid(dpu->dp, connector);
 	drm_edid_connector_update(connector, edid);
+	dpu_dp_edid_updated(dpu->dp);
 	if (edid) {
 		count = drm_edid_connector_add_modes(connector);
 		drm_edid_free(edid);

@@ -10,6 +10,7 @@ config DRM_MEDIATEK_DPU
 	select DRM_GEM_DMA_HELPER
 	select DRM_MIPI_DSI
 	select DRM_PANEL
+	select HDMI
 	select MFD_SYSCON
 	help
 	  Choose this option for the display pipeline of MediaTek Dimensity
