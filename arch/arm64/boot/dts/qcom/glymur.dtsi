@@ -373,7 +373,7 @@
 				arm,psci-suspend-param = <0x01000054>;
 				entry-latency-us = <2000>;
 				exit-latency-us = <2000>;
-				min-residency-us = <9000>;
+				min-residency-us = <1000000000>;
 			};
 
 			domain_ss3: domain-sleep-0 {
