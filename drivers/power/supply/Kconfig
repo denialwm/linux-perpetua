@@ -294,6 +294,17 @@ config CHARGER_SC7601
 	  To compile this driver as a module, choose M here: the module
 	  will be called sc7601_loadsw.
 
+config CHARGER_SC8541
+	tristate "Southchip SC8541 dual 2:1 charge pump driver"
+	depends on I2C && CHARGER_XIAOMI_MCA_ADSP
+	help
+	  Say Y or M here to enable the driver for the Southchip SC8541 2:1
+	  switched-capacitor charge pump with optional parallel slave pump
+	  support for USB PD PPS and Xiaomi 67W MiPPS direct charging.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc8541_charger.
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
