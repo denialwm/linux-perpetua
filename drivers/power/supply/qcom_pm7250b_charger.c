@@ -1440,12 +1440,10 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, irq, "no plug-in interrupt\n");
 	}
 
-	if (chg->gauge) {
-		schedule_delayed_work(&chg->limit_work,
-				      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
-		if (chg->policy_enabled || chg->thermal_nb)
-			schedule_delayed_work(&chg->policy_work, 0);
-	}
+	schedule_delayed_work(&chg->limit_work,
+			      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
+	if (chg->gauge && (chg->policy_enabled || chg->thermal_nb))
+		schedule_delayed_work(&chg->policy_work, 0);
 
 	return 0;
 }
@@ -1500,12 +1498,10 @@ static int pm7250b_chg_resume(struct device *dev)
 {
 	struct pm7250b_chg *chg = dev_get_drvdata(dev);
 
-	if (chg->gauge) {
-		schedule_delayed_work(&chg->limit_work,
-				      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
-		if (chg->policy_enabled || chg->thermal_nb)
-			schedule_delayed_work(&chg->policy_work, 0);
-	}
+	schedule_delayed_work(&chg->limit_work,
+			      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
+	if (chg->gauge && (chg->policy_enabled || chg->thermal_nb))
+		schedule_delayed_work(&chg->policy_work, 0);
 	dev_dbg(chg->dev, "resume: delayed work restarted\n");
 	return 0;
 }
