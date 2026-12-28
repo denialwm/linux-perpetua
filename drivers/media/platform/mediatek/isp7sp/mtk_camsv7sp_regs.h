@@ -150,13 +150,10 @@
 #define CAMSVCQ_CQ_SUB_EN			0x0130
 #define CAMSVCQ_CQ_SUB_RESET			BIT(16)
 
-/* MT6897 SMI LARB and sub-common direct physical-bypass registers */
+/* MT6897 SMI LARB and sub-common OSTDL / command-throttle registers */
 #define SMI_LARB_CMD_THRT_CON			0x0024
 #define SMI_LARB_SW_FLAG			0x0040
 #define SMI_LARB_OSTDL_PORT(p)			(0x0200 + 4 * (p))
-#define SMI_LARB_NONSEC_CON(p)			(0x0380 + 4 * (p))
-#define SMI_LARB_NONSEC_MMU_EN			BIT(0)
-#define SMI_LARB_NONSEC_PATH_SEL_MASK		GENMASK(19, 16)
 #define INT_SMI_LARB_CMD_THRT_CON		0x0524
 
 #define SMI_SUBCOMM_L1LEN			0x0100

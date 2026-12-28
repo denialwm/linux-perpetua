@@ -812,13 +812,28 @@ static int seninf_get_fmt(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static void seninf_sync_subdev_state(struct v4l2_subdev_state *sd_state,
+				     const struct v4l2_mbus_framefmt *fmt)
+{
+	struct v4l2_mbus_framefmt *mf;
+
+	if (!sd_state)
+		return;
+
+	mf = v4l2_subdev_state_get_format(sd_state, MTK_SENINF_PAD_SINK);
+	if (mf)
+		*mf = *fmt;
+	mf = v4l2_subdev_state_get_format(sd_state, MTK_SENINF_PAD_SRC);
+	if (mf)
+		*mf = *fmt;
+}
+
 static int seninf_set_fmt(struct v4l2_subdev *sd,
 			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *sd_state,
 			  struct v4l2_subdev_format *fmt)
 {
 	struct mtk_seninf_port *port = sd_to_port(sd);
-	struct v4l2_mbus_framefmt *mf;
 	unsigned int i;
 	bool valid = false;
 
@@ -845,15 +860,9 @@ static int seninf_set_fmt(struct v4l2_subdev *sd,
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		mf = v4l2_subdev_state_get_format(sd_state, MTK_SENINF_PAD_SINK);
-		if (mf)
-			*mf = fmt->format;
-		mf = v4l2_subdev_state_get_format(sd_state, MTK_SENINF_PAD_SRC);
-		if (mf)
-			*mf = fmt->format;
+	seninf_sync_subdev_state(sd_state, &fmt->format);
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
 		return 0;
-	}
 
 	mutex_lock(&port->lock);
 	port->fmt = fmt->format;
@@ -940,6 +949,54 @@ static const struct media_entity_operations seninf_entity_ops = {
  * Per-endpoint Async Notifier (supports dual candidate sensors per bus)
  */
 
+static void seninf_sync_sensor_format(struct mtk_seninf_port *port,
+				      struct v4l2_subdev *sensor_sd,
+				      int src_pad)
+{
+	struct v4l2_subdev_format sf = {
+		.pad = src_pad,
+		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+	};
+	struct v4l2_subdev_state *sd_state;
+	unsigned int i;
+	bool valid = false;
+
+	if (v4l2_subdev_call_state_active(sensor_sd, pad, get_fmt, &sf))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(seninf_mbus_codes); i++) {
+		if (seninf_mbus_codes[i] == sf.format.code) {
+			valid = true;
+			break;
+		}
+	}
+	if (!valid)
+		sf.format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+
+	sf.format.width = clamp_t(u32, sf.format.width,
+				  MTK_ISP7SP_MIN_WIDTH, MTK_ISP7SP_MAX_WIDTH);
+	sf.format.height = clamp_t(u32, sf.format.height,
+				   MTK_ISP7SP_MIN_HEIGHT,
+				   MTK_ISP7SP_MAX_HEIGHT);
+	sf.format.field = V4L2_FIELD_NONE;
+	sf.format.colorspace = V4L2_COLORSPACE_RAW;
+
+	mutex_lock(&port->lock);
+	port->fmt = sf.format;
+	mutex_unlock(&port->lock);
+
+	sd_state = v4l2_subdev_lock_and_get_active_state(&port->sd);
+	if (sd_state) {
+		seninf_sync_subdev_state(sd_state, &sf.format);
+		v4l2_subdev_unlock_state(sd_state);
+	}
+
+	mutex_lock(&port->core->sync_lock);
+	if (port->camsv)
+		mtk_camsv7sp_sync_format(port->camsv, &sf.format);
+	mutex_unlock(&port->core->sync_lock);
+}
+
 static int seninf_sensor_bound(struct v4l2_async_notifier *nf,
 			       struct v4l2_subdev *sd,
 			       struct v4l2_async_connection *asc)
@@ -973,14 +1030,18 @@ static int seninf_sensor_bound(struct v4l2_async_notifier *nf,
 		return ret;
 	}
 
+	if (link_flags & MEDIA_LNK_FL_ENABLED)
+		seninf_sync_sensor_format(port, sd, src_pad);
+
 	ret = v4l2_device_register_subdev_nodes(&port->core->v4l2_dev);
 	if (ret)
 		dev_warn(port->core->dev,
 			 "port %u: register_subdev_nodes failed: %d\n",
 			 port->port_id, ret);
 
-	dev_info(port->core->dev, "port %u: bound sensor %s (%u lanes)\n",
-		 port->port_id, sd->name, snf->num_data_lanes);
+	dev_info(port->core->dev, "port %u: bound sensor %s (%u lanes, %ux%u code=0x%04x)\n",
+		 port->port_id, sd->name, snf->num_data_lanes,
+		 port->fmt.width, port->fmt.height, port->fmt.code);
 	return 0;
 }
 
@@ -1338,6 +1399,7 @@ static int seninf_core_probe(struct platform_device *pdev)
 
 	core->dev = dev;
 	mutex_init(&core->lock);
+	mutex_init(&core->sync_lock);
 	platform_set_drvdata(pdev, core);
 
 	core->base = devm_platform_ioremap_resource_byname(pdev, "base");

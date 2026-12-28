@@ -68,6 +68,7 @@ struct mtk_seninf_port {
 	u32 settle_delay_dt;	/* DT override in clock cycles, 0 = auto formula */
 	u32 hs_trail_param;	/* DT hs-trail override, 0 = default */
 
+	struct mtk_camsv_dev *camsv;
 	struct v4l2_subdev *sensor_sd;
 	u32 num_data_lanes;
 	u32 test_pattern;
@@ -93,6 +94,7 @@ struct mtk_seninf_core {
 	struct media_device mdev;
 	struct v4l2_device v4l2_dev;
 	struct mutex lock;
+	struct mutex sync_lock; /* serializes port->camsv format sync */
 	unsigned int power_refcnt;
 
 	struct mtk_seninf_port ports[MTK_SENINF_MAX_PORTS];
@@ -124,7 +126,7 @@ struct mtk_camsv_dev {
 	void __iomem *base_dma;		/* CAMSVDMATOP outer */
 	void __iomem *base_dma_inner;	/* CAMSVDMATOP inner */
 	void __iomem *base_scq;		/* CAMSVCQTOP outer (optional, reset only) */
-	void __iomem *larb_base;	/* SMI LARB13/14 (optional direct bypass) */
+	void __iomem *larb_base;	/* SMI LARB13/14 OSTDL & throttle window */
 	void __iomem *subcomm_base[3];	/* CAM SMI sub-commons (optional) */
 	unsigned int num_subcomms;
 
@@ -175,5 +177,7 @@ struct mtk_seninf_port *mtk_seninf7sp_find_port(struct mtk_seninf_core *core,
 						struct device_node *np);
 void mtk_seninf7sp_set_target_cammux(struct v4l2_subdev *sd, u32 cammux_id,
 				     u32 pixel_mode);
+void mtk_camsv7sp_sync_format(struct mtk_camsv_dev *camsv,
+			      const struct v4l2_mbus_framefmt *fmt);
 
 #endif /* __MTK_ISP7SP_H__ */

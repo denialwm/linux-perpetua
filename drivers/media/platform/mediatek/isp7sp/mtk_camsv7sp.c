@@ -9,6 +9,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iommu.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -279,20 +280,19 @@ static void camsv_calc_pix_mp(const struct mtk_camsv_fmt_info *info,
 }
 
 /* -----------------------------------------------------------------------------
- * SMI Physical Bypass + MT6897 CAMSV Hardware Programming
+ * SMI LARB / Sub-common Setup + MT6897 CAMSV Hardware Programming
  */
 
 #define CAMSV_FIFO_TH(sz, hi_num, lo_num) \
 	((((((sz) * (hi_num)) / 10) & 0xfffU) << 16) | \
 	 ((((sz) * (lo_num)) / 10) & 0xfffU))
 
-static void camsv_setup_smi_bypass(struct mtk_camsv_dev *camsv)
+static void camsv_setup_smi(struct mtk_camsv_dev *camsv)
 {
 	static const u8 larb13_ostdl[] = { 0x6, 0x24, 0x16, 0x8, 0x1 };
 	static const u8 larb14_ostdl[] = { 0x6, 0x24, 0x16, 0x1 };
 	const u8 *ostdl;
 	unsigned int i, nports;
-	u32 reg;
 
 	for (i = 0; i < camsv->num_subcomms; i++) {
 		writel_relaxed(0xa, camsv->subcomm_base[i] + SMI_SUBCOMM_L1LEN);
@@ -316,14 +316,14 @@ static void camsv_setup_smi_bypass(struct mtk_camsv_dev *camsv)
 	writel_relaxed(0x370223, camsv->larb_base + INT_SMI_LARB_CMD_THRT_CON);
 	writel_relaxed(0x1, camsv->larb_base + SMI_LARB_SW_FLAG);
 
-	for (i = 0; i < nports; i++) {
+	/*
+	 * Program port OSTDL limits without touching SMI_LARB_NONSEC_CON:
+	 * MT6897 hardware/TF-A defaults own MMU_EN and dual-common PATH_SEL.
+	 */
+	for (i = 0; i < nports; i++)
 		writel_relaxed(ostdl[i],
 			       camsv->larb_base + SMI_LARB_OSTDL_PORT(i));
-		reg = readl_relaxed(camsv->larb_base + SMI_LARB_NONSEC_CON(i));
-		reg &= ~(SMI_LARB_NONSEC_MMU_EN | SMI_LARB_NONSEC_PATH_SEL_MASK);
-		writel_relaxed(reg, camsv->larb_base + SMI_LARB_NONSEC_CON(i));
-	}
-	wmb(); /* ensure LARB physical bypass is visible before DMA starts */
+	wmb(); /* ensure LARB OSTDL and sub-common writes finish before DMA */
 }
 
 static void camsv_hw_toggle_db(struct mtk_camsv_dev *camsv)
@@ -766,6 +766,7 @@ static int camsv_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 {
 	struct mtk_camsv_dev *camsv = vb2_get_drv_priv(vq);
 	struct media_pad *remote;
+	dma_addr_t buf0_daddr = 0;
 	unsigned long flags;
 	int ret;
 
@@ -810,7 +811,7 @@ static int camsv_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 	mtk_seninf7sp_set_target_cammux(camsv->seninf_sd, camsv->cammux_id,
 					camsv->pixel_mode);
 
-	camsv_setup_smi_bypass(camsv);
+	camsv_setup_smi(camsv);
 	camsv_hw_setup(camsv);
 
 	spin_lock_irqsave(&camsv->irq_lock, flags);
@@ -824,11 +825,18 @@ static int camsv_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 		camsv->buf_curr = list_first_entry(&camsv->buf_list,
 						   struct mtk_camsv_buf, list);
 		list_del_init(&camsv->buf_curr->list);
+		buf0_daddr = camsv->buf_curr->daddr;
 		camsv_hw_enque_buf(camsv, camsv->buf_curr, 0);
 	}
 	camsv_queue_next_locked(camsv);
 	camsv->streaming = true;
 	spin_unlock_irqrestore(&camsv->irq_lock, flags);
+
+	dev_info(camsv->dev,
+		 "camsv%u: stream on %ux%u fourcc=%p4cc stride=%u buf0=%pad\n",
+		 camsv->camsv_id + 1, camsv->pix_mp.width, camsv->pix_mp.height,
+		 &camsv->pix_mp.pixelformat,
+		 camsv->pix_mp.plane_fmt[0].bytesperline, &buf0_daddr);
 
 	camsv_hw_enable(camsv);
 
@@ -1036,13 +1044,78 @@ static int camsv_sd_get_fmt(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static void camsv_sync_subdev_state(struct v4l2_subdev_state *sd_state,
+				    const struct v4l2_mbus_framefmt *fmt)
+{
+	struct v4l2_mbus_framefmt *mf;
+
+	if (!sd_state)
+		return;
+
+	mf = v4l2_subdev_state_get_format(sd_state, MTK_CAMSV_PAD_SINK);
+	if (mf)
+		*mf = *fmt;
+	mf = v4l2_subdev_state_get_format(sd_state, MTK_CAMSV_PAD_SRC);
+	if (mf)
+		*mf = *fmt;
+}
+
+void mtk_camsv7sp_sync_format(struct mtk_camsv_dev *camsv,
+			      const struct v4l2_mbus_framefmt *fmt)
+{
+	struct v4l2_subdev_state *sd_state;
+	const struct mtk_camsv_fmt_info *info;
+	struct v4l2_mbus_framefmt new_fmt = *fmt;
+	unsigned int i;
+	bool valid = false;
+
+	for (i = 0; i < ARRAY_SIZE(camsv_mbus_codes); i++) {
+		if (camsv_mbus_codes[i] == new_fmt.code) {
+			valid = true;
+			break;
+		}
+	}
+	if (!valid)
+		new_fmt.code = MEDIA_BUS_FMT_SGRBG10_1X10;
+
+	new_fmt.width = clamp_t(u32, new_fmt.width,
+				MTK_ISP7SP_MIN_WIDTH, MTK_ISP7SP_MAX_WIDTH);
+	new_fmt.height = clamp_t(u32, new_fmt.height,
+				 MTK_ISP7SP_MIN_HEIGHT, MTK_ISP7SP_MAX_HEIGHT);
+	new_fmt.field = V4L2_FIELD_NONE;
+	new_fmt.colorspace = V4L2_COLORSPACE_RAW;
+
+	info = camsv_find_code(new_fmt.code, 0);
+	if (!info)
+		info = &camsv_formats[0];
+
+	mutex_lock(&camsv->lock);
+	if (vb2_is_busy(&camsv->vbq)) {
+		mutex_unlock(&camsv->lock);
+		return;
+	}
+
+	camsv->sd_fmt = new_fmt;
+	camsv->fmt_info = info;
+	camsv->pix_mp.width = new_fmt.width;
+	camsv->pix_mp.height = new_fmt.height;
+	camsv->pix_mp.plane_fmt[0].bytesperline = 0;
+	camsv_calc_pix_mp(info, &camsv->pix_mp);
+	mutex_unlock(&camsv->lock);
+
+	sd_state = v4l2_subdev_lock_and_get_active_state(&camsv->sd);
+	if (sd_state) {
+		camsv_sync_subdev_state(sd_state, &new_fmt);
+		v4l2_subdev_unlock_state(sd_state);
+	}
+}
+
 static int camsv_sd_set_fmt(struct v4l2_subdev *sd,
 			    const struct v4l2_subdev_client_info *ci,
 			    struct v4l2_subdev_state *sd_state,
 			    struct v4l2_subdev_format *fmt)
 {
 	struct mtk_camsv_dev *camsv = sd_to_camsv(sd);
-	struct v4l2_mbus_framefmt *mf;
 	unsigned int i;
 	bool valid = false;
 
@@ -1069,15 +1142,9 @@ static int camsv_sd_set_fmt(struct v4l2_subdev *sd,
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-		mf = v4l2_subdev_state_get_format(sd_state, MTK_CAMSV_PAD_SINK);
-		if (mf)
-			*mf = fmt->format;
-		mf = v4l2_subdev_state_get_format(sd_state, MTK_CAMSV_PAD_SRC);
-		if (mf)
-			*mf = fmt->format;
+	camsv_sync_subdev_state(sd_state, &fmt->format);
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
 		return 0;
-	}
 
 	camsv->sd_fmt = fmt->format;
 	return 0;
@@ -1139,11 +1206,10 @@ static int camsv_comp_bind(struct device *dev, struct device *master,
 	struct video_device *vdev = &camsv->vdev;
 	struct vb2_queue *vq = &camsv->vbq;
 	struct device_node *ep = NULL;
+	unsigned int i;
 	int ret;
 
 	camsv->seninf_core = core;
-	if (camsv->camsv_id < MTK_CAMSV_MAX_DEVS)
-		core->camsvs[camsv->camsv_id] = camsv;
 
 	/* Initialize default formats */
 	camsv->sd_fmt.width = MTK_ISP7SP_DEF_WIDTH;
@@ -1229,10 +1295,11 @@ static int camsv_comp_bind(struct device *dev, struct device *master,
 	if (ret)
 		goto err_vdev_unreg;
 
-	/* Link remote SENINF CSI port -> CAMSV sink */
+	/* Link remote SENINF CSI port -> CAMSV sink and sync initial format */
 	for_each_endpoint_of_node(dev->of_node, ep) {
 		struct device_node *remote_np;
 		struct mtk_seninf_port *port;
+		struct v4l2_mbus_framefmt port_fmt;
 
 		remote_np = of_graph_get_remote_port_parent(ep);
 		if (!remote_np)
@@ -1248,14 +1315,36 @@ static int camsv_comp_bind(struct device *dev, struct device *master,
 					    MEDIA_LNK_FL_ENABLED);
 		if (ret) {
 			of_node_put(ep);
-			goto err_vdev_unreg;
+			goto err_clear_links;
 		}
+
+		mutex_lock(&core->sync_lock);
+		port->camsv = camsv;
+		if (camsv->camsv_id < MTK_CAMSV_MAX_DEVS)
+			core->camsvs[camsv->camsv_id] = camsv;
+		mutex_lock(&port->lock);
+		port_fmt = port->fmt;
+		mutex_unlock(&port->lock);
+		mtk_camsv7sp_sync_format(camsv, &port_fmt);
+		mutex_unlock(&core->sync_lock);
 	}
 
-	dev_info(dev, "bound %s (cammux=%u, larb=%u)\n",
-		 sd->name, camsv->cammux_id, camsv->larb_id);
+	dev_info(dev, "bound %s (cammux=%u, larb=%u, iommu=%s, %ux%u code=0x%04x)\n",
+		 sd->name, camsv->cammux_id, camsv->larb_id,
+		 iommu_get_domain_for_dev(dev) ? "yes" : "no",
+		 camsv->sd_fmt.width, camsv->sd_fmt.height, camsv->sd_fmt.code);
 	return 0;
 
+err_clear_links:
+	mutex_lock(&core->sync_lock);
+	if (camsv->camsv_id < MTK_CAMSV_MAX_DEVS &&
+	    core->camsvs[camsv->camsv_id] == camsv)
+		core->camsvs[camsv->camsv_id] = NULL;
+	for (i = 0; i < core->num_ports; i++) {
+		if (core->ports[i].camsv == camsv)
+			core->ports[i].camsv = NULL;
+	}
+	mutex_unlock(&core->sync_lock);
 err_vdev_unreg:
 	video_unregister_device(vdev);
 err_vdev_entity:
@@ -1274,7 +1363,19 @@ err_sd_entity:
 static void camsv_comp_unbind(struct device *dev, struct device *master,
 			      void *data)
 {
+	struct mtk_seninf_core *core = data;
 	struct mtk_camsv_dev *camsv = dev_get_drvdata(dev);
+	unsigned int i;
+
+	mutex_lock(&core->sync_lock);
+	if (camsv->camsv_id < MTK_CAMSV_MAX_DEVS &&
+	    core->camsvs[camsv->camsv_id] == camsv)
+		core->camsvs[camsv->camsv_id] = NULL;
+	for (i = 0; i < core->num_ports; i++) {
+		if (core->ports[i].camsv == camsv)
+			core->ports[i].camsv = NULL;
+	}
+	mutex_unlock(&core->sync_lock);
 
 	video_unregister_device(&camsv->vdev);
 	media_entity_cleanup(&camsv->vdev.entity);
