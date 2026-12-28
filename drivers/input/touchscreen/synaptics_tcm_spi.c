@@ -206,10 +206,11 @@ struct syna_tcm {
 	struct drm_panel_follower panel_follower;
 	bool has_panel, panel_off, gesture_mode, fod_contact, wake_suspend;
 	/*
-	 * The firmware took the factory layout with fingerprint-area gestures.
-	 * Otherwise it kept its own, which leads with the gesture id alone.
+	 * Gesture report prefix detected from the firmware's touch report
+	 * config: factory (0xc6/0xc7), standard TouchComm (0x1b), or id-only.
 	 */
-	bool fod_layout;
+	enum syna_tcm_gesture_layout gesture_layout;
+	unsigned int gesture_data_bytes;
 	u32 gesture_entries, gesture_exits, double_taps, fod_downs, fod_ups;
 	u32 gesture_errors, fod_rearms, fod_missed;
 	/* When a re-arm was last queued for a fingerprint touch never seen. */
@@ -520,6 +521,7 @@ static void syna_tcm_release_contacts(struct syna_tcm *ts)
 	lockdep_assert_held(&ts->io_lock);
 
 	syna_tcm_thp_reset(&ts->thp);
+	ts->fod_contact = false;
 	ts->frame_active = false;
 	ts->frame_reported = false;
 	ts->frame_last_time = 0;
@@ -658,8 +660,9 @@ static int syna_tcm_parse_touch_report(struct syna_tcm *ts)
 
 		bits = config[idx++];
 
-		/* Tuning data is skipped unchecked. */
-		if (code >= SYNA_TCM_TOUCH_TUNING_GAUSSIAN_WIDTHS) {
+		/* Multi-word gesture data and tuning fields are skipped unchecked. */
+		if (code == SYNA_TCM_TOUCH_GESTURE_DATA ||
+		    code >= SYNA_TCM_TOUCH_TUNING_GAUSSIAN_WIDTHS) {
 			offset += bits;
 			continue;
 		}
@@ -722,32 +725,39 @@ static bool syna_tcm_report_gesture(struct syna_tcm *ts)
 	struct syna_tcm_gesture gesture;
 	int error;
 
-	if (!ts->fod_layout) {
+	if (ts->gesture_layout == SYNA_TCM_GESTURE_LAYOUT_ID_ONLY) {
 		if (ts->gesture_mode && ts->payload_length &&
 		    ts->in[SYNA_TCM_HEADER_SIZE] == SYNA_TCM_GESTURE_DTAP)
 			syna_tcm_report_double_tap(ts);
 		return ts->gesture_mode;
 	}
 
-	error = syna_tcm_decode_gesture(&ts->in[SYNA_TCM_HEADER_SIZE],
-				       ts->payload_length, ts->max_x, ts->max_y,
-				       &gesture);
+	if (ts->gesture_layout == SYNA_TCM_GESTURE_LAYOUT_FACTORY)
+		error = syna_tcm_decode_gesture(&ts->in[SYNA_TCM_HEADER_SIZE],
+						ts->payload_length,
+						ts->max_x, ts->max_y,
+						&gesture);
+	else
+		error = syna_tcm_decode_standard_gesture(&ts->in[SYNA_TCM_HEADER_SIZE],
+							 ts->payload_length,
+							 ts->gesture_data_bytes,
+							 ts->max_x, ts->max_y,
+							 &gesture);
 	if (error) {
 		ts->gesture_errors++;
-		if (ts->fod_contact) {
+		if (ts->fod_contact)
 			syna_tcm_release_contacts(ts);
-			ts->fod_contact = false;
-		}
 		return true;
 	}
 
 	if (gesture.code == SYNA_TCM_GESTURE_DTAP && ts->gesture_mode) {
 		syna_tcm_report_double_tap(ts);
-	} else if (gesture.code == SYNA_TCM_GESTURE_FOD_DOWN &&
+	} else if (syna_tcm_gesture_is_fod_down(gesture.code) &&
 		   (ts->gesture_mode || ts->fod_contact)) {
 		if (!ts->fod_contact) {
 			ts->fod_downs++;
 			pm_wakeup_event(&ts->spi->dev, 1000);
+			input_set_timestamp(ts->input, ts->irq_time);
 			input_mt_slot(ts->input, 0);
 			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 			touchscreen_report_pos(ts->input, &ts->prop,
@@ -760,9 +770,9 @@ static bool syna_tcm_report_gesture(struct syna_tcm *ts)
 	} else if (gesture.code == SYNA_TCM_GESTURE_FOD_UP && ts->fod_contact) {
 		ts->fod_ups++;
 		syna_tcm_release_contacts(ts);
-		ts->fod_contact = false;
 		return true;
-	} else if (gesture.code == SYNA_TCM_GESTURE_NONE && ts->gesture_mode) {
+	} else if (gesture.code == SYNA_TCM_GESTURE_NONE && ts->gesture_mode &&
+		   ts->gesture_layout == SYNA_TCM_GESTURE_LAYOUT_FACTORY) {
 		/*
 		 * This firmware sends no FOD up. After a down it reports
 		 * continuously, with no gesture once the finger has lifted,
@@ -778,7 +788,6 @@ static bool syna_tcm_report_gesture(struct syna_tcm *ts)
 		if (ts->fod_contact) {
 			ts->fod_ups++;
 			syna_tcm_release_contacts(ts);
-			ts->fod_contact = false;
 		} else if (time_before(jiffies, ts->fod_missed_at + HZ / 2)) {
 			return true;
 		} else {
@@ -997,8 +1006,10 @@ static void syna_tcm_report_frame(struct syna_tcm *ts)
 					rows, cols, ts->max_x, ts->max_y,
 					dt_ms, &ts->thp_scratch, &any_tracked);
 
-	if (reported || ts->frame_reported) {
+	if (reported || ts->frame_reported ||
+	    (ts->fod_contact && !any_tracked)) {
 		input_set_timestamp(ts->input, ts->irq_time);
+		ts->fod_contact = false;
 		for (si = 0; si < ts->thp.max_slots; si++) {
 			const struct syna_tcm_thp_slot *s = &ts->thp.slots[si];
 
@@ -1348,17 +1359,19 @@ static int syna_tcm_get_report_config(struct syna_tcm *ts)
 	if (!ts->has_panel)
 		return 0;
 
-	ts->fod_layout = ts->config_length >= sizeof(syna_tcm_gesture_config) &&
-			 !memcmp(ts->config, syna_tcm_gesture_config,
-				 sizeof(syna_tcm_gesture_config));
-	/* Xiaomi's firmware keeps its own layout; a leading gesture id still wakes. */
-	if (!ts->fod_layout &&
-	    (ts->config_length < 2 ||
-	     ts->config[0] != SYNA_TCM_TOUCH_GESTURE_ID || ts->config[1] != 8)) {
+	error = syna_tcm_gesture_parse_config(ts->config, ts->config_length,
+					      syna_tcm_gesture_config,
+					      sizeof(syna_tcm_gesture_config),
+					      &ts->gesture_layout,
+					      &ts->gesture_data_bytes);
+	if (error) {
 		dev_err(&ts->spi->dev, "report layout without a gesture id: %*ph\n",
 			min(ts->config_length, 32U), ts->config);
-		return -EPROTO;
+		return error;
 	}
+
+	dev_dbg(&ts->spi->dev, "gesture layout %u (%u data bytes)\n",
+		ts->gesture_layout, ts->gesture_data_bytes);
 
 	return 0;
 }
@@ -1721,10 +1734,26 @@ static int syna_tcm_apply_mode(struct syna_tcm *ts, bool screen_off)
 		if (screen_off && !ts->fod_contact)
 			syna_tcm_release_contacts(ts);
 	}
-	/* Factory mask bit zero enables double tap; TOUCH_HOLD is independent.
+	/*
+	 * Factory mask bit zero enables double tap; TOUCH_HOLD is independent.
 	 * These are volatile dynamic settings, never firmware/flash writes.
+	 * Standard TouchComm firmware (such as Xiaomi's S3910 THP) configures
+	 * the gesture mask and touch-hold before entering low-power gesture
+	 * mode, and disables touch-hold with 0 when leaving it.
 	 */
-	if (screen_off) {
+	if (ts->gesture_layout == SYNA_TCM_GESTURE_LAYOUT_STANDARD) {
+		if (screen_off) {
+			error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE_MASK, 1);
+			if (!error)
+				error = syna_tcm_config_value(ts, SYNA_TCM_DC_TOUCH_HOLD, 1);
+			if (!error)
+				error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE, 1);
+		} else {
+			error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE, 0);
+			if (!error)
+				error = syna_tcm_config_value(ts, SYNA_TCM_DC_TOUCH_HOLD, 0);
+		}
+	} else if (screen_off) {
 		error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE, 1);
 		if (!error)
 			error = syna_tcm_config_value(ts, SYNA_TCM_DC_GESTURE_MASK, 1);
@@ -1740,14 +1769,25 @@ static int syna_tcm_apply_mode(struct syna_tcm *ts, bool screen_off)
 		if (!error) {
 			ts->gesture_mode = screen_off;
 			ts->report_touch = true;
-			if (screen_off)
+			if (screen_off) {
 				ts->gesture_entries++;
-			else
+			} else {
 				ts->gesture_exits++;
+				if (ts->fod_contact && ts->frame_length) {
+					unsigned long delay =
+						msecs_to_jiffies(SYNA_TCM_FRAME_TIMEOUT_MS);
+
+					ts->frame_last_time = 0;
+					ts->frame_active = true;
+					ts->frame_deadline = jiffies + delay;
+					mod_delayed_work(system_dfl_wq,
+							 &ts->frame_timeout_work,
+							 delay);
+				}
+			}
 		} else {
 			ts->gesture_errors++;
 			syna_tcm_release_contacts(ts);
-			ts->fod_contact = false;
 		}
 	}
 	if (!error && !screen_off)
