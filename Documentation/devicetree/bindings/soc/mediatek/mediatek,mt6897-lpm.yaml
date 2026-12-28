@@ -11,16 +11,25 @@ maintainers:
 
 description:
   MediaTek SoCs such as MT6897 coordinate deep CPU and system idle states
-  between Linux and Trusted Firmware-A (TF-A) using a small CPU PM sysram
-  window, an SPM wake interrupt, and SiP SMC calls.
+  between Linux, Trusted Firmware-A (TF-A), and the MCUPM coprocessor using
+  a CPU PM sysram window, an MCUPM shared mailbox SRAM window for MCDI
+  status and timesync, an SPM wake interrupt, and SiP SMC calls.
 
 properties:
   compatible:
     const: mediatek,mt6897-lpm
 
   reg:
-    maxItems: 1
-    description: CPU PM sysram window shared with TF-A.
+    minItems: 1
+    items:
+      - description: CPU PM sysram window shared with TF-A.
+      - description: MCUPM shared mailbox SRAM covering MBOX 3 (MCDI) and MBOX 4 (timesync).
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: sysram
+      - const: mcupm-mbox
 
   interrupts:
     maxItems: 1
@@ -44,7 +53,9 @@ examples:
 
         low-power-controller@11b000 {
             compatible = "mediatek,mt6897-lpm";
-            reg = <0 0x0011b000 0 0x500>;
+            reg = <0 0x0011b000 0 0x500>,
+                  <0 0x0c0bf7e0 0 0x140>;
+            reg-names = "sysram", "mcupm-mbox";
             interrupts = <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH 0>;
         };
     };
