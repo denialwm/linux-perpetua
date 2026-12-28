@@ -111,4 +111,15 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_VCP
+	tristate "MediaTek Video Co-Processor (VCP) support"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF && PM
+	select MFD_SYSCON
+	help
+	  Say yes here to add support for the MediaTek RV55 Video Co-Processor
+	  (VCP) found on SoCs such as MT6897. The driver manages VCP shared
+	  IOMMU memory, boot/shutdown SMCs, mailbox IPI transport, and VCP
+	  MMDVFS clock control for hardware video codecs.
+
 endmenu

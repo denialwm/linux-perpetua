@@ -1,0 +1,968 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * MediaTek MT6897 Video Co-Processor (VCP) boot, mailbox IPI, and MMDVFS driver.
+ *
+ * On MT6897, the bootloader (LK) preloads and authenticates the RV55 VCP
+ * firmware from the vcp_b partition into reserved DRAM. This driver manages:
+ *  - Shared DRAM allocation in the VCP IOMMU aperture (VIDEO_UP_DOM1)
+ *  - MMUP clock mux configuration and SPM MM_PROC_DORMANT power control
+ *  - ATF DAPC and VCP reset SMCs
+ *  - Hardware mailbox IPI transport (mbox0 for VDEC, mbox1 for RTOS/MMDVFS)
+ *  - VCP MMDVFS initialization and vdec_sel clock mux enable/disable
+ */
+
+#include <linux/arm-smccc.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/regmap.h>
+#include <linux/slab.h>
+#include <linux/soc/mediatek/mtk-vcp.h>
+
+/* ATF SiP SMCs */
+#define MTK_SIP_TINYSYS_VCP_CONTROL		0xc200052cU
+#define  VCP_SMC_OP_RESET_SET			2
+#define  VCP_SMC_OP_RESET_RELEASE		3
+#define MTK_SIP_KERNEL_DAPC_MMUP_CONTROL	0xc200052eU
+
+/* VCP cfgreg (0x1ec24000) offsets */
+#define VCP_SEMAPHORE				0x0018
+#define VCP_TO_SPM_REG				0x0094
+#define VCP_R_GIPC_IN_SET			0x0098
+#define VCP_R_GIPC_IN_CLR			0x009c
+
+/* VCP cfgreg_core0 (0x1ec30000) offsets */
+#define VCP_CORE0_SW_RSTN_CLR			0x0000
+#define VCP_CORE0_SW_RSTN_SET			0x0004
+#define VCP_CORE0_WDT_IRQ			0x0030
+#define VCP_CORE0_WDT_CFG			0x0034
+#define VCP_DRAM_RESV_ADDR_REG			0x0044
+#define VCP_DRAM_RESV_SIZE_REG			0x0048
+#define VCP_GPR_C0_H0_REBOOT			0x0054
+#define VCP_GPR_C0_H1_REBOOT			0x0058
+#define VCP_CORE0_STATUS			0x0070
+#define VCP_CORE0_MON_PC			0x0080
+
+/* TOPCKGEN (0x10000000) MMUP clock mux (CLK_CFG_20) */
+#define TOP_CLK_CFG_UPDATE2			0x000c
+#define  TOP_MUX_MMUP_UPD_BIT			BIT(19)
+#define TOP_CLK_CFG_20				0x0150
+#define TOP_CLK_CFG_20_SET			0x0154
+#define TOP_CLK_CFG_20_CLR			0x0158
+#define  TOP_MMUP_SEL_SHIFT			8
+#define  TOP_MMUP_SEL_MASK			(0x7U << TOP_MMUP_SEL_SHIFT)
+#define  TOP_MMUP_SEL_26M			(0U << TOP_MMUP_SEL_SHIFT)
+#define  TOP_MMUP_SEL_MAINPLL_D3		(5U << TOP_MMUP_SEL_SHIFT)
+#define  TOP_MMUP_PDN_BIT			BIT(15)
+
+/* HWV (0x10320000) vdec_sel clock mux gate (HW_CCF_CG_23, bit 7) */
+#define HWV_CG_23_SET				0x00b8
+#define HWV_CG_23_CLR				0x00bc
+#define HWV_CG_23_DONE				0x1c5c
+#define  HWV_VDEC_SEL_BIT			BIT(7)
+
+/* Mailbox layout (is64d = 1, 64 x 32-bit slots per mbox, 2 slots per pin bit) */
+#define VCP_MBOX_COUNT				2
+#define VCP_MBOX_SLOT_BYTES			4
+
+/* mbox0: VDEC channel */
+#define VCP_MBOX0_VDEC_TX_SLOT			0
+#define VCP_MBOX0_VDEC_TX_PIN			0
+#define VCP_MBOX0_VDEC_TX_WORDS			18
+#define VCP_MBOX0_VDEC_RX_SLOT			18
+#define VCP_MBOX0_VDEC_RX_PIN			9
+#define VCP_MBOX0_VDEC_RX_WORDS			18
+
+/* mbox1: RTOS / READY / MMDVFS channels */
+#define VCP_MBOX1_MMDVFS_TX_SLOT		4
+#define VCP_MBOX1_MMDVFS_TX_PIN			2
+#define VCP_MBOX1_MMDVFS_TX_WORDS		2
+#define VCP_MBOX1_READY_RX_SLOT			26
+#define VCP_MBOX1_READY_RX_PIN			13
+#define VCP_MBOX1_READY_RX_WORDS		1
+#define VCP_MBOX1_ERR_RX_SLOT			16
+#define VCP_MBOX1_ERR_RX_PIN			8
+#define VCP_MBOX1_ERR_RX_WORDS			10
+
+/* MMDVFS shared memory offsets (within MTK_VCP_MEM_MMDVFS) */
+#define MMDVFS_MEM_FREERUN			0x0004
+#define MMDVFS_MEM_IPI_SYNC_FUNC		0x000c
+#define MMDVFS_MEM_IPI_SYNC_DATA		0x0010
+#define MMDVFS_MEM_FORCE_OPP_PWR(x)		(0x0030 + 4 * (x))
+#define MMDVFS_MEM_VOTE_OPP_PWR(x)		(0x0040 + 4 * (x))
+#define MMDVFS_MEM_VOTE_OPP_USR(x)		(0x0050 + 4 * (x))
+#define MMDVFS_MEM_CLKMUX_ENABLE		0x0090
+
+#define MMDVFS_MAX_OPP				8
+#define MMDVFS_FUNC_INIT			0
+#define MMDVFS_FUNC_CLKMUX_ENABLE		1
+#define MMDVFS_FUNC_MMDVFSRC_INIT		8
+#define MMDVFS_VDEC_MUX_IDX			0
+
+struct mmdvfs_ipi_data {
+	u8 func;
+	u8 idx;
+	u8 opp;
+	u8 ack_hi;
+	u32 base_lo;
+};
+
+struct vcp_mem_region {
+	void *virt;
+	dma_addr_t iova;
+	size_t size;
+};
+
+struct vcp_mbox {
+	void __iomem *base;
+	void __iomem *set;
+	void __iomem *clr;
+	int irq;
+	struct mutex tx_lock;
+};
+
+struct mtk_vcp {
+	struct device *dev;
+	void __iomem *sram;
+	void __iomem *cfg;
+	void __iomem *cfg_core0;
+	struct regmap *topckgen;
+	struct regmap *hwv;
+	int wdt_irq;
+	struct vcp_mbox mbox[VCP_MBOX_COUNT];
+
+	struct vcp_mem_region mem[MTK_VCP_MEM_MAX];
+	void *dram_virt_base;
+	dma_addr_t dram_iova_base;
+	size_t dram_iova_size;
+
+	struct mutex power_lock;
+	unsigned int power_refcnt;
+	bool ready;
+	bool mmdvfs_ready;
+	unsigned int generation;
+	u32 tcm_size;
+	struct completion ready_comp;
+
+	struct mutex vdec_clk_lock;
+	unsigned int vdec_clk_refcnt;
+
+	struct mutex mmdvfs_lock;
+
+	spinlock_t rx_lock;
+	mtk_vcp_ipi_cb_t vdec_rx_cb;
+	void *vdec_rx_priv;
+};
+
+/* Matches MT6897 vcp-mem-tbl sizes; IDs 0..2 share one contiguous block. */
+static const size_t vcp_mem_sizes[MTK_VCP_MEM_MAX] = {
+	[MTK_VCP_MEM_VDEC]      = 0x078000,
+	[MTK_VCP_MEM_VENC]      = 0x012000,
+	[MTK_VCP_MEM_LOGGER]    = 0x180000,
+	[MTK_VCP_MEM_VDEC_PROP] = 0x000400,
+	[MTK_VCP_MEM_VENC_PROP] = 0x000400,
+	[MTK_VCP_MEM_VDEC_LOG]  = 0x000400,
+	[MTK_VCP_MEM_VENC_LOG]  = 0x000400,
+	[MTK_VCP_MEM_GCE]       = 0x100000,
+	[MTK_VCP_MEM_MMDVFS]    = 0x001000,
+	[MTK_VCP_MEM_MMQOS]     = 0x001000,
+};
+
+static void mtk_vcp_mmup_clk_enable(struct mtk_vcp *vcp)
+{
+	if (!vcp->topckgen)
+		return;
+
+	/* Un-gate mmup_sel, sync via 26M, then select mainpll_d3 (728 MHz). */
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_CLR, TOP_MMUP_PDN_BIT);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_CLR, TOP_MMUP_SEL_MASK);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_SET, TOP_MMUP_SEL_26M);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_UPDATE2, TOP_MUX_MMUP_UPD_BIT);
+	udelay(5);
+
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_CLR, TOP_MMUP_SEL_MASK);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_SET, TOP_MMUP_SEL_MAINPLL_D3);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_UPDATE2, TOP_MUX_MMUP_UPD_BIT);
+	udelay(5);
+}
+
+static void mtk_vcp_mmup_clk_disable(struct mtk_vcp *vcp)
+{
+	if (!vcp->topckgen)
+		return;
+
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_20_SET, TOP_MMUP_PDN_BIT);
+	regmap_write(vcp->topckgen, TOP_CLK_CFG_UPDATE2, TOP_MUX_MMUP_UPD_BIT);
+}
+
+static int mtk_vcp_mbox_send(struct mtk_vcp *vcp, unsigned int mbox_id,
+			     unsigned int slot, unsigned int pin,
+			     const void *data, size_t len_bytes,
+			     unsigned int max_words, unsigned int timeout_ms)
+{
+	struct vcp_mbox *mb = &vcp->mbox[mbox_id];
+	u32 val, pin_mask = BIT(pin);
+	size_t aligned_len = ALIGN(len_bytes, VCP_MBOX_SLOT_BYTES);
+	int ret;
+
+	if (aligned_len > max_words * VCP_MBOX_SLOT_BYTES)
+		return -EMSGSIZE;
+
+	mutex_lock(&mb->tx_lock);
+
+	ret = readl_poll_timeout(mb->set, val, !(val & pin_mask),
+				 10, timeout_ms * 1000U);
+	if (ret) {
+		dev_err(vcp->dev, "mbox%u pin%u busy timeout (set=0x%x)\n",
+			mbox_id, pin, val);
+		mutex_unlock(&mb->tx_lock);
+		return -EBUSY;
+	}
+
+	memcpy_toio(mb->base + slot * VCP_MBOX_SLOT_BYTES, data, len_bytes);
+	if (aligned_len > len_bytes)
+		memset_io(mb->base + slot * VCP_MBOX_SLOT_BYTES + len_bytes, 0,
+			  aligned_len - len_bytes);
+	/* Flush mailbox payload before ringing the VCP doorbell. */
+	wmb();
+	writel(pin_mask, mb->set);
+
+	mutex_unlock(&mb->tx_lock);
+	return 0;
+}
+
+static irqreturn_t mtk_vcp_mbox0_isr(int irq, void *dev_id)
+{
+	struct mtk_vcp *vcp = dev_id;
+	struct vcp_mbox *mb = &vcp->mbox[0];
+	u32 sta;
+
+	sta = readl(mb->clr);
+	if (!sta)
+		return IRQ_NONE;
+
+	if (sta & BIT(VCP_MBOX0_VDEC_RX_PIN)) {
+		u32 buf[VCP_MBOX0_VDEC_RX_WORDS];
+		mtk_vcp_ipi_cb_t cb;
+		void *priv;
+		unsigned long flags;
+
+		memcpy_fromio(buf,
+			      mb->base + VCP_MBOX0_VDEC_RX_SLOT * VCP_MBOX_SLOT_BYTES,
+			      sizeof(buf));
+
+		spin_lock_irqsave(&vcp->rx_lock, flags);
+		cb = vcp->vdec_rx_cb;
+		priv = vcp->vdec_rx_priv;
+		spin_unlock_irqrestore(&vcp->rx_lock, flags);
+
+		if (cb)
+			cb(priv, buf, sizeof(buf));
+	}
+
+	writel(sta, mb->clr);
+	writel(0x1, vcp->cfg + VCP_TO_SPM_REG);
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mtk_vcp_mbox1_isr(int irq, void *dev_id)
+{
+	struct mtk_vcp *vcp = dev_id;
+	struct vcp_mbox *mb = &vcp->mbox[1];
+	u32 sta;
+
+	sta = readl(mb->clr);
+	if (!sta)
+		return IRQ_NONE;
+
+	if (sta & BIT(VCP_MBOX1_READY_RX_PIN)) {
+		u32 img_sz = readl(mb->base +
+				   VCP_MBOX1_READY_RX_SLOT * VCP_MBOX_SLOT_BYTES);
+
+		vcp->ready = true;
+		complete_all(&vcp->ready_comp);
+		dev_info(vcp->dev, "VCP ready (img_size=0x%x, expected=0x%x)\n",
+			 img_sz, vcp->tcm_size);
+	}
+
+	if (sta & BIT(VCP_MBOX1_ERR_RX_PIN)) {
+		u32 err_buf[VCP_MBOX1_ERR_RX_WORDS];
+
+		memcpy_fromio(err_buf,
+			      mb->base + VCP_MBOX1_ERR_RX_SLOT * VCP_MBOX_SLOT_BYTES,
+			      sizeof(err_buf));
+		dev_err(vcp->dev, "VCP err_info: case=%u sensor=%u\n",
+			err_buf[0], err_buf[1]);
+	}
+
+	writel(sta, mb->clr);
+	writel(0x1, vcp->cfg + VCP_TO_SPM_REG);
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mtk_vcp_wdt_isr(int irq, void *dev_id)
+{
+	struct mtk_vcp *vcp = dev_id;
+	u32 wdt_sta = readl(vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
+	u32 pc = readl(vcp->cfg_core0 + VCP_CORE0_MON_PC);
+	u32 core_sta = readl(vcp->cfg_core0 + VCP_CORE0_STATUS);
+
+	dev_err(vcp->dev, "VCP WDT IRQ! wdt=0x%x status=0x%x pc=0x%x\n",
+		wdt_sta, core_sta, pc);
+	writel(0, vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
+	vcp->ready = false;
+	return IRQ_HANDLED;
+}
+
+static inline u32 mmdvfs_read32(void *base, u32 off)
+{
+	return READ_ONCE(*(u32 *)((u8 *)base + off));
+}
+
+static inline void mmdvfs_write32(void *base, u32 off, u32 val)
+{
+	WRITE_ONCE(*(u32 *)((u8 *)base + off), val);
+}
+
+static int mtk_vcp_mmdvfs_ipi_send(struct mtk_vcp *vcp, u8 func, u8 idx, u8 opp)
+{
+	void *mem = vcp->mem[MTK_VCP_MEM_MMDVFS].virt;
+	dma_addr_t iova = vcp->mem[MTK_VCP_MEM_MMDVFS].iova;
+	struct mmdvfs_ipi_data msg = {
+		.func = func,
+		.idx = idx,
+		.opp = opp,
+		.ack_hi = (u8)(iova >> 32),
+		.base_lo = (u32)iova,
+	};
+	u32 sync_func, sync_data;
+	int ret;
+
+	if (!mem || !vcp->ready)
+		return -ENODEV;
+
+	mutex_lock(&vcp->mmdvfs_lock);
+
+	sync_func = mmdvfs_read32(mem, MMDVFS_MEM_IPI_SYNC_FUNC);
+	mmdvfs_write32(mem, MMDVFS_MEM_IPI_SYNC_DATA, 0);
+	mmdvfs_write32(mem, MMDVFS_MEM_IPI_SYNC_FUNC, sync_func | BIT(func));
+	/* Publish MMDVFS sync mask in shared RAM before sending the IPI. */
+	wmb();
+
+	ret = mtk_vcp_mbox_send(vcp, 1, VCP_MBOX1_MMDVFS_TX_SLOT,
+				VCP_MBOX1_MMDVFS_TX_PIN, &msg, sizeof(msg),
+				VCP_MBOX1_MMDVFS_TX_WORDS, 500);
+	if (ret)
+		goto out_unlock;
+
+	ret = read_poll_timeout(mmdvfs_read32, sync_data,
+				(sync_data & BIT(func)) || !vcp->ready,
+				50, 500 * 1000, false,
+				mem, MMDVFS_MEM_IPI_SYNC_DATA);
+	if (ret || !vcp->ready) {
+		dev_warn(vcp->dev, "MMDVFS IPI func=%u idx=%u opp=%u timeout (sync=0x%x)\n",
+			 func, idx, opp, sync_data);
+		ret = -ETIMEDOUT;
+	}
+
+out_unlock:
+	mutex_unlock(&vcp->mmdvfs_lock);
+	return ret;
+}
+
+static void mtk_vcp_mmdvfs_init(struct mtk_vcp *vcp)
+{
+	void *mem = vcp->mem[MTK_VCP_MEM_MMDVFS].virt;
+	int i, ret;
+
+	if (!mem)
+		return;
+
+	memset(mem, 0, vcp->mem[MTK_VCP_MEM_MMDVFS].size);
+	mmdvfs_write32(mem, MMDVFS_MEM_FREERUN, 1);
+	for (i = 0; i < 4; i++) {
+		mmdvfs_write32(mem, MMDVFS_MEM_FORCE_OPP_PWR(i), MMDVFS_MAX_OPP);
+		mmdvfs_write32(mem, MMDVFS_MEM_VOTE_OPP_PWR(i), MMDVFS_MAX_OPP);
+	}
+	for (i = 0; i < 14; i++)
+		mmdvfs_write32(mem, MMDVFS_MEM_VOTE_OPP_USR(i), MMDVFS_MAX_OPP);
+	/* Ensure initial MMDVFS shared RAM state is visible before FUNC_INIT. */
+	wmb();
+
+	ret = mtk_vcp_mmdvfs_ipi_send(vcp, MMDVFS_FUNC_INIT,
+				      MMDVFS_MAX_OPP, MMDVFS_MAX_OPP);
+	if (ret) {
+		dev_warn(vcp->dev, "MMDVFS init failed (%d); continuing\n", ret);
+		return;
+	}
+
+	ret = mtk_vcp_mmdvfs_ipi_send(vcp, MMDVFS_FUNC_MMDVFSRC_INIT,
+				      MMDVFS_MAX_OPP, MMDVFS_MAX_OPP);
+	if (ret)
+		dev_warn(vcp->dev, "MMDVFSRC init failed (%d)\n", ret);
+
+	vcp->mmdvfs_ready = true;
+	dev_info(vcp->dev, "VCP MMDVFS initialized\n");
+}
+
+static int mtk_vcp_alloc_shared_mem(struct mtk_vcp *vcp)
+{
+	size_t off = 0, total_size;
+	void *base_virt;
+	dma_addr_t base_iova;
+	int i;
+
+	/*
+	 * VCP firmware expects VDEC_MEM_ID, VENC_MEM_ID, and LOGGER_MEM_ID
+	 * back-to-back, and programs one MPU region covering [dram_iova_base,
+	 * dram_iova_base + dram_iova_size). Allocate one contiguous IOVA
+	 * buffer for all reserved regions so there are no gaps.
+	 */
+	total_size = PAGE_ALIGN(vcp_mem_sizes[MTK_VCP_MEM_VDEC] +
+				vcp_mem_sizes[MTK_VCP_MEM_VENC] +
+				vcp_mem_sizes[MTK_VCP_MEM_LOGGER]);
+	for (i = MTK_VCP_MEM_VDEC_PROP; i < MTK_VCP_MEM_MAX; i++)
+		total_size += PAGE_ALIGN(vcp_mem_sizes[i]);
+
+	base_virt = dma_alloc_coherent(vcp->dev, total_size, &base_iova,
+				       GFP_KERNEL);
+	if (!base_virt)
+		return -ENOMEM;
+
+	vcp->dram_virt_base = base_virt;
+	vcp->dram_iova_base = base_iova;
+	vcp->dram_iova_size = total_size;
+
+	for (i = MTK_VCP_MEM_VDEC; i <= MTK_VCP_MEM_LOGGER; i++) {
+		vcp->mem[i] = (struct vcp_mem_region) {
+			.virt = (u8 *)base_virt + off,
+			.iova = base_iova + off,
+			.size = vcp_mem_sizes[i],
+		};
+		off += vcp_mem_sizes[i];
+	}
+	off = PAGE_ALIGN(off);
+
+	for (i = MTK_VCP_MEM_VDEC_PROP; i < MTK_VCP_MEM_MAX; i++) {
+		vcp->mem[i] = (struct vcp_mem_region) {
+			.virt = (u8 *)base_virt + off,
+			.iova = base_iova + off,
+			.size = vcp_mem_sizes[i],
+		};
+		off += PAGE_ALIGN(vcp_mem_sizes[i]);
+	}
+
+	dev_info(vcp->dev, "VCP shared IOVA range %pad + 0x%zx (VDEC SHM %pad)\n",
+		 &vcp->dram_iova_base, vcp->dram_iova_size,
+		 &vcp->mem[MTK_VCP_MEM_VDEC].iova);
+	return 0;
+}
+
+static void mtk_vcp_free_shared_mem(struct mtk_vcp *vcp)
+{
+	if (vcp->dram_virt_base) {
+		dma_free_coherent(vcp->dev, vcp->dram_iova_size,
+				  vcp->dram_virt_base, vcp->dram_iova_base);
+		vcp->dram_virt_base = NULL;
+	}
+	memset(vcp->mem, 0, sizeof(vcp->mem));
+}
+
+static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
+{
+	struct arm_smccc_res res;
+	unsigned long timeout;
+	int ret, i;
+
+	mtk_vcp_mmup_clk_enable(vcp);
+
+	ret = pm_runtime_resume_and_get(vcp->dev);
+	if (ret < 0) {
+		dev_err(vcp->dev, "pm_runtime_resume_and_get failed: %d\n", ret);
+		mtk_vcp_mmup_clk_disable(vcp);
+		return ret;
+	}
+
+	/* Enable MMuP DEVAPC access */
+	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_MMUP_CONTROL, 1,
+		      0, 0, 0, 0, 0, 0, &res);
+
+	/* Program shared DRAM window for VCP MPU setup */
+	writel(mtk_vcp_pack_iova(vcp->dram_iova_base),
+	       vcp->cfg_core0 + VCP_DRAM_RESV_ADDR_REG);
+	writel((u32)vcp->dram_iova_size,
+	       vcp->cfg_core0 + VCP_DRAM_RESV_SIZE_REG);
+
+	mtk_vcp_mmup_clk_enable(vcp);
+
+	vcp->ready = false;
+	vcp->mmdvfs_ready = false;
+	reinit_completion(&vcp->ready_comp);
+
+	for (i = 0; i < VCP_MBOX_COUNT; i++)
+		enable_irq(vcp->mbox[i].irq);
+	if (vcp->wdt_irq > 0)
+		enable_irq(vcp->wdt_irq);
+
+	/* Release VCP RV55 core from reset (cold boot) */
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_RELEASE,
+		      1, 0, 0, 0, 0, 0, &res);
+	dsb(sy);
+
+	timeout = wait_for_completion_timeout(&vcp->ready_comp,
+					      msecs_to_jiffies(3000));
+	if (!timeout) {
+		dev_err(vcp->dev,
+			"VCP boot timeout! rstn_clr=0x%x status=0x%x pc=0x%x h0=0x%x h1=0x%x smc=%lu\n",
+			readl(vcp->cfg_core0 + VCP_CORE0_SW_RSTN_CLR),
+			readl(vcp->cfg_core0 + VCP_CORE0_STATUS),
+			readl(vcp->cfg_core0 + VCP_CORE0_MON_PC),
+			readl(vcp->cfg_core0 + VCP_GPR_C0_H0_REBOOT),
+			readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT),
+			res.a0);
+		ret = -ETIMEDOUT;
+		goto err_shutdown;
+	}
+
+	vcp->generation++;
+	mtk_vcp_mmdvfs_init(vcp);
+	return 0;
+
+err_shutdown:
+	if (vcp->wdt_irq > 0)
+		disable_irq(vcp->wdt_irq);
+	for (i = 0; i < VCP_MBOX_COUNT; i++)
+		disable_irq(vcp->mbox[i].irq);
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_SET,
+		      0, 0, 0, 0, 0, 0, &res);
+	dsb(sy);
+	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_MMUP_CONTROL, 0,
+		      0, 0, 0, 0, 0, 0, &res);
+	pm_runtime_put_sync(vcp->dev);
+	mtk_vcp_mmup_clk_disable(vcp);
+	return ret;
+}
+
+static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
+{
+	struct arm_smccc_res res;
+	int i;
+
+	vcp->ready = false;
+	vcp->mmdvfs_ready = false;
+
+	if (vcp->wdt_irq > 0)
+		disable_irq(vcp->wdt_irq);
+	for (i = 0; i < VCP_MBOX_COUNT; i++)
+		disable_irq(vcp->mbox[i].irq);
+
+	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_SET,
+		      1, 0, 0, 0, 0, 0, &res);
+	dsb(sy);
+	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_MMUP_CONTROL, 0,
+		      0, 0, 0, 0, 0, 0, &res);
+
+	pm_runtime_put_sync(vcp->dev);
+	mtk_vcp_mmup_clk_disable(vcp);
+}
+
+int mtk_vcp_power_get(struct mtk_vcp *vcp)
+{
+	int ret = 0;
+
+	if (!vcp)
+		return -ENODEV;
+
+	mutex_lock(&vcp->power_lock);
+	if (vcp->power_refcnt == 0) {
+		ret = mtk_vcp_boot_locked(vcp);
+		if (ret) {
+			mutex_unlock(&vcp->power_lock);
+			return ret;
+		}
+	}
+	vcp->power_refcnt++;
+	mutex_unlock(&vcp->power_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_power_get);
+
+void mtk_vcp_power_put(struct mtk_vcp *vcp)
+{
+	if (!vcp)
+		return;
+
+	mutex_lock(&vcp->power_lock);
+	if (WARN_ON(!vcp->power_refcnt)) {
+		mutex_unlock(&vcp->power_lock);
+		return;
+	}
+	if (--vcp->power_refcnt == 0)
+		mtk_vcp_shutdown_locked(vcp);
+	mutex_unlock(&vcp->power_lock);
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_power_put);
+
+bool mtk_vcp_is_ready(struct mtk_vcp *vcp)
+{
+	return vcp && vcp->ready;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_is_ready);
+
+unsigned int mtk_vcp_get_generation(struct mtk_vcp *vcp)
+{
+	return vcp ? vcp->generation : 0;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_generation);
+
+struct device *mtk_vcp_get_dma_dev(struct mtk_vcp *vcp)
+{
+	return vcp ? vcp->dev : NULL;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_dma_dev);
+
+void *mtk_vcp_get_mem_virt(struct mtk_vcp *vcp, enum mtk_vcp_mem_id id)
+{
+	if (!vcp || id >= MTK_VCP_MEM_MAX)
+		return NULL;
+	return vcp->mem[id].virt;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_mem_virt);
+
+dma_addr_t mtk_vcp_get_mem_iova(struct mtk_vcp *vcp, enum mtk_vcp_mem_id id)
+{
+	if (!vcp || id >= MTK_VCP_MEM_MAX)
+		return 0;
+	return vcp->mem[id].iova;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_mem_iova);
+
+size_t mtk_vcp_get_mem_size(struct mtk_vcp *vcp, enum mtk_vcp_mem_id id)
+{
+	if (!vcp || id >= MTK_VCP_MEM_MAX)
+		return 0;
+	return vcp->mem[id].size;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_mem_size);
+
+int mtk_vcp_register_vdec_rx(struct mtk_vcp *vcp, mtk_vcp_ipi_cb_t cb, void *priv)
+{
+	unsigned long flags;
+
+	if (!vcp)
+		return -ENODEV;
+
+	spin_lock_irqsave(&vcp->rx_lock, flags);
+	vcp->vdec_rx_cb = cb;
+	vcp->vdec_rx_priv = priv;
+	spin_unlock_irqrestore(&vcp->rx_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_register_vdec_rx);
+
+void mtk_vcp_unregister_vdec_rx(struct mtk_vcp *vcp)
+{
+	unsigned long flags;
+
+	if (!vcp)
+		return;
+
+	spin_lock_irqsave(&vcp->rx_lock, flags);
+	vcp->vdec_rx_cb = NULL;
+	vcp->vdec_rx_priv = NULL;
+	spin_unlock_irqrestore(&vcp->rx_lock, flags);
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_unregister_vdec_rx);
+
+int mtk_vcp_send_vdec_ipi(struct mtk_vcp *vcp, const void *data, size_t len,
+			  unsigned int timeout_ms)
+{
+	if (!vcp || !vcp->ready)
+		return -ENODEV;
+
+	return mtk_vcp_mbox_send(vcp, 0, VCP_MBOX0_VDEC_TX_SLOT,
+				 VCP_MBOX0_VDEC_TX_PIN, data, len,
+				 VCP_MBOX0_VDEC_TX_WORDS, timeout_ms);
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_send_vdec_ipi);
+
+static int mtk_vcp_hwv_vdec_sel(struct mtk_vcp *vcp, bool enable)
+{
+	u32 val;
+	int ret;
+
+	if (!vcp->hwv)
+		return 0;
+
+	regmap_write(vcp->hwv, enable ? HWV_CG_23_SET : HWV_CG_23_CLR,
+		     HWV_VDEC_SEL_BIT);
+	ret = regmap_read_poll_timeout_atomic(vcp->hwv, HWV_CG_23_DONE, val,
+					      val & HWV_VDEC_SEL_BIT, 5, 30000);
+	if (ret)
+		dev_warn(vcp->dev, "HWV vdec_sel %s timeout (done=0x%x)\n",
+			 enable ? "enable" : "disable", val);
+	return ret;
+}
+
+int mtk_vcp_vdec_clk_enable(struct mtk_vcp *vcp, bool enable)
+{
+	void *mem;
+	u32 val;
+	int ret = 0;
+
+	if (!vcp)
+		return -ENODEV;
+
+	mutex_lock(&vcp->vdec_clk_lock);
+	mem = vcp->mem[MTK_VCP_MEM_MMDVFS].virt;
+
+	if (enable) {
+		if (vcp->vdec_clk_refcnt++ == 0) {
+			if (mem && vcp->mmdvfs_ready) {
+				val = mmdvfs_read32(mem, MMDVFS_MEM_CLKMUX_ENABLE);
+				mmdvfs_write32(mem, MMDVFS_MEM_CLKMUX_ENABLE,
+					       val | BIT(MMDVFS_VDEC_MUX_IDX));
+				/* Make mux mask visible to VCP before IPI. */
+				wmb();
+				mtk_vcp_mmdvfs_ipi_send(vcp, MMDVFS_FUNC_CLKMUX_ENABLE,
+							MMDVFS_VDEC_MUX_IDX, 1);
+			}
+			ret = mtk_vcp_hwv_vdec_sel(vcp, true);
+		}
+	} else {
+		if (vcp->vdec_clk_refcnt && --vcp->vdec_clk_refcnt == 0) {
+			mtk_vcp_hwv_vdec_sel(vcp, false);
+			if (mem && vcp->mmdvfs_ready) {
+				val = mmdvfs_read32(mem, MMDVFS_MEM_CLKMUX_ENABLE);
+				mmdvfs_write32(mem, MMDVFS_MEM_CLKMUX_ENABLE,
+					       val & ~BIT(MMDVFS_VDEC_MUX_IDX));
+				/* Make mux mask visible to VCP before IPI. */
+				wmb();
+				mtk_vcp_mmdvfs_ipi_send(vcp, MMDVFS_FUNC_CLKMUX_ENABLE,
+							MMDVFS_VDEC_MUX_IDX, 0);
+			}
+		}
+	}
+
+	mutex_unlock(&vcp->vdec_clk_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_vdec_clk_enable);
+
+struct mtk_vcp *mtk_vcp_get_by_phandle(struct device *dev, const char *prop)
+{
+	struct device_node *np;
+	struct platform_device *pdev;
+	struct mtk_vcp *vcp;
+
+	np = of_parse_phandle(dev->of_node, prop, 0);
+	if (!np)
+		return ERR_PTR(-ENODEV);
+
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	vcp = platform_get_drvdata(pdev);
+	if (!vcp) {
+		put_device(&pdev->dev);
+		return ERR_PTR(-EPROBE_DEFER);
+	}
+
+	return vcp;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_get_by_phandle);
+
+void mtk_vcp_put_handle(struct mtk_vcp *vcp)
+{
+	if (vcp)
+		put_device(vcp->dev);
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_put_handle);
+
+/* Diagnostic sysfs attribute to test VCP boot/shutdown standalone. */
+static ssize_t power_state_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct mtk_vcp *vcp = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "ready=%d mmdvfs=%d refcnt=%u gen=%u\n",
+			  vcp->ready, vcp->mmdvfs_ready,
+			  vcp->power_refcnt, vcp->generation);
+}
+
+static ssize_t power_state_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct mtk_vcp *vcp = dev_get_drvdata(dev);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	if (on) {
+		ret = mtk_vcp_power_get(vcp);
+		if (ret)
+			return ret;
+	} else {
+		mtk_vcp_power_put(vcp);
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(power_state);
+
+static int mtk_vcp_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct mtk_vcp *vcp;
+	int i, ret;
+
+	vcp = devm_kzalloc(dev, sizeof(*vcp), GFP_KERNEL);
+	if (!vcp)
+		return -ENOMEM;
+
+	vcp->dev = dev;
+	mutex_init(&vcp->power_lock);
+	mutex_init(&vcp->vdec_clk_lock);
+	mutex_init(&vcp->mmdvfs_lock);
+	spin_lock_init(&vcp->rx_lock);
+	init_completion(&vcp->ready_comp);
+
+	vcp->sram = devm_platform_ioremap_resource_byname(pdev, "sram");
+	if (IS_ERR(vcp->sram))
+		return PTR_ERR(vcp->sram);
+
+	vcp->cfg = devm_platform_ioremap_resource_byname(pdev, "cfg");
+	if (IS_ERR(vcp->cfg))
+		return PTR_ERR(vcp->cfg);
+
+	vcp->cfg_core0 = devm_platform_ioremap_resource_byname(pdev, "cfg_core0");
+	if (IS_ERR(vcp->cfg_core0))
+		return PTR_ERR(vcp->cfg_core0);
+
+	vcp->topckgen = syscon_regmap_lookup_by_phandle(dev->of_node,
+							"mediatek,topckgen");
+	if (IS_ERR(vcp->topckgen))
+		return dev_err_probe(dev, PTR_ERR(vcp->topckgen),
+				     "failed to get topckgen regmap\n");
+
+	vcp->hwv = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,hwv");
+	if (IS_ERR(vcp->hwv))
+		return dev_err_probe(dev, PTR_ERR(vcp->hwv),
+				     "failed to get hwv regmap\n");
+
+	of_property_read_u32(dev->of_node, "mediatek,vcp-sram-size", &vcp->tcm_size);
+	if (!vcp->tcm_size)
+		vcp->tcm_size = 0x40000;
+
+	for (i = 0; i < VCP_MBOX_COUNT; i++) {
+		char name[20];
+
+		mutex_init(&vcp->mbox[i].tx_lock);
+
+		snprintf(name, sizeof(name), "mbox%d_base", i);
+		vcp->mbox[i].base = devm_platform_ioremap_resource_byname(pdev, name);
+		if (IS_ERR(vcp->mbox[i].base))
+			return PTR_ERR(vcp->mbox[i].base);
+
+		snprintf(name, sizeof(name), "mbox%d_set", i);
+		vcp->mbox[i].set = devm_platform_ioremap_resource_byname(pdev, name);
+		if (IS_ERR(vcp->mbox[i].set))
+			return PTR_ERR(vcp->mbox[i].set);
+
+		snprintf(name, sizeof(name), "mbox%d_clr", i);
+		vcp->mbox[i].clr = devm_platform_ioremap_resource_byname(pdev, name);
+		if (IS_ERR(vcp->mbox[i].clr))
+			return PTR_ERR(vcp->mbox[i].clr);
+
+		snprintf(name, sizeof(name), "mbox%d", i);
+		vcp->mbox[i].irq = platform_get_irq_byname(pdev, name);
+		if (vcp->mbox[i].irq < 0)
+			return vcp->mbox[i].irq;
+
+		ret = devm_request_irq(dev, vcp->mbox[i].irq,
+				       i == 0 ? mtk_vcp_mbox0_isr : mtk_vcp_mbox1_isr,
+				       IRQF_NO_AUTOEN,
+				       i == 0 ? "vcp-mbox0" : "vcp-mbox1",
+				       vcp);
+		if (ret)
+			return ret;
+	}
+
+	vcp->wdt_irq = platform_get_irq_byname_optional(pdev, "wdt");
+	if (vcp->wdt_irq > 0) {
+		ret = devm_request_irq(dev, vcp->wdt_irq, mtk_vcp_wdt_isr,
+				       IRQF_NO_AUTOEN, "vcp-wdt", vcp);
+		if (ret)
+			return ret;
+	}
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+	if (ret)
+		return ret;
+
+	ret = mtk_vcp_alloc_shared_mem(vcp);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to allocate VCP shared DRAM\n");
+
+	pm_runtime_enable(dev);
+	platform_set_drvdata(pdev, vcp);
+
+	ret = device_create_file(dev, &dev_attr_power_state);
+	if (ret)
+		dev_warn(dev, "failed to create power_state sysfs attr: %d\n", ret);
+
+	return 0;
+}
+
+static void mtk_vcp_remove(struct platform_device *pdev)
+{
+	struct mtk_vcp *vcp = platform_get_drvdata(pdev);
+
+	device_remove_file(&pdev->dev, &dev_attr_power_state);
+
+	mutex_lock(&vcp->power_lock);
+	if (vcp->power_refcnt) {
+		vcp->power_refcnt = 0;
+		mtk_vcp_shutdown_locked(vcp);
+	}
+	mutex_unlock(&vcp->power_lock);
+
+	pm_runtime_disable(&pdev->dev);
+	mtk_vcp_free_shared_mem(vcp);
+}
+
+static const struct of_device_id mtk_vcp_of_match[] = {
+	{ .compatible = "mediatek,mt6897-vcp" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, mtk_vcp_of_match);
+
+static struct platform_driver mtk_vcp_driver = {
+	.probe = mtk_vcp_probe,
+	.remove = mtk_vcp_remove,
+	.driver = {
+		.name = "mtk-vcp",
+		.of_match_table = mtk_vcp_of_match,
+	},
+};
+module_platform_driver(mtk_vcp_driver);
+
+MODULE_DESCRIPTION("MediaTek MT6897 Video Co-Processor (VCP) driver");
+MODULE_LICENSE("GPL");
