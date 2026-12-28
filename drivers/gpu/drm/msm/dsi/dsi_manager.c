@@ -660,6 +660,11 @@ bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi)
 	return !IS_BONDED_DSI() || (other_dsi && other_dsi->host->boot_stream);
 }
 
+bool msm_dsi_no_boot_splash(struct msm_dsi *msm_dsi)
+{
+	return msm_dsi && msm_dsi_host_no_boot_splash(msm_dsi->host);
+}
+
 /*
  * Whether a video mode display goes from @old to @new between two frames,
  * keeping its link clocks: msm_dsi_host_can_set_refresh() on every link.

@@ -234,6 +234,23 @@ properties:
     description:
       VDDA regulator
 
+  qcom,no-boot-splash:
+    type: boolean
+    description:
+      Skip bootloader splash takeover on this DSI controller so command-mode
+      panels initialize on a freshly reset link. When set, the display driver
+      also selects the command-mode TE/vsync source before tearcheck is
+      enabled and requires an active DSI video boot stream for boot display
+      takeover.
+
+  qcom,cmd-dma-link-reset:
+    type: boolean
+    description:
+      Allow bounded command DMA completion polling, skipping redundant
+      link_clk_set_rate() calls while already powered, and a single full DSI
+      PHY and host link reset per power-on cycle when a command-mode DMA
+      transfer times out on an independent DSI link.
+
 required:
   - compatible
   - reg

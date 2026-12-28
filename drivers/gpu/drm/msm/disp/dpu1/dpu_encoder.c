@@ -1406,6 +1406,24 @@ static void dpu_encoder_virt_atomic_mode_set(struct drm_encoder *drm_enc,
 	}
 }
 
+static bool dpu_encoder_early_vsync_source(struct dpu_encoder_virt *dpu_enc)
+{
+	struct msm_drm_private *priv;
+	int index;
+
+	if (!dpu_enc->disp_info.is_cmd_mode ||
+	    dpu_enc->disp_info.intf_type != INTF_DSI)
+		return false;
+
+	priv = dpu_enc->base.dev->dev_private;
+	index = dpu_enc->disp_info.h_tile_instance[0];
+	if (index < 0 || index >= MSM_DSI_CONTROLLER_COUNT ||
+	    !priv->kms->dsi[index])
+		return false;
+
+	return msm_dsi_no_boot_splash(priv->kms->dsi[index]);
+}
+
 static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc = NULL;
@@ -1429,7 +1447,8 @@ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
 		dpu_enc->cur_master->hw_mdptop->ops.intf_audio_select(
 			dpu_enc->cur_master->hw_mdptop);
 
-	if (dpu_enc->disp_info.is_cmd_mode)
+	if (dpu_enc->disp_info.is_cmd_mode &&
+	    !dpu_encoder_early_vsync_source(dpu_enc))
 		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
 
 	if (dpu_enc->disp_info.intf_type == INTF_DSI &&
@@ -1455,6 +1474,10 @@ void dpu_encoder_virt_runtime_resume(struct drm_encoder *drm_enc)
 
 	if (!dpu_enc->enabled)
 		goto out;
+
+	/* Select the TE source before restore() enables tearcheck. */
+	if (dpu_encoder_early_vsync_source(dpu_enc) && dpu_enc->cur_master)
+		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
 
 	if (dpu_enc->cur_slave && dpu_enc->cur_slave->ops.restore)
 		dpu_enc->cur_slave->ops.restore(dpu_enc->cur_slave);
@@ -1491,6 +1514,10 @@ static void dpu_encoder_virt_atomic_enable(struct drm_encoder *drm_enc,
 
 	trace_dpu_enc_enable(DRMID(drm_enc), cur_mode->hdisplay,
 			     cur_mode->vdisplay);
+
+	/* Select the TE source before enable() enables tearcheck. */
+	if (dpu_encoder_early_vsync_source(dpu_enc) && dpu_enc->cur_master)
+		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
 
 	/* always enable slave encoder before master */
 	if (dpu_enc->cur_slave && dpu_enc->cur_slave->ops.enable)
