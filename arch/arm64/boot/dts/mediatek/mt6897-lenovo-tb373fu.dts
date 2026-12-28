@@ -145,6 +145,20 @@
 		wakeup-source;
 	};
 
+	flash-led-controller {
+		compatible = "ocs,ocp8110";
+		flash-gpios = <&pio 119 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&pio 120 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&flash_pins>;
+
+		flash_led: led {
+			function = LED_FUNCTION_FLASH;
+			color = <LED_COLOR_ID_WHITE>;
+			flash-max-timeout-us = <300000>;
+		};
+	};
+
 	/* Folio cover Hall sensor (hall_1 on GPIO1; hall_2 on GPIO26 is pogo dock detect). */
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -667,6 +681,14 @@
 				 <PINMUX_GPIO230__FUNC_GPIO230>;
 			input-enable;
 			bias-pull-down;
+		};
+	};
+
+	flash_pins: flash-pins {
+		pins {
+			pinmux = <PINMUX_GPIO119__FUNC_GPIO119>,
+				 <PINMUX_GPIO120__FUNC_GPIO120>;
+			output-low;
 		};
 	};
 
