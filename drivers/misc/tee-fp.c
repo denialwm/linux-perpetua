@@ -13,7 +13,9 @@
  * they run while the sensor is powered.
  */
 #include <linux/atomic.h>
+#include <linux/capability.h>
 #include <linux/clk.h>
+#include <linux/cred.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/tee_fp.h>
@@ -148,6 +150,9 @@ static int tee_fp_open(struct inode *inode, struct file *file)
 	struct tee_fp *fp = container_of(file->private_data,
 					   struct tee_fp, misc);
 	int ret = 0;
+
+	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID) && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
 
 	mutex_lock(&fp->lock);
 	if (fp->removed) {
