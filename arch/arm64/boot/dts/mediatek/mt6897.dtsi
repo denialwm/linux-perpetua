@@ -1362,9 +1362,58 @@
 			#iommu-cells = <1>;
 		};
 
+		smi_sysram_common: smi@1e80b000 {
+			compatible = "mediatek,mt6897-smi-common-sysram";
+			reg = <0 0x1e80b000 0 0x1000>;
+			mediatek,smi-suppliers = <&mmsram_smi_2x1_sub_comm3>,
+						 <&mmsram_smi_2x1_sub_comm4>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
+		};
+
+		smi_mdp_2x1_subcommon: smi@1e80c000 {
+			compatible = "mediatek,mt6897-smi-sub-common-mdp";
+			reg = <0 0x1e80c000 0 0x1000>;
+			mediatek,smi = <&smi_mdp_common>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
+		};
+
+		mmsram_smi_2x1_sub_comm3: smi@1e80d000 {
+			compatible = "mediatek,mt6897-smi-sub-common-infra";
+			reg = <0 0x1e80d000 0 0x1000>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
+		};
+
+		mmsram_smi_2x1_sub_comm4: smi@1e80e000 {
+			compatible = "mediatek,mt6897-smi-sub-common-infra";
+			reg = <0 0x1e80e000 0 0x1000>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
+		};
+
 		smi_mdp_common: smi@1e80f000 {
 			compatible = "mediatek,mt6897-smi-common-mdp";
 			reg = <0 0x1e80f000 0 0x1000>;
+			mediatek,smi-suppliers = <&mdp_ssc4_smi_2x1_sub_comm>,
+						 <&mdp_ssc5_smi_2x1_sub_comm>;
 			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
 				 <&mminfra_config CLK_MMINFRA_GCE_M>,
 				 <&mminfra_config CLK_MMINFRA_SMI>,
@@ -1382,6 +1431,28 @@
 			mediatek,larbs = <&smi_larb4>;
 			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
 			#iommu-cells = <1>;
+		};
+
+		mdp_ssc4_smi_2x1_sub_comm: smi@1e817000 {
+			compatible = "mediatek,mt6897-smi-sub-common-infra";
+			reg = <0 0x1e817000 0 0x1000>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
+		};
+
+		mdp_ssc5_smi_2x1_sub_comm: smi@1e818000 {
+			compatible = "mediatek,mt6897-smi-sub-common-infra";
+			reg = <0 0x1e818000 0 0x1000>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_M>,
+				 <&mminfra_config CLK_MMINFRA_SMI>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&hwv_pm MT6897_POWER_DOMAIN_MM_INFRA>;
 		};
 
 		vcp: vcp@1ea00000 {
@@ -1403,6 +1474,9 @@
 				     <GIC_SPI 860 IRQ_TYPE_LEVEL_HIGH 0>;
 			interrupt-names = "wdt", "mbox0", "mbox1";
 			iommus = <&mdp_iommu 0x50560>;
+			mediatek,smi = <&mmsram_smi_2x1_sub_comm4>,
+				       <&smi_mdp_2x1_subcommon>,
+				       <&smi_sysram_common>;
 			power-domains = <&spm MT6897_POWER_DOMAIN_MM_PROC_DORMANT>;
 			mediatek,topckgen = <&topckgen>;
 			mediatek,hwv = <&hwv>;
