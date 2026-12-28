@@ -217,14 +217,16 @@
 		xiaomi,charge-pump = <&charge_pump>;
 
 		/*
-		 * Conservative stock-matched PMIH0108 buck budgets for the
-		 * 6330 mAh single-cell ATL Si-C pack (normal FV <= 4.50 V).
+		 * PMIH0108 buck budgets for the 6330 mAh single-cell ATL Si-C
+		 * pack (normal FV <= 4.50 V): 9 V USB-PD up to 2.5 A / 4.0 A
+		 * FCC (~22 W, with SC8585 2:1 PPS direct charging available
+		 * when pps_direct=1) and 6-step thermal current throttling.
 		 */
 		xiaomi,wall-input-limit-microamp = <1600000>;
-		xiaomi,pd-9v-input-limit-microamp = <1600000>;
-		xiaomi,pd-9v-charge-current-microamp = <3000000>;
+		xiaomi,pd-9v-input-limit-microamp = <2500000>;
+		xiaomi,pd-9v-charge-current-microamp = <4000000>;
 		xiaomi,max-charge-voltage-microvolt = <4500000>;
-		xiaomi,input-current-limits-microamp = <1500000 1100000 750000 500000 0>;
+		xiaomi,input-current-limits-microamp = <2000000 1500000 1100000 750000 500000 0>;
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -2448,12 +2450,12 @@
 		cooling-maps {
 			map0 {
 				trip = <&charger_warm>;
-				cooling-device = <&pmic_glink 0 4>;
+				cooling-device = <&pmic_glink 0 5>;
 			};
 
 			map1 {
 				trip = <&charger_hot>;
-				cooling-device = <&pmic_glink 5 5>;
+				cooling-device = <&pmic_glink 6 6>;
 			};
 		};
 	};
@@ -2486,12 +2488,12 @@
 		cooling-maps {
 			map0 {
 				trip = <&conn_alert>;
-				cooling-device = <&pmic_glink 0 4>;
+				cooling-device = <&pmic_glink 0 5>;
 			};
 
 			map1 {
 				trip = <&conn_cut>;
-				cooling-device = <&pmic_glink 5 5>;
+				cooling-device = <&pmic_glink 6 6>;
 			};
 		};
 	};

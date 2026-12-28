@@ -2,16 +2,21 @@
 /*
  * Xiaomi MCA PMIC GLINK charger driver for SM8850 (kaanapali) SoCCP firmware.
  *
- * Implements Phase 2A safe buck fast charging over Qualcomm PMIH0108 via the
- * Xiaomi MCA fixed-size RPC protocol on GLINK owner 0x800a:
- *   - 9 V USB-PD Fixed PDO negotiation (14-20 W buck) after verifying SC8585
- *     VUSB_OVP >= 14 V and OVPGATE status
+ * Implements fast charging over Qualcomm PMIH0108 (buck) and Southchip SC8585
+ * (2:1 switched-capacitor charge pump) via the Xiaomi MCA fixed-size RPC
+ * protocol on GLINK owner 0x800a:
+ *   - 9 V USB-PD Fixed PDO buck negotiation (up to 2.5-3.0 A / ~22-27 W)
+ *     gated by SC8585 VUSB_OVP >= 14 V, OVPGATE, JEITA, thermals, and AICL
+ *   - Standard USB-PD PPS + SC8585 2:1 direct charge pump (no proprietary
+ *     handshake, gated by pps_direct module param) with closed-loop 300 ms
+ *     voltage/current servo, die/battery/adapter thermal guards, and clean
+ *     CV-taper handoff back to buck charging
  *   - 5 V DCP / CDP / Type-C / USB_FLOAT wall charging; PC SDP strictly held
  *     at 5 V / 500 mA to preserve USB ECM / gadget connectivity
  *   - Strict Si-C battery JEITA envelope (FV <= 4500 mV, 4060 mV at 48-55 C,
- *     cut < 0 C or > 55 C, 4540 mV SW VBAT OVP kill, 432 mA normal ITERM)
+ *     cut < 0 C or >= 55 C, 4540 mV SW VBAT OVP kill, 432 mA normal ITERM)
  *   - Fuel-gauge power_supply extension exposing charge_behaviour (bypass
- *     charging via inhibit-charge and force-discharge) and charge thresholds
+ *     charging with 15% safety floor and force-discharge) and charge limits
  *   - Thermal cooling device and OTG boost (notif 3) OVPGATE coordination
  */
 
@@ -24,6 +29,7 @@
 #include <linux/device.h>
 #include <linux/devm-helpers.h>
 #include <linux/jiffies.h>
+#include <linux/math.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -60,6 +66,7 @@
 #define MCA_PROP_OTG_GATE_EN_STATUS	0x0200e
 #define MCA_PROP_BOOST_SOURCE		0x02010
 #define MCA_PROP_CID_CONFIG		0x02011
+#define MCA_PROP_AICL_ENABLE		0x02014
 #define MCA_PROP_INPUT_SUSPEND		0x0201b
 #define MCA_PROP_CP_PRESENT		0x0201c
 #define MCA_PROP_PACK_VBAT		0x02026
@@ -75,14 +82,18 @@
 #define MCA_PROP_BUS_CURR		0x20004
 #define MCA_PROP_USB_REAL_TYPE		0x2000c
 #define MCA_PROP_USBIN_COLLAPSE		0x2000e
+#define MCA_USBIN_COLLAPSE_BIT		BIT(1)
 
 /* USB-PD / PPS properties */
 #define MCA_PROP_PDOS			0x21014
 #define MCA_PROP_PPS_MAX_CUR		0x21016
 #define MCA_PROP_TYPEC_MODE		0x21018
 #define MCA_PROP_TYPEC_CC_ORIENT	0x21019
+#define MCA_PROP_SELECT_PPS_PDO		0x2101a
 #define MCA_PROP_SET_FIXED_PD_VOLT	0x2101b
+#define MCA_PROP_PPS_STATUS		0x2101c
 #define MCA_PROP_OTG_PLUGIN_STATUS	0x21023
+#define MCA_PROP_PPS_PTF		0x21028
 
 /* Asynchronous notification IDs (hdr.type == PMIC_GLINK_NOTIFY) */
 #define MCA_NOTIF_USB_STATE		0
@@ -129,11 +140,49 @@
 #define MCA_NORMAL_ITERM_MA		432U
 
 #define MCA_DEFAULT_WALL_ICL_MA		1600U
-#define MCA_DEFAULT_PD_9V_ICL_MA	1600U
-#define MCA_DEFAULT_PD_9V_FCC_MA	3000U
+#define MCA_DEFAULT_PD_9V_ICL_MA	2500U
+#define MCA_DEFAULT_PD_9V_FCC_MA	4000U
 #define MCA_HARD_MAX_WALL_ICL_MA	2000U
-#define MCA_HARD_MAX_PD_9V_ICL_MA	2500U
+#define MCA_HARD_MAX_PD_9V_ICL_MA	3000U
 #define MCA_HARD_MAX_FCC_MA		4000U
+
+/* Standard USB-PD PPS 2:1 direct-charge safety envelope */
+#define MCA_PPS_DEFAULT_MAX_IBUS_MA	4500U
+#define MCA_PPS_HARD_MAX_IBUS_MA	5000U
+#define MCA_PPS_HARD_MIN_IBUS_MA	1500U
+#define MCA_PPS_APDO_MIN_COVER_MV	6000U
+#define MCA_PPS_APDO_MAX_COVER_MV	9600U
+#define MCA_PPS_APDO_MIN_CURR_MA	2000U
+#define MCA_PPS_MAX_REQ_MV		10800U
+#define MCA_PPS_MIN_REQ_MV		6400U
+#define MCA_PPS_HARD_VBUS_MAX_MV	11300U
+#define MCA_PPS_HARD_VBUS_MIN_MV	6000U
+#define MCA_PPS_HARD_IBUS_KILL_MA	5200
+#define MCA_PPS_HARD_VBAT_KILL_MV	4520
+#define MCA_PPS_START_VBAT_MIN_MV	3200
+#define MCA_PPS_START_VBAT_MAX_MV	4420
+#define MCA_PPS_START_MAX_SOC		90
+#define MCA_PPS_TAPER_VBAT_MV		4480
+#define MCA_PPS_TAPER_IBAT_MA		1500
+#define MCA_PPS_TAPER_IBUS_MA		800
+#define MCA_PPS_TAPER_TICKS		5
+#define MCA_PPS_LOW_IBUS_MA		300
+#define MCA_PPS_LOW_IBUS_TICKS		10
+#define MCA_PPS_TDIE_START_MAX_DECIC	750
+#define MCA_PPS_TDIE_DERATE_DECIC	700
+#define MCA_PPS_TDIE_CUTOFF_DECIC	850
+#define MCA_PPS_OPEN_PATH_IBUS_MA	500
+#define MCA_PPS_POLL_MS			300
+#define MCA_PPS_KEEPALIVE_MS		4000
+#define MCA_PPS_FSW_START_KHZ		480
+#define MCA_PPS_FSW_LOW_KHZ		360
+#define MCA_PPS_FSW_HIGH_KHZ		720
+#define MCA_PPS_PTF_WARNING		2U
+#define MCA_PPS_PTF_OVERTEMP		3U
+
+#define MCA_AICL_9V_MIN_VBUS_MV		8200U
+#define MCA_AICL_5V_MIN_VBUS_MV		4500U
+#define MCA_AICL_STEP_MA		200U
 
 #define MCA_MIN_SC8585_VUSB_OVP_MV	14000U
 #define MCA_PD_9V_VERIFY_MIN_MV		7500U
@@ -164,12 +213,22 @@ MODULE_PARM_DESC(enable_pd_9v,
 static unsigned int pd_9v_max_ma;
 module_param(pd_9v_max_ma, uint, 0644);
 MODULE_PARM_DESC(pd_9v_max_ma,
-		 "Override 9 V PD input current limit in mA (0 = DT default 1600 mA, max 2500 mA)");
+		 "Override 9 V PD input current limit in mA (0 = DT default 2500 mA, max 3000 mA)");
 
 static unsigned int pd_9v_fcc_ma;
 module_param(pd_9v_fcc_ma, uint, 0644);
 MODULE_PARM_DESC(pd_9v_fcc_ma,
-		 "Override 9 V PD fast-charge current in mA (0 = DT default 3000 mA, max 4000 mA)");
+		 "Override 9 V PD fast-charge current in mA (0 = DT default 4000 mA, max 4000 mA)");
+
+static bool pps_direct;
+module_param(pps_direct, bool, 0644);
+MODULE_PARM_DESC(pps_direct,
+		 "Enable standard USB-PD PPS + SC8585 2:1 direct charge pump (default: false)");
+
+static unsigned int pps_max_ibus_ma = MCA_PPS_DEFAULT_MAX_IBUS_MA;
+module_param(pps_max_ibus_ma, uint, 0644);
+MODULE_PARM_DESC(pps_max_ibus_ma,
+		 "Maximum SC8585 2:1 PPS input current in mA (1500..5000 mA, default: 4500 mA)");
 
 static unsigned int charge_hold_floor = 15;
 module_param(charge_hold_floor, uint, 0444);
@@ -277,6 +336,7 @@ struct xiaomi_mca {
 	struct work_struct link_work;
 	struct work_struct notify_work;
 	struct delayed_work policy_work;
+	struct delayed_work pps_work;
 
 	/* DT configuration (immutable after probe). */
 	u32 wall_icl_ma;
@@ -307,6 +367,25 @@ struct xiaomi_mca {
 	bool pd_9v_active;
 	bool pd_9v_failed;
 	bool dry_run_pd9v_logged;
+	u32 aicl_icl_ma;
+
+	/* Standard USB-PD PPS 2:1 SC8585 direct-charge state (protected by lock). */
+	bool has_pps_apdo;
+	u32 pps_apdo_min_mv;
+	u32 pps_apdo_max_mv;
+	u32 pps_apdo_max_ma;
+	bool pps_active;
+	bool pps_failed;
+	bool pps_taper_done;
+	bool pps_cp_revert;
+	bool pps_ready_logged;
+	u32 pps_ptf;
+	u32 pps_req_mv;
+	u32 pps_req_ma;
+	unsigned int pps_fsw_khz;
+	unsigned int pps_taper_cnt;
+	unsigned int pps_low_ibus_cnt;
+	unsigned long pps_last_req_jiffies;
 
 	enum mca_jeita_zone jeita_zone;
 	bool warm_vbat_hold;
@@ -670,6 +749,22 @@ static void xiaomi_mca_reset_attach_state_locked(struct xiaomi_mca *mca)
 	mca->pd_9v_active = false;
 	mca->pd_9v_failed = false;
 	mca->dry_run_pd9v_logged = false;
+	mca->aicl_icl_ma = 0;
+	mca->has_pps_apdo = false;
+	mca->pps_apdo_min_mv = 0;
+	mca->pps_apdo_max_mv = 0;
+	mca->pps_apdo_max_ma = 0;
+	mca->pps_active = false;
+	mca->pps_failed = false;
+	mca->pps_taper_done = false;
+	mca->pps_cp_revert = false;
+	mca->pps_ready_logged = false;
+	mca->pps_ptf = 0;
+	mca->pps_req_mv = 0;
+	mca->pps_req_ma = 0;
+	mca->pps_fsw_khz = 0;
+	mca->pps_taper_cnt = 0;
+	mca->pps_low_ibus_cnt = 0;
 	mca->vbat_ovp_tripped = false;
 	mca->warm_vbat_hold = false;
 	mca->lpd_fault = false;
@@ -688,6 +783,7 @@ static int xiaomi_mca_read_pdos_locked(struct xiaomi_mca *mca, bool ack_notif)
 	struct mca_pdo raw[MCA_MAX_PDOS] = {};
 	unsigned int i, valid = 0;
 	u32 best_9v_ma = 0, best_5v_ma = 0;
+	u32 best_pps_min_mv = 0, best_pps_max_mv = 0, best_pps_ma = 0;
 	int ret;
 
 	if (ack_notif) {
@@ -724,6 +820,20 @@ static int xiaomi_mca_read_pdos_locked(struct xiaomi_mca *mca, bool ack_notif)
 				if (max_ma > best_5v_ma)
 					best_5v_ma = max_ma;
 			}
+		} else if (ptype == MCA_PDO_TYPE_PPS) {
+			if (min_mv <= MCA_PPS_APDO_MIN_COVER_MV &&
+			    max_mv >= MCA_PPS_APDO_MAX_COVER_MV &&
+			    max_ma >= MCA_PPS_APDO_MIN_CURR_MA) {
+				bool prefer = (max_ma > best_pps_ma) ||
+					      (max_ma == best_pps_ma &&
+					       best_pps_max_mv > 11500 &&
+					       max_mv <= 11500);
+				if (prefer) {
+					best_pps_min_mv = min_mv;
+					best_pps_max_mv = max_mv;
+					best_pps_ma = max_ma;
+				}
+			}
 		}
 	}
 
@@ -734,11 +844,22 @@ static int xiaomi_mca_read_pdos_locked(struct xiaomi_mca *mca, bool ack_notif)
 	mca->pd_5v_pdo_ma = best_5v_ma;
 	mca->pd_9v_failed = false;
 
+	mca->has_pps_apdo = (best_pps_ma > 0);
+	mca->pps_apdo_min_mv = best_pps_min_mv;
+	mca->pps_apdo_max_mv = best_pps_max_mv;
+	mca->pps_apdo_max_ma = best_pps_ma;
+	if (!mca->pps_active) {
+		mca->pps_failed = false;
+		mca->pps_ready_logged = false;
+	}
+
 	if (valid)
 		dev_info(mca->dev,
-			 "USB-PD source caps: %u PDOs (5V=%u mA, 9V=%s %u mA)\n",
+			 "USB-PD source caps: %u PDOs (5V=%u mA, 9V=%s %u mA, PPS=%s %u..%u mV %u mA)\n",
 			 valid, best_5v_ma,
-			 mca->has_pd_9v ? "yes" : "no", best_9v_ma);
+			 mca->has_pd_9v ? "yes" : "no", best_9v_ma,
+			 mca->has_pps_apdo ? "yes" : "no",
+			 best_pps_min_mv, best_pps_max_mv, best_pps_ma);
 
 	return 0;
 }
@@ -1206,6 +1327,12 @@ static int xiaomi_mca_apply_hw_locked(struct xiaomi_mca *mca,
 	 */
 	force_hw = !mca->applied_valid || mca->applied_dry_run;
 
+	if (force_hw) {
+		ret = xiaomi_mca_write_u8(mca, MCA_PROP_AICL_ENABLE, 1);
+		if (ret)
+			dev_dbg(mca->dev, "AICL enable write returned %d\n", ret);
+	}
+
 	/*
 	 * Safe actuation order:
 	 * - When suspending or disabling charge, apply disable writes first.
@@ -1308,6 +1435,642 @@ static bool xiaomi_mca_read_gauge_telemetry(struct xiaomi_mca *mca,
 	return ok;
 }
 
+static bool xiaomi_mca_is_active(struct xiaomi_mca *mca)
+{
+	unsigned long flags;
+	bool active;
+
+	spin_lock_irqsave(&mca->rx_lock, flags);
+	active = mca->service_up && !mca->detached && !mca->suspended;
+	spin_unlock_irqrestore(&mca->rx_lock, flags);
+	return active;
+}
+
+/*
+ * Send a standard USB-PD PPS Request over MCA_PROP_SELECT_PPS_PDO (0x2101a).
+ * Wire format verified against qcom_adsp_pd_protocol.ko:
+ *   bits [31:16] = voltage / 20 mV, bits [15:0] = current / 50 mA.
+ */
+static int xiaomi_mca_request_pps_pdo_locked(struct xiaomi_mca *mca,
+					     u32 volt_mv, u32 curr_ma)
+{
+	u32 packed;
+	int ret;
+
+	volt_mv = rounddown(volt_mv, 20U);
+	curr_ma = rounddown(curr_ma, 50U);
+	packed = ((volt_mv / 20U) << 16) | (curr_ma / 50U);
+
+	ret = xiaomi_mca_write_u32(mca, MCA_PROP_SELECT_PPS_PDO, packed);
+	if (!ret) {
+		mca->pps_req_mv = volt_mv;
+		mca->pps_req_ma = curr_ma;
+		mca->pps_last_req_jiffies = jiffies;
+	}
+	return ret;
+}
+
+static void xiaomi_mca_pps_stop_locked(struct xiaomi_mca *mca,
+				       const char *reason,
+				       bool mark_failed)
+{
+	bool was_active = mca->pps_active;
+	bool link_ok;
+	unsigned long flags;
+	u32 fallback_mv, raw_vbus = 0, vbus_mv = 0;
+	int i, ret;
+
+	cancel_delayed_work(&mca->pps_work);
+
+	if (mca->cp) {
+		ret = sc8585_set_charging(mca->cp, false);
+		if (ret)
+			dev_err(mca->dev, "failed to disable SC8585 CHG_EN: %d\n", ret);
+		sc8585_set_busucp(mca->cp, true);
+		sc8585_set_fsw(mca->cp, 0);
+		sc8585_set_adc_enable(mca->cp, false);
+	}
+
+	spin_lock_irqsave(&mca->rx_lock, flags);
+	link_ok = mca->service_up && !mca->detached;
+	spin_unlock_irqrestore(&mca->rx_lock, flags);
+
+	if (link_ok && !READ_ONCE(read_only)) {
+		bool allow_9v = mca->usb_online && mca->has_pd_9v &&
+				READ_ONCE(enable_pd_9v) && !mca->otg_boost &&
+				!mca->lpd_fault && !mca->cc_short_fault &&
+				mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+
+		fallback_mv = allow_9v ? 9000U : 5000U;
+		ret = xiaomi_mca_write_u32(mca, MCA_PROP_SET_FIXED_PD_VOLT,
+					   fallback_mv);
+		if (ret)
+			dev_warn(mca->dev,
+				 "PPS stop: failed to restore %u mV fixed PD: %d\n",
+				 fallback_mv, ret);
+
+		for (i = 0; i < 3; i++) {
+			msleep(150);
+			if (!xiaomi_mca_read_u32(mca, MCA_PROP_BUS_VOLT, &raw_vbus)) {
+				vbus_mv = xiaomi_mca_raw_volt_to_mv(raw_vbus);
+				mca->raw_bus_volt = raw_vbus;
+				mca->bus_volt_mv = vbus_mv;
+				if (vbus_mv <= 10500U)
+					break;
+			}
+		}
+
+		/* Restore PMIH0108 buck input path; policy_work reprograms limits. */
+		xiaomi_mca_write_u8(mca, MCA_PROP_INPUT_SUSPEND, 0);
+	}
+
+	mca->pps_active = false;
+	mca->pps_req_mv = 0;
+	mca->pps_req_ma = 0;
+	mca->pps_fsw_khz = 0;
+	mca->pps_taper_cnt = 0;
+	mca->pps_low_ibus_cnt = 0;
+	mca->pd_9v_active = false;
+	mca->applied_valid = false;
+	if (mark_failed)
+		mca->pps_failed = true;
+	xiaomi_mca_sync_cached_locked(mca);
+
+	if (was_active)
+		dev_info(mca->dev, "USB-PD PPS 2:1 direct charge stopped: %s\n",
+			 reason);
+	else
+		dev_warn(mca->dev, "USB-PD PPS 2:1 start aborted: %s\n", reason);
+}
+
+static bool xiaomi_mca_can_start_pps_locked(struct xiaomi_mca *mca,
+					    bool telemetry_ok,
+					    bool ibat_ok,
+					    bool chg_en,
+					    bool input_suspend,
+					    int vbat_mv,
+					    int temp_decidegc,
+					    int soc)
+{
+	if (!mca->cp || !mca->usb_online || !mca->has_pps_apdo ||
+	    !xiaomi_mca_is_pd_type(mca->usb_real_type))
+		return false;
+
+	if (!READ_ONCE(pps_direct)) {
+		mca->pps_failed = false;
+		mca->pps_taper_done = false;
+		if (!mca->pps_ready_logged) {
+			dev_info(mca->dev,
+				 "USB-PD PPS APDO ready (%u..%u mV %u mA); enable via pps_direct=1\n",
+				 mca->pps_apdo_min_mv, mca->pps_apdo_max_mv,
+				 mca->pps_apdo_max_ma);
+			mca->pps_ready_logged = true;
+		}
+		return false;
+	}
+
+	if (READ_ONCE(read_only))
+		return false;
+
+	if (mca->pps_active || mca->pps_failed || mca->pps_taper_done ||
+	    mca->pps_cp_revert || mca->pps_ptf >= MCA_PPS_PTF_OVERTEMP)
+		return false;
+
+	if (!chg_en || input_suspend || mca->otg_boost || mca->lpd_fault ||
+	    mca->cc_short_fault || mca->vbat_ovp_tripped ||
+	    mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
+	    mca->soc_limit_holding || mca->cooling_state > 0 ||
+	    mca->user_icl_ma > 0)
+		return false;
+
+	if (!telemetry_ok || !ibat_ok)
+		return false;
+
+	if (temp_decidegc < 130 || temp_decidegc >= 480)
+		return false;
+
+	if (vbat_mv < MCA_PPS_START_VBAT_MIN_MV ||
+	    vbat_mv > MCA_PPS_START_VBAT_MAX_MV)
+		return false;
+
+	if (soc >= MCA_PPS_START_MAX_SOC)
+		return false;
+
+	return true;
+}
+
+/*
+ * Standard USB-PD PPS + SC8585 2:1 open-path sequence verified against stock
+ * mca_strategy_quickchg.ko (mca_quick_charge_open_path) and sc8581.ko.
+ */
+static bool xiaomi_mca_pps_start_locked(struct xiaomi_mca *mca)
+{
+	struct sc8585_sample sample = {};
+	unsigned int vusb_ovp_mv = 0;
+	bool ovpgate_on = false;
+	u32 min_req_mv, max_req_mv, req_mv, req_ma;
+	u32 vbus_mv = 0, vbat_mv = 0;
+	int ibus_ma = 0;
+	unsigned long flags;
+	int i, ret;
+
+	ret = sc8585_get_vusb_ovp_mv(mca->cp, &vusb_ovp_mv);
+	if (ret || vusb_ovp_mv < MCA_MIN_SC8585_VUSB_OVP_MV) {
+		dev_warn(mca->dev,
+			 "PPS start refused: SC8585 VUSB_OVP unsafe (%u mV, ret=%d)\n",
+			 vusb_ovp_mv, ret);
+		mca->pps_failed = true;
+		return false;
+	}
+
+	ret = sc8585_set_ovpgate(mca->cp, true);
+	if (!ret)
+		ret = sc8585_get_ovpgate(mca->cp, &ovpgate_on);
+	if (ret || !ovpgate_on) {
+		dev_warn(mca->dev,
+			 "PPS start refused: SC8585 OVPGATE not ready (on=%d, ret=%d)\n",
+			 ovpgate_on, ret);
+		mca->pps_failed = true;
+		return false;
+	}
+
+	ret = sc8585_set_adc_enable(mca->cp, true);
+	if (ret)
+		goto fail;
+	usleep_range(20000, 25000);
+
+	ret = sc8585_read_telemetry(mca->cp, &sample);
+	if (ret)
+		goto fail;
+	if (sample.tdie_decidegc >= MCA_PPS_TDIE_START_MAX_DECIC) {
+		dev_info(mca->dev,
+			 "PPS start deferred: SC8585 TDIE=%d.%d C too warm\n",
+			 sample.tdie_decidegc / 10, abs(sample.tdie_decidegc % 10));
+		sc8585_set_adc_enable(mca->cp, false);
+		return false;
+	}
+
+	ret = sc8585_set_mode(mca->cp, SC8585_MODE_2_1);
+	if (ret)
+		goto fail;
+
+	ret = sc8585_set_fsw(mca->cp, MCA_PPS_FSW_START_KHZ);
+	if (ret)
+		goto fail;
+
+	/* Disable IBUS_UCP during soft-start until charge pump conducts. */
+	ret = sc8585_set_busucp(mca->cp, false);
+	if (ret)
+		goto fail;
+
+	/* Clamp buck ICL to 100 mA during PPS ramp (matches stock open_path). */
+	ret = xiaomi_mca_write_u32(mca, MCA_PROP_INPUT_CURRENT_LIMIT, 100);
+	if (ret)
+		goto fail;
+	msleep(300);
+
+	if (!xiaomi_mca_is_active(mca))
+		goto fail_abort;
+
+	ret = sc8585_read_telemetry(mca->cp, &sample);
+	if (ret)
+		goto fail;
+
+	vbat_mv = (u32)(sample.vbat_uv / 1000);
+	if (vbat_mv < MCA_PPS_START_VBAT_MIN_MV ||
+	    vbat_mv > MCA_PPS_START_VBAT_MAX_MV + 30) {
+		xiaomi_mca_pps_stop_locked(mca, "SC8585 VBAT out of start window", true);
+		return false;
+	}
+
+	min_req_mv = max(mca->pps_apdo_min_mv, MCA_PPS_MIN_REQ_MV);
+	max_req_mv = min(mca->pps_apdo_max_mv, MCA_PPS_MAX_REQ_MV);
+	if (max_req_mv <= min_req_mv) {
+		xiaomi_mca_pps_stop_locked(mca, "invalid PPS APDO voltage window", true);
+		return false;
+	}
+
+	req_mv = clamp(rounddown(2U * vbat_mv + 300U, 20U), min_req_mv, max_req_mv);
+	req_ma = clamp(rounddown(min(2000U, mca->pps_apdo_max_ma), 50U),
+		       1000U, 2000U);
+
+	ret = xiaomi_mca_request_pps_pdo_locked(mca, req_mv, req_ma);
+	if (ret)
+		goto fail;
+	msleep(300);
+
+	/* Pre-match VBUS to 2 * VBAT + 300 mV before enabling SC8585 CHG_EN. */
+	for (i = 0; i < 15; i++) {
+		if (!xiaomi_mca_is_active(mca) || mca->pps_cp_revert)
+			goto fail_abort;
+
+		ret = sc8585_read_telemetry(mca->cp, &sample);
+		if (ret)
+			goto fail;
+
+		vbus_mv = (u32)(sample.vbus_uv / 1000);
+		vbat_mv = (u32)(sample.vbat_uv / 1000);
+		if (vbus_mv >= req_mv - 50U && vbus_mv <= req_mv + 200U &&
+		    vbus_mv >= 2U * vbat_mv + 150U &&
+		    vbus_mv <= 2U * vbat_mv + 650U)
+			break;
+
+		if (vbus_mv < req_mv - 50U || vbus_mv < 2U * vbat_mv + 150U)
+			req_mv = min(req_mv + 40U, max_req_mv);
+		else
+			req_mv = (req_mv > min_req_mv + 40U) ? req_mv - 40U : min_req_mv;
+
+		ret = xiaomi_mca_request_pps_pdo_locked(mca, req_mv, req_ma);
+		if (ret)
+			goto fail;
+		msleep(300);
+	}
+	if (i == 15) {
+		xiaomi_mca_pps_stop_locked(mca, "PPS VBUS pre-match timed out", true);
+		return false;
+	}
+
+	/* Enable SC8585 charge pump switching and verify open path. */
+	ret = sc8585_set_charging(mca->cp, true);
+	if (ret)
+		goto fail;
+	msleep(300);
+
+	for (i = 0; i < 10; i++) {
+		u32 faults;
+
+		if (!xiaomi_mca_is_active(mca) || mca->pps_cp_revert)
+			goto fail_abort;
+
+		faults = sc8585_get_and_clear_faults(mca->cp);
+		if (faults & SC8585_FAULT_HARD_MASK) {
+			dev_warn(mca->dev, "PPS open-path SC8585 fault 0x%x\n", faults);
+			xiaomi_mca_pps_stop_locked(mca, "SC8585 fault during start", true);
+			return false;
+		}
+
+		ret = sc8585_read_telemetry(mca->cp, &sample);
+		if (ret)
+			goto fail;
+
+		vbus_mv = (u32)(sample.vbus_uv / 1000);
+		vbat_mv = (u32)(sample.vbat_uv / 1000);
+		ibus_ma = sample.ibus_ua / 1000;
+
+		if (vbat_mv > MCA_HARD_MAX_FV_MV ||
+		    vbus_mv > MCA_PPS_HARD_VBUS_MAX_MV ||
+		    sample.tdie_decidegc >= MCA_PPS_TDIE_CUTOFF_DECIC) {
+			xiaomi_mca_pps_stop_locked(mca, "safety limit hit during start", true);
+			return false;
+		}
+
+		if (sample.charging && ibus_ma >= MCA_PPS_OPEN_PATH_IBUS_MA)
+			break;
+
+		if (!sample.charging) {
+			req_mv = clamp(rounddown(max(req_mv + 40U, 2U * vbat_mv + 300U), 20U),
+				       min_req_mv, max_req_mv);
+			ret = xiaomi_mca_request_pps_pdo_locked(mca, req_mv, req_ma);
+			if (ret)
+				goto fail;
+			msleep(200);
+			ret = sc8585_set_charging(mca->cp, true);
+			if (ret)
+				goto fail;
+			msleep(300);
+		} else {
+			req_mv = min(req_mv + 40U, max_req_mv);
+			ret = xiaomi_mca_request_pps_pdo_locked(mca, req_mv, req_ma);
+			if (ret)
+				goto fail;
+			msleep(200);
+		}
+	}
+	if (i == 10) {
+		xiaomi_mca_pps_stop_locked(mca, "SC8585 open-path current not reached", true);
+		return false;
+	}
+
+	/* Path open: re-enable IBUS_UCP and suspend buck input so SC8585 carries load. */
+	ret = sc8585_set_busucp(mca->cp, true);
+	if (ret)
+		goto fail;
+
+	ret = xiaomi_mca_write_u8(mca, MCA_PROP_INPUT_SUSPEND, 1);
+	if (ret)
+		goto fail;
+
+	mca->pps_active = true;
+	mca->pd_9v_active = false;
+	mca->applied_valid = false;
+	mca->pps_fsw_khz = MCA_PPS_FSW_START_KHZ;
+	mca->pps_taper_cnt = 0;
+	mca->pps_low_ibus_cnt = 0;
+	mca->bus_volt_mv = vbus_mv;
+	mca->bus_curr_ma = ibus_ma > 0 ? (u32)ibus_ma : 0;
+	xiaomi_mca_sync_cached_locked(mca);
+
+	dev_info(mca->dev,
+		 "USB-PD PPS 2:1 direct charge active (req=%u mV/%u mA, VBUS=%u mV, IBUS=%d mA, VBAT=%u mV, TDIE=%d.%d C)\n",
+		 mca->pps_req_mv, mca->pps_req_ma, vbus_mv, ibus_ma, vbat_mv,
+		 sample.tdie_decidegc / 10, abs(sample.tdie_decidegc % 10));
+
+	spin_lock_irqsave(&mca->rx_lock, flags);
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->pps_work,
+				 msecs_to_jiffies(MCA_PPS_POLL_MS));
+	spin_unlock_irqrestore(&mca->rx_lock, flags);
+
+	return true;
+
+fail_abort:
+	xiaomi_mca_pps_stop_locked(mca, "interrupted", false);
+	return false;
+fail:
+	xiaomi_mca_pps_stop_locked(mca, "hardware/RPC error", true);
+	return false;
+}
+
+static void xiaomi_mca_pps_work(struct work_struct *work)
+{
+	struct xiaomi_mca *mca = container_of(to_delayed_work(work),
+					      struct xiaomi_mca, pps_work);
+	struct sc8585_sample sample = {};
+	int vbat_mv = 0, temp_decidegc = 250, soc = -1, ibat_ma = 0;
+	int eff_vbat_mv, ibus_ma;
+	u32 vbus_mv, faults, max_ibus_ma, target_ibus, target_ibat;
+	u32 fv_target_mv, min_req_mv, max_req_mv, new_mv, req_ma;
+	u32 jeita_fcc_ma = 0, jeita_fv_mv = MCA_HARD_MAX_FV_MV;
+	bool gauge_ok, ibat_ok = false, jeita_en = false, need_policy = false;
+	unsigned long flags;
+	int ret;
+
+	if (!xiaomi_mca_is_active(mca))
+		return;
+
+	/* Read fuel gauge over I2C BEFORE taking mca->lock (no lock inversion). */
+	gauge_ok = xiaomi_mca_read_gauge_telemetry(mca, &vbat_mv,
+						   &temp_decidegc, &soc,
+						   &ibat_ma, &ibat_ok);
+
+	mutex_lock(&mca->lock);
+
+	if (!mca->pps_active) {
+		mutex_unlock(&mca->lock);
+		return;
+	}
+
+	if (!READ_ONCE(pps_direct) || READ_ONCE(read_only) ||
+	    !mca->usb_online || !mca->cp) {
+		xiaomi_mca_pps_stop_locked(mca, "disabled or disconnected", false);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	if (!gauge_ok || !ibat_ok) {
+		xiaomi_mca_pps_stop_locked(mca, "fuel gauge telemetry unavailable", false);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	xiaomi_mca_update_jeita_locked(mca, temp_decidegc, vbat_mv,
+				       &jeita_en, &jeita_fcc_ma, &jeita_fv_mv);
+	xiaomi_mca_update_soc_threshold_locked(mca, soc);
+	xiaomi_mca_update_hold_floor_locked(mca, soc);
+
+	if (!jeita_en || mca->vbat_ovp_tripped || mca->otg_boost ||
+	    mca->lpd_fault || mca->cc_short_fault || mca->pps_cp_revert ||
+	    mca->pps_ptf >= MCA_PPS_PTF_OVERTEMP ||
+	    mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ||
+	    mca->soc_limit_holding || mca->cooling_state > 0 ||
+	    mca->user_icl_ma > 0 || temp_decidegc < 130 ||
+	    temp_decidegc >= 480) {
+		xiaomi_mca_pps_stop_locked(mca, "policy/thermal/JEITA exit", false);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	faults = sc8585_get_and_clear_faults(mca->cp);
+	if (faults & SC8585_FAULT_HARD_MASK) {
+		dev_err(mca->dev, "PPS servo SC8585 hard fault 0x%x\n", faults);
+		xiaomi_mca_pps_stop_locked(mca, "SC8585 hard fault", true);
+		if (faults & SC8585_FAULT_POR)
+			sc8585_set_mode(mca->cp, SC8585_MODE_2_1);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	ret = sc8585_read_telemetry(mca->cp, &sample);
+	if (ret) {
+		xiaomi_mca_pps_stop_locked(mca, "SC8585 telemetry read failed", true);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	vbus_mv = (u32)(sample.vbus_uv / 1000);
+	ibus_ma = sample.ibus_ua / 1000;
+	eff_vbat_mv = max(vbat_mv, sample.vbat_uv / 1000);
+
+	if (!sample.charging || (faults & SC8585_FAULT_IBUS_UCP)) {
+		if (eff_vbat_mv >= MCA_PPS_TAPER_VBAT_MV - 30) {
+			mca->pps_taper_done = true;
+			xiaomi_mca_pps_stop_locked(mca,
+						   "SC8585 UCP near CV, handoff to buck",
+						   false);
+		} else {
+			xiaomi_mca_pps_stop_locked(mca, "SC8585 stopped switching", true);
+		}
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	mca->bus_volt_mv = vbus_mv;
+	mca->bus_curr_ma = ibus_ma > 0 ? (u32)ibus_ma : 0;
+	xiaomi_mca_sync_cached_locked(mca);
+
+	/* Hard hardware/software safety cutoffs. */
+	if (eff_vbat_mv > MCA_PPS_HARD_VBAT_KILL_MV ||
+	    vbus_mv > MCA_PPS_HARD_VBUS_MAX_MV ||
+	    vbus_mv < MCA_PPS_HARD_VBUS_MIN_MV ||
+	    ibus_ma > MCA_PPS_HARD_IBUS_KILL_MA ||
+	    sample.tdie_decidegc >= MCA_PPS_TDIE_CUTOFF_DECIC) {
+		dev_warn(mca->dev,
+			 "PPS hard cutoff: vbat=%d vbus=%u ibus=%d tdie=%d.%d C\n",
+			 eff_vbat_mv, vbus_mv, ibus_ma,
+			 sample.tdie_decidegc / 10, abs(sample.tdie_decidegc % 10));
+		xiaomi_mca_pps_stop_locked(mca, "hard safety cutoff", true);
+		need_policy = true;
+		goto out_unlock;
+	}
+
+	/* Clean CV taper handoff back to 9 V buck for final termination. */
+	if (eff_vbat_mv >= MCA_PPS_TAPER_VBAT_MV &&
+	    (ibat_ma < MCA_PPS_TAPER_IBAT_MA || ibus_ma < MCA_PPS_TAPER_IBUS_MA)) {
+		if (++mca->pps_taper_cnt >= MCA_PPS_TAPER_TICKS) {
+			mca->pps_taper_done = true;
+			xiaomi_mca_pps_stop_locked(mca,
+						   "CV taper complete, handoff to buck",
+						   false);
+			need_policy = true;
+			goto out_unlock;
+		}
+	} else {
+		mca->pps_taper_cnt = 0;
+	}
+
+	if (ibus_ma < MCA_PPS_LOW_IBUS_MA) {
+		if (++mca->pps_low_ibus_cnt >= MCA_PPS_LOW_IBUS_TICKS) {
+			xiaomi_mca_pps_stop_locked(mca, "sustained low IBUS", false);
+			need_policy = true;
+			goto out_unlock;
+		}
+	} else {
+		mca->pps_low_ibus_cnt = 0;
+	}
+
+	/* Conservative temperature-stepped 2:1 current envelope. */
+	max_ibus_ma = clamp(READ_ONCE(pps_max_ibus_ma),
+			    MCA_PPS_HARD_MIN_IBUS_MA, MCA_PPS_HARD_MAX_IBUS_MA);
+	max_ibus_ma = min(max_ibus_ma, mca->pps_apdo_max_ma);
+
+	if (temp_decidegc < 180) {
+		target_ibat = 3600;
+		target_ibus = 1800;
+	} else if (temp_decidegc < 230) {
+		target_ibat = 6400;
+		target_ibus = 3200;
+	} else if (temp_decidegc < 420) {
+		target_ibat = 9000;
+		target_ibus = 4500;
+	} else if (temp_decidegc < 450) {
+		target_ibat = 6000;
+		target_ibus = 3000;
+	} else {
+		target_ibat = 4000;
+		target_ibus = 2000;
+	}
+
+	if (sample.tdie_decidegc >= MCA_PPS_TDIE_DERATE_DECIC) {
+		target_ibus = min(target_ibus, 2000U);
+		target_ibat = min(target_ibat, 4000U);
+	}
+	if (mca->pps_ptf >= MCA_PPS_PTF_WARNING) {
+		target_ibus = min(target_ibus, 2000U);
+		target_ibat = min(target_ibat, 4000U);
+	}
+	target_ibus = min(target_ibus, max_ibus_ma);
+	target_ibat = min(target_ibat, target_ibus * 2U);
+
+	/* Tune SC8585 switching frequency for efficiency at low/high current. */
+	if (ibat_ma >= 6000 && mca->pps_fsw_khz != MCA_PPS_FSW_HIGH_KHZ) {
+		if (!sc8585_set_fsw(mca->cp, MCA_PPS_FSW_HIGH_KHZ))
+			mca->pps_fsw_khz = MCA_PPS_FSW_HIGH_KHZ;
+	} else if (ibat_ma < 5000 && mca->pps_fsw_khz != MCA_PPS_FSW_LOW_KHZ) {
+		if (!sc8585_set_fsw(mca->cp, MCA_PPS_FSW_LOW_KHZ))
+			mca->pps_fsw_khz = MCA_PPS_FSW_LOW_KHZ;
+	}
+
+	fv_target_mv = min(mca->max_fv_mv, MCA_HARD_MAX_FV_MV);
+	min_req_mv = max(mca->pps_apdo_min_mv, MCA_PPS_MIN_REQ_MV);
+	max_req_mv = min(mca->pps_apdo_max_mv, MCA_PPS_MAX_REQ_MV);
+
+	new_mv = mca->pps_req_mv;
+	if (eff_vbat_mv > (int)fv_target_mv) {
+		new_mv = (new_mv > min_req_mv + 40U) ? new_mv - 40U : min_req_mv;
+	} else if (eff_vbat_mv >= (int)fv_target_mv - 10) {
+		if (eff_vbat_mv > (int)fv_target_mv - 5 ||
+		    ibus_ma > (int)target_ibus + 100 ||
+		    ibat_ma > (int)target_ibat + 200)
+			new_mv = (new_mv > min_req_mv + 20U) ? new_mv - 20U : min_req_mv;
+	} else if (ibus_ma > (int)target_ibus + 150 ||
+		   ibat_ma > (int)target_ibat + 300) {
+		new_mv = (new_mv > min_req_mv + 20U) ? new_mv - 20U : min_req_mv;
+	} else if (eff_vbat_mv < (int)fv_target_mv - 25 &&
+		   ibus_ma < (int)target_ibus - 200 &&
+		   ibat_ma < (int)target_ibat - 400) {
+		u32 step = (ibus_ma + 600 < (int)target_ibus &&
+			    eff_vbat_mv < (int)fv_target_mv - 80) ? 40U : 20U;
+		new_mv = min(new_mv + step, max_req_mv);
+	}
+
+	req_ma = rounddown(min(min(mca->pps_apdo_max_ma, target_ibus + 200U),
+			       MCA_PPS_HARD_MAX_IBUS_MA), 50U);
+	req_ma = max(req_ma, 1000U);
+
+	/*
+	 * Send PPS Request on any setpoint change OR every 4 s to keep the
+	 * USB-PD 3.0 PPS tPPSTimeout (10 s) contract alive.
+	 */
+	if (new_mv != mca->pps_req_mv || req_ma != mca->pps_req_ma ||
+	    time_after(jiffies, mca->pps_last_req_jiffies +
+		       msecs_to_jiffies(MCA_PPS_KEEPALIVE_MS))) {
+		ret = xiaomi_mca_request_pps_pdo_locked(mca, new_mv, req_ma);
+		if (ret) {
+			xiaomi_mca_pps_stop_locked(mca, "PPS request RPC failed", true);
+			need_policy = true;
+			goto out_unlock;
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&mca->lock);
+
+	if (need_policy) {
+		power_supply_changed(mca->usb_psy);
+		spin_lock_irqsave(&mca->rx_lock, flags);
+		if (mca->service_up && !mca->detached && !mca->suspended)
+			mod_delayed_work(mca->wq, &mca->policy_work, 0);
+		spin_unlock_irqrestore(&mca->rx_lock, flags);
+		return;
+	}
+
+	spin_lock_irqsave(&mca->rx_lock, flags);
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->pps_work,
+				 msecs_to_jiffies(MCA_PPS_POLL_MS));
+	spin_unlock_irqrestore(&mca->rx_lock, flags);
+}
+
 static void xiaomi_mca_policy_work(struct work_struct *work)
 {
 	struct xiaomi_mca *mca = container_of(to_delayed_work(work),
@@ -1315,7 +2078,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	int vbat_mv = 0, temp_decidegc = 250, soc = -1, ibat_ma = 0;
 	bool gauge_ok, ibat_ok = false, telemetry_ok;
 	bool jeita_en = false, input_suspend, chg_en, online, hold_active;
-	bool prev_online, prev_pd_9v, prev_applied_valid;
+	bool prev_online, prev_pd_9v, prev_pps_active, prev_applied_valid;
 	bool prev_applied_suspend, prev_applied_chg_en;
 	bool prev_soc_hold, prev_floor_low;
 	u32 prev_usb_type, prev_applied_icl, prev_applied_fv, prev_applied_fcc;
@@ -1344,6 +2107,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	prev_online = mca->usb_online;
 	prev_usb_type = mca->usb_real_type;
 	prev_pd_9v = mca->pd_9v_active;
+	prev_pps_active = mca->pps_active;
 	prev_applied_valid = mca->applied_valid;
 	prev_applied_suspend = mca->applied_input_suspend;
 	prev_applied_chg_en = mca->applied_chg_en;
@@ -1362,18 +2126,22 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	online = mca->usb_online;
 	if (!online) {
 		bool had_9v = mca->pd_9v_active;
+		bool had_pps = mca->pps_active;
 		bool keep_inhibit =
 			(mca->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) &&
 			!mca->hold_floor_low;
 		bool want_chg_en = !keep_inhibit;
-		bool need_restore = mca->applied_valid &&
-				    (mca->applied_input_suspend ||
-				     mca->applied_chg_en != want_chg_en ||
-				     mca->applied_icl_ma != 500 ||
-				     mca->applied_fcc_ma != 500);
+		bool need_restore;
 
+		if (had_pps)
+			xiaomi_mca_pps_stop_locked(mca, "USB disconnected", false);
 		if (had_9v)
 			xiaomi_mca_drop_pd_to_5v_locked(mca);
+		need_restore = mca->applied_valid &&
+			       (mca->applied_input_suspend ||
+				mca->applied_chg_en != want_chg_en ||
+				mca->applied_icl_ma != 500 ||
+				mca->applied_fcc_ma != 500);
 		if (need_restore)
 			xiaomi_mca_apply_hw_locked(mca, false, want_chg_en,
 						   mca->max_fv_mv,
@@ -1381,7 +2149,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 						   500, 500);
 		xiaomi_mca_reset_attach_state_locked(mca);
 		xiaomi_mca_sync_cached_locked(mca);
-		usb_changed = prev_online || had_9v || prev_applied_valid;
+		usb_changed = prev_online || had_9v || had_pps || prev_applied_valid;
 		mutex_unlock(&mca->lock);
 		if (usb_changed)
 			power_supply_changed(mca->usb_psy);
@@ -1441,6 +2209,28 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 		 !hold_active &&
 		 (mca->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE);
 
+	/* Keep PPS servo running if still eligible; exit cleanly to buck otherwise. */
+	if (mca->pps_active) {
+		if (!READ_ONCE(pps_direct) || READ_ONCE(read_only) ||
+		    input_suspend || !chg_en || mca->otg_boost ||
+		    mca->pps_cp_revert || mca->pps_ptf >= MCA_PPS_PTF_OVERTEMP ||
+		    mca->cooling_state > 0 || mca->user_icl_ma > 0) {
+			xiaomi_mca_pps_stop_locked(mca, "policy/user override", false);
+		} else {
+			usb_changed = (mca->usb_online != prev_online) ||
+				      (mca->usb_real_type != prev_usb_type);
+			mutex_unlock(&mca->lock);
+			if (usb_changed)
+				power_supply_changed(mca->usb_psy);
+			spin_lock_irqsave(&mca->rx_lock, flags);
+			if (mca->service_up && !mca->detached && !mca->suspended)
+				mod_delayed_work(mca->wq, &mca->policy_work,
+						 msecs_to_jiffies(MCA_POLL_ONLINE_MS));
+			spin_unlock_irqrestore(&mca->rx_lock, flags);
+			return;
+		}
+	}
+
 	/*
 	 * If SoCCP re-enabled charging internally (e.g. after APSD or a PD
 	 * source cap update) while we are holding the battery, re-assert
@@ -1454,6 +2244,29 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 		mca->applied_valid = false;
 	}
 
+	/* Software AICL / VBUS collapse guard for high-current buck charging. */
+	if (!input_suspend && !READ_ONCE(read_only) &&
+	    mca->applied_valid && mca->applied_icl_ma > 500U) {
+		u32 collapse = 0;
+		u32 min_vbus = mca->pd_9v_active ?
+			       MCA_AICL_9V_MIN_VBUS_MV : MCA_AICL_5V_MIN_VBUS_MV;
+
+		xiaomi_mca_read_u32(mca, MCA_PROP_USBIN_COLLAPSE, &collapse);
+		if ((collapse & MCA_USBIN_COLLAPSE_BIT) ||
+		    (mca->bus_volt_mv > 0 && mca->bus_volt_mv < min_vbus)) {
+			u32 cur = mca->aicl_icl_ma ?
+				  min(mca->aicl_icl_ma, mca->applied_icl_ma) :
+				  mca->applied_icl_ma;
+
+			mca->aicl_icl_ma = cur > 500U + MCA_AICL_STEP_MA ?
+					   cur - MCA_AICL_STEP_MA : 500U;
+			dev_warn_ratelimited(mca->dev,
+					     "VBUS droop/collapse (vbus=%u mV collapse=0x%x), stepping ICL to %u mA\n",
+					     mca->bus_volt_mv, collapse,
+					     mca->aicl_icl_ma);
+		}
+	}
+
 	if (input_suspend) {
 		xiaomi_mca_drop_pd_to_5v_locked(mca);
 		adapter_icl_ma = 500;
@@ -1461,6 +2274,20 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	} else if (xiaomi_mca_is_pd_type(mca->usb_real_type)) {
 		if (!mca->pdos_valid)
 			xiaomi_mca_read_pdos_locked(mca, false);
+
+		if (xiaomi_mca_can_start_pps_locked(mca, telemetry_ok, ibat_ok,
+						    chg_en, input_suspend,
+						    vbat_mv, temp_decidegc, soc) &&
+		    xiaomi_mca_pps_start_locked(mca)) {
+			mutex_unlock(&mca->lock);
+			power_supply_changed(mca->usb_psy);
+			spin_lock_irqsave(&mca->rx_lock, flags);
+			if (mca->service_up && !mca->detached && !mca->suspended)
+				mod_delayed_work(mca->wq, &mca->policy_work,
+						 msecs_to_jiffies(MCA_POLL_ONLINE_MS));
+			spin_unlock_irqrestore(&mca->rx_lock, flags);
+			return;
+		}
 
 		if (mca->has_pd_9v && !mca->pd_9v_failed &&
 		    telemetry_ok && jeita_fcc_ma > 500)
@@ -1522,6 +2349,8 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	}
 
 	final_icl_ma = min(adapter_icl_ma, cooling_icl_ma);
+	if (mca->aicl_icl_ma > 0)
+		final_icl_ma = min(final_icl_ma, mca->aicl_icl_ma);
 	if (mca->user_icl_ma > 0)
 		final_icl_ma = min(final_icl_ma, mca->user_icl_ma);
 	if (!telemetry_ok)
@@ -1540,6 +2369,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	usb_changed = (mca->usb_online != prev_online) ||
 		      (mca->usb_real_type != prev_usb_type) ||
 		      (mca->pd_9v_active != prev_pd_9v) ||
+		      (mca->pps_active != prev_pps_active) ||
 		      (!prev_applied_valid && mca->applied_valid) ||
 		      (mca->applied_icl_ma != prev_applied_icl) ||
 		      (mca->applied_input_suspend != prev_applied_suspend);
@@ -1575,6 +2405,8 @@ static void xiaomi_mca_handle_otg_boost(struct xiaomi_mca *mca, bool enable)
 	mutex_lock(&mca->lock);
 	prev_otg = mca->otg_boost;
 	mca->otg_boost = enable;
+	if (enable && mca->pps_active)
+		xiaomi_mca_pps_stop_locked(mca, "OTG boost active", false);
 	if (enable && mca->pd_9v_active)
 		xiaomi_mca_drop_pd_to_5v_locked(mca);
 	mutex_unlock(&mca->lock);
@@ -1632,10 +2464,13 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 				dev_info(mca->dev, "USB state: online=%u type=%u (%s)\n",
 					 online, usb_type,
 					 xiaomi_mca_usb_type_name(usb_type));
-			if (!online && mca->usb_online)
+			if (!online && mca->usb_online) {
+				if (mca->pps_active)
+					xiaomi_mca_pps_stop_locked(mca, "USB unplug notify", false);
 				xiaomi_mca_reset_attach_state_locked(mca);
-			else if (state_changed)
+			} else if (state_changed) {
 				mca->applied_valid = false;
+			}
 			mca->usb_online = !!online;
 			mca->usb_real_type = usb_type;
 			if (online && !mca->otg_boost)
@@ -1712,6 +2547,37 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 			schedule_policy = true;
 			break;
 		}
+		case MCA_NOTIF_PPS_PTF: {
+			u32 ptf = get_unaligned_le32(&ev.data[0]);
+
+			mutex_lock(&mca->lock);
+			mca->pps_ptf = ptf;
+			if (ptf >= MCA_PPS_PTF_OVERTEMP && mca->pps_active) {
+				xiaomi_mca_pps_stop_locked(mca,
+							   "PPS adapter overtemp (PTF)",
+							   false);
+				notify_usb = true;
+			}
+			mutex_unlock(&mca->lock);
+			if (ptf >= MCA_PPS_PTF_WARNING)
+				dev_warn(mca->dev, "PPS adapter temperature flag PTF=%u\n", ptf);
+			schedule_policy = true;
+			break;
+		}
+		case MCA_NOTIF_CP_REVERT: {
+			u32 revert = get_unaligned_le32(&ev.data[0]);
+
+			mutex_lock(&mca->lock);
+			mca->pps_cp_revert = !!revert;
+			if (mca->pps_cp_revert && mca->pps_active) {
+				xiaomi_mca_pps_stop_locked(mca, "SoCCP CP_REVERT notify", true);
+				notify_usb = true;
+			}
+			mutex_unlock(&mca->lock);
+			dev_warn(mca->dev, "SoCCP CP_REVERT notification (%u)\n", revert);
+			schedule_policy = true;
+			break;
+		}
 		default:
 			dev_dbg(mca->dev, "MCA notify id=%u data0=0x%08x\n",
 				ev.notif_id, get_unaligned_le32(&ev.data[0]));
@@ -1749,8 +2615,11 @@ static void xiaomi_mca_link_work(struct work_struct *work)
 		return;
 
 	if (!up) {
+		cancel_delayed_work_sync(&mca->pps_work);
 		cancel_delayed_work_sync(&mca->policy_work);
 		mutex_lock(&mca->lock);
+		if (mca->pps_active)
+			xiaomi_mca_pps_stop_locked(mca, "GLINK service down", false);
 		mca->usb_online = false;
 		xiaomi_mca_reset_attach_state_locked(mca);
 		xiaomi_mca_sync_cached_locked(mca);
@@ -2143,14 +3012,22 @@ static int xiaomi_mca_debugfs_status_show(struct seq_file *s, void *unused)
 	mutex_lock(&mca->lock);
 	seq_printf(s, "service_up: %d\n", up);
 	seq_printf(s, "read_only: %d\n", READ_ONCE(read_only));
-	seq_printf(s, "enable_pd_9v: %d\n", READ_ONCE(enable_pd_9v));
+	seq_printf(s, "enable_pd_9v: %d pps_direct: %d pps_max_ibus_ma: %u\n",
+		   READ_ONCE(enable_pd_9v), READ_ONCE(pps_direct),
+		   READ_ONCE(pps_max_ibus_ma));
 	seq_printf(s, "dt_limits_ma_mv: wall_icl=%u pd9v_icl=%u pd9v_fcc=%u max_fv=%u\n",
 		   mca->wall_icl_ma, mca->dt_pd_9v_icl_ma,
 		   mca->dt_pd_9v_fcc_ma, mca->max_fv_mv);
-	seq_printf(s, "policy: online=%d type=%u(%s) pd9v_active=%d pd9v_failed=%d jeita_zone=%d\n",
+	seq_printf(s, "policy: online=%d type=%u(%s) pd9v_active=%d pd9v_failed=%d aicl_icl_ma=%u jeita_zone=%d\n",
 		   mca->usb_online, mca->usb_real_type,
 		   xiaomi_mca_usb_type_name(mca->usb_real_type),
-		   mca->pd_9v_active, mca->pd_9v_failed, mca->jeita_zone);
+		   mca->pd_9v_active, mca->pd_9v_failed, mca->aicl_icl_ma,
+		   mca->jeita_zone);
+	seq_printf(s, "pps: has_apdo=%d(%u..%u mV %u mA) active=%d req=%u mV/%u mA fsw=%u kHz taper_done=%d failed=%d ptf=%u cp_revert=%d\n",
+		   mca->has_pps_apdo, mca->pps_apdo_min_mv, mca->pps_apdo_max_mv,
+		   mca->pps_apdo_max_ma, mca->pps_active, mca->pps_req_mv,
+		   mca->pps_req_ma, mca->pps_fsw_khz, mca->pps_taper_done,
+		   mca->pps_failed, mca->pps_ptf, mca->pps_cp_revert);
 	seq_printf(s, "safety: vbat_ovp=%d warm_hold=%d lpd=%d cc_short=%d otg_boost=%d\n",
 		   mca->vbat_ovp_tripped, mca->warm_vbat_hold,
 		   mca->lpd_fault, mca->cc_short_fault, mca->otg_boost);
@@ -2218,6 +3095,9 @@ static int xiaomi_mca_debugfs_status_show(struct seq_file *s, void *unused)
 			seq_printf(s, "  0x0200d otg_boost_en: %u\n", val);
 		if (!xiaomi_mca_read_u8(mca, MCA_PROP_OTG_PLUGIN_STATUS, &val8))
 			seq_printf(s, "  0x21023 otg_plugin: %u\n", val8);
+		if (mca->has_pps_apdo &&
+		    !xiaomi_mca_read_u32(mca, MCA_PROP_PPS_PTF, &val))
+			seq_printf(s, "  0x21028 pps_ptf: %u\n", val);
 	}
 
 	seq_printf(s, "pdos (%u valid, has_9v=%d):\n",
@@ -2263,6 +3143,8 @@ static void xiaomi_mca_release_hw(void *data)
 		return;
 
 	mutex_lock(&mca->lock);
+	if (mca->pps_active)
+		xiaomi_mca_pps_stop_locked(mca, "driver release", false);
 	if (mca->pd_9v_active)
 		xiaomi_mca_drop_pd_to_5v_locked(mca);
 
@@ -2393,6 +3275,10 @@ static int xiaomi_mca_probe(struct auxiliary_device *adev,
 	 * LIFO devm teardown removes the GLINK client first, aborts any wait,
 	 * and then drains all workqueues without any race.
 	 */
+	ret = devm_delayed_work_autocancel(dev, &mca->pps_work,
+					   xiaomi_mca_pps_work);
+	if (ret)
+		return ret;
 	ret = devm_delayed_work_autocancel(dev, &mca->policy_work,
 					   xiaomi_mca_policy_work);
 	if (ret)
@@ -2461,10 +3347,10 @@ static int xiaomi_mca_probe(struct auxiliary_device *adev,
 
 	pmic_glink_client_register(mca->client);
 
-	dev_info(dev, "Xiaomi MCA charger ready (gauge=%s, sc8585=%s, read_only=%d, pd9v=%u/%u mA, max_fv=%u mV)\n",
+	dev_info(dev, "Xiaomi MCA charger ready (gauge=%s, sc8585=%s, read_only=%d, pd9v=%u/%u mA, pps_direct=%d, max_fv=%u mV)\n",
 		 mca->gauge->desc->name, mca->cp ? "yes" : "no",
 		 READ_ONCE(read_only), mca->dt_pd_9v_icl_ma,
-		 mca->dt_pd_9v_fcc_ma, mca->max_fv_mv);
+		 mca->dt_pd_9v_fcc_ma, READ_ONCE(pps_direct), mca->max_fv_mv);
 
 	return 0;
 }
@@ -2495,6 +3381,7 @@ static int xiaomi_mca_suspend(struct device *dev)
 	mca->suspended = true;
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 
+	cancel_delayed_work_sync(&mca->pps_work);
 	cancel_delayed_work_sync(&mca->policy_work);
 	cancel_work_sync(&mca->notify_work);
 	had_link_work = cancel_work_sync(&mca->link_work);
@@ -2503,6 +3390,12 @@ static int xiaomi_mca_suspend(struct device *dev)
 		mca->link_dirty = true;
 		spin_unlock_irqrestore(&mca->rx_lock, flags);
 	}
+
+	/* Never enter s2idle with the SC8585 charge pump switching. */
+	mutex_lock(&mca->lock);
+	if (mca->pps_active)
+		xiaomi_mca_pps_stop_locked(mca, "system suspend", false);
+	mutex_unlock(&mca->lock);
 
 	return 0;
 }
@@ -2552,5 +3445,5 @@ static struct auxiliary_driver xiaomi_mca_driver = {
 };
 module_auxiliary_driver(xiaomi_mca_driver);
 
-MODULE_DESCRIPTION("Xiaomi MCA PMIC GLINK buck fast-charging driver");
+MODULE_DESCRIPTION("Xiaomi MCA PMIC GLINK buck and PPS direct-charging driver");
 MODULE_LICENSE("GPL");
