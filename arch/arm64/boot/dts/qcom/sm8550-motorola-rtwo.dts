@@ -127,6 +127,23 @@
 		};
 	};
 
+	/*
+	 * Goodix G3s under the panel. Its SPI bus belongs to QTEE, which leaves
+	 * it to Linux to keep the bus's QUP on.
+	 */
+	fingerprint {
+		compatible = "goodix,g3s";
+		clocks = <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
+		interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
+				 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l14b_3p2>;
+
+		pinctrl-0 = <&fingerprint_reset_default>, <&fingerprint_irq_default>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -1766,6 +1783,21 @@
 		function = "aon_cci";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	fingerprint_irq_default: fingerprint-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fingerprint_reset_default: fingerprint-reset-default-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
 	};
 
 	nfc_default: nfc-default-state {
