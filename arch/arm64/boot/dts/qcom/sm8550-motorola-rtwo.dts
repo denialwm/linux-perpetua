@@ -472,6 +472,25 @@
 		vddrfa1p2-supply = <&vreg_s4g_1p3>;
 		vddrfa1p8-supply = <&vreg_s6g_1p8>;
 
+		/*
+		 * Stock WCN7850 (0x1107) qcom,pdc_init_table: hand s4e, s4g,
+		 * and s6g to the WLAN RF PDC and s2g, s5g to the BB PDC.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: s4e.v, upval: 916}",
+				       "{class: wlan_pdc, ss: rf, res: s4e.v, dwnval: 612}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, upval: 1316}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, dwnval: 944}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, upval: 1864}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, dwnval: 1820}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.m, enable: 0}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.v, enable: 0}",
+				       "{class: wlan_pdc, ss: bb, res: pdc, enable: 1}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, upval: 976}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, dwnval: 800}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, upval: 940}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, dwnval: 420}";
+
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
 				regulator-name = "vreg_pmu_rfa_cmn";
@@ -1065,6 +1084,8 @@
 
 &pcie0 {
 	wake-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
+	/* The ADSP holds the Wi-Fi link through suspend (stock qcom,drv-name). */
+	qcom,drv-supported;
 	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
 
 	pinctrl-0 = <&pcie0_default_state>;
