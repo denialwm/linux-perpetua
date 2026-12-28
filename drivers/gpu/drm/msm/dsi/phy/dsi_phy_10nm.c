@@ -700,7 +700,7 @@ static int dsi_pll_10nm_init(struct msm_dsi_phy *phy)
 	phy->vco_hw = &pll_10nm->clk_hw;
 
 	/* TODO: Remove this when we have proper display handover support */
-	msm_dsi_phy_pll_save_state(phy);
+	msm_dsi_phy_pll_save_boot_state(phy);
 
 	/*
 	 * Store also proper vco_current_rate, because its value will be used in

@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <dt-bindings/phy/phy.h>
@@ -623,6 +624,8 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 	if (!phy)
 		return -ENOMEM;
 
+	mutex_init(&phy->lock);
+
 	phy->provided_clocks = devm_kzalloc_flex(dev, *phy->provided_clocks,
 						 hws, NUM_PROVIDED_CLKS);
 	if (!phy->provided_clocks)
@@ -753,6 +756,38 @@ void __exit msm_dsi_phy_driver_unregister(void)
 	platform_driver_unregister(&dsi_phy_platform_driver);
 }
 
+static int __msm_dsi_phy_pll_restore_state_locked(struct msm_dsi_phy *phy)
+{
+	int ret;
+
+	if (!phy->enabled)
+		return 0;
+
+	if (phy->cfg->ops.restore_pll_state && phy->state_saved) {
+		ret = phy->cfg->ops.restore_pll_state(phy);
+		if (ret)
+			return ret;
+
+		phy->state_saved = false;
+	}
+
+	return 0;
+}
+
+static void __msm_dsi_phy_disable_locked(struct msm_dsi_phy *phy)
+{
+	if (!phy->enabled)
+		return;
+
+	phy->enabled = false;
+
+	if (phy->cfg->ops.disable)
+		phy->cfg->ops.disable(phy);
+
+	regulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);
+	pm_runtime_put(&phy->pdev->dev);
+}
+
 int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 			struct msm_dsi_phy_clk_request *clk_req,
 			struct msm_dsi_phy_shared_timings *shared_timings)
@@ -764,6 +799,17 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 		return -EINVAL;
 
 	dev = &phy->pdev->dev;
+
+	mutex_lock(&phy->lock);
+
+	/* Idempotent: do not take a second regulator or PM reference. */
+	if (phy->enabled) {
+		memcpy(shared_timings, &phy->timing.shared_timings,
+		       sizeof(*shared_timings));
+		mutex_unlock(&phy->lock);
+		dev_dbg(dev, "%s: PHY already enabled\n", __func__);
+		return 0;
+	}
 
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret) {
@@ -787,6 +833,7 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 
 	memcpy(shared_timings, &phy->timing.shared_timings,
 	       sizeof(*shared_timings));
+	phy->enabled = true;
 
 	/*
 	 * Resetting DSI PHY silently changes its PLL registers to reset status,
@@ -795,36 +842,36 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 	 * source.
 	 */
 	if (phy->usecase != MSM_DSI_PHY_SLAVE) {
-		ret = msm_dsi_phy_pll_restore_state(phy);
+		ret = __msm_dsi_phy_pll_restore_state_locked(phy);
 		if (ret) {
 			DRM_DEV_ERROR(dev, "%s: failed to restore phy state, %d\n",
 				__func__, ret);
-			goto pll_restor_fail;
+			__msm_dsi_phy_disable_locked(phy);
+			mutex_unlock(&phy->lock);
+			return ret;
 		}
 	}
 
+	mutex_unlock(&phy->lock);
 	return 0;
 
-pll_restor_fail:
-	if (phy->cfg->ops.disable)
-		phy->cfg->ops.disable(phy);
 phy_en_fail:
 	regulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);
 reg_en_fail:
 	pm_runtime_put(dev);
 res_en_fail:
+	mutex_unlock(&phy->lock);
 	return ret;
 }
 
 void msm_dsi_phy_disable(struct msm_dsi_phy *phy)
 {
-	if (!phy || !phy->cfg->ops.disable)
+	if (!phy)
 		return;
 
-	phy->cfg->ops.disable(phy);
-
-	regulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);
-	pm_runtime_put(&phy->pdev->dev);
+	mutex_lock(&phy->lock);
+	__msm_dsi_phy_disable_locked(phy);
+	mutex_unlock(&phy->lock);
 }
 
 void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
@@ -843,7 +890,7 @@ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
 	return phy->cfg->ops.set_continuous_clock(phy, enable);
 }
 
-void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
+static void __msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
 {
 	if (phy->cfg->ops.save_pll_state) {
 		phy->cfg->ops.save_pll_state(phy);
@@ -851,19 +898,41 @@ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
 	}
 }
 
+/*
+ * Probe-time save of the bootloader PLL state for the handover paths; the
+ * PHY has not been enabled by the driver yet, so this is not the runtime
+ * save path below.
+ */
+void msm_dsi_phy_pll_save_boot_state(struct msm_dsi_phy *phy)
+{
+	if (phy)
+		__msm_dsi_phy_pll_save_state(phy);
+}
+
+void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
+{
+	if (!phy)
+		return;
+
+	mutex_lock(&phy->lock);
+	/* Do not touch registers of a powered-down PHY. */
+	if (phy->enabled)
+		__msm_dsi_phy_pll_save_state(phy);
+	mutex_unlock(&phy->lock);
+}
+
 int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy)
 {
 	int ret;
 
-	if (phy->cfg->ops.restore_pll_state && phy->state_saved) {
-		ret = phy->cfg->ops.restore_pll_state(phy);
-		if (ret)
-			return ret;
+	if (!phy)
+		return 0;
 
-		phy->state_saved = false;
-	}
+	mutex_lock(&phy->lock);
+	ret = __msm_dsi_phy_pll_restore_state_locked(phy);
+	mutex_unlock(&phy->lock);
 
-	return 0;
+	return ret;
 }
 
 void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy)

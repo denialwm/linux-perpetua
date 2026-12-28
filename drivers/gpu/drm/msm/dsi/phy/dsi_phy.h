@@ -9,6 +9,7 @@
 #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 
 #include "dsi.h"
@@ -125,11 +126,16 @@ struct msm_dsi_phy {
 	struct clk_hw_onecell_data *provided_clocks;
 
 	bool state_saved;
+	/* Serializes PHY enable/disable and PLL state save/restore. */
+	struct mutex lock;
+	/* Driver owns the PHY: regulators on, ops.enable done, PM ref held. */
+	bool enabled;
 };
 
 /*
  * PHY internal functions
  */
+void msm_dsi_phy_pll_save_boot_state(struct msm_dsi_phy *phy);
 int msm_dsi_dphy_timing_calc(struct msm_dsi_dphy_timing *timing,
 			     struct msm_dsi_phy_clk_request *clk_req);
 int msm_dsi_dphy_timing_calc_v2(struct msm_dsi_dphy_timing *timing,
