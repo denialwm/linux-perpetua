@@ -434,14 +434,14 @@ static void mtk_vdec_update_pic_info(struct mtk_vdec_vcp_ctx *ctx)
 	}
 	vsi->dec.fb_num_planes = dst_q->fmt.num_planes;
 
-	dev_dbg(ctx->dev->dev,
-		"[%u] pic=%ux%u buf=%ux%u crop=%ux%u fourcc=%p4cc planes=%u fb_sz=%u/%u dpb=%u bpp=%u lo=%u in_drv=%u async=%d\n",
-		ctx->id, ctx->picinfo.pic_w, ctx->picinfo.pic_h,
-		ctx->picinfo.buf_w, ctx->picinfo.buf_h,
-		ctx->crop.width, ctx->crop.height, &dst_q->fmt.fourcc,
-		dst_q->fmt.num_planes, ctx->picinfo.fb_sz[0],
-		ctx->picinfo.fb_sz[1], ctx->dpb_size, ctx->picinfo.bitdepth,
-		ctx->picinfo.layout_mode, ctx->input_driven, ctx->output_async);
+	dev_info(ctx->dev->dev,
+		 "[%u] header: pic=%ux%u buf=%ux%u crop=%ux%u fourcc=%p4cc planes=%u fb_sz=%u/%u dpb=%u bpp=%u lo=%u in_drv=%u async=%d\n",
+		 ctx->id, ctx->picinfo.pic_w, ctx->picinfo.pic_h,
+		 ctx->picinfo.buf_w, ctx->picinfo.buf_h,
+		 ctx->crop.width, ctx->crop.height, &dst_q->fmt.fourcc,
+		 dst_q->fmt.num_planes, ctx->picinfo.fb_sz[0],
+		 ctx->picinfo.fb_sz[1], ctx->dpb_size, ctx->picinfo.bitdepth,
+		 ctx->picinfo.layout_mode, ctx->input_driven, ctx->output_async);
 }
 
 static void mtk_vdec_decode_work(struct work_struct *work)
@@ -965,12 +965,12 @@ void mtk_vdec_vcp_set_default_fmts(struct mtk_vdec_vcp_ctx *ctx)
 	if (!src_fmt)
 		src_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_DEC);
 
-	dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12M, MTK_VDEC_FMT_FRAME);
+	dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_MM21, MTK_VDEC_FMT_FRAME);
 	if (!dst_fmt)
-		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12,
+		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12M,
 					    MTK_VDEC_FMT_FRAME);
 	if (!dst_fmt)
-		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_MM21,
+		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12,
 					    MTK_VDEC_FMT_FRAME);
 	if (!dst_fmt)
 		dst_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_FRAME);
@@ -1116,6 +1116,38 @@ static bool mtk_vdec_is_std_v4l2_fourcc(u32 fourcc)
 	}
 }
 
+static const char *mtk_vdec_vendor_fmt_desc(u32 fourcc)
+{
+	switch (fourcc) {
+	case MTK_VCP_FOURCC_HEIF:
+		return "HEIF";
+	case MTK_VCP_FOURCC_WMV1:
+		return "WMV1";
+	case MTK_VCP_FOURCC_WMV2:
+		return "WMV2";
+	case MTK_VCP_FOURCC_WMV3:
+		return "WMV3";
+	case MTK_VCP_FOURCC_WMVA:
+		return "WMVA";
+	case MTK_VCP_FOURCC_WVC1:
+		return "VC-1";
+	case MTK_VCP_FOURCC_RV30:
+		return "RealVideo 8";
+	case MTK_VCP_FOURCC_RV40:
+		return "RealVideo 9/10";
+	case MTK_VCP_FOURCC_N12H:
+		return "8-bit YUV 4:2:0 HyFBC";
+	case MTK_VCP_FOURCC_P01H:
+		return "10-bit YUV 4:2:0 HyFBC";
+	case MTK_VCP_FOURCC_M21S:
+		return "MediaTek 8-bit Block Single";
+	case MTK_VCP_FOURCC_M2CS:
+		return "MediaTek 8-bit Comp Single";
+	default:
+		return NULL;
+	}
+}
+
 static int vidioc_enum_fmt(struct mtk_vdec_vcp_dev *dev,
 			   struct v4l2_fmtdesc *f, enum mtk_vdec_fmt_type type)
 {
@@ -1129,10 +1161,22 @@ static int vidioc_enum_fmt(struct mtk_vdec_vcp_dev *dev,
 			if (type == MTK_VDEC_FMT_DEC)
 				f->flags |= V4L2_FMT_FLAG_DYN_RESOLUTION;
 			if (!mtk_vdec_is_std_v4l2_fourcc(f->pixelformat)) {
+				const char *desc =
+					mtk_vdec_vendor_fmt_desc(f->pixelformat);
+
 				if (type == MTK_VDEC_FMT_DEC)
 					f->flags |= V4L2_FMT_FLAG_COMPRESSED;
-				snprintf(f->description, sizeof(f->description),
-					 "MediaTek %p4cc", &f->pixelformat);
+				if (desc)
+					strscpy(f->description, desc,
+						sizeof(f->description));
+				else
+					snprintf(f->description,
+						 sizeof(f->description),
+						 "MediaTek %c%c%c%c",
+						 f->pixelformat & 0xff,
+						 (f->pixelformat >> 8) & 0xff,
+						 (f->pixelformat >> 16) & 0xff,
+						 (f->pixelformat >> 24) & 0xff);
 			}
 			return 0;
 		}

@@ -8,8 +8,10 @@
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/kthread.h>
+#include <linux/moduleparam.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 
 #include "mtk_vdec_vcp.h"
 
@@ -19,6 +21,15 @@
 #define MTK_VDEC_WAIT_ISR_TIMEOUT_MS	2000U
 #define MTK_VDEC_VCP_CACHE_LINE		128U
 #define MTK_VDEC_MAX_ALLOC_SIZE		(128U * 1024U * 1024U)
+#define MTK_VDEC_VCP_STR_LEN		256U
+
+static char vcp_property[MTK_VDEC_VCP_STR_LEN];
+module_param_string(vcp_property, vcp_property, sizeof(vcp_property), 0644);
+MODULE_PARM_DESC(vcp_property, "Optional VCP VDEC property string");
+
+static char vcp_log[MTK_VDEC_VCP_STR_LEN];
+module_param_string(vcp_log, vcp_log, sizeof(vcp_log), 0644);
+MODULE_PARM_DESC(vcp_log, "Optional VCP VDEC log configuration string");
 
 /* Hardware register offsets */
 #define MTK_VDEC_HW_ACTIVE		0x10U
@@ -326,6 +337,34 @@ static struct device *mtk_vdec_mem_dev(struct mtk_vdec_vcp_dev *dev, u32 type)
 	}
 }
 
+static void mtk_vdec_copy_vcp_str(struct mtk_vdec_vcp_dev *dev,
+				  enum mtk_vcp_mem_id id, const char *src)
+{
+	void *va = mtk_vcp_get_mem_virt(dev->vcp, id);
+	size_t sz = mtk_vcp_get_mem_size(dev->vcp, id);
+	size_t len;
+
+	if (!va || !sz)
+		return;
+
+	len = strnlen(src, MTK_VDEC_VCP_STR_LEN - 1);
+	while (len > 0 && (src[len - 1] == '\n' || src[len - 1] == '\r'))
+		len--;
+	if (len >= sz)
+		len = sz - 1;
+
+	memset(va, 0, sz);
+	if (len)
+		memcpy(va, src, len);
+	dma_wmb();
+}
+
+static void mtk_vdec_sync_vcp_strings(struct mtk_vdec_vcp_dev *dev)
+{
+	mtk_vdec_copy_vcp_str(dev, MTK_VCP_MEM_VDEC_PROP, vcp_property);
+	mtk_vdec_copy_vcp_str(dev, MTK_VCP_MEM_VDEC_LOG, vcp_log);
+}
+
 static void mtk_vdec_handle_mem_alloc(struct mtk_vdec_vcp_dev *dev,
 				      struct mtk_vdec_vcp_inst *inst,
 				      struct mtk_vdec_vcu_ipi_mem_op *msg)
@@ -345,6 +384,7 @@ static void mtk_vdec_handle_mem_alloc(struct mtk_vdec_vcp_dev *dev,
 			msg->mem.iova = 0;
 			return;
 		}
+		mtk_vdec_sync_vcp_strings(dev);
 		msg->status = 0;
 		msg->mem.va = (u64)(uintptr_t)va;
 		msg->mem.pa = (u64)iova;
@@ -976,23 +1016,23 @@ void mtk_vdec_vcp_if_remove(struct mtk_vdec_vcp_dev *dev)
 static unsigned int mtk_vdec_cap_fmt_rank(u32 fourcc)
 {
 	switch (fourcc) {
-	case V4L2_PIX_FMT_NV12:
+	case V4L2_PIX_FMT_MM21:
 		return 0;
 	case V4L2_PIX_FMT_NV12M:
 		return 1;
-	case V4L2_PIX_FMT_MM21:
+	case V4L2_PIX_FMT_NV12:
 		return 2;
-	case V4L2_PIX_FMT_NV21:
-		return 3;
 	case V4L2_PIX_FMT_NV21M:
+		return 3;
+	case V4L2_PIX_FMT_NV21:
 		return 4;
-	case V4L2_PIX_FMT_YUV420:
-		return 5;
 	case V4L2_PIX_FMT_YUV420M:
+		return 5;
+	case V4L2_PIX_FMT_YUV420:
 		return 6;
-	case V4L2_PIX_FMT_YVU420:
-		return 7;
 	case V4L2_PIX_FMT_YVU420M:
+		return 7;
+	case V4L2_PIX_FMT_YVU420:
 		return 8;
 	case V4L2_PIX_FMT_MT21C:
 		return 9;
@@ -1008,8 +1048,8 @@ static unsigned int mtk_vdec_cap_fmt_rank(u32 fourcc)
 }
 
 /*
- * Stable-sort capture formats so standard mainline V4L2 formats (NV12, MM21,
- * etc.) are enumerated before MediaTek vendor fourccs such as M21S.
+ * Stable-sort capture formats so 2-plane uncompressed MM21 and standard
+ * mainline V4L2 formats are enumerated before MediaTek vendor fourccs.
  */
 static void mtk_vdec_sort_cap_fmts(struct mtk_vdec_vcp_dev *dev)
 {
@@ -1167,6 +1207,8 @@ int mtk_vdec_vcp_if_init(struct mtk_vdec_vcp_ctx *ctx)
 	ctx->inst = inst;
 	list_add_tail(&ctx->list, &dev->ctx_list);
 	mutex_unlock(&dev->ctx_mutex);
+
+	mtk_vdec_sync_vcp_strings(dev);
 
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_id = AP_IPIMSG_DEC_INIT;

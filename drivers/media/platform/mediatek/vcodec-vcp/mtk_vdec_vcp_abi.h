@@ -30,6 +30,10 @@
 #define MTK_VCP_FOURCC_WVC1		v4l2_fourcc('W', 'V', 'C', '1')
 #define MTK_VCP_FOURCC_RV30		v4l2_fourcc('R', 'V', '3', '0')
 #define MTK_VCP_FOURCC_RV40		v4l2_fourcc('R', 'V', '4', '0')
+#define MTK_VCP_FOURCC_N12H		v4l2_fourcc('N', '1', '2', 'H')
+#define MTK_VCP_FOURCC_P01H		v4l2_fourcc('P', '0', '1', 'H')
+#define MTK_VCP_FOURCC_M21S		v4l2_fourcc('M', '2', '1', 'S')
+#define MTK_VCP_FOURCC_M2CS		v4l2_fourcc('M', '2', 'C', 'S')
 
 static inline u32 mtk_vcp_to_v4l2_fourcc(u32 fourcc)
 {
