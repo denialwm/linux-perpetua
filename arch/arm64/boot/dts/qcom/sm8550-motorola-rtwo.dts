@@ -1225,6 +1225,26 @@
 	firmware-name = "qcom/sm8550/motorola/rtwo/a740_zap.mbn";
 };
 
+&i2c0 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* NXP SN series (stock qcom,sn-nci) */
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 55 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 31 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &i2c_hub_2 {
 	status = "okay";
 
@@ -1746,6 +1766,29 @@
 		function = "aon_cci";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		en-pins {
+			pins = "gpio30";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		clkreq-pins {
+			pins = "gpio31";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	qup_uart14_sleep_rx: qup-uart14-sleep-rx-state {
