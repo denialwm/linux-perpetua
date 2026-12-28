@@ -27,6 +27,7 @@
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk-vcp.h>
+#include <linux/workqueue.h>
 
 /* ATF SiP and GenieZone SMCs */
 #define MTK_SIP_TINYSYS_VCP_CONTROL		0xc200052cU
@@ -41,12 +42,14 @@
 #define VCP_R_GIPC_IN_SET			0x0098
 #define  VCP_GIPC_HALT				BIT(13)
 #define VCP_R_GIPC_IN_CLR			0x009c
+#define VCP_GPR_DEBUG_HINT			0x0140
 #define VCP_BUS_DEBUG_OUT			0x0150
 
 /* VCP cfgreg_core0 (0x1ec30000) offsets */
 #define VCP_CORE0_SW_RSTN_CLR			0x0000
 #define VCP_CORE0_SW_RSTN_SET			0x0004
 #define VCP_CORE0_WDT_IRQ			0x0030
+#define  VCP_WDT_IRQ_CLR			BIT(0)
 #define VCP_CORE0_WDT_CFG			0x0034
 #define VCP_DRAM_RESV_ADDR_REG			0x0044
 #define VCP_DRAM_RESV_SIZE_REG			0x0048
@@ -58,9 +61,15 @@
 #define VCP_CORE0_MON_PC			0x0080
 #define VCP_CORE0_MON_LR			0x0084
 #define VCP_CORE0_MON_SP			0x0088
+#define VCP_CORE0_MON_PC_LATCH			0x00d0
+#define VCP_CORE0_MON_LR_LATCH			0x00d4
+#define VCP_CORE0_MON_SP_LATCH			0x00d8
 #define VCP_CORE0_T1_MON_PC			0x0160
 #define VCP_CORE0_T1_MON_LR			0x0164
 #define VCP_CORE0_T1_MON_SP			0x0168
+#define VCP_CORE0_T1_MON_PC_LATCH		0x0170
+#define VCP_CORE0_T1_MON_LR_LATCH		0x0174
+#define VCP_CORE0_T1_MON_SP_LATCH		0x0178
 
 #define VCP_MAX_SMI_LINKS			4
 
@@ -102,6 +111,10 @@
 #define VCP_MBOX3_ERR_RX_WORDS			10
 #define VCP_MBOX3_LOGGER_RX_SLOT		24
 #define VCP_MBOX3_LOGGER_RX_PIN			12
+#define VCP_MBOX3_LOGGER_RX_WORDS		6
+#define VCP_LOGGER_IPI_INIT			0x4c4f4701U
+#define VCP_TCM_LOG_DUMP_MAX			4096U
+#define VCP_TCM_LOG_LINE_MAX			240U
 #define VCP_MBOX3_READY_RX_SLOT			30
 #define VCP_MBOX3_READY_RX_PIN			15
 #define VCP_MBOX3_READY_RX_WORDS		1
@@ -148,9 +161,21 @@ struct mtk_vcp {
 	u32 tcm_size;
 	struct completion ready_comp;
 
+	spinlock_t wdt_lock;	/* protects wdt_irq_enabled and wdt_sta */
+	bool wdt_irq_enabled;
+	u32 wdt_sta;
+	struct work_struct wdt_work;
+
+	bool log_info_valid;
+	u32 log_buf_addr;
+	u32 log_end_addr;
+	u32 log_buf_maxlen;
+
 	spinlock_t rx_lock;
 	mtk_vcp_ipi_cb_t vdec_rx_cb;
 	void *vdec_rx_priv;
+	mtk_vcp_wdt_cb_t vdec_wdt_cb;
+	void *vdec_wdt_priv;
 };
 
 /* Matches MT6897 vcp-mem-tbl sizes; IDs 0..2 share one contiguous block. */
@@ -341,11 +366,30 @@ static irqreturn_t mtk_vcp_mbox_isr(int irq, void *dev_id)
 			dev_err(vcp->dev, "VCP mbox3 err_info: case=%u sensor=%u\n",
 				err_buf[0], err_buf[1]);
 		}
-		if (sta & BIT(VCP_MBOX3_LOGGER_RX_PIN))
-			dev_dbg(vcp->dev, "VCP logger init msg: 0x%x\n",
-				readl(mb->base +
-				      VCP_MBOX3_LOGGER_RX_SLOT *
-				      VCP_MBOX_SLOT_BYTES));
+		if (sta & BIT(VCP_MBOX3_LOGGER_RX_PIN)) {
+			u32 log_msg[VCP_MBOX3_LOGGER_RX_WORDS];
+
+			mtk_vcp_mbox_read_words(log_msg,
+						mb->base +
+						VCP_MBOX3_LOGGER_RX_SLOT *
+						VCP_MBOX_SLOT_BYTES,
+						VCP_MBOX3_LOGGER_RX_WORDS);
+			if (log_msg[0] == VCP_LOGGER_IPI_INIT &&
+			    log_msg[4] <= vcp->tcm_size - sizeof(u32) &&
+			    log_msg[5] > 0 &&
+			    log_msg[2] <= vcp->tcm_size &&
+			    log_msg[5] <= vcp->tcm_size - log_msg[2]) {
+				vcp->log_buf_addr = log_msg[2];
+				vcp->log_end_addr = log_msg[4];
+				vcp->log_buf_maxlen = log_msg[5];
+				/* Publish log metadata before log_info_valid. */
+				smp_wmb();
+				vcp->log_info_valid = true;
+			}
+			dev_dbg(vcp->dev,
+				"VCP logger init msg: cmd=0x%x buf=0x%x end=0x%x len=0x%x\n",
+				log_msg[0], log_msg[2], log_msg[4], log_msg[5]);
+		}
 		break;
 	default:
 		break;
@@ -356,17 +400,174 @@ static irqreturn_t mtk_vcp_mbox_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static void mtk_vcp_wdt_irq_enable(struct mtk_vcp *vcp)
+{
+	unsigned long flags;
+	bool need_enable = false;
+
+	if (vcp->wdt_irq <= 0)
+		return;
+
+	spin_lock_irqsave(&vcp->wdt_lock, flags);
+	if (!vcp->wdt_irq_enabled) {
+		vcp->wdt_irq_enabled = true;
+		need_enable = true;
+	}
+	spin_unlock_irqrestore(&vcp->wdt_lock, flags);
+
+	if (need_enable)
+		enable_irq(vcp->wdt_irq);
+}
+
+static void mtk_vcp_wdt_irq_disable(struct mtk_vcp *vcp)
+{
+	unsigned long flags;
+	bool need_disable = false;
+
+	if (vcp->wdt_irq <= 0)
+		return;
+
+	spin_lock_irqsave(&vcp->wdt_lock, flags);
+	if (vcp->wdt_irq_enabled) {
+		vcp->wdt_irq_enabled = false;
+		need_disable = true;
+	}
+	spin_unlock_irqrestore(&vcp->wdt_lock, flags);
+
+	if (need_disable)
+		disable_irq(vcp->wdt_irq);
+	else
+		synchronize_irq(vcp->wdt_irq);
+}
+
+static void mtk_vcp_dump_tcm_log(struct mtk_vcp *vcp)
+{
+	u32 buf_addr, end_addr, maxlen, end_idx, start_idx, count, i;
+	char *raw, *line;
+	size_t lpos = 0;
+
+	if (!vcp->log_info_valid)
+		return;
+	/* Pair with smp_wmb() in the mbox3 logger init handler. */
+	smp_rmb();
+
+	buf_addr = vcp->log_buf_addr;
+	end_addr = vcp->log_end_addr;
+	maxlen = vcp->log_buf_maxlen;
+
+	end_idx = readl(vcp->sram + end_addr);
+	if (end_idx >= maxlen)
+		end_idx = 0;
+
+	raw = kmalloc(maxlen, GFP_KERNEL);
+	line = kmalloc(VCP_TCM_LOG_LINE_MAX + 1, GFP_KERNEL);
+	if (!raw || !line) {
+		kfree(line);
+		kfree(raw);
+		return;
+	}
+
+	memcpy_fromio(raw, vcp->sram + buf_addr, maxlen);
+
+	if (raw[end_idx] == '\0') {
+		count = min(end_idx, VCP_TCM_LOG_DUMP_MAX);
+		start_idx = end_idx - count;
+	} else {
+		count = min(maxlen, VCP_TCM_LOG_DUMP_MAX);
+		start_idx = (end_idx + maxlen - count) % maxlen;
+	}
+
+	dev_err(vcp->dev, "VCP TCM log tail (end=0x%x len=0x%x dump=%u):\n",
+		end_idx, maxlen, count);
+
+	for (i = 0; i < count; i++) {
+		unsigned char ch = raw[(start_idx + i) % maxlen];
+
+		if (ch == '\0' || ch == '\r')
+			continue;
+		if (ch == '\n' || lpos >= VCP_TCM_LOG_LINE_MAX) {
+			if (lpos > 0) {
+				line[lpos] = '\0';
+				dev_err(vcp->dev, "VCP log: %s\n", line);
+				lpos = 0;
+			}
+			if (ch == '\n')
+				continue;
+		}
+		if (ch == '\t' || (ch >= 0x20 && ch <= 0x7e))
+			line[lpos++] = ch;
+	}
+	if (lpos > 0) {
+		line[lpos] = '\0';
+		dev_err(vcp->dev, "VCP log: %s\n", line);
+	}
+
+	kfree(line);
+	kfree(raw);
+}
+
+static void mtk_vcp_wdt_work_fn(struct work_struct *work)
+{
+	struct mtk_vcp *vcp = container_of(work, struct mtk_vcp, wdt_work);
+	mtk_vcp_wdt_cb_t cb;
+	void *priv;
+	unsigned long flags;
+
+	dev_err(vcp->dev,
+		"VCP WDT IRQ! wdt=0x%x status=0x%x hint=0x%x bus_dbg=0x%x h0=0x%x h1=0x%x\n",
+		vcp->wdt_sta,
+		readl(vcp->cfg_core0 + VCP_CORE0_STATUS),
+		readl(vcp->cfg + VCP_GPR_DEBUG_HINT),
+		readl(vcp->cfg + VCP_BUS_DEBUG_OUT),
+		readl(vcp->cfg_core0 + VCP_GPR_C0_H0_REBOOT),
+		readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT));
+	dev_err(vcp->dev,
+		"VCP H0 pc=0x%x lr=0x%x sp=0x%x (latch pc=0x%x lr=0x%x sp=0x%x)\n",
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_PC),
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_LR),
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_SP),
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_PC_LATCH),
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_LR_LATCH),
+		readl(vcp->cfg_core0 + VCP_CORE0_MON_SP_LATCH));
+	dev_err(vcp->dev,
+		"VCP H1 pc=0x%x lr=0x%x sp=0x%x (latch pc=0x%x lr=0x%x sp=0x%x)\n",
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_PC),
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_LR),
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_SP),
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_PC_LATCH),
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_LR_LATCH),
+		readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_SP_LATCH));
+
+	mtk_vcp_dump_tcm_log(vcp);
+
+	spin_lock_irqsave(&vcp->rx_lock, flags);
+	cb = vcp->vdec_wdt_cb;
+	priv = vcp->vdec_wdt_priv;
+	spin_unlock_irqrestore(&vcp->rx_lock, flags);
+
+	if (cb)
+		cb(priv);
+}
+
 static irqreturn_t mtk_vcp_wdt_isr(int irq, void *dev_id)
 {
 	struct mtk_vcp *vcp = dev_id;
+	unsigned long flags;
 	u32 wdt_sta = readl(vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
-	u32 pc = readl(vcp->cfg_core0 + VCP_CORE0_MON_PC);
-	u32 core_sta = readl(vcp->cfg_core0 + VCP_CORE0_STATUS);
 
-	dev_err(vcp->dev, "VCP WDT IRQ! wdt=0x%x status=0x%x pc=0x%x\n",
-		wdt_sta, core_sta, pc);
-	writel(0, vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
+	/* WDT status bit is write-1-to-clear; keep IRQ masked until reboot. */
+	writel(VCP_WDT_IRQ_CLR, vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
+
+	spin_lock_irqsave(&vcp->wdt_lock, flags);
+	if (vcp->wdt_irq_enabled) {
+		disable_irq_nosync(irq);
+		vcp->wdt_irq_enabled = false;
+	}
+	vcp->wdt_sta = wdt_sta;
+	spin_unlock_irqrestore(&vcp->wdt_lock, flags);
+
 	vcp->ready = false;
+	schedule_work(&vcp->wdt_work);
 	return IRQ_HANDLED;
 }
 
@@ -480,12 +681,14 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 	mtk_vcp_mmup_clk_enable(vcp);
 
 	vcp->ready = false;
+	vcp->log_info_valid = false;
 	reinit_completion(&vcp->ready_comp);
+
+	writel(VCP_WDT_IRQ_CLR, vcp->cfg_core0 + VCP_CORE0_WDT_IRQ);
 
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		enable_irq(vcp->mbox[i].irq);
-	if (vcp->wdt_irq > 0)
-		enable_irq(vcp->wdt_irq);
+	mtk_vcp_wdt_irq_enable(vcp);
 
 	/* Release VCP RV55 core from reset (cold boot) */
 	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_RELEASE,
@@ -542,8 +745,8 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 	return 0;
 
 err_shutdown:
-	if (vcp->wdt_irq > 0)
-		disable_irq(vcp->wdt_irq);
+	mtk_vcp_wdt_irq_disable(vcp);
+	flush_work(&vcp->wdt_work);
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		disable_irq(vcp->mbox[i].irq);
 
@@ -606,8 +809,8 @@ static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
 
 	vcp->ready = false;
 
-	if (vcp->wdt_irq > 0)
-		disable_irq(vcp->wdt_irq);
+	mtk_vcp_wdt_irq_disable(vcp);
+	flush_work(&vcp->wdt_work);
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		disable_irq(vcp->mbox[i].irq);
 
@@ -743,6 +946,35 @@ void mtk_vcp_unregister_vdec_rx(struct mtk_vcp *vcp)
 	spin_unlock_irqrestore(&vcp->rx_lock, flags);
 }
 EXPORT_SYMBOL_GPL(mtk_vcp_unregister_vdec_rx);
+
+int mtk_vcp_register_wdt_cb(struct mtk_vcp *vcp, mtk_vcp_wdt_cb_t cb, void *priv)
+{
+	unsigned long flags;
+
+	if (!vcp)
+		return -ENODEV;
+
+	spin_lock_irqsave(&vcp->rx_lock, flags);
+	vcp->vdec_wdt_cb = cb;
+	vcp->vdec_wdt_priv = priv;
+	spin_unlock_irqrestore(&vcp->rx_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_register_wdt_cb);
+
+void mtk_vcp_unregister_wdt_cb(struct mtk_vcp *vcp)
+{
+	unsigned long flags;
+
+	if (!vcp)
+		return;
+
+	spin_lock_irqsave(&vcp->rx_lock, flags);
+	vcp->vdec_wdt_cb = NULL;
+	vcp->vdec_wdt_priv = NULL;
+	spin_unlock_irqrestore(&vcp->rx_lock, flags);
+}
+EXPORT_SYMBOL_GPL(mtk_vcp_unregister_wdt_cb);
 
 int mtk_vcp_send_vdec_ipi(struct mtk_vcp *vcp, const void *data, size_t len,
 			  unsigned int timeout_ms)
@@ -890,7 +1122,9 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 
 	vcp->dev = dev;
 	mutex_init(&vcp->power_lock);
+	spin_lock_init(&vcp->wdt_lock);
 	spin_lock_init(&vcp->rx_lock);
+	INIT_WORK(&vcp->wdt_work, mtk_vcp_wdt_work_fn);
 	init_completion(&vcp->ready_comp);
 
 	vcp->sram = devm_platform_ioremap_resource_byname(pdev, "sram");
@@ -998,6 +1232,8 @@ static void mtk_vcp_remove(struct platform_device *pdev)
 		mtk_vcp_shutdown_locked(vcp);
 	}
 	mutex_unlock(&vcp->power_lock);
+
+	cancel_work_sync(&vcp->wdt_work);
 
 	pm_runtime_disable(&pdev->dev);
 	mtk_vcp_free_shared_mem(vcp);

@@ -33,6 +33,7 @@ static inline u32 mtk_vcp_pack_iova(dma_addr_t iova)
 }
 
 typedef void (*mtk_vcp_ipi_cb_t)(void *priv, const void *data, size_t len);
+typedef void (*mtk_vcp_wdt_cb_t)(void *priv);
 
 struct mtk_vcp *mtk_vcp_get_by_phandle(struct device *dev, const char *prop);
 void mtk_vcp_put_handle(struct mtk_vcp *vcp);
@@ -49,6 +50,8 @@ size_t mtk_vcp_get_mem_size(struct mtk_vcp *vcp, enum mtk_vcp_mem_id id);
 
 int mtk_vcp_register_vdec_rx(struct mtk_vcp *vcp, mtk_vcp_ipi_cb_t cb, void *priv);
 void mtk_vcp_unregister_vdec_rx(struct mtk_vcp *vcp);
+int mtk_vcp_register_wdt_cb(struct mtk_vcp *vcp, mtk_vcp_wdt_cb_t cb, void *priv);
+void mtk_vcp_unregister_wdt_cb(struct mtk_vcp *vcp);
 int mtk_vcp_send_vdec_ipi(struct mtk_vcp *vcp, const void *data, size_t len,
 			  unsigned int timeout_ms);
 
