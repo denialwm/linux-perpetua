@@ -489,9 +489,11 @@ static struct platform_driver venus_cp_nonpixel_driver = {
 	},
 };
 
+/* Does nothing after of_platform_depopulate(), which removes it as well. */
 static void venus_cp_nonpixel_remove(void *data)
 {
 	of_platform_device_destroy(data, NULL);
+	put_device(data);
 }
 
 /* Created before the encoder, which needs it, probes. */
@@ -506,8 +508,11 @@ static struct device *venus_cp_nonpixel_init(struct device *parent)
 		return NULL;
 
 	pdev = of_platform_device_create(np, NULL, parent);
-	if (!pdev || devm_add_action_or_reset(parent, venus_cp_nonpixel_remove,
-					      &pdev->dev))
+	if (!pdev)
+		return NULL;
+
+	get_device(&pdev->dev);
+	if (devm_add_action_or_reset(parent, venus_cp_nonpixel_remove, &pdev->dev))
 		return NULL;
 
 	guard(device)(&pdev->dev);
