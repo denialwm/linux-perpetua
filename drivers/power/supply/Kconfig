@@ -1355,6 +1355,18 @@ config BATTERY_QCOM_FG
 	  Say Y or M here to enable battery monitoring through the fuel gauge
 	  found in the Qualcomm PM8150B and related PMICs.
 
+config CHARGER_XIAOMI_MCA_ADSP
+	tristate "Xiaomi MCA ADSP PMIC GLINK charger driver"
+	depends on QCOM_PMIC_GLINK
+	select CRYPTO_LIB_SHA256
+	help
+	  Say Y or M here to enable main-buck charging, 9V USB PD/PPS
+	  negotiation, and Xiaomi MiPPS UVDM authentication over Qualcomm
+	  PMIC GLINK on Xiaomi SM8750 devices.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called xiaomi_mca_chg.
+
 config FUEL_GAUGE_MM8013
 	tristate "Mitsumi MM8013 fuel gauge driver"
 	depends on I2C
