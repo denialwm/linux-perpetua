@@ -2604,6 +2604,8 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	} else {
 		settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
 	}
+	if (cfg->csi2->settle_cnt)
+		settle_cnt = cfg->csi2->settle_cnt;
 
 	val = csiphy_get_lane_mask(c);
 	writel_relaxed(val, csiphy->base +

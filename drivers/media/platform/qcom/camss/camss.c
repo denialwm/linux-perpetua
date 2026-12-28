@@ -5664,6 +5664,9 @@ static int camss_parse_endpoint_node(struct device *dev,
 		lncfg->data[i].pol = mipi_csi2->lane_polarities[i + 1];
 	}
 
+	fwnode_property_read_u32(ep, "qcom,hs-settle-count",
+				 &csd->interface.csi2.settle_cnt);
+
 	return 0;
 }
 
