@@ -1276,6 +1276,7 @@
 
 		samsung,no-mirror;
 		lens-focus = <&camera_tele_vcm>;
+		lens-ois = <&camera_tele_ois>;
 
 		orientation = <1>;
 		rotation = <90>;
@@ -1289,6 +1290,49 @@
 				data-lanes = <1 2 3>;
 				link-frequencies = /bits/ 64 <998400000>;
 				remote-endpoint = <&csiphy1_in_ep>;
+			};
+		};
+	};
+
+	/* Telephoto OIS controller (ROHM BU24619, volatile SRAM) */
+	camera_tele_ois: ois@3c {
+		compatible = "rohm,bu24619";
+		reg = <0x3c>;
+
+		vdd-supply = <&vreg_l16b_3p1>;
+		vddio-supply = <&vreg_l5m_1p8>;
+		vddm-supply = <&vreg_l4m_1p8>;
+
+		firmware-name = "rohm/bu24619-xiaomi-pudding";
+
+		nvmem-cells = <&tele_ois_vendor>,
+			      <&tele_ois_cal_sunny>,
+			      <&tele_ois_cal_ofilm>;
+		nvmem-cell-names = "vendor-id", "cal-sunny", "cal-ofilm";
+	};
+
+	/* Telephoto factory calibration EEPROM (read-only) */
+	camera_tele_eeprom: eeprom@54 {
+		compatible = "atmel,24c128";
+		reg = <0x54>;
+		vcc-supply = <&vreg_l5m_1p8>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			tele_ois_vendor: vendor-id@0 {
+				reg = <0x0000 0x02>;
+			};
+
+			tele_ois_cal_ofilm: ois-cal-ofilm@1983 {
+				reg = <0x1983 0xf6>;
+			};
+
+			tele_ois_cal_sunny: ois-cal-sunny@20f4 {
+				reg = <0x20f4 0xd4>;
 			};
 		};
 	};
