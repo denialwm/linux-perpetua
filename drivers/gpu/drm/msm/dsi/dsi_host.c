@@ -185,6 +185,7 @@ struct msm_dsi_host {
 
 	bool registered;
 	bool power_on;
+	bool no_boot_splash;
 	/*
 	 * Until the first power-on the panel may still show the bootloader's
 	 * splash: a PHY or controller reset under it turned it white.
@@ -2157,6 +2158,8 @@ int msm_dsi_host_init(struct msm_dsi *msm_dsi)
 		return -ENOMEM;
 
 	msm_host->pdev = pdev;
+	msm_host->no_boot_splash =
+		of_property_read_bool(pdev->dev.of_node, "qcom,no-boot-splash");
 	msm_dsi->host = &msm_host->base;
 
 	ret = dsi_host_parse_dt(msm_host);
@@ -2397,7 +2400,7 @@ int msm_dsi_host_register(struct mipi_dsi_host *host)
 		 * Before the registration: it can probe the panel, bind the
 		 * display and power the link on before it returns.
 		 */
-		msm_host->splash = true;
+		msm_host->splash = !msm_host->no_boot_splash;
 		ret = mipi_dsi_host_register(host);
 		if (ret) {
 			msm_host->splash = false;
