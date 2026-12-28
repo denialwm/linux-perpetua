@@ -1050,6 +1050,7 @@ void nci_ntf_packet(struct nci_dev *ndev, struct sk_buff *skb)
 			goto end;
 		break;
 
+	case NCI_OP_RF_FIELD_INFO_NTF:
 	case NCI_OP_RF_NFCEE_ACTION_NTF:
 		break;
 

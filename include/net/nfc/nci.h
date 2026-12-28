@@ -530,6 +530,8 @@ struct nci_rf_deactivate_ntf {
 	__u8	reason;
 } __packed;
 
+#define NCI_OP_RF_FIELD_INFO_NTF	nci_opcode_pack(NCI_GID_RF_MGMT, 0x07)
+
 #define NCI_OP_RF_NFCEE_ACTION_NTF	nci_opcode_pack(NCI_GID_RF_MGMT, 0x09)
 struct nci_rf_nfcee_action_ntf {
 	__u8 nfcee_id;
