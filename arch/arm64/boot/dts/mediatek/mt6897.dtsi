@@ -6,6 +6,7 @@
  * them up until this SoC has drivers for them.
  */
 
+#include <dt-bindings/clock/mediatek,mt6897-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
@@ -246,6 +247,7 @@
 		topckgen: syscon@10000000 {
 			compatible = "mediatek,mt6897-topckgen", "syscon";
 			reg = <0 0x10000000 0 0x1000>;
+			#clock-cells = <1>;
 		};
 
 		pio: pinctrl@10005000 {
@@ -392,6 +394,7 @@
 		pericfg_ao: syscon@11036000 {
 			compatible = "mediatek,mt6897-pericfg-ao", "syscon";
 			reg = <0 0x11036000 0 0x1000>;
+			#clock-cells = <1>;
 		};
 
 		afe: audio-controller@11050000 {
@@ -428,6 +431,20 @@
 				clock-names = "sys_ck";
 				status = "disabled";
 			};
+		};
+
+		mmc1: mmc@11240000 {
+			compatible = "mediatek,mt6897-mmc";
+			reg = <0 0x11240000 0 0x1000>, <0 0x11e00000 0 0x1000>;
+			interrupts = <GIC_SPI 166 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&topckgen CLK_TOP_MSDC30_1_SEL>,
+				 <&pericfg_ao CLK_PERAOP_MSDC1_HCLK>,
+				 <&pericfg_ao CLK_PERAOP_MSDC1>,
+				 <&pericfg_ao CLK_PERAOP_MSDC1_FCLK>;
+			clock-names = "source", "hclk", "source_cg", "axi_cg";
+			assigned-clocks = <&topckgen CLK_TOP_MSDC30_1_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_MAINPLL_D6_D2>;
+			status = "disabled";
 		};
 
 		i2c6: i2c@11280000 {

@@ -488,6 +488,26 @@
 	status = "okay";
 };
 
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc1_pins_default>;
+	pinctrl-1 = <&mmc1_pins_uhs>;
+	cd-gpios = <&pio 33 GPIO_ACTIVE_HIGH>;
+	bus-width = <4>;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
+	no-mmc;
+	no-sdio;
+	vmmc-supply = <&mt6368_vmch>;
+	vqmmc-supply = <&mt6368_vmc>;
+	status = "okay";
+};
+
 /* The PMIC's home key input is the volume-down key. */
 &mt6363_home_key {
 	linux,keycodes = <KEY_VOLUMEDOWN>;
@@ -563,6 +583,20 @@
 		regulator-max-microvolt = <3000000>;
 	};
 
+	mt6368_vmc: vmc {
+		regulator-name = "mt6368_vmc";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-enable-ramp-delay = <680>;
+	};
+
+	mt6368_vmch: vmch {
+		regulator-name = "mt6368_vmch";
+		regulator-min-microvolt = <2900000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-enable-ramp-delay = <680>;
+	};
+
 	vusb: vusb {
 		regulator-name = "vusb";
 		regulator-boot-on;
@@ -635,6 +669,50 @@
 		pins-rst {
 			pinmux = <PINMUX_GPIO134__FUNC_GPIO134>;
 			output-low;
+		};
+	};
+
+	mmc1_pins_default: mmc1-default-pins {
+		pins-cd {
+			pinmux = <PINMUX_GPIO33__FUNC_GPIO33>;
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO73__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO74__FUNC_MSDC1_DAT0>,
+				 <PINMUX_GPIO75__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO76__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO77__FUNC_MSDC1_DAT3>;
+			input-enable;
+			drive-strength = <8>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO72__FUNC_MSDC1_CLK>;
+			drive-strength = <8>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	mmc1_pins_uhs: mmc1-uhs-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO73__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO74__FUNC_MSDC1_DAT0>,
+				 <PINMUX_GPIO75__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO76__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO77__FUNC_MSDC1_DAT3>;
+			input-enable;
+			drive-strength = <8>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO72__FUNC_MSDC1_CLK>;
+			drive-strength = <8>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 	};
 
