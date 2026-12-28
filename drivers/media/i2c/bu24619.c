@@ -171,6 +171,8 @@ struct bu24619 {
 	struct regulator *vdd;
 	struct regulator *vddio;
 	struct regulator *vddm;
+	struct regulator *vdda;
+	struct regulator *vddd;
 
 	const char *fw_prefix;
 	struct nvmem_cell *vendor_cell;
@@ -465,9 +467,28 @@ static int bu24619_power_on(struct bu24619 *ois)
 		goto err_vddio;
 	fsleep(1000);
 
+	if (ois->vdda) {
+		ret = regulator_enable(ois->vdda);
+		if (ret)
+			goto err_vddm;
+		fsleep(1000);
+	}
+
+	if (ois->vddd) {
+		ret = regulator_enable(ois->vddd);
+		if (ret)
+			goto err_vdda;
+		fsleep(2000);
+	}
+
 	ois->powered = true;
 	return 0;
 
+err_vdda:
+	if (ois->vdda)
+		regulator_disable(ois->vdda);
+err_vddm:
+	regulator_disable(ois->vddm);
 err_vddio:
 	regulator_disable(ois->vddio);
 err_vdd:
@@ -480,6 +501,10 @@ static void bu24619_power_off(struct bu24619 *ois)
 	if (!ois->powered)
 		return;
 
+	if (ois->vddd)
+		regulator_disable(ois->vddd);
+	if (ois->vdda)
+		regulator_disable(ois->vdda);
 	regulator_disable(ois->vddm);
 	regulator_disable(ois->vddio);
 	regulator_disable(ois->vdd);
@@ -1069,6 +1094,22 @@ static int bu24619_probe(struct i2c_client *client)
 	if (IS_ERR(ois->vddm))
 		return dev_err_probe(dev, PTR_ERR(ois->vddm),
 				     "failed to get vddm supply\n");
+
+	ois->vdda = devm_regulator_get_optional(dev, "vdda");
+	if (IS_ERR(ois->vdda)) {
+		if (PTR_ERR(ois->vdda) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(ois->vdda),
+					     "failed to get vdda supply\n");
+		ois->vdda = NULL;
+	}
+
+	ois->vddd = devm_regulator_get_optional(dev, "vddd");
+	if (IS_ERR(ois->vddd)) {
+		if (PTR_ERR(ois->vddd) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(ois->vddd),
+					     "failed to get vddd supply\n");
+		ois->vddd = NULL;
+	}
 
 	ret = device_property_read_string(dev, "firmware-name",
 					  &ois->fw_prefix);

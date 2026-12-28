@@ -1302,6 +1302,8 @@
 		vdd-supply = <&vreg_l16b_3p1>;
 		vddio-supply = <&vreg_l5m_1p8>;
 		vddm-supply = <&vreg_l4m_1p8>;
+		vdda-supply = <&vreg_cam_tele_avdd>;
+		vddd-supply = <&vreg_l18b_1p0>;
 
 		firmware-name = "rohm/bu24619-xiaomi-pudding";
 

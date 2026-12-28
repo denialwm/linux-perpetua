@@ -30,6 +30,12 @@ properties:
   vddm-supply:
     description: Internal digital/memory power supply (1.8 V).
 
+  vdda-supply:
+    description: Optional shared module analog power supply (2.2 V).
+
+  vddd-supply:
+    description: Optional shared module digital core power supply (1.0 V).
+
   firmware-name:
     $ref: /schemas/types.yaml#/definitions/string
     description:
