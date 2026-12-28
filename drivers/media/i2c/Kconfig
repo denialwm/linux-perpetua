@@ -952,6 +952,17 @@ config VIDEO_OV5695
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov5695.
 
+config VIDEO_OV60A40
+	tristate "OmniVision OV60A40 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV60A40 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov60a40.
+
 config VIDEO_OV6211
 	tristate "OmniVision OV6211 sensor support"
 	select V4L2_CCI_I2C
