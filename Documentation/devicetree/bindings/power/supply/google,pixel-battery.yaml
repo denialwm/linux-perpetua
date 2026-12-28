@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/google,pixel-battery.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Pixel PM7250B battery gauge
+
+description: |
+  A gauge for the Pixel battery. It reads the PM7250B VADC battery voltage
+  channel and reports the state of charge from the OCV tables of the
+  simple-battery profile named by monitored-battery, using the temperature
+  from the optional batt-therm channel. Without a profile the state of
+  charge follows a linear open-circuit window between the two voltage
+  properties. The status follows the PM7250B charger when present, and the
+  battery passes the charger's changes on.
+
+  With google,qgauge, the driver also reports the battery current from the
+  PM7250B QG RRADC peripheral and reads the QG SDAM learned full capacity
+  (0xb168) for the full charge and health estimate. With a monitored-battery
+  profile and the QGauge, the terminal voltage is corrected for the drop
+  across the cell's internal resistance before the OCV lookup.
+
+  When the pack EEPROM cells and the qcom,cos-battery profile are present,
+  the driver reads the battery Google part number and cell type, selects
+  the COS OCV tables for a COS pack, and reports the pack serial number,
+  model name, cycle count and health.
+
+maintainers:
+  - Bronson <bronsonmathews@gmail.com>
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: google,redfin-battery
+
+  monitored-battery:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Simple-battery profile with the battery design data and temperature
+      dependent OCV capacity tables.
+
+  google,qgauge:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: The PMIC holding the QGauge
+          - description: The QGauge's base address in that PMIC
+    description: The QGauge whose ADC gives the battery current.
+
+  supplied-from:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      Names of the power supplies this battery follows. Used instead of a
+      power-supplies phandle when the charger also reads the gauge, which
+      would make the probe order circular.
+
+  qcom,cos-battery:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Simple-battery profile with the COS R3 OCV tables, used when the pack
+      EEPROM cell type selects a COS battery.
+
+  nvmem-cells:
+    items:
+      - description: Battery Google part number (10 bytes)
+      - description: Battery cell type (1 byte)
+      - description: Battery manufacturer information (32 bytes)
+      - description: Binned cycle count (16 bytes, 8 little endian counters)
+    minItems: 2
+    maxItems: 4
+
+  nvmem-cell-names:
+    items:
+      - const: gpn
+      - const: cell
+      - const: minf
+      - const: cntb
+    minItems: 2
+    maxItems: 4
+
+  io-channels:
+    minItems: 1
+    maxItems: 2
+    description: |
+      The VADC channels connected to the battery voltage sense (vbat) and the
+      battery thermistor (batt-therm).
+
+  io-channel-names:
+    items:
+      - const: vbat
+      - const: batt-therm
+    minItems: 1
+
+  voltage-min-microvolt:
+    default: 3200000
+    description: Battery voltage reported as an empty battery.
+
+  voltage-max-microvolt:
+    default: 4350000
+    description: Battery voltage reported as a full battery.
+
+required:
+  - compatible
+  - io-channels
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    battery {
+        compatible = "google,redfin-battery";
+        io-channels = <&pm7250b_adc 0x84>, <&pm7250b_adc 0x4a>;
+        io-channel-names = "vbat", "batt-therm";
+        power-supplies = <&pm7250b_charger>;
+        monitored-battery = <&battery_info>;
+        google,qgauge = <&pm7250b 0x4800>;
+    };
+...

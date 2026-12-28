@@ -181,6 +181,17 @@ static const struct adreno_reglist a620_hwcg[] = {
 	{},
 };
 
+static const struct a6xx_bcm a6xx_bcms[] = {
+	{ .name = "SH0", .buswidth = 16 },
+	{ .name = "MC0", .buswidth = 4 },
+	{
+		.name = "ACV",
+		.fixed = true,
+		.perfmode = BIT(3),
+	},
+	{ /* sentinel */ },
+};
+
 static const struct adreno_reglist a630_hwcg[] = {
 	{REG_A6XX_RBBM_CLOCK_CNTL_SP0, 0x22222222},
 	{REG_A6XX_RBBM_CLOCK_CNTL_SP1, 0x22222222},
@@ -956,7 +967,7 @@ static const struct adreno_info a6xx_gpus[] = {
 			{ 180, 1 },
 		),
 	}, {
-		.chip_ids = ADRENO_CHIP_IDS(0x06020000),
+		.chip_ids = ADRENO_CHIP_IDS(0x06020000, 0x06020001),
 		.family = ADRENO_6XX_GEN3,
 		.fw = {
 			[ADRENO_FW_SQE] = "a650_sqe.fw",
@@ -972,8 +983,13 @@ static const struct adreno_info a6xx_gpus[] = {
 			.hwcg = a620_hwcg,
 			.protect = &a650_protect,
 			.gbif_cx = a640_gbif,
-			.gmu_cgc_mode = 0x00020200,
-			.prim_fifo_threshold = 0x00010000,
+			.gmu_cgc_mode = 0x00020202,
+			/*
+			 * The vccCacheSkipDis bit (0x200) disables the TSE skip
+			 * logic, which can hang the A620.
+			 */
+			.prim_fifo_threshold = 0x00010200,
+			.bcms = a6xx_bcms,
 		},
 		.speedbins = ADRENO_SPEEDBINS(
 			{ 0,   0 },
@@ -1022,16 +1038,7 @@ static const struct adreno_info a6xx_gpus[] = {
 			.gbif_cx = a640_gbif,
 			.gmu_cgc_mode = 0x00020200,
 			.prim_fifo_threshold = 0x00010000,
-			.bcms = (const struct a6xx_bcm[]) {
-				{ .name = "SH0", .buswidth = 16 },
-				{ .name = "MC0", .buswidth = 4 },
-				{
-					.name = "ACV",
-					.fixed = true,
-					.perfmode = BIT(3),
-				},
-				{ /* sentinel */ },
-			},
+			.bcms = a6xx_bcms,
 		},
 		.speedbins = ADRENO_SPEEDBINS(
 			{ 0,   0 },

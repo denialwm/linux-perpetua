@@ -37,6 +37,8 @@ struct wm_adsp {
 	int fw;
 	bool wmfw_optional;
 	bool bin_mandatory;
+	/* Prefix the legacy coefficient file with the component name prefix */
+	bool tuning_has_prefix;
 
 	struct work_struct boot_work;
 	int (*control_add)(struct wm_adsp *dsp, struct cs_dsp_coeff_ctl *cs_ctl);

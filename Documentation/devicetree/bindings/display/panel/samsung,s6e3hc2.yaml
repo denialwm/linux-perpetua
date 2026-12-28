@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,s6e3hc2.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S6E3HC2 AMOLED DSI panel
+
+description: |
+  The Samsung S6E3HC2 is a 1080x2340 command-mode AMOLED panel with DSC
+  compression, found in the Google Pixel 5.
+
+maintainers:
+  - Bronson <bronsonmathews@gmail.com>
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,s6e3hc2
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: 1.8 V I/O supply
+
+  vci-supply:
+    description: 3.0 V panel supply
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vci-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,s6e3hc2";
+            reg = <0>;
+
+            vddio-supply = <&vreg_l1c_1p8>;
+            vci-supply = <&vreg_l16a_3p0>;
+            reset-gpios = <&pm7250b_gpios 5 GPIO_ACTIVE_LOW>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+
+...

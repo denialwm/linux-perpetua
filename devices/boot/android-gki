@@ -14,13 +14,18 @@ the stock GKI images have. A template that the vendor signed (Nubia signs
 boot with its own key) loses that signature, which an unlocked bootloader
 accepts. A version 4 template with a GKI boot signature (ASUS ships one)
 loses it too: the bootloader never checks it.
-Needs avbtool and unpack_bootimg, and lz4 for --lz4.
+Needs avbtool and unpack_bootimg, lz4 for --lz4, and liblz4 for a device whose
+template kernel is an LZ4 frame.
 
 Usage: devices/boot/android-gki boot|init_boot TEMPLATE PAYLOAD OUTPUT [EVIDENCE]
            [--lz4] [--ramdisk RAMDISK] [--tail TAIL]
 
 EVIDENCE, when given, is a directory that receives the avbtool
 verification, the unpacked header and the unpacked image.
+
+An LZ4-frame template kernel (the Pixel 5's) is recompressed with the
+template's frame settings and its arm64 text_offset adopts the template's,
+as android-v2 does. A raw arm64 Image is used as it is.
 
 --lz4, for boot, writes the kernel as legacy LZ4, for a bootloader that
 takes it the way its stock image carries it (the Pixel 6's). The template's
@@ -34,6 +39,7 @@ TAIL, for boot, is a filesystem image written right after the kernel, or the
 ramdisk if there is one, at the next page. The bootloader loads only what the
 header lists and never reads it; Linux mounts it in place from the partition.
 """
+import ctypes
 import hashlib
 import json
 from pathlib import Path
@@ -48,6 +54,92 @@ PAGE = 4096
 # version and, in version 4 only, the boot signature size.
 KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, 1580
 LEGACY_LZ4 = b'\x02\x21\x4c\x18'
+ARM64_IMAGE_MAGIC = b'ARM\x64'
+IMAGE_MAGIC_OFFSET = 0x38
+LZ4_FRAME_MAGIC = b'\x04\x22\x4d\x18'
+
+_LZ4 = None
+
+
+def lz4_lib():
+    global _LZ4
+    if _LZ4 is None:
+        try:
+            _LZ4 = ctypes.CDLL('liblz4.so.1')
+        except OSError as error:
+            sys.exit(f'android-gki: liblz4 is required for an LZ4-frame kernel: {error}')
+        _LZ4.LZ4F_compressFrameBound.restype = ctypes.c_size_t
+        _LZ4.LZ4F_compressFrameBound.argtypes = [ctypes.c_size_t,
+                                                 ctypes.POINTER(Preferences)]
+        _LZ4.LZ4F_compressFrame.restype = ctypes.c_size_t
+        _LZ4.LZ4F_compressFrame.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
+                                            ctypes.c_void_p, ctypes.c_size_t,
+                                            ctypes.POINTER(Preferences)]
+        _LZ4.LZ4F_createDecompressionContext.restype = ctypes.c_size_t
+        _LZ4.LZ4F_decompress.restype = ctypes.c_size_t
+        _LZ4.LZ4F_freeDecompressionContext.restype = ctypes.c_size_t
+    return _LZ4
+
+
+class FrameInfo(ctypes.Structure):
+    _fields_ = [('blockSizeID', ctypes.c_int), ('blockMode', ctypes.c_int),
+                ('contentChecksumFlag', ctypes.c_int), ('frameType', ctypes.c_int),
+                ('contentSize', ctypes.c_ulonglong), ('dictID', ctypes.c_uint),
+                ('blockChecksumFlag', ctypes.c_int)]
+
+
+class Preferences(ctypes.Structure):
+    _fields_ = [('frameInfo', FrameInfo), ('compressionLevel', ctypes.c_int),
+                ('autoFlush', ctypes.c_uint), ('favorDecSpeed', ctypes.c_uint),
+                ('reserved', ctypes.c_uint * 3)]
+
+
+def frame_preferences(frame, path):
+    if frame[:4] != LZ4_FRAME_MAGIC:
+        sys.exit(f'{path}: the template kernel is not an LZ4 frame')
+    flags, descriptor = frame[4], frame[5]
+    if flags & 0x08:
+        sys.exit(f'{path}: the template LZ4 frame records its content size')
+    if flags & 0x01:
+        sys.exit(f'{path}: the template LZ4 frame uses a dictionary')
+    preferences = Preferences()
+    preferences.frameInfo.blockSizeID = (descriptor >> 4) & 0x7
+    preferences.frameInfo.blockMode = 1 if flags & 0x20 else 0
+    preferences.frameInfo.blockChecksumFlag = 1 if flags & 0x10 else 0
+    preferences.frameInfo.contentChecksumFlag = 1 if flags & 0x04 else 0
+    return preferences
+
+
+def lz4_decompress(data, path):
+    context = ctypes.c_void_p()
+    if lz4_lib().LZ4F_createDecompressionContext(ctypes.byref(context), 100):
+        sys.exit(f'{path}: cannot create an LZ4 frame context')
+    out = bytearray()
+    position = 0
+    while position < len(data):
+        chunk = ctypes.create_string_buffer(1 << 20)
+        chunk_size = ctypes.c_size_t(len(chunk))
+        source_size = ctypes.c_size_t(len(data) - position)
+        result = lz4_lib().LZ4F_decompress(context, chunk, ctypes.byref(chunk_size),
+                                           data[position:], ctypes.byref(source_size), None)
+        if result < 0:
+            sys.exit(f'{path}: the template kernel is not a valid LZ4 frame')
+        out += chunk.raw[:chunk_size.value]
+        position += source_size.value
+        if result == 0:
+            break
+    lz4_lib().LZ4F_freeDecompressionContext(context)
+    return bytes(out)
+
+
+def lz4_compress(data, preferences, path):
+    bound = lz4_lib().LZ4F_compressFrameBound(len(data), ctypes.byref(preferences))
+    out = ctypes.create_string_buffer(bound)
+    size = lz4_lib().LZ4F_compressFrame(out, bound, data, len(data),
+                                        ctypes.byref(preferences))
+    if size <= 0:
+        sys.exit(f'{path}: LZ4 compression failed ({size})')
+    return out.raw[:size]
 
 
 def run(*args):
@@ -77,13 +169,29 @@ def main():
     partition, template, payload, output = args[0], *map(Path, args[1:4])
     evidence = Path(args[4]) if len(args) == 5 else None
     stock = template.read_bytes()
+    template_kernel_size = struct.unpack_from('<I', stock, KERNEL_SIZE)[0]
+    template_kernel = stock[PAGE:PAGE + template_kernel_size]
     if lz4:
-        assert stock[PAGE:PAGE + 4] == LEGACY_LZ4, 'template kernel is not legacy LZ4'
+        assert template_kernel[:4] == LEGACY_LZ4, 'template kernel is not legacy LZ4'
         with tempfile.TemporaryDirectory() as scratch:
             packed = Path(scratch) / 'Image.lz4'
             run('lz4', '-q', '-l', '-12', payload, packed)
             content = packed.read_bytes()
         assert content[:4] == LEGACY_LZ4, 'lz4 did not write legacy LZ4'
+    elif partition == 'boot' and template_kernel[:4] == LZ4_FRAME_MAGIC:
+        preferences = frame_preferences(template_kernel, template)
+        template_image = lz4_decompress(template_kernel, template)
+        if (len(template_image) < IMAGE_MAGIC_OFFSET + 4 or
+                template_image[IMAGE_MAGIC_OFFSET:IMAGE_MAGIC_OFFSET + 4] != ARM64_IMAGE_MAGIC):
+            sys.exit(f'{template}: the template LZ4 frame is not an arm64 Image')
+        text_offset = struct.unpack_from('<Q', template_image, 8)[0]
+        raw = payload.read_bytes()
+        if (len(raw) < IMAGE_MAGIC_OFFSET + 4 or
+                raw[IMAGE_MAGIC_OFFSET:IMAGE_MAGIC_OFFSET + 4] != ARM64_IMAGE_MAGIC):
+            sys.exit(f'{payload}: not an arm64 Image')
+        patched = bytearray(raw)
+        struct.pack_into('<Q', patched, 8, text_offset)
+        content = lz4_compress(bytes(patched), preferences, payload)
     else:
         content = payload.read_bytes()
     field, other = ((KERNEL_SIZE, RAMDISK_SIZE) if partition == 'boot'

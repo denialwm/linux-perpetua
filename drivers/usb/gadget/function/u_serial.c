@@ -111,6 +111,7 @@ struct gs_console {
 	struct work_struct	work;
 	spinlock_t		lock;
 	struct usb_request	*req;
+	bool			req_queued;
 	struct kfifo		buf;
 	size_t			missed;
 };
@@ -1013,6 +1014,7 @@ static struct tty_driver *gs_tty_driver;
 static void gs_console_complete_out(struct usb_ep *ep, struct usb_request *req)
 {
 	struct gs_console *cons = req->context;
+	bool schedule = true;
 
 	switch (req->status) {
 	default:
@@ -1020,18 +1022,21 @@ static void gs_console_complete_out(struct usb_ep *ep, struct usb_request *req)
 			__func__, ep->name, req->status);
 		fallthrough;
 	case 0:
-		/* normal completion */
-		spin_lock(&cons->lock);
-		req->length = 0;
-		schedule_work(&cons->work);
-		spin_unlock(&cons->lock);
 		break;
 	case -ECONNRESET:
 	case -ESHUTDOWN:
 		/* disconnect */
 		pr_vdebug("%s: %s shutdown\n", __func__, ep->name);
+		schedule = false;
 		break;
 	}
+
+	spin_lock(&cons->lock);
+	req->length = 0;
+	cons->req_queued = false;
+	if (schedule)
+		schedule_work(&cons->work);
+	spin_unlock(&cons->lock);
 }
 
 static void __gs_console_push(struct gs_console *cons)
@@ -1039,11 +1044,12 @@ static void __gs_console_push(struct gs_console *cons)
 	struct usb_request *req = cons->req;
 	struct usb_ep *ep;
 	size_t size;
+	bool queued;
 
 	if (!req)
 		return;	/* disconnected */
 
-	if (req->length)
+	if (req->length || cons->req_queued)
 		return;	/* busy */
 
 	ep = cons->console.data;
@@ -1061,11 +1067,15 @@ static void __gs_console_push(struct gs_console *cons)
 	}
 
 	req->length = size;
+	cons->req_queued = true;
 
 	spin_unlock_irq(&cons->lock);
-	if (usb_ep_queue(ep, req, GFP_ATOMIC))
-		req->length = 0;
+	queued = !usb_ep_queue(ep, req, GFP_ATOMIC);
 	spin_lock_irq(&cons->lock);
+	if (!queued) {
+		req->length = 0;
+		cons->req_queued = false;
+	}
 }
 
 static void gs_console_work(struct work_struct *work)
@@ -1123,6 +1133,7 @@ static int gs_console_connect(struct gs_port *port)
 
 	spin_lock(&cons->lock);
 	cons->req = req;
+	cons->req_queued = false;
 	cons->console.data = ep;
 	spin_unlock(&cons->lock);
 
@@ -1138,6 +1149,7 @@ static void gs_console_disconnect(struct gs_port *port)
 	struct gs_console *cons = port->console;
 	struct usb_request *req;
 	struct usb_ep *ep;
+	bool queued;
 
 	if (!cons)
 		return;
@@ -1146,14 +1158,22 @@ static void gs_console_disconnect(struct gs_port *port)
 
 	req = cons->req;
 	ep = cons->console.data;
+	queued = cons->req_queued;
 	cons->req = NULL;
+	cons->req_queued = false;
 
 	spin_unlock(&cons->lock);
 
 	if (!req)
 		return;
 
-	usb_ep_dequeue(ep, req);
+	/*
+	 * The UDC may already have cancelled the request while disconnecting
+	 * (the completion callback clears req_queued); only dequeue a request
+	 * that is still queued.
+	 */
+	if (queued)
+		usb_ep_dequeue(ep, req);
 	gs_free_req(ep, req);
 }
 

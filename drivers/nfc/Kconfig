@@ -65,6 +65,21 @@ source "drivers/nfc/pn544/Kconfig"
 source "drivers/nfc/pn533/Kconfig"
 source "drivers/nfc/microread/Kconfig"
 source "drivers/nfc/nfcmrvl/Kconfig"
+
+config NFC_ST21NFC
+	tristate "STMicroelectronics ST21NFC I2C NFC controller"
+	depends on I2C
+	help
+	  Say Y here to enable the ST21NFC NCI transport driver. It exposes
+	  the raw NCI stream and reset/polarity controls through /dev/st21nfc.
+
+config NFC_ST54J_SE
+	tristate "STMicroelectronics ST54J embedded Secure Element"
+	depends on SPI
+	help
+	  Say Y here to enable the ST54J eSE SPI transport driver, exposing
+	  /dev/st54j_se and the reset ioctl.
+
 source "drivers/nfc/st21nfca/Kconfig"
 source "drivers/nfc/st-nci/Kconfig"
 
