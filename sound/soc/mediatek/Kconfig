@@ -411,9 +411,11 @@ config SND_SOC_MT6897_MT6368
 	depends on SND_SOC_MT6897 && I2C && SPMI
 	select SND_SOC_MT6368
 	select SND_SOC_AW88395
+	select SND_SOC_HDMI_CODEC
 	help
 	  This adds the ASoC machine driver for MediaTek MT6897 devices
-	  with MT6368 PMIC codec and AW88394/AW88395 smart speaker amps.
+	  with MT6368 PMIC codec, AW88394/AW88395 smart speaker amps, and
+	  optional DisplayPort audio over hdmi-codec.
 
 config SND_SOC_MT8196
 	tristate "ASoC support for Mediatek MT8196 chip"

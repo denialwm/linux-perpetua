@@ -7,6 +7,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <sound/jack.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
@@ -16,6 +17,10 @@
 #include "mt6897-reg.h"
 
 #define MT6897_MTKAIF_MAX_PHASE 42
+
+struct mt6897_mt6368_priv {
+	struct snd_soc_jack dp_jack;
+};
 
 static int mt6897_mt6368_mtkaif_calibration(struct snd_soc_pcm_runtime *rtd)
 {
@@ -157,6 +162,52 @@ static int mt6897_i2s4_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+static int mt6897_dptx_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+					  struct snd_pcm_hw_params *params)
+{
+	snd_mask_reset_range(hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT),
+			     0, SNDRV_PCM_FORMAT_LAST);
+	params_set_format(params, SNDRV_PCM_FORMAT_S32_LE);
+	return 0;
+}
+
+static int mt6897_dptx_hw_params(struct snd_pcm_substream *substream,
+				 struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int mclk_fs = params_rate(params) * 256;
+
+	return snd_soc_dai_set_sysclk(cpu_dai, 0, mclk_fs, SND_SOC_CLOCK_OUT);
+}
+
+static const struct snd_soc_ops mt6897_dptx_ops = {
+	.hw_params = mt6897_dptx_hw_params,
+};
+
+static int mt6897_mt6368_dptx_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct mt6897_mt6368_priv *priv = snd_soc_card_get_drvdata(rtd->card);
+	struct snd_soc_component *codec_cmpnt =
+		snd_soc_rtd_to_codec(rtd, 0)->component;
+	int ret;
+
+	ret = snd_soc_card_jack_new(rtd->card, "DP Jack", SND_JACK_AVOUT,
+				    &priv->dp_jack);
+	if (ret) {
+		dev_err(rtd->dev, "failed to create DP Jack: %d\n", ret);
+		return ret;
+	}
+
+	ret = snd_soc_component_set_jack(codec_cmpnt, &priv->dp_jack, NULL);
+	if (ret) {
+		dev_err(rtd->dev, "failed to bind DP Jack: %d\n", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
 SND_SOC_DAILINK_DEFS(fe_playback,
 	DAILINK_COMP_ARRAY(COMP_CPU("DL0")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
@@ -164,6 +215,11 @@ SND_SOC_DAILINK_DEFS(fe_playback,
 
 SND_SOC_DAILINK_DEFS(fe_capture,
 	DAILINK_COMP_ARRAY(COMP_CPU("VUL0")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
+SND_SOC_DAILINK_DEFS(fe_dp_playback,
+	DAILINK_COMP_ARRAY(COMP_CPU("HDMI")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
@@ -175,6 +231,11 @@ SND_SOC_DAILINK_DEFS(be_i2s4,
 SND_SOC_DAILINK_DEFS(be_adda,
 	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
+SND_SOC_DAILINK_DEFS(be_tdm_dptx,
+	DAILINK_COMP_ARRAY(COMP_CPU("TDM_DPTX")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
 static struct snd_soc_dai_link mt6897_mt6368_dai_links[] = {
@@ -201,6 +262,17 @@ static struct snd_soc_dai_link mt6897_mt6368_dai_links[] = {
 		SND_SOC_DAILINK_REG(fe_capture),
 	},
 	{
+		.name = "DisplayPort",
+		.stream_name = "DisplayPort Playback",
+		.trigger = {
+			SND_SOC_DPCM_TRIGGER_PRE,
+			SND_SOC_DPCM_TRIGGER_PRE,
+		},
+		.dynamic = 1,
+		.playback_only = 1,
+		SND_SOC_DAILINK_REG(fe_dp_playback),
+	},
+	{
 		.name = "I2SOUT4",
 		.no_pcm = 1,
 		.playback_only = 1,
@@ -217,6 +289,17 @@ static struct snd_soc_dai_link mt6897_mt6368_dai_links[] = {
 		.init = mt6897_mt6368_adda_init,
 		SND_SOC_DAILINK_REG(be_adda),
 	},
+	{
+		.name = "TDM_DPTX",
+		.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_CBC_CFC |
+			   SND_SOC_DAIFMT_GATED,
+		.no_pcm = 1,
+		.playback_only = 1,
+		.ignore_suspend = 1,
+		.ops = &mt6897_dptx_ops,
+		.be_hw_params_fixup = mt6897_dptx_be_hw_params_fixup,
+		SND_SOC_DAILINK_REG(be_tdm_dptx),
+	},
 };
 
 static struct snd_soc_card mt6897_mt6368_card = {
@@ -231,10 +314,15 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
-	struct device_node *platform_np, *pmic_np;
-	struct snd_soc_dai_link_component *spk_codecs;
+	struct device_node *platform_np, *pmic_np, *dp_np;
+	struct mt6897_mt6368_priv *priv;
+	struct snd_soc_dai_link_component *spk_codecs, *dp_codec = NULL;
 	struct snd_soc_dai_link *link;
 	int num_spk, i, ret;
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
 
 	platform_np = of_parse_phandle(np, "mediatek,platform", 0);
 	if (!platform_np)
@@ -246,8 +334,22 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "missing mediatek,pmic-codec\n");
 	}
 
+	dp_np = of_parse_phandle(np, "mediatek,dptx-codec", 0);
+	if (dp_np) {
+		dp_codec = devm_kzalloc(dev, sizeof(*dp_codec), GFP_KERNEL);
+		if (!dp_codec) {
+			of_node_put(dp_np);
+			of_node_put(pmic_np);
+			of_node_put(platform_np);
+			return -ENOMEM;
+		}
+		dp_codec->of_node = dp_np;
+		dp_codec->dai_name = "i2s-hifi";
+	}
+
 	num_spk = of_count_phandle_with_args(np, "mediatek,speaker-codecs", NULL);
 	if (num_spk <= 0) {
+		of_node_put(dp_np);
 		of_node_put(pmic_np);
 		of_node_put(platform_np);
 		return dev_err_probe(dev, -EINVAL, "missing mediatek,speaker-codecs\n");
@@ -255,6 +357,7 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 
 	spk_codecs = devm_kcalloc(dev, num_spk, sizeof(*spk_codecs), GFP_KERNEL);
 	if (!spk_codecs) {
+		of_node_put(dp_np);
 		of_node_put(pmic_np);
 		of_node_put(platform_np);
 		return -ENOMEM;
@@ -272,6 +375,7 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 	}
 
 	mt6897_mt6368_card.dev = dev;
+	snd_soc_card_set_drvdata(&mt6897_mt6368_card, priv);
 	ret = snd_soc_of_parse_card_name(&mt6897_mt6368_card, "model");
 	if (ret)
 		goto err_put;
@@ -285,6 +389,16 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 		} else if (strcmp(link->name, "ADDA") == 0) {
 			link->codecs->of_node = pmic_np;
 			link->codecs->dai_name = "mt6368-snd-codec-aif1";
+		} else if (strcmp(link->name, "TDM_DPTX") == 0) {
+			if (dp_codec) {
+				link->codecs = dp_codec;
+				link->num_codecs = 1;
+				link->init = mt6897_mt6368_dptx_init;
+			} else {
+				link->codecs = &snd_soc_dummy_dlc;
+				link->num_codecs = 1;
+				link->init = NULL;
+			}
 		}
 	}
 
@@ -299,6 +413,7 @@ static int mt6897_mt6368_probe(struct platform_device *pdev)
 err_put:
 	for (i = 0; i < num_spk; i++)
 		of_node_put(spk_codecs[i].of_node);
+	of_node_put(dp_np);
 	of_node_put(pmic_np);
 	of_node_put(platform_np);
 	return ret;
