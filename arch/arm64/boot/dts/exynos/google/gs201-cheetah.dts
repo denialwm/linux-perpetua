@@ -767,6 +767,18 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
+	nfc: nfc@8 {
+		compatible = "st,st54j-nfc";
+		reg = <0x08>;
+		clocks = <&pmu_system_controller 1>;	/* CLKOUT1, the TCXO */
+		interrupt-parent = <&gpa9>;
+		interrupts = <1 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&gph1 5 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&nfc_rst>;
+		pinctrl-names = "default";
+		status = "okay";
+	};
+
 	haptics: haptic-driver@43 {
 		compatible = "cirrus,cs40l26a";
 		reg = <0x43>;
