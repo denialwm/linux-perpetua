@@ -330,6 +330,18 @@ config PCIE_QCOM
 	  PCIe controller uses the DesignWare core plus Qualcomm-specific
 	  hardware wrappers.
 
+config PCIE_QCOM_CESTA
+	bool "Qualcomm PCIe state manager (CESTA) support"
+	depends on PCIE_QCOM
+	depends on QCOM_COMMAND_DB=y
+	depends on PINCTRL_MSM=y
+	select MFD_SYSCON
+	help
+	  Say Y here to let the PCIe state manager (CESTA) hold the link of
+	  the Qualcomm Kaanapali PCIe controller in L1.2 through system
+	  suspend, so that a wakeup capable endpoint can wake the system
+	  while the controller, its clocks and its power domain are off.
+
 config PCIE_QCOM_EP
 	tristate "Qualcomm PCIe controller (endpoint mode)"
 	depends on OF && (ARCH_QCOM || COMPILE_TEST)

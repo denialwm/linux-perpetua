@@ -193,6 +193,14 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 
+	/*
+	 * After a fast suspend the device is in M2 and keeps its channels.
+	 * Resetting them would wait for M0, which the suspended host side
+	 * does not reach.
+	 */
+	if (mhi_dev->mhi_cntrl->dev_state == MHI_STATE_M3_FAST)
+		return 0;
+
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
@@ -212,6 +220,10 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	struct qrtr_mhi_dev *qdev = dev_get_drvdata(dev);
 	enum mhi_state state;
 	int rc;
+
+	/* The channels were kept through a fast suspend */
+	if (mhi_dev->mhi_cntrl->dev_state == MHI_STATE_M3_FAST)
+		return 0;
 
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*

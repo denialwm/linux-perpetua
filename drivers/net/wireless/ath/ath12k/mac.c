@@ -9948,6 +9948,8 @@ static int ath12k_mac_start(struct ath12k *ar)
 		goto err;
 	}
 
+	ath12k_hif_bw_configure(ar);
+
 	if (ab->hw_params->supports_cong_ctrl_max_msdus) {
 		ret = ath12k_wmi_pdev_set_param(ar,
 						WMI_PDEV_PARAM_SET_CONG_CTRL_MAX_MSDUS,

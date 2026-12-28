@@ -205,6 +205,23 @@ void pci_restore_aspm_l1ss_state(struct pci_dev *pdev)
 	}
 }
 
+static DEFINE_MUTEX(aspm_lock);
+
+/* Host reset serialization nests inside ASPM policy serialization. */
+int pcie_aspm_change_speed(struct pci_dev *port, struct pci_dev *ep, u16 target,
+			   u8 width, bool use_lt,
+			   int (*change)(struct pci_dev *, u16, bool))
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(port->bus);
+	int ret;
+
+	lockdep_assert_held_read(&pci_bus_sem);
+	mutex_lock(&aspm_lock);
+	ret = host->change_link_speed(port, ep, target, width, use_lt, change);
+	mutex_unlock(&aspm_lock);
+	return ret;
+}
+
 #ifdef CONFIG_PCIEASPM
 
 #ifdef MODULE_PARAM_PREFIX
@@ -249,7 +266,6 @@ struct pcie_link_state {
 
 static bool aspm_disabled, aspm_force;
 static bool aspm_support_enabled = true;
-static DEFINE_MUTEX(aspm_lock);
 static LIST_HEAD(link_list);
 
 #define POLICY_DEFAULT 0	/* BIOS default setting */

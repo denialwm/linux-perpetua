@@ -7,6 +7,7 @@
 #define ATH12K_PCI_H
 
 #include <linux/mhi.h>
+#include <linux/mutex.h>
 #include <linux/pci.h>
 
 #include "core.h"
@@ -118,7 +119,18 @@ struct ath12k_pci {
 	char amss_path[100];
 	u32 msi_ep_base_data;
 	struct mhi_controller *mhi_ctrl;
+	/* Serialize firmware negotiation, WoW and teardown. */
+	struct mutex bw_lock;
+	bool bw_prepared;
+	bool bw_enabled;
+	bool bw_paused;
+	bool bw_started;
+	unsigned long bw_configured;
+	bool bw_removed;
+	bool bw_aspm_ok;
 	const struct ath12k_msi_config *msi_config;
+	int wake_irq;
+	unsigned int wake_vector;
 	unsigned long mhi_state;
 	enum mhi_callback mhi_pre_cb;
 	u32 register_window;

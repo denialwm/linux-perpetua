@@ -31,6 +31,7 @@ struct reset_controller_dev;
  * @resets: ids of resets associated with this gdsc
  * @reset_count: number of @resets
  * @rcdev: reset controller
+ * @hwmode_vote: HW_CTRL_VOTE GDSC in HW mode, the APCS vote is withdrawn
  */
 struct gdsc {
 	struct generic_pm_domain	pd;
@@ -71,6 +72,7 @@ struct gdsc {
 #define HW_CTRL_TRIGGER	BIT(9)
 #define ACTIVE_WAKEUP	BIT(10)
 #define HW_CTRL_SKIP_DIS	BIT(11)
+#define HW_CTRL_VOTE	BIT(12)
 	struct reset_controller_dev	*rcdev;
 	unsigned int			*resets;
 	unsigned int			reset_count;
@@ -81,6 +83,8 @@ struct gdsc {
 	bool				needs_icc;
 	unsigned int			icc_path_index;
 	struct icc_path			*icc_path;
+
+	bool				hwmode_vote;
 };
 
 struct gdsc_desc {

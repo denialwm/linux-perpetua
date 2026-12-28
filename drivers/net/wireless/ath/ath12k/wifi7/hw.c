@@ -775,6 +775,7 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
 		.max_tx_ring = 3,
 
 		.mhi_config = &ath12k_wifi7_mhi_config_wcn7850,
+		.mhi_config_bw = &ath12k_wifi7_mhi_config_wcn7860,
 
 		.wmi_init = ath12k_wifi7_wmi_init_wcn7850,
 

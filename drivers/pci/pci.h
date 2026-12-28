@@ -823,6 +823,7 @@ static inline int pci_dev_set_disconnected(struct pci_dev *dev, void *unused)
 #define PCI_LINK_CHANGING 5
 #define PCI_LINK_LBMS_SEEN	6
 #define PCI_DEV_ALLOW_BINDING 7
+#define PCI_LINK_ASPM_FAILED 8
 
 static inline void pci_dev_assign_added(struct pci_dev *dev)
 {
@@ -1132,7 +1133,13 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 		pci_ers_result_t (*reset_subordinates)(struct pci_dev *pdev));
 
 bool pcie_wait_for_link(struct pci_dev *pdev, bool active);
+int pcie_read_word_checked(struct pci_dev *dev, int reg, u16 *val);
+int pcie_update_word_checked(struct pci_dev *dev, int reg, u16 mask, u16 value);
+int pcie_retrain_link_checked(struct pci_dev *pdev, u16 target, u8 width);
 int pcie_retrain_link(struct pci_dev *pdev, bool use_lt);
+int pcie_aspm_change_speed(struct pci_dev *port, struct pci_dev *ep, u16 target,
+			   u8 width, bool use_lt,
+			   int (*change)(struct pci_dev *, u16, bool));
 
 /* ASPM-related functionality we need even without CONFIG_PCIEASPM */
 void pci_save_ltr_state(struct pci_dev *dev);
@@ -1174,9 +1181,9 @@ static inline void pcie_ecrc_get_policy(char *str) { }
 #endif
 
 #ifdef CONFIG_PCIEPORTBUS
-void pcie_reset_lbms(struct pci_dev *port);
+int pcie_reset_lbms(struct pci_dev *port);
 #else
-static inline void pcie_reset_lbms(struct pci_dev *port) {}
+static inline int pcie_reset_lbms(struct pci_dev *port) { return 0; }
 #endif
 
 struct pci_dev_reset_methods {

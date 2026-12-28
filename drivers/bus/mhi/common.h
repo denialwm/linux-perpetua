@@ -16,6 +16,7 @@
 #define MHICFG				0x10
 #define CHDBOFF				0x18
 #define ERDBOFF				0x20
+#define MISCOFF				0x24
 #define BHIOFF				0x28
 #define BHIEOFF				0x2c
 #define DEBUGOFF			0x30
@@ -114,6 +115,15 @@
 #define MHISTATUS_SYSERR_MASK		BIT(2)
 #define MHISTATUS_READY_MASK		BIT(0)
 
+/* Optional bandwidth scaling capability */
+#define MHI_CAP_ID			GENMASK(31, 24)
+#define MHI_CAP_NEXT			GENMASK(23, 12)
+#define MHI_CAP_BW_SCALE		3
+#define MHI_BW_DB			126
+#define MHI_BW_CFG_DB			GENMASK(31, 25)
+#define MHI_BW_CFG_ENABLE		BIT(24)
+#define MHI_BW_CFG_ER			GENMASK(23, 19)
+
 /* Command Ring Element macros */
 /* No operation command */
 #define MHI_TRE_CMD_NOOP_PTR		0
@@ -163,6 +173,7 @@
 #define MHI_TRE_GET_EV_COOKIE(tre)	lower_32_bits(MHI_TRE_GET_EV_PTR(tre))
 #define MHI_TRE_GET_EV_VEID(tre)	FIELD_GET(GENMASK(23, 16), (MHI_TRE_GET_DWORD(tre, 0)))
 #define MHI_TRE_GET_EV_LINKSPEED(tre)	FIELD_GET(GENMASK(31, 24), (MHI_TRE_GET_DWORD(tre, 1)))
+#define MHI_TRE_GET_EV_BW_SEQ(tre)	FIELD_GET(GENMASK(15, 8), MHI_TRE_GET_DWORD(tre, 0))
 #define MHI_TRE_GET_EV_LINKWIDTH(tre)	FIELD_GET(GENMASK(7, 0), (MHI_TRE_GET_DWORD(tre, 0)))
 
 /* State change event */

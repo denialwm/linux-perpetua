@@ -4605,6 +4605,38 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
 	return ret;
 }
 
+int pcie_read_word_checked(struct pci_dev *dev, int reg, u16 *val)
+{
+	int ret = pcie_capability_read_word(dev, reg, val);
+
+	if (ret)
+		return pcibios_err_to_errno(ret);
+	return PCI_POSSIBLE_ERROR(*val) ? -ENODEV : 0;
+}
+
+/* Like the locked capability accessor, but never write back an error read. */
+int pcie_update_word_checked(struct pci_dev *dev, int reg, u16 mask, u16 value)
+{
+	unsigned long flags;
+	u16 val;
+	int ret;
+
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
+	ret = pcie_read_word_checked(dev, reg, &val);
+	if (!ret) {
+		val = (val & ~mask) | value;
+		ret = pcibios_err_to_errno(pcie_capability_write_word(dev, reg, val));
+	}
+	/* Retrain Link may self-clear. Verify persistent fields only. */
+	if (!ret && mask && mask != PCI_EXP_LNKCTL_RL) {
+		ret = pcie_read_word_checked(dev, reg, &val);
+		if (!ret && (val & mask) != value)
+			ret = -EIO;
+	}
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
+	return ret;
+}
+
 /**
  * pcie_wait_for_link_status - Wait for link status change
  * @pdev: Device whose link to wait for.
@@ -4635,6 +4667,85 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
 	return -ETIMEDOUT;
 }
 
+/* A completed LT transition can precede the negotiated speed update. */
+static int pcie_wait_negotiated(struct pci_dev *pdev, u16 target, u8 width)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(PCIE_LINK_RETRAIN_TIMEOUT_MS);
+	u16 status;
+	int ret;
+
+	do {
+		ret = pcie_read_word_checked(pdev, PCI_EXP_LNKSTA, &status);
+		if (ret)
+			return ret;
+		if (!(status & PCI_EXP_LNKSTA_LT) && (status & PCI_EXP_LNKSTA_DLLLA) &&
+		    FIELD_GET(PCI_EXP_LNKSTA_NLW, status) == width &&
+		    (!target || FIELD_GET(PCI_EXP_LNKSTA_CLS, status) == target))
+			return 0;
+		usleep_range(1000, 2000);
+	} while (time_before(jiffies, end));
+
+	return -ETIMEDOUT;
+}
+
+/* A zero target preserves the status-only semantics of pcie_retrain_link(). */
+static int __pcie_retrain_link(struct pci_dev *pdev, bool use_lt, u16 target, u8 width)
+{
+	u16 status, status2;
+	int rc, err;
+
+	/* Avoid the LTSSM race described in PCIe r6.1 sec 7.5.3.7. */
+	rc = target ? pcie_wait_negotiated(pdev, 0, width) :
+		      pcie_wait_for_link_status(pdev, true, false);
+	if (rc)
+		return rc;
+
+	if (target) {
+		rc = pcie_update_word_checked(pdev, PCI_EXP_LNKCTL, 0, PCI_EXP_LNKCTL_RL);
+		if (rc)
+			return rc;
+	} else {
+		pcie_capability_set_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
+	}
+
+	/* Some devices require software to clear the retrain bit. */
+	if (pdev->clear_retrain_link) {
+		if (target) {
+			rc = pcie_update_word_checked(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL, 0);
+			if (rc)
+				return rc;
+		} else {
+			pcie_capability_clear_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
+		}
+	}
+
+	rc = target ? pcie_wait_negotiated(pdev, target, width) :
+		      pcie_wait_for_link_status(pdev, use_lt, !use_lt);
+
+	/* Clearing LBMS may race the IRQ, so refresh the cached link speed. */
+	err = pcie_reset_lbms(pdev);
+	if (!target) {
+		if (pdev->subordinate)
+			pcie_update_link_speed(pdev->subordinate, PCIE_LINK_RETRAIN);
+		return rc;
+	}
+	if (!rc)
+		rc = err;
+	err = pcie_read_word_checked(pdev, PCI_EXP_LNKSTA, &status);
+	if (!err)
+		err = pcie_read_word_checked(pdev, PCI_EXP_LNKSTA2, &status2);
+	if (!err && pdev->subordinate)
+		__pcie_update_link_speed(pdev->subordinate, PCIE_LINK_RETRAIN, status, status2);
+	return rc ?: err;
+}
+
+int pcie_retrain_link_checked(struct pci_dev *pdev, u16 target, u8 width)
+{
+	if (!target || !width)
+		return -EINVAL;
+	return __pcie_retrain_link(pdev, true, target, width);
+}
+
 /**
  * pcie_retrain_link - Request a link retrain and wait for it to complete
  * @pdev: Device whose link to retrain.
@@ -4654,50 +4765,7 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
  */
 int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
 {
-	int rc;
-
-	/*
-	 * Ensure the updated LNKCTL parameters are used during link
-	 * training by checking that there is no ongoing link training that
-	 * may have started before link parameters were changed, so as to
-	 * avoid LTSSM race as recommended in Implementation Note at the end
-	 * of PCIe r6.1 sec 7.5.3.7.
-	 */
-	rc = pcie_wait_for_link_status(pdev, true, false);
-	if (rc)
-		return rc;
-
-	pcie_capability_set_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
-	if (pdev->clear_retrain_link) {
-		/*
-		 * Due to an erratum in some devices the Retrain Link bit
-		 * needs to be cleared again manually to allow the link
-		 * training to succeed.
-		 */
-		pcie_capability_clear_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
-	}
-
-	rc = pcie_wait_for_link_status(pdev, use_lt, !use_lt);
-
-	/*
-	 * Clear LBMS after a manual retrain so that the bit can be used
-	 * to track link speed or width changes made by hardware itself
-	 * in attempt to correct unreliable link operation.
-	 */
-	pcie_reset_lbms(pdev);
-
-	/*
-	 * Ensure the Link Speed updates after retraining in case the Link
-	 * Speed was changed because of the retraining. While the bwctrl's
-	 * IRQ handler normally picks up the new Link Speed, clearing LBMS
-	 * races with the IRQ handler reading the Link Status register and
-	 * can result in the handler returning early without updating the
-	 * Link Speed.
-	 */
-	if (pdev->subordinate)
-		pcie_update_link_speed(pdev->subordinate, PCIE_LINK_RETRAIN);
-
-	return rc;
+	return __pcie_retrain_link(pdev, use_lt, 0, 0);
 }
 
 /**

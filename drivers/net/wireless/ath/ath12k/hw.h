@@ -203,6 +203,7 @@ struct ath12k_hw_params {
 	u32 max_tx_ring;
 
 	const struct mhi_controller_config *mhi_config;
+	const struct mhi_controller_config *mhi_config_bw;
 
 	void (*wmi_init)(struct ath12k_base *ab,
 			 struct ath12k_wmi_resource_config_arg *config);
