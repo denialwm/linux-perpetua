@@ -615,6 +615,22 @@ static void mtk_vdec_free_mq_node(struct mtk_vdec_vcp_dev *dev,
 	spin_unlock_irqrestore(&dev->mq_lock, flags);
 }
 
+static void mtk_vdec_vcp_wdt_cb(void *priv)
+{
+	struct mtk_vdec_vcp_dev *dev = priv;
+	struct mtk_vdec_vcp_ctx *ctx;
+
+	mutex_lock(&dev->ctx_mutex);
+	list_for_each_entry(ctx, &dev->ctx_list, list) {
+		if (!ctx->inst)
+			continue;
+		ctx->inst->abort = true;
+		wake_up_all(&ctx->inst->wq);
+		wake_up_all(&ctx->inst->wq_res);
+	}
+	mutex_unlock(&dev->ctx_mutex);
+}
+
 static void mtk_vdec_vcp_rx_cb(void *priv, const void *data, size_t len)
 {
 	struct mtk_vdec_vcp_dev *dev = priv;
@@ -912,6 +928,7 @@ int mtk_vdec_vcp_if_probe(struct mtk_vdec_vcp_dev *dev)
 		dev->ipi_thread = NULL;
 		goto err_free_mq;
 	}
+	mtk_vcp_register_wdt_cb(dev->vcp, mtk_vdec_vcp_wdt_cb, dev);
 
 	return 0;
 
@@ -929,6 +946,7 @@ void mtk_vdec_vcp_if_remove(struct mtk_vdec_vcp_dev *dev)
 {
 	struct mtk_vdec_vcp_mq_node *node, *tmp;
 
+	mtk_vcp_unregister_wdt_cb(dev->vcp);
 	mtk_vcp_unregister_vdec_rx(dev->vcp);
 
 	if (dev->ipi_thread) {
