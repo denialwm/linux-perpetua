@@ -913,6 +913,25 @@ deinit:
 	return ret;
 }
 
+/*
+ * Tell the IRIS1 firmware how many DPB buffers it really gets, as the
+ * downstream driver does, rather than VB2_MAX_FRAME.
+ */
+static unsigned int vdec_dpb_count(struct venus_inst *inst)
+{
+	enum hfi_version ver = inst->core->res->hfi_version;
+	struct hfi_buffer_requirements bufreq;
+
+	if (!IS_IRIS1(inst->core) || !inst->dpb_fmt ||
+	    inst->dpb_buftype != HFI_BUFFER_OUTPUT)
+		return VB2_MAX_FRAME;
+
+	if (venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT, &bufreq))
+		return VB2_MAX_FRAME;
+
+	return hfi_bufreq_get_count_min(&bufreq, ver);
+}
+
 static int vdec_num_buffers(struct venus_inst *inst, unsigned int *in_num,
 			    unsigned int *out_num)
 {
@@ -1085,7 +1104,7 @@ reconfigure:
 		return ret;
 
 	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
-					VB2_MAX_FRAME, VB2_MAX_FRAME);
+					vdec_dpb_count(inst), VB2_MAX_FRAME);
 	if (ret)
 		return ret;
 
@@ -1185,7 +1204,7 @@ static int vdec_start_output(struct venus_inst *inst)
 		return ret;
 
 	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
-					VB2_MAX_FRAME, VB2_MAX_FRAME);
+					vdec_dpb_count(inst), VB2_MAX_FRAME);
 	if (ret)
 		return ret;
 
