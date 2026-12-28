@@ -689,8 +689,8 @@ static void a6xx_set_hwcg(struct msm_gpu *gpu, bool state)
 			state ? cgc_delay : 0);
 	gmu_write(&a6xx_gpu->gmu, REG_A6XX_GPU_GMU_AO_GMU_CGC_HYST_CNTL,
 			state ? cgc_hyst : 0);
-	if (adreno_is_a6xx(adreno_gpu))
-		gmu_write(&a6xx_gpu->gmu, REG_A6XX_GMU_CX_GMU_WFI_CONFIG,
+	if (adreno_is_a6xx(adreno_gpu) && !adreno_has_gmu_wrapper(adreno_gpu))
+		gmu_write(gmu, REG_A6XX_GMU_CX_GMU_WFI_CONFIG,
 			  state ? gmu_wfi_config : 0);
 
 	if (!adreno_gpu->info->a6xx->hwcg) {
