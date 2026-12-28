@@ -47,6 +47,8 @@
 
 #define SMI_LARB_SW_FLAG		0x40
 #define SMI_LARB_SW_FLAG_1		0x1
+#define SMI_LARB_DISABLE_ULTRA		0x70
+#define INT_SMI_LARB_CMD_THRT_CON	(0x500 + SMI_LARB_CMD_THRT_CON)
 
 #define SMI_LARB_OSTDL_PORT		0x200
 #define SMI_LARB_OSTDL_PORTx(id)	(SMI_LARB_OSTDL_PORT + (((id) & 0x1f) << 2))
@@ -92,6 +94,7 @@
 #define MTK_SMI_FLAG_SW_FLAG		BIT(1)
 #define MTK_SMI_FLAG_SLEEP_CTL		BIT(2)
 #define MTK_SMI_FLAG_CFG_PORT_SEC_CTL	BIT(3)
+#define MTK_SMI_FLAG_OPTIONAL_CLKS	BIT(4)
 #define MTK_SMI_CAPS(flags, _x)		(!!((flags) & (_x)))
 
 struct mtk_smi_reg_pair {
@@ -282,6 +285,42 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
 	}
 	return 0;
 }
+
+static int mtk_smi_larb_config_port_mt6897(struct device *dev)
+{
+	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+	const u8 *larbostd;
+	u32 cmd_thrt = 0x370223;
+	u32 reg;
+	int i;
+
+	if (larb->larbid < 0 || larb->larbid >= MTK_LARB_NR_MAX)
+		return 0;
+
+	larbostd = larb->larb_gen->ostd ? larb->larb_gen->ostd[larb->larbid] : NULL;
+	for (i = 0; i < SMI_LARB_PORT_NR_MAX && larbostd && !!larbostd[i]; i++) {
+		writel_relaxed(larbostd[i], larb->base + SMI_LARB_OSTDL_PORTx(i));
+		/* Enable bandwidth throttling without touching MMU_EN/BANK_SEL. */
+		reg = readl_relaxed(larb->base + SMI_LARB_NONSEC_CON(i));
+		writel_relaxed(reg | BIT(3), larb->base + SMI_LARB_NONSEC_CON(i));
+	}
+
+	if (larb->larbid == 0 || larb->larbid == 1 || larb->larbid == 4)
+		cmd_thrt = 0x370256;
+
+	writel_relaxed(cmd_thrt, larb->base + SMI_LARB_CMD_THRT_CON);
+	writel_relaxed(0x370223, larb->base + INT_SMI_LARB_CMD_THRT_CON);
+	writel_relaxed(SMI_LARB_SW_FLAG_1, larb->base + SMI_LARB_SW_FLAG);
+	writel_relaxed(0xffffffff, larb->base + SMI_LARB_DISABLE_ULTRA);
+	/* Ensure LARB OSTDL and throttle writes complete before DMA begins. */
+	wmb();
+	return 0;
+}
+
+static const u8 mtk_smi_larb_mt6897_ostd[MTK_LARB_NR_MAX][SMI_LARB_PORT_NR_MAX] = {
+	[4] = {0x40, 0x40, 0x22, 0x4, 0x1, 0x1, 0x1, 0x1, 0x3, 0x3, 0xa},
+	[5] = {0x2, 0x2, 0xa, 0x40, 0x1, 0x1, 0x3, 0x2d, 0x17},
+};
 
 static const u8 mtk_smi_larb_mt6893_ostd[][SMI_LARB_PORT_NR_MAX] = {
 	[0] = {0x2, 0x6, 0x2, 0x2, 0x2, 0x28, 0x18, 0x18, 0x1, 0x1, 0x1, 0x8,
@@ -528,6 +567,12 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt6893 = {
 	.ostd		            = mtk_smi_larb_mt6893_ostd,
 };
 
+static const struct mtk_smi_larb_gen mtk_smi_larb_mt6897 = {
+	.config_port                = mtk_smi_larb_config_port_mt6897,
+	.flags_general              = MTK_SMI_FLAG_OPTIONAL_CLKS,
+	.ostd                       = mtk_smi_larb_mt6897_ostd,
+};
+
 static const struct mtk_smi_larb_gen mtk_smi_larb_mt8167 = {
 	/* mt8167 do not need the port in larb */
 	.config_port = mtk_smi_larb_config_port_mt8167,
@@ -582,6 +627,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
 	{.compatible = "mediatek,mt6779-smi-larb", .data = &mtk_smi_larb_mt6779},
 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
+	{.compatible = "mediatek,mt6897-smi-larb", .data = &mtk_smi_larb_mt6897},
 	{.compatible = "mediatek,mt8167-smi-larb", .data = &mtk_smi_larb_mt8167},
 	{.compatible = "mediatek,mt8173-smi-larb", .data = &mtk_smi_larb_mt8173},
 	{.compatible = "mediatek,mt8183-smi-larb", .data = &mtk_smi_larb_mt8183},
@@ -688,10 +734,22 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
 	if (IS_ERR(larb->base))
 		return PTR_ERR(larb->base);
 
-	ret = mtk_smi_dts_clk_init(dev, &larb->smi, mtk_smi_larb_clks,
-				   MTK_SMI_LARB_REQ_CLK_NR, MTK_SMI_LARB_OPT_CLK_NR);
+	if (MTK_SMI_CAPS(larb->larb_gen->flags_general, MTK_SMI_FLAG_OPTIONAL_CLKS))
+		ret = mtk_smi_dts_clk_init(dev, &larb->smi, mtk_smi_larb_clks,
+					   0, MTK_SMI_LARB_REQ_CLK_NR + MTK_SMI_LARB_OPT_CLK_NR);
+	else
+		ret = mtk_smi_dts_clk_init(dev, &larb->smi, mtk_smi_larb_clks,
+					   MTK_SMI_LARB_REQ_CLK_NR, MTK_SMI_LARB_OPT_CLK_NR);
 	if (ret)
 		return ret;
+
+	larb->larbid = -1;
+	{
+		u32 larbid;
+
+		if (!of_property_read_u32(dev->of_node, "mediatek,larb-id", &larbid))
+			larb->larbid = larbid;
+	}
 
 	larb->smi.dev = dev;
 
@@ -815,6 +873,25 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6893 = {
 		    F_MMU1_LARB(5) | F_MMU1_LARB(7),
 };
 
+static const struct mtk_smi_common_plat mtk_smi_common_mt6897_disp = {
+	.type     = MTK_SMI_GEN2,
+	.has_gals = true,
+	.bus_sel  = 0x4444,
+	.init     = mtk_smi_common_mt8195_init,
+};
+
+static const struct mtk_smi_common_plat mtk_smi_common_mt6897_mdp = {
+	.type     = MTK_SMI_GEN2,
+	.has_gals = true,
+	.bus_sel  = 0x5104,
+	.init     = mtk_smi_common_mt8195_init,
+};
+
+static const struct mtk_smi_common_plat mtk_smi_sub_common_mt6897 = {
+	.type     = MTK_SMI_GEN2_SUB_COMM,
+	.has_gals = true,
+};
+
 static const struct mtk_smi_common_plat mtk_smi_common_mt8183 = {
 	.type     = MTK_SMI_GEN2,
 	.has_gals = true,
@@ -889,6 +966,9 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
 	{.compatible = "mediatek,mt6779-smi-common", .data = &mtk_smi_common_mt6779},
 	{.compatible = "mediatek,mt6795-smi-common", .data = &mtk_smi_common_mt6795},
 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
+	{.compatible = "mediatek,mt6897-smi-common-disp", .data = &mtk_smi_common_mt6897_disp},
+	{.compatible = "mediatek,mt6897-smi-common-mdp", .data = &mtk_smi_common_mt6897_mdp},
+	{.compatible = "mediatek,mt6897-smi-sub-common", .data = &mtk_smi_sub_common_mt6897},
 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8173-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8183-smi-common", .data = &mtk_smi_common_mt8183},
