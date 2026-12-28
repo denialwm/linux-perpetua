@@ -14,6 +14,7 @@
 #include <linux/kernel.h>
 #include <linux/interconnect.h>
 #include <linux/platform_device.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/phy/phy.h>
 #include <linux/usb/of.h>
 #include <linux/reset.h>
@@ -83,6 +84,7 @@ struct dwc3_qcom {
 	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
+	bool			pm_skip_resume;
 	bool			probe_completed;
 	bool			host_init_seen;
 	struct icc_path		*icc_path_ddr;
@@ -965,10 +967,33 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	struct dwc3 *dwc = dev_get_drvdata(dev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
+	bool skip_resume;
 	int ret;
 
-	scoped_guard(mutex, &qcom->role_lock)
+	/*
+	 * genpd_prepare() and device_may_wakeup() prevent PM core
+	 * direct-complete on Qualcomm USB controllers. When a role-switched
+	 * controller is already runtime-suspended with no cable attached,
+	 * leave it suspended across system sleep so unrelated s2idle wakeups
+	 * do not power up clocks, interconnects and PHYs for an autosuspend
+	 * cycle. Cable insertion during sleep still wakes the controller via
+	 * UCSI role notification or dwc3_qcom_complete().
+	 */
+	scoped_guard(mutex, &qcom->role_lock) {
 		WRITE_ONCE(qcom->pm_suspended, true);
+		skip_resume = qcom->is_suspended &&
+			      pm_runtime_suspended(dev) &&
+			      dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+			      qcom->role_pm_enabled &&
+			      !qcom->device_pm_held &&
+			      qcom->current_role == USB_ROLE_NONE;
+		qcom->pm_skip_resume = skip_resume;
+	}
+
+	if (skip_resume) {
+		pinctrl_pm_select_sleep_state(dev);
+		return 0;
+	}
 
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
@@ -997,6 +1022,15 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
+
+	if (qcom->pm_skip_resume) {
+		pinctrl_pm_select_default_state(dev);
+		scoped_guard(mutex, &qcom->role_lock) {
+			qcom->pm_skip_resume = false;
+			WRITE_ONCE(qcom->pm_suspended, false);
+		}
+		return 0;
+	}
 
 	ret = dwc3_qcom_resume(qcom, wakeup);
 	if (ret) {
