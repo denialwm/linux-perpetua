@@ -186,11 +186,23 @@ static int st54j_nfc_mode_rsp(struct nci_dev *ndev, struct sk_buff *skb)
 	return 0;
 }
 
+/*
+ * ST54J/ST54L firmware with factory RF logging enabled in NVM emits
+ * proprietary trace notifications on opcode 0xf02 (same OID as
+ * NFC_MODE_SET) on every RF poll and transaction. Accept them silently so
+ * the NCI core does not log "unsupported ntf opcode 0xf02" on every frame.
+ */
+static int st54j_prop_ntf(struct nci_dev *ndev, struct sk_buff *skb)
+{
+	return 0;
+}
+
 static const struct nci_driver_ops st54j_prop_ops[] = {
 	{
 		.opcode = nci_opcode_pack(NCI_GID_PROPRIETARY,
 					  ST54J_OID_NFC_MODE),
 		.rsp = st54j_nfc_mode_rsp,
+		.ntf = st54j_prop_ntf,
 	},
 };
 
