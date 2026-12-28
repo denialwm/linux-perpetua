@@ -388,6 +388,16 @@ config COMMON_CLK_MT6897
 	help
 	  This driver supports MediaTek MT6897 topckgen and pericfg_ao clocks.
 
+config COMMON_CLK_MT6897_VDEC
+	tristate "Clock driver for MediaTek MT6897 VDEC and MMINFRA"
+	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports MediaTek MT6897 vdecsys, vdecsys-soc and
+	  mminfra-config clock gates used by the hardware video decoder,
+	  SMI commons, and multimedia IOMMUs. Say Y or M if you want
+	  hardware video decode support on MT6897 platforms.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
