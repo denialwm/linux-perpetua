@@ -47,6 +47,7 @@ struct tee_fp {
 	unsigned int reset_us; /* While reset is asserted. */
 	bool retain_in_suspend;
 	struct mutex lock; /* Serializes control, close and removal. */
+	struct mutex read_lock; /* Serializes read() access to seen. */
 	struct kref ref;
 	struct gpio_desc *reset, *interrupt;
 	struct regulator *vdd, *vio;
@@ -161,7 +162,7 @@ static int tee_fp_open(struct inode *inode, struct file *file)
 		ret = -EBUSY;
 	} else {
 		fp->opened = true;
-		fp->seen = atomic_read(&fp->sequence);
+		WRITE_ONCE(fp->seen, atomic_read(&fp->sequence));
 		kref_get(&fp->ref);
 		file->private_data = fp;
 	}
@@ -232,7 +233,7 @@ static long tee_fp_ioctl(struct file *file, unsigned int cmd,
 }
 
 static ssize_t tee_fp_read(struct file *file, char __user *buf,
-			      size_t count, loff_t *offset)
+			   size_t count, loff_t *offset)
 {
 	struct tee_fp *fp = file->private_data;
 	u32 sequence;
@@ -240,9 +241,19 @@ static ssize_t tee_fp_read(struct file *file, char __user *buf,
 
 	if (count < sizeof(sequence))
 		return -EINVAL;
-	if (READ_ONCE(fp->removed))
-		return -ENODEV;
-	if (atomic_read(&fp->sequence) == READ_ONCE(fp->seen)) {
+
+	for (;;) {
+		ret = mutex_lock_interruptible(&fp->read_lock);
+		if (ret)
+			return ret;
+		if (READ_ONCE(fp->removed)) {
+			mutex_unlock(&fp->read_lock);
+			return -ENODEV;
+		}
+		sequence = atomic_read(&fp->sequence);
+		if (sequence != READ_ONCE(fp->seen))
+			break;
+		mutex_unlock(&fp->read_lock);
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 		ret = wait_event_interruptible(fp->wait,
@@ -251,12 +262,13 @@ static ssize_t tee_fp_read(struct file *file, char __user *buf,
 		if (ret)
 			return ret;
 	}
-	if (READ_ONCE(fp->removed))
-		return -ENODEV;
-	sequence = atomic_read(&fp->sequence);
-	if (copy_to_user(buf, &sequence, sizeof(sequence)))
+
+	if (copy_to_user(buf, &sequence, sizeof(sequence))) {
+		mutex_unlock(&fp->read_lock);
 		return -EFAULT;
+	}
 	WRITE_ONCE(fp->seen, sequence);
+	mutex_unlock(&fp->read_lock);
 	return sizeof(sequence);
 }
 
@@ -294,6 +306,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	fp->dev = dev;
 	mutex_init(&fp->lock);
+	mutex_init(&fp->read_lock);
 	kref_init(&fp->ref);
 	init_waitqueue_head(&fp->wait);
 	atomic_set(&fp->sequence, 0);
@@ -367,11 +380,11 @@ static void tee_fp_remove(struct platform_device *pdev)
 	device_init_wakeup(&pdev->dev, false);
 	misc_deregister(&fp->misc);
 	mutex_lock(&fp->lock);
-	fp->removed = true;
+	WRITE_ONCE(fp->removed, true);
 	if (tee_fp_power_off(fp))
 		dev_err(&pdev->dev, "Failed to disable fingerprint supply\n");
 	mutex_unlock(&fp->lock);
-	wake_up_interruptible(&fp->wait);
+	wake_up_all(&fp->wait);
 	devm_free_irq(&pdev->dev, fp->irq, fp);
 	kref_put(&fp->ref, tee_fp_free);
 }
