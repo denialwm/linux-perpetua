@@ -376,10 +376,12 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* CPU PM sysram and SPM wake interrupt for TF-A LPM handshake. */
+		/* CPU PM sysram, MCUPM MBOX 3/4 SRAM, and SPM wake interrupt. */
 		lpm: low-power-controller@11b000 {
 			compatible = "mediatek,mt6897-lpm";
-			reg = <0 0x0011b000 0 0x500>;
+			reg = <0 0x0011b000 0 0x500>,
+			      <0 0x0c0bf7e0 0 0x140>;
+			reg-names = "sysram", "mcupm-mbox";
 			interrupts = <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH 0>;
 		};
 
