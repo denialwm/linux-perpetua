@@ -892,10 +892,11 @@
 			regulator-name = "vreg_s4g_1p3";
 			/*
 			 * The bootloader leaves L1G, the storage's 1.2 V, in
-			 * pass-through: raising this supply then trips L1G's
-			 * overcurrent protection, and the PMIC resets the
-			 * phone. The camera cores, up to 1.152 V, make do
-			 * with 1.2 V.
+			 * pass-through, and L1G regulates only once the kernel
+			 * has set its mode, which is after this supply. Raised
+			 * here, S4G trips L1G's overcurrent protection, and
+			 * the PMIC resets the phone. The camera cores, up to
+			 * 1.152 V, make do with 1.2 V.
 			 */
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
