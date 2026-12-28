@@ -97,6 +97,7 @@ struct shannon_ctrl {
 	struct mutex link_lock;	/* the fields below and the link */
 	struct pci_dev *modem;	/* set while the link power is managed */
 	bool link_off;
+	bool system_sleep;	/* keep PCI config accessible across system sleep */
 	bool link_lost;		/* did not come back: the CP has stopped */
 	int wake_irq;		/* CP2AP_WAKEUP */
 	struct delayed_work idle_work;
@@ -253,7 +254,7 @@ static void shannon_idle_work(struct work_struct *work)
 					       struct shannon_ctrl, idle_work);
 
 	guard(mutex)(&sc->link_lock);
-	if (!sc->modem || sc->link_off ||
+	if (!sc->modem || sc->link_off || sc->system_sleep ||
 	    gpiod_get_value_cansleep(sc->cp_wakeup))
 		return;
 	shannon_link_power_off(sc);
@@ -1013,6 +1014,57 @@ static void s5300_shutdown(struct platform_device *pdev)
 	cancel_work_sync(&sc->lost_work);
 }
 
+/*
+ * PCI saves the endpoint state during system sleep. An idle S5300 can
+ * already have saved that state and switched off the physical link.
+ * Finish the normal wake handshake before PCI suspend and suppress idle
+ * link shutdown until all devices have resumed, including failed sleeps.
+ */
+static int s5300_prepare(struct device *dev)
+{
+	struct shannon_ctrl *sc = dev_get_drvdata(dev);
+	int val, ret;
+
+	guard(mutex)(&sc->link_lock);
+	if (!sc->modem)
+		return 0;
+	if (sc->link_lost)
+		return -EBUSY;
+	if (sc->link_off) {
+		gpiod_set_value_cansleep(sc->ap_wakeup, 1);
+		ret = read_poll_timeout(gpiod_get_value_cansleep, val, val > 0,
+					1000, SHANNON_WAKE_ANSWER_MS * USEC_PER_MSEC,
+					false, sc->cp_wakeup);
+		if (ret) {
+			gpiod_set_value_cansleep(sc->ap_wakeup, 0);
+			return -EBUSY;
+		}
+		ret = shannon_link_power_on(sc);
+		if (ret)
+			return ret;
+	}
+	sc->system_sleep = true;
+	return 0;
+}
+
+static void s5300_complete(struct device *dev)
+{
+	struct shannon_ctrl *sc = dev_get_drvdata(dev);
+
+	guard(mutex)(&sc->link_lock);
+	if (!sc->system_sleep)
+		return;
+	sc->system_sleep = false;
+	if (sc->modem && !sc->link_off)
+		mod_delayed_work(system_percpu_wq, &sc->idle_work,
+				 msecs_to_jiffies(SHANNON_IDLE_MS));
+}
+
+static const struct dev_pm_ops s5300_pm_ops = {
+	.prepare = s5300_prepare,
+	.complete = s5300_complete,
+};
+
 static const struct of_device_id s5300_match[] = {
 	{ .compatible = "samsung,s5300" },
 	{ }
@@ -1023,6 +1075,7 @@ static struct platform_driver s5300_driver = {
 	.driver = {
 		.name = "shannon-s5300",
 		.of_match_table = s5300_match,
+		.pm = pm_sleep_ptr(&s5300_pm_ops),
 	},
 	.probe = s5300_probe,
 	.remove = s5300_remove,
