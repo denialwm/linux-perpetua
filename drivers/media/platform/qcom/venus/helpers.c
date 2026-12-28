@@ -3,6 +3,8 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/dma-mapping.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -36,7 +38,98 @@ struct intbuf {
 	unsigned long attrs;
 	enum dpb_buf_owner owned_by;
 	u32 dpb_out_tag;
+	struct sg_table *sgt;	/* lent to CP_NON_PIXEL */
 };
+
+/*
+ * The IRIS1 encoder firmware reaches its persist buffer through the secure
+ * non-pixel stream: the vendor driver allocates it from the CP_NON_PIXEL
+ * window and gives it to VMID_CP_NON_PIXEL for every encoder session, secure
+ * or not. At an address of the normal stream the pre-processor stalls on the
+ * first frame.
+ */
+static bool intbuf_is_cp_nonpixel(struct venus_inst *inst, u32 type)
+{
+	return IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC &&
+	       type == HFI_BUFFER_INTERNAL_PERSIST;
+}
+
+/* Never give back pages the firmware may still own. */
+static void intbuf_cp_release(struct device *dev, struct sg_table *sgt,
+			      size_t size, unsigned int granted)
+{
+	const struct qcom_scm_vmperm host = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
+	struct scatterlist *sg;
+	bool retained = false;
+	unsigned int i;
+
+	for_each_sg(sgt->sgl, sg, granted, i) {
+		u64 owner = BIT_ULL(QCOM_SCM_VMID_CP_NON_PIXEL);
+
+		if (qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &host, 1))
+			retained = true;
+	}
+
+	if (retained) {
+		dev_err_ratelimited(dev, "persist buffer reclaim failed, retaining it\n");
+		return;
+	}
+
+	dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
+}
+
+static int intbuf_cp_alloc(struct venus_inst *inst, struct intbuf *buf)
+{
+	const struct qcom_scm_vmperm vpu = { QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_RW };
+	const struct venus_resources *res = inst->core->res;
+	struct device *dev = inst->core->cp_nonpixel_dev;
+	struct scatterlist *sg;
+	struct sg_table *sgt;
+	unsigned int i;
+	int ret;
+
+	if (!dev)
+		return -ENODEV;
+
+	buf->size = PAGE_ALIGN(buf->size);
+	sgt = dma_alloc_noncontiguous(dev, buf->size, DMA_BIDIRECTIONAL,
+				      GFP_KERNEL | __GFP_ZERO, 0);
+	if (!sgt)
+		return -ENOMEM;
+
+	buf->da = sg_dma_address(sgt->sgl);
+	if (buf->da < res->cp_nonpixel_start ||
+	    buf->da - res->cp_nonpixel_start > res->cp_nonpixel_size - buf->size) {
+		dma_free_noncontiguous(dev, buf->size, sgt, DMA_BIDIRECTIONAL);
+		return -ERANGE;
+	}
+
+	/* No CPU cache lines may be left when the pages change owner. */
+	dma_sync_sgtable_for_cpu(dev, sgt, DMA_BIDIRECTIONAL);
+
+	for_each_sgtable_sg(sgt, sg, i) {
+		u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS);
+
+		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &vpu, 1);
+		if (ret) {
+			intbuf_cp_release(dev, sgt, buf->size, i);
+			return ret;
+		}
+	}
+
+	buf->sgt = sgt;
+	return 0;
+}
+
+static void intbuf_free(struct venus_inst *inst, struct intbuf *buf)
+{
+	if (buf->sgt)
+		intbuf_cp_release(inst->core->cp_nonpixel_dev, buf->sgt,
+				  buf->size, buf->sgt->orig_nents);
+	else
+		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
+			       buf->attrs);
+}
 
 bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt)
 {
@@ -256,13 +349,19 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 
 		buf->type = bufreq.type;
 		buf->size = bufreq.size;
-		buf->attrs = DMA_ATTR_WRITE_COMBINE |
-			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
-		if (!buf->va) {
-			ret = -ENOMEM;
-			goto fail;
+		if (intbuf_is_cp_nonpixel(inst, buf->type)) {
+			ret = intbuf_cp_alloc(inst, buf);
+			if (ret)
+				goto fail;
+		} else {
+			buf->attrs = DMA_ATTR_WRITE_COMBINE |
+				     DMA_ATTR_NO_KERNEL_MAPPING;
+			buf->va = dma_alloc_attrs(dev, buf->size, &buf->da,
+						  GFP_KERNEL, buf->attrs);
+			if (!buf->va) {
+				ret = -ENOMEM;
+				goto fail;
+			}
 		}
 
 		memset(&bd, 0, sizeof(bd));
@@ -283,7 +382,7 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 	return 0;
 
 dma_free:
-	dma_free_attrs(dev, buf->size, buf->va, buf->da, buf->attrs);
+	intbuf_free(inst, buf);
 fail:
 	kfree(buf);
 	return ret;
@@ -305,8 +404,7 @@ static int intbufs_unset_buffers(struct venus_inst *inst)
 		ret = hfi_session_unset_buffers(inst, &bd);
 
 		list_del_init(&buf->list);
-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-			       buf->attrs);
+		intbuf_free(inst, buf);
 		kfree(buf);
 	}
 
@@ -395,8 +493,7 @@ int venus_helper_intbufs_realloc(struct venus_inst *inst)
 
 		ret = hfi_session_unset_buffers(inst, &bd);
 
-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-			       buf->attrs);
+		intbuf_free(inst, buf);
 
 		list_del_init(&buf->list);
 		kfree(buf);

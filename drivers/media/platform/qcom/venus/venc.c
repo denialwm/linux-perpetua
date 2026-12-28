@@ -1589,6 +1589,10 @@ static int venc_probe(struct platform_device *pdev)
 	if (!core)
 		return -EINVAL;
 
+	/* The IRIS1 encoder's persist buffer is reached through it. */
+	if (IS_IRIS1(core) && !core->cp_nonpixel_dev)
+		return dev_err_probe(dev, -ENODEV, "no secure non-pixel context\n");
+
 	platform_set_drvdata(pdev, core);
 
 	if (core->pm_ops->venc_get) {
