@@ -955,12 +955,24 @@
 	status = "okay";
 };
 
+&seninf_csi0 {
+	mediatek,dphy-settle-delay-dt = <0x28>;
+	mediatek,dphy-clk-settle-delay = <0x28>;
+	mediatek,hs-trail-parameter = <0x40>;
+};
+
 &seninf_csi0_in {
 	seninf_csi0_in0: endpoint@0 {
 		reg = <0>;
 		data-lanes = <1 2 3 4>;
 		remote-endpoint = <&sc820cs_out>;
 	};
+};
+
+&seninf_csi1 {
+	mediatek,dphy-settle-delay-dt = <0x28>;
+	mediatek,dphy-clk-settle-delay = <0x28>;
+	mediatek,hs-trail-parameter = <0x40>;
 };
 
 &seninf_csi1_in {
