@@ -28,13 +28,25 @@
 #define TOP_CLK_CFG_13_CLR		0x00e8
 #define  TOP_VDEC_SEL_MASK		0xfU
 #define  TOP_VDEC_SEL_MAINPLL_D5_D2	4U
+#define  TOP_VDEC_SEL_MAINPLL_D4_D2	6U
+#define  TOP_VDEC_SEL_MAINPLL_D5	12U
+#define  TOP_VDEC_SEL_TVDPLL		13U
+#define  TOP_VDEC_SEL_IMGPLL_D2		14U
 #define  TOP_VDEC_PDN_BIT		BIT(7)
 
-/* HWV (0x10320000) vdec_sel clock voter and MTCMOS status registers */
+/* HWV (0x10320000) vdec_sel clock voter, PLL voter, and MTCMOS registers */
 #define HWV_CG_23_SET			0x00b8
 #define HWV_CG_23_CLR			0x00bc
 #define HWV_CG_23_DONE			0x1c5c
 #define  HWV_VDEC_SEL_BIT		BIT(7)
+
+#define HWV_PLL_SET			0x0190
+#define HWV_PLL_CLR			0x0194
+#define HWV_PLL_DONE			0x140c
+#define HWV_PLL_SET_STA			0x1464
+#define HWV_PLL_CLR_STA			0x1468
+#define  HWV_PLL_TVDPLL_BIT		BIT(3)
+#define  HWV_PLL_IMGPLL_BIT		BIT(4)
 
 #define HWV_MTCMOS_EN			0x1410
 #define HWV_MTCMOS_DONE			0x141c
@@ -43,7 +55,11 @@
 #define  HWV_MTCMOS_VDE1_BIT		BIT(2)
 
 #define VDEC_CLK_26M_RATE		26000000UL
-#define VDEC_CLK_OPP0_RATE		218400000UL
+#define VDEC_CLK_218M_RATE		218400000UL
+#define VDEC_CLK_273M_RATE		273000000UL
+#define VDEC_CLK_436M_RATE		436800000UL
+#define VDEC_CLK_594M_RATE		594000000UL
+#define VDEC_CLK_660M_RATE		660000000UL
 
 enum mt6897_vdec_clk_kind {
 	MT6897_CLK_VDECSYS_SOC = 0,
@@ -56,6 +72,7 @@ struct mt6897_vdec_sel_clk {
 	struct device *dev;
 	struct regmap *topckgen;
 	struct regmap *hwv;
+	bool plls_voted;
 };
 
 struct mt6897_vdec_gate {
@@ -82,26 +99,135 @@ static inline struct mt6897_vdec_gate *to_vdec_gate(struct clk_hw *hw)
 	return container_of(hw, struct mt6897_vdec_gate, hw);
 }
 
+static int mt6897_hwv_pll_vote(struct mt6897_vdec_sel_clk *vclk, u32 bit)
+{
+	u32 val = 0;
+	int ret;
+
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_DONE, val,
+				       val & bit, 10, 30000);
+	if (ret) {
+		dev_err(vclk->dev, "HWV PLL 0x%x idle timeout (done=0x%x)\n",
+			bit, val);
+		return ret;
+	}
+
+	/* Dummy read to clear HW voter bus idle before voting. */
+	regmap_read(vclk->hwv, HWV_PLL_SET, &val);
+	regmap_write(vclk->hwv, HWV_PLL_SET, bit);
+
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_SET, val,
+				       val & bit, 10, 30000);
+	if (ret) {
+		dev_err(vclk->dev, "HWV PLL 0x%x vote timeout (set=0x%x)\n",
+			bit, val);
+		return ret;
+	}
+
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_DONE, val,
+				       val & bit, 10, 30000);
+	if (!ret)
+		ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_SET_STA, val,
+					       !(val & bit), 10, 30000);
+	if (ret)
+		dev_err(vclk->dev, "HWV PLL 0x%x enable timeout (sta=0x%x)\n",
+			bit, val);
+	return ret;
+}
+
+static void mt6897_hwv_pll_unvote(struct mt6897_vdec_sel_clk *vclk, u32 bit)
+{
+	u32 val = 0;
+	int ret;
+
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_DONE, val,
+				       val & bit, 10, 30000);
+	if (ret) {
+		dev_warn(vclk->dev, "HWV PLL 0x%x unvote idle timeout (done=0x%x)\n",
+			 bit, val);
+		return;
+	}
+
+	regmap_read(vclk->hwv, HWV_PLL_CLR, &val);
+	regmap_write(vclk->hwv, HWV_PLL_CLR, bit);
+
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_CLR, val,
+				       !(val & bit), 10, 30000);
+	if (ret) {
+		dev_warn(vclk->dev, "HWV PLL 0x%x unvote timeout (clr=0x%x)\n",
+			 bit, val);
+		return;
+	}
+
+	usleep_range(100, 150);
+	ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_DONE, val,
+				       val & bit, 10, 30000);
+	if (!ret)
+		ret = regmap_read_poll_timeout(vclk->hwv, HWV_PLL_CLR_STA, val,
+					       !(val & bit), 10, 30000);
+	if (ret)
+		dev_warn(vclk->dev, "HWV PLL 0x%x disable timeout (sta=0x%x)\n",
+			 bit, val);
+}
+
+static void mt6897_vdec_sel_set_mainpll(struct mt6897_vdec_sel_clk *vclk)
+{
+	regmap_write(vclk->topckgen, TOP_CLK_CFG_13_CLR, TOP_VDEC_SEL_MASK);
+	regmap_write(vclk->topckgen, TOP_CLK_CFG_13_SET,
+		     TOP_VDEC_SEL_MAINPLL_D5_D2);
+	regmap_write(vclk->topckgen, TOP_CLK_CFG_UPDATE1,
+		     TOP_MUX_VDEC_UPD_BIT);
+	udelay(5);
+}
+
+static int mt6897_vdec_sel_prepare(struct clk_hw *hw)
+{
+	struct mt6897_vdec_sel_clk *vclk = to_vdec_sel_clk(hw);
+	u32 val = 0;
+	int ret;
+
+	/*
+	 * VCP's internal MMDVFS switches vdec_sel onto imgpll_d2 (660 MHz) or
+	 * tvdpll_ck (594 MHz) and then drops its temporary mux enable count.
+	 * Hold AP HWV votes on both PLLs for the lifetime of vdec_sel so VCP
+	 * cannot power off the active parent PLL underneath VDEC registers.
+	 */
+	ret = mt6897_hwv_pll_vote(vclk, HWV_PLL_IMGPLL_BIT);
+	if (ret)
+		return ret;
+
+	ret = mt6897_hwv_pll_vote(vclk, HWV_PLL_TVDPLL_BIT);
+	if (ret) {
+		mt6897_hwv_pll_unvote(vclk, HWV_PLL_IMGPLL_BIT);
+		return ret;
+	}
+
+	vclk->plls_voted = true;
+
+	regmap_read(vclk->topckgen, TOP_CLK_CFG_13, &val);
+	if ((val & TOP_VDEC_SEL_MASK) == 0)
+		mt6897_vdec_sel_set_mainpll(vclk);
+
+	return 0;
+}
+
+static void mt6897_vdec_sel_unprepare(struct clk_hw *hw)
+{
+	struct mt6897_vdec_sel_clk *vclk = to_vdec_sel_clk(hw);
+
+	if (!vclk->plls_voted)
+		return;
+
+	vclk->plls_voted = false;
+	mt6897_hwv_pll_unvote(vclk, HWV_PLL_TVDPLL_BIT);
+	mt6897_hwv_pll_unvote(vclk, HWV_PLL_IMGPLL_BIT);
+}
+
 static int mt6897_vdec_sel_enable(struct clk_hw *hw)
 {
 	struct mt6897_vdec_sel_clk *vclk = to_vdec_sel_clk(hw);
 	u32 val;
 	int ret;
-
-	regmap_read(vclk->topckgen, TOP_CLK_CFG_13, &val);
-	if ((val & TOP_VDEC_SEL_MASK) == 0) {
-		/*
-		 * Select OPP0 (mainpll_d5_d2, 218.4 MHz), valid at minimum
-		 * Vcore without VCP MMDVFS voltage takeover.
-		 */
-		regmap_write(vclk->topckgen, TOP_CLK_CFG_13_CLR,
-			     TOP_VDEC_SEL_MASK);
-		regmap_write(vclk->topckgen, TOP_CLK_CFG_13_SET,
-			     TOP_VDEC_SEL_MAINPLL_D5_D2);
-		regmap_write(vclk->topckgen, TOP_CLK_CFG_UPDATE1,
-			     TOP_MUX_VDEC_UPD_BIT);
-		udelay(5);
-	}
 
 	regmap_write(vclk->hwv, HWV_CG_23_SET, HWV_VDEC_SEL_BIT);
 	udelay(1);
@@ -118,6 +244,14 @@ static void mt6897_vdec_sel_disable(struct clk_hw *hw)
 	struct mt6897_vdec_sel_clk *vclk = to_vdec_sel_clk(hw);
 	u32 val;
 	int ret;
+
+	/*
+	 * Return vdec_sel to always-on mainpll_d5_d2 while IMGPLL/TVDPLL and
+	 * the mux gate are still enabled so unprepare never leaves vdec_sel
+	 * parked on a powered-off PLL.
+	 */
+	if (vclk->plls_voted)
+		mt6897_vdec_sel_set_mainpll(vclk);
 
 	regmap_write(vclk->hwv, HWV_CG_23_CLR, HWV_VDEC_SEL_BIT);
 	udelay(1);
@@ -144,13 +278,25 @@ static unsigned long mt6897_vdec_sel_recalc_rate(struct clk_hw *hw,
 	u32 val = 0;
 
 	regmap_read(vclk->topckgen, TOP_CLK_CFG_13, &val);
-	if ((val & TOP_VDEC_SEL_MASK) == 0)
+	switch (val & TOP_VDEC_SEL_MASK) {
+	case 0:
 		return VDEC_CLK_26M_RATE;
-
-	return VDEC_CLK_OPP0_RATE;
+	case TOP_VDEC_SEL_MAINPLL_D4_D2:
+		return VDEC_CLK_273M_RATE;
+	case TOP_VDEC_SEL_MAINPLL_D5:
+		return VDEC_CLK_436M_RATE;
+	case TOP_VDEC_SEL_TVDPLL:
+		return VDEC_CLK_594M_RATE;
+	case TOP_VDEC_SEL_IMGPLL_D2:
+		return VDEC_CLK_660M_RATE;
+	default:
+		return VDEC_CLK_218M_RATE;
+	}
 }
 
 static const struct clk_ops mt6897_vdec_sel_ops = {
+	.prepare = mt6897_vdec_sel_prepare,
+	.unprepare = mt6897_vdec_sel_unprepare,
 	.enable = mt6897_vdec_sel_enable,
 	.disable = mt6897_vdec_sel_disable,
 	.is_enabled = mt6897_vdec_sel_is_enabled,
