@@ -133,6 +133,7 @@ obj-$(CONFIG_CHARGER_SC8585)	+= sc8585_charger.o
 obj-$(CONFIG_CHARGER_XIAOMI_MCA)	+= xiaomi_mca_charger.o
 obj-$(CONFIG_CHARGER_SC7601)		+= sc7601_loadsw.o
 obj-$(CONFIG_CHARGER_SC8541)		+= sc8541_charger.o
+obj-$(CONFIG_CHARGER_SC96281)		+= sc96281_wls.o
 obj-$(CONFIG_OPLUS_SVOOC)	+= oplus_svooc.o
 obj-$(CONFIG_OPLUS_SVOOC_KUNIT_TEST)	+= oplus_svooc_test.o
 obj-$(CONFIG_FUEL_GAUGE_SC27XX)	+= sc27xx_fuel_gauge.o

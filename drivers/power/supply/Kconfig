@@ -305,6 +305,19 @@ config CHARGER_SC8541
 	  To compile this driver as a module, choose M here: the module
 	  will be called sc8541_charger.
 
+config CHARGER_SC96281
+	tristate "Southchip SC96281 reverse wireless charger (TX) driver"
+	depends on I2C && CHARGER_XIAOMI_MCA_ADSP && CHARGER_SC8541
+	help
+	  Say Y or M here to enable the driver for the Southchip SC96281
+	  wireless power transceiver in reverse wireless charging (TX) mode.
+	  It coordinates PMIC reverse boost and SC8541 OVP gate isolation
+	  through xiaomi_mca_chg and sc8541_ext_set_ovpgate() while blocking
+	  MTP/firmware writes.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc96281_wls.
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
