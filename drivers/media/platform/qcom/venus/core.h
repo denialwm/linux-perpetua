@@ -257,6 +257,7 @@ struct venus_core {
 	struct of_changeset *ocs;
 	bool hwmode_dev;
 	struct dma_iova_state *iova_state;
+	struct device *cp_nonpixel_dev;
 };
 
 struct vdec_controls {
