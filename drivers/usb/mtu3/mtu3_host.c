@@ -268,6 +268,7 @@ int ssusb_host_resume(struct ssusb_mtk *ssusb, bool p0_skipped)
 	int u2p_skip_msk = ssusb->u2p_dis_msk;
 	int num_u3p = ssusb->u3_ports;
 	int num_u2p = ssusb->u2_ports;
+	bool u2_resumed = false;
 	u32 value;
 	int i;
 
@@ -298,7 +299,11 @@ int ssusb_host_resume(struct ssusb_mtk *ssusb, bool p0_skipped)
 		value = mtu3_readl(ibase, SSUSB_U2_CTRL(i));
 		value &= ~SSUSB_U2_PORT_PDN;
 		mtu3_writel(ibase, SSUSB_U2_CTRL(i), value);
+		u2_resumed = true;
 	}
+
+	if (u2_resumed)
+		return ssusb_check_clocks(ssusb, SSUSB_XHCI_RST_B_STS);
 
 	return 0;
 }

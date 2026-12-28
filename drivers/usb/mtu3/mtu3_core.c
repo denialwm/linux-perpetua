@@ -339,12 +339,23 @@ void mtu3_ep_stall_set(struct mtu3_ep *mep, bool set)
 		set ? "SEND STALL" : "CLEAR STALL, with EP RESET");
 }
 
+static void mtu3_regs_init(struct mtu3 *mtu);
+
 void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
 {
-	if (mtu->u3_capable && mtu->speed >= USB_SPEED_SUPER)
-		mtu3_ss_func_set(mtu, is_on);
-	else
-		mtu3_hs_softconn_set(mtu, is_on);
+	if (is_on) {
+		if (mtu->u3_capable && mtu->speed >= USB_SPEED_SUPER) {
+			mtu3_ss_func_set(mtu, true);
+		} else {
+			if (mtu->u3_capable)
+				mtu3_ss_func_set(mtu, false);
+			mtu3_hs_softconn_set(mtu, true);
+		}
+	} else {
+		if (mtu->u3_capable)
+			mtu3_ss_func_set(mtu, false);
+		mtu3_hs_softconn_set(mtu, false);
+	}
 
 	dev_info(mtu->dev, "gadget (%s) pullup D%s\n",
 		usb_speed_string(mtu->speed), is_on ? "+" : "-");
@@ -358,7 +369,8 @@ void mtu3_start(struct mtu3 *mtu)
 		mtu3_readl(mbase, U3D_DEVICE_CONTROL));
 
 	mtu3_dev_power_on(mtu);
-	mtu3_csr_init(mtu);
+	mtu3_regs_init(mtu);
+	ssusb_set_force_vbus(mtu->ssusb, true);
 	mtu3_set_speed(mtu, mtu->speed);
 
 	/* Initialize the default interrupts */
@@ -378,6 +390,8 @@ void mtu3_stop(struct mtu3 *mtu)
 	if (mtu->softconnect)
 		mtu3_dev_on_off(mtu, 0);
 
+	ssusb_set_force_vbus(mtu->ssusb, false);
+
 	mtu->is_active = 0;
 	mtu3_dev_power_down(mtu);
 }
@@ -391,12 +405,24 @@ static void mtu3_dev_suspend(struct mtu3 *mtu)
 	mtu3_dev_power_down(mtu);
 }
 
-static void mtu3_dev_resume(struct mtu3 *mtu)
+static void mtu3_dev_resume(struct mtu3 *mtu, pm_message_t msg)
 {
+	u32 check_clk = 0;
+
 	if (!mtu->is_active)
 		return;
 
 	mtu3_dev_power_on(mtu);
+	if (mtu->u3_capable)
+		check_clk = SSUSB_U3_MAC_RST_B_STS;
+	ssusb_check_clocks(mtu->ssusb, check_clk);
+
+	if (!PMSG_IS_AUTO(msg)) {
+		mtu3_regs_init(mtu);
+		ssusb_set_force_vbus(mtu->ssusb, true);
+		mtu3_set_speed(mtu, mtu->speed);
+	}
+
 	mtu3_intr_enable(mtu);
 }
 
@@ -659,11 +685,8 @@ static void mtu3_regs_init(struct mtu3 *mtu)
 
 	/* U2/U3 detected by HW */
 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
-	/* vbus detected by HW, unless it is not wired to the controller */
-	if (mtu->ssusb->force_vbus)
-		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
-	else
-		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	/* vbus detected by HW until mtu3_start() enables force_vbus */
+	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
 	/* use new QMU format when HW version >= 0x1003 */
 	if (mtu->gen2cp)
 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
@@ -720,6 +743,8 @@ static irqreturn_t mtu3_link_isr(struct mtu3 *mtu)
 	mtu3_dbg_trace(mtu->dev, "link speed %s",
 		       usb_speed_string(udev_speed));
 
+	bool was_connected = mtu->connected;
+
 	mtu->g.speed = udev_speed;
 	mtu->g.ep0->maxpacket = maxpkt;
 	mtu->ep0_state = MU3D_EP0_STATE_SETUP;
@@ -727,9 +752,11 @@ static irqreturn_t mtu3_link_isr(struct mtu3 *mtu)
 
 	if (udev_speed == USB_SPEED_UNKNOWN) {
 		mtu3_gadget_disconnect(mtu);
-		pm_runtime_put(mtu->dev);
+		if (was_connected)
+			pm_runtime_put(mtu->dev);
 	} else {
-		pm_runtime_get(mtu->dev);
+		if (!was_connected)
+			pm_runtime_get(mtu->dev);
 		mtu3_ep0_setup(mtu);
 	}
 
@@ -1048,9 +1075,22 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 	if (mtu->connected && PMSG_IS_AUTO(msg))
 		return -EBUSY;
 
-	/* Perform soft disconnect for system suspend */
-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
-		mtu3_dev_on_off(mtu, 0);
+	if (!PMSG_IS_AUTO(msg)) {
+		spin_lock_bh(&mtu->lock);
+		/* Perform soft disconnect for system suspend */
+		if (mtu->is_active && mtu->softconnect)
+			mtu3_dev_on_off(mtu, 0);
+		if (mtu->connected || mtu->g.speed != USB_SPEED_UNKNOWN) {
+			bool was_connected = mtu->connected;
+
+			mtu->connected = false;
+			mtu->g.speed = USB_SPEED_UNKNOWN;
+			mtu3_gadget_disconnect(mtu);
+			if (was_connected)
+				pm_runtime_put(mtu->dev);
+		}
+		spin_unlock_bh(&mtu->lock);
+	}
 
 	mtu3_dev_suspend(mtu);
 	synchronize_irq(mtu->irq);
@@ -1065,10 +1105,10 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
 	if (!mtu->gadget_driver)
 		return 0;
 
-	mtu3_dev_resume(mtu);
+	mtu3_dev_resume(mtu, msg);
 
 	/* Restore soft connect for system resume */
-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+	if (mtu->is_active && mtu->softconnect && !PMSG_IS_AUTO(msg))
 		mtu3_dev_on_off(mtu, 1);
 
 	return 0;

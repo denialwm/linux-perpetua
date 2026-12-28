@@ -90,6 +90,7 @@ static void switch_port_to_device(struct ssusb_mtk *ssusb)
 
 	dev_dbg(ssusb->dev, "%s\n", __func__);
 
+	mtu3_clrbits(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL2, SSUSB_IP_DEV_PDN);
 	ssusb_port0_switch(ssusb, USB2_PORT, false);
 
 	if (ssusb->otg_switch.is_u3_drd) {
@@ -98,6 +99,24 @@ static void switch_port_to_device(struct ssusb_mtk *ssusb)
 	}
 
 	ssusb_check_clocks(ssusb, check_clk);
+}
+
+static void switch_port_to_none(struct ssusb_mtk *ssusb)
+{
+	void __iomem *ibase = ssusb->ippc_base;
+	u32 value;
+
+	value = mtu3_readl(ibase, SSUSB_U2_CTRL(0));
+	value |= SSUSB_U2_PORT_PDN | SSUSB_U2_PORT_DIS;
+	value &= ~SSUSB_U2_PORT_HOST_SEL;
+	mtu3_writel(ibase, SSUSB_U2_CTRL(0), value);
+
+	if (ssusb->otg_switch.is_u3_drd) {
+		value = mtu3_readl(ibase, SSUSB_U3_CTRL(0));
+		value |= SSUSB_U3_PORT_PDN | SSUSB_U3_PORT_DIS;
+		value &= ~SSUSB_U3_PORT_HOST_SEL;
+		mtu3_writel(ibase, SSUSB_U3_CTRL(0), value);
+	}
 }
 
 int ssusb_set_vbus(struct otg_switch_mtk *otg_sx, int is_on)
@@ -131,12 +150,10 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 		container_of(work, struct otg_switch_mtk, dr_work);
 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
 	struct mtu3 *mtu = ssusb->u3d;
-	enum usb_role desired_role = otg_sx->desired_role;
-	enum usb_role current_role;
+	enum usb_role desired_role = READ_ONCE(otg_sx->desired_role);
+	enum usb_role current_role = otg_sx->current_role;
 
-	current_role = ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
-
-	if (desired_role == USB_ROLE_NONE) {
+	if (desired_role == USB_ROLE_NONE && !ssusb->force_vbus) {
 		/* the default mode is host as probe does */
 		desired_role = USB_ROLE_HOST;
 		if (otg_sx->default_role == USB_ROLE_DEVICE)
@@ -146,14 +163,32 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 	if (current_role == desired_role)
 		return;
 
-	dev_dbg(ssusb->dev, "set role : %s\n", usb_role_string(desired_role));
+	dev_dbg(ssusb->dev, "set role : %s -> %s\n",
+		usb_role_string(current_role), usb_role_string(desired_role));
 	mtu3_dbg_trace(ssusb->dev, "set role : %s", usb_role_string(desired_role));
 	pm_runtime_get_sync(ssusb->dev);
+
+	if (current_role == USB_ROLE_DEVICE) {
+		spin_lock_bh(&mtu->lock);
+		mtu3_stop(mtu);
+		if (mtu->connected || mtu->g.speed != USB_SPEED_UNKNOWN) {
+			bool was_connected = mtu->connected;
+
+			mtu->connected = false;
+			mtu->g.speed = USB_SPEED_UNKNOWN;
+			mtu3_gadget_disconnect(mtu);
+			if (was_connected)
+				pm_runtime_put(mtu->dev);
+		}
+		spin_unlock_bh(&mtu->lock);
+	} else if (current_role == USB_ROLE_HOST) {
+		ssusb->is_host = false;
+		ssusb_set_vbus(otg_sx, 0);
+	}
 
 	switch (desired_role) {
 	case USB_ROLE_HOST:
 		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
-		mtu3_stop(mtu);
 		switch_port_to_host(ssusb);
 		ssusb_set_vbus(otg_sx, 1);
 		ssusb->is_host = true;
@@ -161,14 +196,22 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 	case USB_ROLE_DEVICE:
 		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
 		ssusb->is_host = false;
-		ssusb_set_vbus(otg_sx, 0);
 		switch_port_to_device(ssusb);
+		spin_lock_bh(&mtu->lock);
 		mtu3_start(mtu);
+		spin_unlock_bh(&mtu->lock);
 		break;
 	case USB_ROLE_NONE:
+		ssusb->is_host = false;
+		switch_port_to_none(ssusb);
+		break;
 	default:
 		dev_err(ssusb->dev, "invalid role\n");
+		goto put_pm;
 	}
+
+	WRITE_ONCE(otg_sx->current_role, desired_role);
+put_pm:
 	pm_runtime_put(ssusb->dev);
 }
 
@@ -179,7 +222,7 @@ static void ssusb_set_mode(struct otg_switch_mtk *otg_sx, enum usb_role role)
 	if (ssusb->dr_mode != USB_DR_MODE_OTG)
 		return;
 
-	otg_sx->desired_role = role;
+	WRITE_ONCE(otg_sx->desired_role, role);
 	queue_work(system_freezable_wq, &otg_sx->dr_work);
 }
 
@@ -272,7 +315,7 @@ static enum usb_role ssusb_role_sw_get(struct usb_role_switch *sw)
 {
 	struct ssusb_mtk *ssusb = usb_role_switch_get_drvdata(sw);
 
-	return ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+	return READ_ONCE(ssusb->otg_switch.current_role);
 }
 
 static int ssusb_role_sw_register(struct otg_switch_mtk *otg_sx)
@@ -311,6 +354,8 @@ int ssusb_otg_switch_init(struct ssusb_mtk *ssusb)
 	int ret = 0;
 
 	INIT_WORK(&otg_sx->dr_work, ssusb_mode_sw_work);
+	otg_sx->current_role = ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+	otg_sx->desired_role = otg_sx->current_role;
 
 	if (otg_sx->manual_drd_enabled)
 		ssusb_dr_debugfs_init(ssusb);
