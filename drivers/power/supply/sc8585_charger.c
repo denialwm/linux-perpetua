@@ -3,12 +3,11 @@
  * Southchip SC8585 4:1 / 2:1 / 1:1 switched-capacitor charge pump and
  * integrated USB OVPGATE controller.
  *
- * In Phase 2A (buck-only fast charging), the charge pump switching stage is
- * kept disabled (CHG_EN = 0) at all times. This driver wakes the IC from low
- * power mode, verifies chip ID 0x85, configures 2:1-ready OVP limits (14 V
- * VUSB_OVP, 12 V VBUS_OVP, 4.7 V VBAT_OVP) so 9 V USB-PD buck charging never
- * trips OVPGATE, coordinates OVPGATE with OTG boost notifications, handles
- * fault interrupts, and exposes on-demand ADC telemetry and Phase 2B hooks.
+ * Wakes the IC from low-power mode, verifies chip ID 0x85, programs 2:1-ready
+ * hardware OVP/OCP limits (14 V VUSB_OVP, 12 V VBUS_OVP, 4.7 V VBAT_OVP,
+ * 5.5 A IBUS_OCP), coordinates OVPGATE with OTG boost notifications, handles
+ * fault interrupts, exposes on-demand ADC telemetry, and provides Phase 2B
+ * 2:1 direct-charge control hooks for standard USB-PD PPS charging.
  */
 
 #include <linux/bits.h>
@@ -108,7 +107,21 @@
 
 #define SC8585_ID_RETRY_COUNT		5
 #define SC8585_OVPGATE_RETRY_COUNT	5
+#define SC8585_CHG_DISABLE_RETRY_COUNT	3
 #define SC8585_NLPM_WAKE_MS		400
+
+/* Hardware protection flag bit positions (verified against stock sc8581.ko) */
+#define SC8585_VBAT_OVP_FLAG_BIT	BIT(5)
+#define SC8585_VUSB_OVP_FLAG_BIT	BIT(5)
+#define SC8585_VWPC_OVP_FLAG_BIT	BIT(5)
+#define SC8585_IBUS_OCP_FLAG_BIT	BIT(5)
+#define SC8585_IBUS_UCP_FLAG_BIT	BIT(0)
+#define SC8585_PMID2OUT_OVP_FLAG_BIT	BIT(3)
+#define SC8585_PMID2OUT_UVP_FLAG_BIT	BIT(3)
+#define SC8585_POR_FLAG_BIT		BIT(7)
+#define SC8585_CBOOT_FLAG_BIT		BIT(0)
+#define SC8585_TSHUT_FLAG_BIT		BIT(6)
+#define SC8585_VBUS_OVP_FLAG_BIT	BIT(1)
 
 struct sc8585 {
 	struct device *dev;
@@ -121,7 +134,9 @@ struct sc8585 {
 
 	enum sc8585_mode mode;
 	bool adc_enabled;
+	bool charging_allowed;
 	bool suspended;
+	u32 fault_flags;
 
 	u32 vbat_ovp_mv;
 	u32 vbat_ovp_alarm_mv;
@@ -642,6 +657,186 @@ int sc8585_set_adc_enable(struct sc8585 *cp, bool enable)
 EXPORT_SYMBOL_GPL(sc8585_set_adc_enable);
 
 /**
+ * sc8585_set_charging() - enable or disable SC8585 charge pump switching
+ * @cp: SC8585 handle
+ * @enable: true to assert CHG_EN (requires VUSB_OVP enabled and OVPGATE on),
+ *          false to force CHG_EN low with readback verification
+ */
+int sc8585_set_charging(struct sc8585 *cp, bool enable)
+{
+	unsigned int val = 0, gate = 0;
+	int i, ret;
+
+	if (!cp)
+		return -EINVAL;
+
+	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
+
+	if (enable) {
+		ret = regmap_read(cp->regmap, SC8585_REG_VUSB_OVP, &val);
+		if (ret)
+			goto out_unlock;
+		if (val & SC8585_OVP_DIS_BIT) {
+			dev_err(cp->dev, "refusing CHG_EN: VUSB_OVP disabled (0x%02x)\n",
+				val);
+			ret = -EIO;
+			goto out_unlock;
+		}
+
+		ret = regmap_read(cp->regmap, SC8585_REG_GATE_STAT, &gate);
+		if (ret)
+			goto out_unlock;
+		if (!(gate & SC8585_OVPGATE_STAT_BIT)) {
+			dev_err(cp->dev, "refusing CHG_EN: OVPGATE not conducting (0x%02x)\n",
+				gate);
+			ret = -EIO;
+			goto out_unlock;
+		}
+
+		cp->fault_flags = 0;
+		cp->charging_allowed = true;
+		ret = regmap_set_bits(cp->regmap, SC8585_REG_CHG_CTRL,
+				      SC8585_CHG_EN_BIT);
+		if (ret)
+			cp->charging_allowed = false;
+		goto out_unlock;
+	}
+
+	cp->charging_allowed = false;
+	for (i = 0; i < SC8585_CHG_DISABLE_RETRY_COUNT; i++) {
+		ret = regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL,
+					SC8585_CHG_EN_BIT);
+		if (ret)
+			goto out_unlock;
+
+		ret = regmap_read(cp->regmap, SC8585_REG_CHG_CTRL, &val);
+		if (ret)
+			goto out_unlock;
+
+		if (!(val & SC8585_CHG_EN_BIT)) {
+			ret = 0;
+			goto out_unlock;
+		}
+		usleep_range(5000, 5500);
+	}
+
+	dev_err(cp->dev, "CHG_EN stuck high after disable (reg 0x0b=0x%02x)\n", val);
+	ret = -EIO;
+
+out_unlock:
+	mutex_unlock(&cp->lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sc8585_set_charging);
+
+/**
+ * sc8585_get_charging() - read live CHG_EN status from reg 0x0b bit 7
+ * @cp: SC8585 handle
+ * @enabled: filled with true when charge pump switching is active
+ */
+int sc8585_get_charging(struct sc8585 *cp, bool *enabled)
+{
+	unsigned int val;
+	int ret;
+
+	if (!cp || !enabled)
+		return -EINVAL;
+
+	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
+	ret = regmap_read(cp->regmap, SC8585_REG_CHG_CTRL, &val);
+	mutex_unlock(&cp->lock);
+	if (ret)
+		return ret;
+
+	*enabled = !!(val & SC8585_CHG_EN_BIT);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(sc8585_get_charging);
+
+/**
+ * sc8585_set_busucp() - enable or disable IBUS under-current protection
+ * @cp: SC8585 handle
+ * @enable: false during initial PPS soft-start, true once path opens
+ */
+int sc8585_set_busucp(struct sc8585 *cp, bool enable)
+{
+	int ret;
+
+	if (!cp)
+		return -EINVAL;
+
+	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
+	ret = regmap_update_bits(cp->regmap, SC8585_REG_IBUS_UCP,
+				 SC8585_UCP_PROT_CLEAR_MASK,
+				 enable ? 0 : SC8585_UCP_PROT_CLEAR_MASK);
+	mutex_unlock(&cp->lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sc8585_set_busucp);
+
+/**
+ * sc8585_set_fsw() - program SC8585 switching frequency (180..1080 kHz)
+ * @cp: SC8585 handle
+ * @khz: target switching frequency in kHz (0 restores 600 kHz default)
+ */
+int sc8585_set_fsw(struct sc8585 *cp, unsigned int khz)
+{
+	unsigned int clamped;
+	u8 code;
+	int ret;
+
+	if (!cp)
+		return -EINVAL;
+
+	clamped = khz ? clamp(khz, (unsigned int)SC8585_FSW_MIN_KHZ,
+			      (unsigned int)SC8585_FSW_MAX_KHZ) :
+			SC8585_FSW_DEFAULT_KHZ;
+	code = (clamped - SC8585_FSW_MIN_KHZ) / SC8585_FSW_STEP_KHZ;
+
+	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
+	ret = regmap_update_bits(cp->regmap, SC8585_REG_FSW_CTRL,
+				 SC8585_FSW_MASK, code << 3);
+	mutex_unlock(&cp->lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sc8585_set_fsw);
+
+/**
+ * sc8585_get_and_clear_faults() - return and clear latched IRQ fault bitmask
+ * @cp: SC8585 handle
+ */
+u32 sc8585_get_and_clear_faults(struct sc8585 *cp)
+{
+	u32 faults;
+
+	if (!cp)
+		return 0;
+
+	mutex_lock(&cp->lock);
+	faults = cp->fault_flags;
+	cp->fault_flags = 0;
+	mutex_unlock(&cp->lock);
+	return faults;
+}
+EXPORT_SYMBOL_GPL(sc8585_get_and_clear_faults);
+
+/**
  * sc8585_kick_wdt() - service the SC8585 watchdog timer (Phase 2B hook)
  * @cp: SC8585 handle
  */
@@ -774,8 +969,12 @@ EXPORT_SYMBOL_GPL(sc8585_read_telemetry);
 static irqreturn_t sc8585_irq_handler(int irq, void *data)
 {
 	struct sc8585 *cp = data;
-	unsigned int vbus_err = 0, ctrl = 0, gate = 0, int_stat = 0;
-	u8 flags[4] = {};
+	u8 blk0[16] = {};
+	u8 blk1[5] = {};
+	u8 vbus_err, ctrl, gate, int_stat;
+	u32 faults = 0;
+	bool unexpected_chg = false;
+	bool hard_trip = false;
 	int ret;
 
 	mutex_lock(&cp->lock);
@@ -783,37 +982,78 @@ static irqreturn_t sc8585_irq_handler(int irq, void *data)
 		mutex_unlock(&cp->lock);
 		return IRQ_HANDLED;
 	}
-	ret = regmap_read(cp->regmap, SC8585_REG_VBUS_ERR, &vbus_err);
-	if (!ret)
-		ret = regmap_read(cp->regmap, SC8585_REG_CHG_CTRL, &ctrl);
-	if (!ret)
-		ret = regmap_read(cp->regmap, SC8585_REG_GATE_STAT, &gate);
-	if (!ret)
-		ret = regmap_read(cp->regmap, SC8585_REG_INT_STAT, &int_stat);
-	if (!ret)
-		ret = regmap_bulk_read(cp->regmap, SC8585_REG_INT_FLAG1,
-				       flags, sizeof(flags));
 
-	/* Safety invariant: never leave CHG_EN asserted in Phase 2A. */
-	if (!ret && (ctrl & SC8585_CHG_EN_BIT)) {
-		dev_warn(cp->dev, "unexpected CHG_EN high in IRQ, clearing\n");
-		regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL,
-				  SC8585_CHG_EN_BIT);
-	}
-	mutex_unlock(&cp->lock);
-
+	ret = regmap_bulk_read(cp->regmap, 0x00, blk0, sizeof(blk0));
+	if (!ret)
+		ret = regmap_bulk_read(cp->regmap, SC8585_REG_INT_STAT,
+				       blk1, sizeof(blk1));
 	if (ret) {
+		mutex_unlock(&cp->lock);
 		dev_warn_ratelimited(cp->dev, "IRQ status read failed: %d\n", ret);
 		return IRQ_HANDLED;
 	}
 
-	if (flags[0] || flags[1] || flags[2] || flags[3])
+	vbus_err = blk0[SC8585_REG_VBUS_ERR];
+	ctrl = blk0[SC8585_REG_CHG_CTRL];
+	gate = blk0[SC8585_REG_GATE_STAT];
+	int_stat = blk1[0];
+
+	if (blk0[SC8585_REG_VBAT_OVP] & SC8585_VBAT_OVP_FLAG_BIT)
+		faults |= SC8585_FAULT_VBAT_OVP;
+	if (blk0[SC8585_REG_VUSB_OVP] & SC8585_VUSB_OVP_FLAG_BIT)
+		faults |= SC8585_FAULT_VUSB_OVP;
+	if (blk0[SC8585_REG_VWPC_OVP] & SC8585_VWPC_OVP_FLAG_BIT)
+		faults |= SC8585_FAULT_VWPC_OVP;
+	if (blk0[SC8585_REG_IBUS_OCP] & SC8585_IBUS_OCP_FLAG_BIT)
+		faults |= SC8585_FAULT_IBUS_OCP;
+	if (blk0[SC8585_REG_IBUS_UCP] & SC8585_IBUS_UCP_FLAG_BIT)
+		faults |= SC8585_FAULT_IBUS_UCP;
+	if (blk0[SC8585_REG_PMID2OUT_OVP] & SC8585_PMID2OUT_OVP_FLAG_BIT)
+		faults |= SC8585_FAULT_PMID2OUT_OVP;
+	if (blk0[SC8585_REG_PMID2OUT_UVP] & SC8585_PMID2OUT_UVP_FLAG_BIT)
+		faults |= SC8585_FAULT_PMID2OUT_UVP;
+	if (vbus_err & SC8585_POR_FLAG_BIT)
+		faults |= SC8585_FAULT_POR;
+	if (vbus_err & SC8585_CBOOT_FLAG_BIT)
+		faults |= SC8585_FAULT_CBOOT;
+	if (blk1[3] & SC8585_TSHUT_FLAG_BIT)
+		faults |= SC8585_FAULT_TSHUT;
+	if (blk1[3] & SC8585_VBUS_OVP_FLAG_BIT)
+		faults |= SC8585_FAULT_VBUS_OVP;
+
+	if (!cp->charging_allowed && (ctrl & SC8585_CHG_EN_BIT)) {
+		unexpected_chg = true;
+		regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL,
+				  SC8585_CHG_EN_BIT);
+	} else if (cp->charging_allowed &&
+		   (faults & (SC8585_FAULT_HARD_MASK | SC8585_FAULT_IBUS_UCP))) {
+		cp->fault_flags |= faults;
+		if (faults & SC8585_FAULT_HARD_MASK) {
+			hard_trip = true;
+			cp->charging_allowed = false;
+			regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL,
+					  SC8585_CHG_EN_BIT);
+		}
+	} else if (faults & SC8585_FAULT_HARD_MASK) {
+		cp->fault_flags |= faults;
+	}
+	mutex_unlock(&cp->lock);
+
+	if (unexpected_chg)
+		dev_warn(cp->dev, "unexpected CHG_EN high in IRQ, clearing\n");
+
+	if (hard_trip)
+		dev_err_ratelimited(cp->dev,
+				    "SC8585 hard fault 0x%x, disabled CHG_EN (err=0x%02x flags=%02x %02x %02x %02x)\n",
+				    faults, vbus_err,
+				    blk1[1], blk1[2], blk1[3], blk1[4]);
+	else if (faults || blk1[1] || blk1[2] || blk1[3] || blk1[4])
 		dev_info_ratelimited(cp->dev,
-				     "irq: usb=%d ovpgate=%d err=0x%02x ctrl=0x%02x flags=%02x %02x %02x %02x\n",
+				     "irq: usb=%d ovpgate=%d err=0x%02x ctrl=0x%02x faults=0x%x flags=%02x %02x %02x %02x\n",
 				     !!(int_stat & SC8585_USB_PRESENT_BIT),
 				     !!(gate & SC8585_OVPGATE_STAT_BIT),
-				     vbus_err, ctrl,
-				     flags[0], flags[1], flags[2], flags[3]);
+				     vbus_err, ctrl, faults,
+				     blk1[1], blk1[2], blk1[3], blk1[4]);
 	else
 		dev_dbg(cp->dev, "irq: usb=%d ovpgate=%d err=0x%02x ctrl=0x%02x\n",
 			!!(int_stat & SC8585_USB_PRESENT_BIT),
@@ -833,7 +1073,8 @@ static int sc8585_debugfs_status_show(struct seq_file *s, void *unused)
 	mutex_lock(&cp->lock);
 
 	seq_printf(s, "mode: %u (0=4:1, 1=2:1, 2=1:1)\n", cp->mode);
-	seq_printf(s, "suspended: %d\n", cp->suspended);
+	seq_printf(s, "suspended: %d charging_allowed: %d fault_flags: 0x%x\n",
+		   cp->suspended, cp->charging_allowed, cp->fault_flags);
 	if (cp->suspended) {
 		mutex_unlock(&cp->lock);
 		return 0;
@@ -892,6 +1133,7 @@ static void sc8585_cleanup(void *data)
 	struct sc8585 *cp = data;
 
 	mutex_lock(&cp->lock);
+	cp->charging_allowed = false;
 	regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL, SC8585_CHG_EN_BIT);
 	regmap_clear_bits(cp->regmap, SC8585_REG_ADC_CTRL, SC8585_ADC_EN_BIT);
 	cp->adc_enabled = false;
@@ -1050,6 +1292,7 @@ static int sc8585_suspend(struct device *dev)
 
 	/* Keep OVPGATE conducting so buck charging continues across suspend. */
 	mutex_lock(&cp->lock);
+	cp->charging_allowed = false;
 	regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL, SC8585_CHG_EN_BIT);
 	if (cp->adc_enabled) {
 		regmap_clear_bits(cp->regmap, SC8585_REG_ADC_CTRL,

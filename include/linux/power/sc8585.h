@@ -2,6 +2,7 @@
 #ifndef _LINUX_POWER_SC8585_H
 #define _LINUX_POWER_SC8585_H
 
+#include <linux/bits.h>
 #include <linux/err.h>
 #include <linux/types.h>
 
@@ -20,6 +21,26 @@ enum sc8585_mode {
 	SC8585_MODE_2_1 = 1,
 	SC8585_MODE_1_1 = 2,
 };
+
+/* Latched hardware protection faults reported by sc8585_get_and_clear_faults(). */
+#define SC8585_FAULT_VBAT_OVP		BIT(0)
+#define SC8585_FAULT_VUSB_OVP		BIT(1)
+#define SC8585_FAULT_VWPC_OVP		BIT(2)
+#define SC8585_FAULT_IBUS_OCP		BIT(3)
+#define SC8585_FAULT_IBUS_UCP		BIT(4)
+#define SC8585_FAULT_PMID2OUT_OVP	BIT(5)
+#define SC8585_FAULT_PMID2OUT_UVP	BIT(6)
+#define SC8585_FAULT_POR		BIT(7)
+#define SC8585_FAULT_CBOOT		BIT(8)
+#define SC8585_FAULT_TSHUT		BIT(9)
+#define SC8585_FAULT_VBUS_OVP		BIT(10)
+
+#define SC8585_FAULT_HARD_MASK \
+	(SC8585_FAULT_VBAT_OVP | SC8585_FAULT_VUSB_OVP | \
+	 SC8585_FAULT_IBUS_OCP | SC8585_FAULT_PMID2OUT_OVP | \
+	 SC8585_FAULT_PMID2OUT_UVP | SC8585_FAULT_POR | \
+	 SC8585_FAULT_CBOOT | SC8585_FAULT_TSHUT | \
+	 SC8585_FAULT_VBUS_OVP)
 
 /**
  * struct sc8585_sample - on-demand ADC and status snapshot of an SC8585
@@ -58,6 +79,11 @@ int sc8585_get_vusb_ovp_mv(struct sc8585 *cp, unsigned int *mv);
 int sc8585_read_telemetry(struct sc8585 *cp, struct sc8585_sample *sample);
 int sc8585_set_mode(struct sc8585 *cp, enum sc8585_mode mode);
 int sc8585_set_adc_enable(struct sc8585 *cp, bool enable);
+int sc8585_set_charging(struct sc8585 *cp, bool enable);
+int sc8585_get_charging(struct sc8585 *cp, bool *enabled);
+int sc8585_set_busucp(struct sc8585 *cp, bool enable);
+int sc8585_set_fsw(struct sc8585 *cp, unsigned int khz);
+u32 sc8585_get_and_clear_faults(struct sc8585 *cp);
 int sc8585_kick_wdt(struct sc8585 *cp);
 #else
 static inline struct sc8585 *sc8585_get(struct device *consumer,
@@ -101,6 +127,31 @@ static inline int sc8585_set_mode(struct sc8585 *cp, enum sc8585_mode mode)
 static inline int sc8585_set_adc_enable(struct sc8585 *cp, bool enable)
 {
 	return -ENODEV;
+}
+
+static inline int sc8585_set_charging(struct sc8585 *cp, bool enable)
+{
+	return -ENODEV;
+}
+
+static inline int sc8585_get_charging(struct sc8585 *cp, bool *enabled)
+{
+	return -ENODEV;
+}
+
+static inline int sc8585_set_busucp(struct sc8585 *cp, bool enable)
+{
+	return -ENODEV;
+}
+
+static inline int sc8585_set_fsw(struct sc8585 *cp, unsigned int khz)
+{
+	return -ENODEV;
+}
+
+static inline u32 sc8585_get_and_clear_faults(struct sc8585 *cp)
+{
+	return 0;
 }
 
 static inline int sc8585_kick_wdt(struct sc8585 *cp)
