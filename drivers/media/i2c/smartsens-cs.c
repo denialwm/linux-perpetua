@@ -25,6 +25,7 @@
 #include <media/v4l2-fwnode.h>
 
 #define SC_MCLK_FREQ_19_2MHZ		(19200 * HZ_PER_KHZ)
+#define SC_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
 #define SC_DATA_LANES			4
 
 #define SC_REG_CHIP_ID			CCI_REG16(0x3107)
@@ -111,6 +112,7 @@ struct sc_chip {
 	u32 native_height;
 	u32 again_reg;
 	const struct sc_reg_list init;
+	const struct sc_reg_list init_24m;
 	const struct sc_mode *modes;
 	unsigned int num_modes;
 	const struct sc_otp *otp;
@@ -147,6 +149,7 @@ struct sc {
 	struct v4l2_ctrl *exposure;
 
 	const struct sc_chip *chip;
+	const struct sc_reg_list *init;
 	const struct sc_mode *mode;
 
 	u8 *otp_data;
@@ -506,6 +509,127 @@ static const struct cci_reg_sequence sc_d154_init[] = {
 	{ CCI_REG8(0x5901), 0x00 },
 };
 
+/* Global init for 24 MHz MCLK (SC820CS / D154 on Lenovo TB373FU) */
+static const struct cci_reg_sequence sc_d154_init_24m[] = {
+	{ CCI_REG8(0x36e9), 0x80 },
+	{ CCI_REG8(0x37f9), 0x80 },
+	{ CCI_REG8(0x36e9), 0x24 },
+	{ CCI_REG8(0x37f9), 0x24 },
+	{ CCI_REG8(0x301f), 0x0e },
+	{ CCI_REG8(0x3205), 0xc7 },
+	{ CCI_REG8(0x3211), 0x04 },
+	{ CCI_REG8(0x3270), 0x00 },
+	{ CCI_REG8(0x3271), 0x00 },
+	{ CCI_REG8(0x3272), 0x00 },
+	{ CCI_REG8(0x3273), 0x03 },
+	{ CCI_REG8(0x3301), 0x08 },
+	{ CCI_REG8(0x3303), 0x10 },
+	{ CCI_REG8(0x3306), 0x84 },
+	{ CCI_REG8(0x3309), 0x88 },
+	{ CCI_REG8(0x330a), 0x01 },
+	{ CCI_REG8(0x330b), 0x0c },
+	{ CCI_REG8(0x330c), 0x10 },
+	{ CCI_REG8(0x330d), 0x18 },
+	{ CCI_REG8(0x330e), 0x30 },
+	{ CCI_REG8(0x3314), 0x15 },
+	{ CCI_REG8(0x331f), 0x79 },
+	{ CCI_REG8(0x3326), 0x0e },
+	{ CCI_REG8(0x3327), 0x0a },
+	{ CCI_REG8(0x3329), 0x0b },
+	{ CCI_REG8(0x3333), 0x10 },
+	{ CCI_REG8(0x3334), 0x40 },
+	{ CCI_REG8(0x335d), 0x60 },
+	{ CCI_REG8(0x3364), 0x56 },
+	{ CCI_REG8(0x336c), 0xce },
+	{ CCI_REG8(0x3390), 0x08 },
+	{ CCI_REG8(0x3391), 0x09 },
+	{ CCI_REG8(0x3392), 0x0f },
+	{ CCI_REG8(0x3393), 0x10 },
+	{ CCI_REG8(0x3394), 0x20 },
+	{ CCI_REG8(0x3395), 0x28 },
+	{ CCI_REG8(0x33ad), 0x3c },
+	{ CCI_REG8(0x33af), 0x70 },
+	{ CCI_REG8(0x33b2), 0x70 },
+	{ CCI_REG8(0x33b3), 0x40 },
+	{ CCI_REG8(0x349f), 0x1e },
+	{ CCI_REG8(0x34a6), 0x09 },
+	{ CCI_REG8(0x34a7), 0x0f },
+	{ CCI_REG8(0x34a8), 0x30 },
+	{ CCI_REG8(0x34a9), 0x20 },
+	{ CCI_REG8(0x34f8), 0x1f },
+	{ CCI_REG8(0x34f9), 0x08 },
+	{ CCI_REG8(0x3637), 0x43 },
+	{ CCI_REG8(0x363c), 0x8d },
+	{ CCI_REG8(0x3670), 0x4a },
+	{ CCI_REG8(0x3674), 0xf6 },
+	{ CCI_REG8(0x3675), 0xdc },
+	{ CCI_REG8(0x3676), 0xcc },
+	{ CCI_REG8(0x367c), 0x09 },
+	{ CCI_REG8(0x367d), 0x0f },
+	{ CCI_REG8(0x3690), 0x34 },
+	{ CCI_REG8(0x3691), 0x44 },
+	{ CCI_REG8(0x3692), 0x55 },
+	{ CCI_REG8(0x3698), 0x86 },
+	{ CCI_REG8(0x3699), 0x8d },
+	{ CCI_REG8(0x369a), 0x99 },
+	{ CCI_REG8(0x369b), 0xb7 },
+	{ CCI_REG8(0x369c), 0x0f },
+	{ CCI_REG8(0x369d), 0x1f },
+	{ CCI_REG8(0x36a2), 0x09 },
+	{ CCI_REG8(0x36a3), 0x0b },
+	{ CCI_REG8(0x36a4), 0x0f },
+	{ CCI_REG8(0x36b0), 0x48 },
+	{ CCI_REG8(0x36b1), 0x38 },
+	{ CCI_REG8(0x36b2), 0x41 },
+	{ CCI_REG8(0x370f), 0x01 },
+	{ CCI_REG8(0x3724), 0xc1 },
+	{ CCI_REG8(0x3771), 0x07 },
+	{ CCI_REG8(0x3772), 0x03 },
+	{ CCI_REG8(0x3773), 0x63 },
+	{ CCI_REG8(0x377a), 0x08 },
+	{ CCI_REG8(0x377b), 0x0f },
+	{ CCI_REG8(0x3901), 0x04 },
+	{ CCI_REG8(0x3903), 0xa0 },
+	{ CCI_REG8(0x3905), 0x8d },
+	{ CCI_REG8(0x391d), 0x01 },
+	{ CCI_REG8(0x3926), 0x23 },
+	{ CCI_REG8(0x393f), 0x80 },
+	{ CCI_REG8(0x3940), 0x00 },
+	{ CCI_REG8(0x3941), 0x00 },
+	{ CCI_REG8(0x3942), 0x00 },
+	{ CCI_REG8(0x3943), 0x63 },
+	{ CCI_REG8(0x3944), 0x5f },
+	{ CCI_REG8(0x3e00), 0x01 },
+	{ CCI_REG8(0x3e01), 0x38 },
+	{ CCI_REG8(0x3e02), 0x00 },
+	{ CCI_REG8(0x4401), 0x13 },
+	{ CCI_REG8(0x4402), 0x03 },
+	{ CCI_REG8(0x4403), 0x0e },
+	{ CCI_REG8(0x4404), 0x28 },
+	{ CCI_REG8(0x4405), 0x34 },
+	{ CCI_REG8(0x4407), 0x0e },
+	{ CCI_REG8(0x440c), 0x42 },
+	{ CCI_REG8(0x440d), 0x42 },
+	{ CCI_REG8(0x440e), 0x32 },
+	{ CCI_REG8(0x440f), 0x53 },
+	{ CCI_REG8(0x4412), 0x01 },
+	{ CCI_REG8(0x4424), 0x01 },
+	{ CCI_REG8(0x442d), 0x00 },
+	{ CCI_REG8(0x442e), 0x00 },
+	{ CCI_REG8(0x4509), 0x28 },
+	{ CCI_REG8(0x450d), 0x18 },
+	{ CCI_REG8(0x451d), 0xc8 },
+	{ CCI_REG8(0x4526), 0x09 },
+	{ CCI_REG8(0x5000), 0x0e },
+	{ CCI_REG8(0x550e), 0x00 },
+	{ CCI_REG8(0x550f), 0xbc },
+	{ CCI_REG8(0x5780), 0x66 },
+	{ CCI_REG8(0x578d), 0x40 },
+	{ CCI_REG8(0x57aa), 0xeb },
+	{ CCI_REG8(0x5900), 0x01 },
+	{ CCI_REG8(0x5901), 0x00 },
+};
+
 /* Full array */
 static const struct cci_reg_sequence sc_d154_3264x2448[] = {
 	{ CCI_REG8(0x3200), 0x00 },
@@ -642,6 +766,10 @@ static const struct sc_chip sc_d154 = {
 	.init = {
 		.regs = sc_d154_init,
 		.num_regs = ARRAY_SIZE(sc_d154_init),
+	},
+	.init_24m = {
+		.regs = sc_d154_init_24m,
+		.num_regs = ARRAY_SIZE(sc_d154_init_24m),
 	},
 	.modes = sc_d154_modes,
 	.num_modes = ARRAY_SIZE(sc_d154_modes),
@@ -780,7 +908,7 @@ static int sc_enable_streams(struct v4l2_subdev *sd,
 			     u64 streams_mask)
 {
 	struct sc *sc = to_sc(sd);
-	const struct sc_reg_list *init = &sc->chip->init;
+	const struct sc_reg_list *init = sc->init;
 	const struct sc_reg_list *reg_list = &sc->mode->reg_list;
 	int ret;
 
@@ -1198,10 +1326,15 @@ static int sc_probe(struct i2c_client *client)
 				     "failed to get MCLK clock\n");
 
 	freq = clk_get_rate(sc->mclk);
-	if (freq != SC_MCLK_FREQ_19_2MHZ)
+	if (freq == SC_MCLK_FREQ_19_2MHZ) {
+		sc->init = &sc->chip->init;
+	} else if (freq == SC_MCLK_FREQ_24MHZ && sc->chip->init_24m.regs) {
+		sc->init = &sc->chip->init_24m;
+	} else {
 		return dev_err_probe(sc->dev, -EINVAL,
 				     "MCLK clock frequency %lu is not supported\n",
 				     freq);
+	}
 
 	ret = sc_check_hwcfg(sc);
 	if (ret)

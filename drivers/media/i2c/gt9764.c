@@ -56,6 +56,15 @@ static const struct gt9764_cfg gt9764_pudding_aw86016_cfg = {
 	.n_init = ARRAY_SIZE(gt9764_pudding_aw86016_init),
 };
 
+static const struct cci_reg_sequence gt9772b_init[] = {
+	{ CCI_REG8(0xed), 0xab },
+};
+
+static const struct gt9764_cfg gt9772b_cfg = {
+	.init = gt9772b_init,
+	.n_init = ARRAY_SIZE(gt9772b_init),
+};
+
 struct gt9764 {
 	struct v4l2_subdev sd;
 	struct v4l2_ctrl_handler ctrls;
@@ -249,6 +258,7 @@ static const struct of_device_id gt9764_of_match[] = {
 	{ .compatible = "qtech,liuqin-gt9764", .data = &gt9764_liuqin_cfg },
 	{ .compatible = "xiaomi,pudding-gt9764v", .data = &gt9764_pudding_gt9764v_cfg },
 	{ .compatible = "xiaomi,pudding-aw86016", .data = &gt9764_pudding_aw86016_cfg },
+	{ .compatible = "mediatek,gt9772b", .data = &gt9772b_cfg },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gt9764_of_match);

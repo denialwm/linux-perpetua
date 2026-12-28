@@ -574,6 +574,7 @@ static const char * const ov13b10_test_pattern_menu[] = {
 #define OV13B10_LINK_FREQ_INDEX_0	0
 
 #define OV13B10_EXT_CLK			19200000
+#define OV13B10_EXT_CLK_24MHZ		24000000
 #define OV13B10_4_DATA_LANES		4
 #define OV13B10_2_DATA_LANES		2
 
@@ -592,6 +593,13 @@ static u64 link_freq_to_pixel_rate(u64 f, u8 lanes)
 /* Menu items for LINK_FREQ V4L2 control */
 static const s64 link_freq_menu_items[] = {
 	OV13B10_LINK_FREQ_560MHZ
+};
+
+/* PLL overrides for 24 MHz external clock (560 MHz / 1120 Mbps link) */
+static const struct ov13b10_reg ov13b10_pll_24mhz[] = {
+	{0x0303, 0x01},
+	{0x0305, 0x46},
+	{0x0325, 0x50},
 };
 
 /* Link frequency configs */
@@ -741,6 +749,9 @@ struct ov13b10 {
 
 	/* True if the device has been identified */
 	bool identified;
+
+	/* True when running from a 24 MHz external clock */
+	bool ext_clk_24m;
 };
 
 #define to_ov13b10(_sd)	container_of(_sd, struct ov13b10, sd)
@@ -1270,6 +1281,16 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
 		return ret;
 	}
 
+	if (ov13b->ext_clk_24m) {
+		ret = ov13b10_write_regs(ov13b, ov13b10_pll_24mhz,
+					 ARRAY_SIZE(ov13b10_pll_24mhz));
+		if (ret) {
+			dev_err(ov13b->dev, "%s failed to set 24 MHz plls\n",
+				__func__);
+			return ret;
+		}
+	}
+
 	/* Apply customized values from user */
 	ret =  __v4l2_ctrl_handler_setup(ov13b->sd.ctrl_handler);
 	if (ret)
@@ -1481,7 +1502,8 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 	int ret;
 
 	ov13b->reset = devm_gpiod_get_optional(ov13b->dev, "reset",
-					       GPIOD_OUT_LOW);
+					       ov13b->dev->of_node ?
+					       GPIOD_OUT_HIGH : GPIOD_OUT_LOW);
 	if (IS_ERR(ov13b->reset))
 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
 				     "failed to get reset gpio\n");
@@ -1492,10 +1514,13 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 				     "failed to get imaging clock\n");
 
 	freq = clk_get_rate(ov13b->img_clk);
-	if (freq != OV13B10_EXT_CLK)
+	if (freq == OV13B10_EXT_CLK_24MHZ) {
+		ov13b->ext_clk_24m = true;
+	} else if (freq != OV13B10_EXT_CLK) {
 		return dev_err_probe(ov13b->dev, -EINVAL,
 				     "external clock %lu is not supported\n",
 				     freq);
+	}
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(ov13b10_supply_names); i++)
 		ov13b->supplies[i].supply = ov13b10_supply_names[i];
@@ -1706,10 +1731,17 @@ static const struct acpi_device_id ov13b10_acpi_ids[] = {
 MODULE_DEVICE_TABLE(acpi, ov13b10_acpi_ids);
 #endif
 
+static const struct of_device_id ov13b10_of_match[] = {
+	{ .compatible = "ovti,ov13b10" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, ov13b10_of_match);
+
 static struct i2c_driver ov13b10_i2c_driver = {
 	.driver = {
 		.name = "ov13b10",
 		.pm = pm_ptr(&ov13b10_pm_ops),
+		.of_match_table = ov13b10_of_match,
 		.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),
 	},
 	.probe = ov13b10_probe,
