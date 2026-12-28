@@ -10,8 +10,10 @@
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -46,6 +48,7 @@
 #define MT6375_MSK_OPEN40MS_EN	BIT(4)
 
 #define MT6375_TCPC_NORMAL_RP_DUTY 308
+#define MT6375_TCPC_WAKEUP_MS	2000
 
 #define MT6375_TCPC_ALERT_MASK	(TCPC_ALERT_TX_SUCCESS | \
 				 TCPC_ALERT_TX_DISCARDED | \
@@ -78,6 +81,7 @@ struct mt6375_tcpc_priv {
 	struct regulator *vbus;
 	struct tcpci *tcpci;
 	struct tcpci_data tdata;
+	struct mutex irq_lock;
 	int irq;
 	bool irq_enabled;
 	bool vbus_sourcing;
@@ -302,9 +306,39 @@ static int mt6375_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata,
 static irqreturn_t mt6375_tcpc_irq(int irq, void *dev_id)
 {
 	struct mt6375_tcpc_priv *priv = dev_id;
+	irqreturn_t ret;
 
-	return tcpci_irq(priv->tcpci);
+	mutex_lock(&priv->irq_lock);
+	ret = tcpci_irq(priv->tcpci);
+	mutex_unlock(&priv->irq_lock);
+
+	if (ret == IRQ_HANDLED && device_may_wakeup(priv->dev))
+		pm_wakeup_event(priv->dev, MT6375_TCPC_WAKEUP_MS);
+
+	return ret;
 }
+
+static int mt6375_tcpc_resume(struct device *dev)
+{
+	struct mt6375_tcpc_priv *priv = dev_get_drvdata(dev);
+	u16 alert = 0;
+
+	if (!priv->irq_enabled)
+		return 0;
+
+	mutex_lock(&priv->irq_lock);
+	if (mt6375_tcpc_read16(priv->tdata.regmap, TCPC_ALERT, &alert) == 0 &&
+	    (alert & MT6375_TCPC_ALERT_MASK)) {
+		tcpci_irq(priv->tcpci);
+		if (device_may_wakeup(dev))
+			pm_wakeup_event(dev, MT6375_TCPC_WAKEUP_MS);
+	}
+	mutex_unlock(&priv->irq_lock);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6375_tcpc_pm_ops, NULL, mt6375_tcpc_resume);
 
 static int mt6375_tcpc_probe(struct platform_device *pdev)
 {
@@ -318,6 +352,7 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->dev = dev;
+	mutex_init(&priv->irq_lock);
 	priv->tdata.regmap = dev_get_regmap(dev->parent, NULL);
 	if (!priv->tdata.regmap)
 		return dev_err_probe(dev, -ENODEV, "failed to get parent regmap\n");
@@ -396,6 +431,7 @@ MODULE_DEVICE_TABLE(of, mt6375_tcpc_of_match);
 static struct platform_driver mt6375_tcpc_driver = {
 	.driver = {
 		.name = "mt6375-tcpc",
+		.pm = pm_sleep_ptr(&mt6375_tcpc_pm_ops),
 		.of_match_table = mt6375_tcpc_of_match,
 	},
 	.probe = mt6375_tcpc_probe,
