@@ -609,6 +609,11 @@
 	status = "okay";
 };
 
+&ipa {
+	firmware-name = "qcom/sm8750/oneplus/dodge/ipa_fws.mdt";
+	status = "okay";
+};
+
 &remoteproc_mpss {
 	firmware-name = "qcom/sm8750/oneplus/dodge/modem.mdt",
 			"qcom/sm8750/oneplus/dodge/modem_dtb.mdt";
