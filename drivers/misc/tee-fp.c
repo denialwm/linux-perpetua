@@ -122,8 +122,8 @@ static int tee_fp_power_off(struct tee_fp *fp)
 	}
 	ret = regulator_disable(fp->vdd);
 	if (ret) {
-		if (fp->vio)
-			regulator_enable(fp->vio);
+		if (fp->vio && regulator_enable(fp->vio))
+			dev_err(fp->dev, "failed to re-enable vio regulator\n");
 		enable_irq(fp->irq);
 		return ret;
 	}
