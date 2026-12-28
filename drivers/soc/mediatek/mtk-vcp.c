@@ -40,6 +40,7 @@
 #define VCP_SEMAPHORE				0x0018
 #define VCP_TO_SPM_REG				0x0094
 #define VCP_R_GIPC_IN_SET			0x0098
+#define  VCP_GIPC_HALT				BIT(13)
 #define VCP_R_GIPC_IN_CLR			0x009c
 #define VCP_BUS_DEBUG_OUT			0x0150
 
@@ -52,7 +53,9 @@
 #define VCP_DRAM_RESV_SIZE_REG			0x0048
 #define VCP_GPR_C0_H0_REBOOT			0x0054
 #define VCP_GPR_C0_H1_REBOOT			0x0058
+#define  VCP_CORE_RDY_TO_REBOOT			0x34U
 #define VCP_CORE0_STATUS			0x0070
+#define  VCP_CORE_HALT_MASK			(BIT(0) | BIT(1) | BIT(2))
 #define VCP_CORE0_MON_PC			0x0080
 #define VCP_CORE0_MON_LR			0x0084
 #define VCP_CORE0_MON_SP			0x0088
@@ -81,7 +84,7 @@
 #define  HWV_VDEC_SEL_BIT			BIT(7)
 
 /* Mailbox layout (is64d = 1, 64 x 32-bit slots per mbox, 2 slots per pin bit) */
-#define VCP_MBOX_COUNT				2
+#define VCP_MBOX_COUNT				4
 #define VCP_MBOX_SLOT_BYTES			4
 
 /* mbox0: VDEC channel */
@@ -92,7 +95,7 @@
 #define VCP_MBOX0_VDEC_RX_PIN			9
 #define VCP_MBOX0_VDEC_RX_WORDS			18
 
-/* mbox1: RTOS / READY / MMDVFS channels */
+/* mbox1: Core0 RTOS / READY_0 / MMDVFS channels */
 #define VCP_MBOX1_MMDVFS_TX_SLOT		4
 #define VCP_MBOX1_MMDVFS_TX_PIN			2
 #define VCP_MBOX1_MMDVFS_TX_WORDS		2
@@ -102,6 +105,16 @@
 #define VCP_MBOX1_ERR_RX_SLOT			16
 #define VCP_MBOX1_ERR_RX_PIN			8
 #define VCP_MBOX1_ERR_RX_WORDS			10
+
+/* mbox3: Core1 RTOS / LOGGER / READY_1 channels */
+#define VCP_MBOX3_ERR_RX_SLOT			14
+#define VCP_MBOX3_ERR_RX_PIN			7
+#define VCP_MBOX3_ERR_RX_WORDS			10
+#define VCP_MBOX3_LOGGER_RX_SLOT		24
+#define VCP_MBOX3_LOGGER_RX_PIN			12
+#define VCP_MBOX3_READY_RX_SLOT			30
+#define VCP_MBOX3_READY_RX_PIN			15
+#define VCP_MBOX3_READY_RX_WORDS		1
 
 /* MMDVFS shared memory offsets (within MTK_VCP_MEM_MMDVFS) */
 #define MMDVFS_MEM_FREERUN			0x0004
@@ -132,7 +145,11 @@ struct vcp_mem_region {
 	size_t size;
 };
 
+struct mtk_vcp;
+
 struct vcp_mbox {
+	struct mtk_vcp *vcp;
+	unsigned int id;
 	void __iomem *base;
 	void __iomem *set;
 	void __iomem *clr;
@@ -216,6 +233,38 @@ static void mtk_vcp_mmup_clk_disable(struct mtk_vcp *vcp)
 	regmap_write(vcp->topckgen, TOP_CLK_CFG_UPDATE2, TOP_MUX_MMUP_UPD_BIT);
 }
 
+static void mtk_vcp_mbox_write_words(void __iomem *dst, const void *src,
+				     size_t len_bytes)
+{
+	const u8 *p = src;
+	size_t full_words = len_bytes / VCP_MBOX_SLOT_BYTES;
+	size_t tail = len_bytes & (VCP_MBOX_SLOT_BYTES - 1);
+	size_t i;
+
+	for (i = 0; i < full_words; i++) {
+		u32 word;
+
+		memcpy(&word, p + i * VCP_MBOX_SLOT_BYTES, sizeof(word));
+		writel(word, dst + i * VCP_MBOX_SLOT_BYTES);
+	}
+	if (tail) {
+		u32 word = 0;
+
+		memcpy(&word, p + full_words * VCP_MBOX_SLOT_BYTES, tail);
+		writel(word, dst + full_words * VCP_MBOX_SLOT_BYTES);
+	}
+}
+
+static void mtk_vcp_mbox_read_words(void *dst, void __iomem *src,
+				    unsigned int words)
+{
+	u32 *out = dst;
+	unsigned int i;
+
+	for (i = 0; i < words; i++)
+		out[i] = readl(src + i * VCP_MBOX_SLOT_BYTES);
+}
+
 static int mtk_vcp_mbox_send(struct mtk_vcp *vcp, unsigned int mbox_id,
 			     unsigned int slot, unsigned int pin,
 			     const void *data, size_t len_bytes,
@@ -240,10 +289,8 @@ static int mtk_vcp_mbox_send(struct mtk_vcp *vcp, unsigned int mbox_id,
 		return -EBUSY;
 	}
 
-	memcpy_toio(mb->base + slot * VCP_MBOX_SLOT_BYTES, data, len_bytes);
-	if (aligned_len > len_bytes)
-		memset_io(mb->base + slot * VCP_MBOX_SLOT_BYTES + len_bytes, 0,
-			  aligned_len - len_bytes);
+	mtk_vcp_mbox_write_words(mb->base + slot * VCP_MBOX_SLOT_BYTES,
+				 data, len_bytes);
 	/* Flush mailbox payload before ringing the VCP doorbell. */
 	wmb();
 	writel(pin_mask, mb->set);
@@ -252,68 +299,95 @@ static int mtk_vcp_mbox_send(struct mtk_vcp *vcp, unsigned int mbox_id,
 	return 0;
 }
 
-static irqreturn_t mtk_vcp_mbox0_isr(int irq, void *dev_id)
+static void mtk_vcp_handle_ready(struct mtk_vcp *vcp, unsigned int mbox_id,
+				 u32 img_sz)
 {
-	struct mtk_vcp *vcp = dev_id;
-	struct vcp_mbox *mb = &vcp->mbox[0];
-	u32 sta;
-
-	sta = readl(mb->clr);
-	if (!sta)
-		return IRQ_NONE;
-
-	if (sta & BIT(VCP_MBOX0_VDEC_RX_PIN)) {
-		u32 buf[VCP_MBOX0_VDEC_RX_WORDS];
-		mtk_vcp_ipi_cb_t cb;
-		void *priv;
-		unsigned long flags;
-
-		memcpy_fromio(buf,
-			      mb->base + VCP_MBOX0_VDEC_RX_SLOT * VCP_MBOX_SLOT_BYTES,
-			      sizeof(buf));
-
-		spin_lock_irqsave(&vcp->rx_lock, flags);
-		cb = vcp->vdec_rx_cb;
-		priv = vcp->vdec_rx_priv;
-		spin_unlock_irqrestore(&vcp->rx_lock, flags);
-
-		if (cb)
-			cb(priv, buf, sizeof(buf));
-	}
-
-	writel(sta, mb->clr);
-	writel(0x1, vcp->cfg + VCP_TO_SPM_REG);
-	return IRQ_HANDLED;
+	vcp->ready = true;
+	complete_all(&vcp->ready_comp);
+	dev_info(vcp->dev, "VCP ready on mbox%u (img_size=0x%x, expected=0x%x)\n",
+		 mbox_id, img_sz, vcp->tcm_size);
 }
 
-static irqreturn_t mtk_vcp_mbox1_isr(int irq, void *dev_id)
+static irqreturn_t mtk_vcp_mbox_isr(int irq, void *dev_id)
 {
-	struct mtk_vcp *vcp = dev_id;
-	struct vcp_mbox *mb = &vcp->mbox[1];
+	struct vcp_mbox *mb = dev_id;
+	struct mtk_vcp *vcp = mb->vcp;
 	u32 sta;
 
 	sta = readl(mb->clr);
 	if (!sta)
 		return IRQ_NONE;
 
-	if (sta & BIT(VCP_MBOX1_READY_RX_PIN)) {
-		u32 img_sz = readl(mb->base +
-				   VCP_MBOX1_READY_RX_SLOT * VCP_MBOX_SLOT_BYTES);
+	switch (mb->id) {
+	case 0:
+		if (sta & BIT(VCP_MBOX0_VDEC_RX_PIN)) {
+			u32 buf[VCP_MBOX0_VDEC_RX_WORDS];
+			mtk_vcp_ipi_cb_t cb;
+			void *priv;
+			unsigned long flags;
 
-		vcp->ready = true;
-		complete_all(&vcp->ready_comp);
-		dev_info(vcp->dev, "VCP ready (img_size=0x%x, expected=0x%x)\n",
-			 img_sz, vcp->tcm_size);
-	}
+			mtk_vcp_mbox_read_words(buf,
+						mb->base +
+						VCP_MBOX0_VDEC_RX_SLOT *
+						VCP_MBOX_SLOT_BYTES,
+						VCP_MBOX0_VDEC_RX_WORDS);
 
-	if (sta & BIT(VCP_MBOX1_ERR_RX_PIN)) {
-		u32 err_buf[VCP_MBOX1_ERR_RX_WORDS];
+			spin_lock_irqsave(&vcp->rx_lock, flags);
+			cb = vcp->vdec_rx_cb;
+			priv = vcp->vdec_rx_priv;
+			spin_unlock_irqrestore(&vcp->rx_lock, flags);
 
-		memcpy_fromio(err_buf,
-			      mb->base + VCP_MBOX1_ERR_RX_SLOT * VCP_MBOX_SLOT_BYTES,
-			      sizeof(err_buf));
-		dev_err(vcp->dev, "VCP err_info: case=%u sensor=%u\n",
-			err_buf[0], err_buf[1]);
+			if (cb)
+				cb(priv, buf, sizeof(buf));
+		}
+		break;
+	case 1:
+		if (sta & BIT(VCP_MBOX1_READY_RX_PIN)) {
+			u32 img_sz = readl(mb->base +
+					   VCP_MBOX1_READY_RX_SLOT *
+					   VCP_MBOX_SLOT_BYTES);
+
+			mtk_vcp_handle_ready(vcp, mb->id, img_sz);
+		}
+		if (sta & BIT(VCP_MBOX1_ERR_RX_PIN)) {
+			u32 err_buf[VCP_MBOX1_ERR_RX_WORDS];
+
+			mtk_vcp_mbox_read_words(err_buf,
+						mb->base +
+						VCP_MBOX1_ERR_RX_SLOT *
+						VCP_MBOX_SLOT_BYTES,
+						VCP_MBOX1_ERR_RX_WORDS);
+			dev_err(vcp->dev, "VCP mbox1 err_info: case=%u sensor=%u\n",
+				err_buf[0], err_buf[1]);
+		}
+		break;
+	case 3:
+		if (sta & BIT(VCP_MBOX3_READY_RX_PIN)) {
+			u32 img_sz = readl(mb->base +
+					   VCP_MBOX3_READY_RX_SLOT *
+					   VCP_MBOX_SLOT_BYTES);
+
+			mtk_vcp_handle_ready(vcp, mb->id, img_sz);
+		}
+		if (sta & BIT(VCP_MBOX3_ERR_RX_PIN)) {
+			u32 err_buf[VCP_MBOX3_ERR_RX_WORDS];
+
+			mtk_vcp_mbox_read_words(err_buf,
+						mb->base +
+						VCP_MBOX3_ERR_RX_SLOT *
+						VCP_MBOX_SLOT_BYTES,
+						VCP_MBOX3_ERR_RX_WORDS);
+			dev_err(vcp->dev, "VCP mbox3 err_info: case=%u sensor=%u\n",
+				err_buf[0], err_buf[1]);
+		}
+		if (sta & BIT(VCP_MBOX3_LOGGER_RX_PIN))
+			dev_dbg(vcp->dev, "VCP logger init msg: 0x%x\n",
+				readl(mb->base +
+				      VCP_MBOX3_LOGGER_RX_SLOT *
+				      VCP_MBOX_SLOT_BYTES));
+		break;
+	default:
+		break;
 	}
 
 	writel(sta, mb->clr);
@@ -569,7 +643,7 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 			readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT),
 			res.a0);
 		dev_err(vcp->dev,
-			"VCP diag: wdt=0x%x dram=0x%x+0x%x bus_dbg=0x%x spm=0x%x mb0_clr=0x%x mb1_clr=0x%x clk20=0x%x hyp_pa=0x%llx sram=%08x/%08x/%08x\n",
+			"VCP diag: wdt=0x%x dram=0x%x+0x%x bus_dbg=0x%x spm=0x%x mb_clr=%x/%x/%x/%x clk20=0x%x hyp_pa=0x%llx sram=%08x/%08x/%08x\n",
 			readl(vcp->cfg_core0 + VCP_CORE0_WDT_IRQ),
 			readl(vcp->cfg_core0 + VCP_DRAM_RESV_ADDR_REG),
 			readl(vcp->cfg_core0 + VCP_DRAM_RESV_SIZE_REG),
@@ -577,6 +651,8 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 			readl(vcp->cfg + VCP_TO_SPM_REG),
 			readl(vcp->mbox[0].clr),
 			readl(vcp->mbox[1].clr),
+			readl(vcp->mbox[2].clr),
+			readl(vcp->mbox[3].clr),
 			clk20,
 			mtk_vcp_hyp_iova_to_phys(vcp->dram_iova_base),
 			readl(vcp->sram),
@@ -598,6 +674,7 @@ err_shutdown:
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		disable_irq(vcp->mbox[i].irq);
 
+	writel(VCP_GIPC_HALT, vcp->cfg + VCP_R_GIPC_IN_SET);
 	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_SET,
 		      0, 0, 0, 0, 0, 0, &res);
 	dsb(sy);
@@ -606,6 +683,31 @@ err_shutdown:
 	pm_runtime_put_sync(vcp->dev);
 	mtk_vcp_mmup_clk_disable(vcp);
 	return ret;
+}
+
+static void mtk_vcp_halt_for_reset(struct mtk_vcp *vcp)
+{
+	u32 h0, h1, status;
+	int i;
+
+	/* Trigger VCP halt ISR so both harts flush and park in WFI. */
+	writel(VCP_GIPC_HALT, vcp->cfg + VCP_R_GIPC_IN_SET);
+
+	for (i = 0; i < 200; i++) {
+		h0 = readl(vcp->cfg_core0 + VCP_GPR_C0_H0_REBOOT);
+		h1 = readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT);
+		if (h0 == VCP_CORE_RDY_TO_REBOOT &&
+		    h1 == VCP_CORE_RDY_TO_REBOOT)
+			break;
+		usleep_range(500, 1000);
+	}
+
+	for (i = 0; i < 500; i++) {
+		status = readl(vcp->cfg_core0 + VCP_CORE0_STATUS);
+		if ((status & VCP_CORE_HALT_MASK) == VCP_CORE_HALT_MASK)
+			break;
+		usleep_range(500, 1000);
+	}
 }
 
 static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
@@ -621,8 +723,13 @@ static void mtk_vcp_shutdown_locked(struct mtk_vcp *vcp)
 	for (i = 0; i < VCP_MBOX_COUNT; i++)
 		disable_irq(vcp->mbox[i].irq);
 
+	mtk_vcp_halt_for_reset(vcp);
+
 	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL, VCP_SMC_OP_RESET_SET,
 		      1, 0, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_warn(vcp->dev, "VCP reset_set returned %ld\n",
+			 (long)res.a0);
 	dsb(sy);
 	arm_smccc_smc(MTK_SIP_KERNEL_DAPC_MMUP_CONTROL, 0,
 		      0, 0, 0, 0, 0, 0, &res);
@@ -982,8 +1089,13 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 		vcp->tcm_size = 0x40000;
 
 	for (i = 0; i < VCP_MBOX_COUNT; i++) {
+		static const char * const irq_names[VCP_MBOX_COUNT] = {
+			"vcp-mbox0", "vcp-mbox1", "vcp-mbox2", "vcp-mbox3",
+		};
 		char name[20];
 
+		vcp->mbox[i].vcp = vcp;
+		vcp->mbox[i].id = i;
 		mutex_init(&vcp->mbox[i].tx_lock);
 
 		snprintf(name, sizeof(name), "mbox%d_base", i);
@@ -1007,10 +1119,8 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 			return vcp->mbox[i].irq;
 
 		ret = devm_request_irq(dev, vcp->mbox[i].irq,
-				       i == 0 ? mtk_vcp_mbox0_isr : mtk_vcp_mbox1_isr,
-				       IRQF_NO_AUTOEN,
-				       i == 0 ? "vcp-mbox0" : "vcp-mbox1",
-				       vcp);
+				       mtk_vcp_mbox_isr, IRQF_NO_AUTOEN,
+				       irq_names[i], &vcp->mbox[i]);
 		if (ret)
 			return ret;
 	}
