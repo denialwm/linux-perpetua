@@ -58,6 +58,8 @@ static int mtk_vdec_vcp_open(struct file *file)
 	if (!dev->cap_queried) {
 		if (mtk_vdec_vcp_query_cap(ctx))
 			dev_warn(dev->dev, "VCP capability query failed; using defaults\n");
+		else
+			mtk_vdec_vcp_set_default_fmts(ctx);
 	}
 
 	mutex_unlock(&dev->dev_mutex);
@@ -78,7 +80,7 @@ static int mtk_vdec_vcp_release(struct file *file)
 {
 	struct mtk_vdec_vcp_dev *dev = video_drvdata(file);
 	struct mtk_vdec_vcp_ctx *ctx =
-		container_of(file->private_data, struct mtk_vdec_vcp_ctx, fh);
+		container_of(file_to_v4l2_fh(file), struct mtk_vdec_vcp_ctx, fh);
 
 	mutex_lock(&dev->dev_mutex);
 	v4l2_m2m_ctx_release(ctx->m2m_ctx);
@@ -207,6 +209,12 @@ static int mtk_vdec_vcp_probe(struct platform_device *pdev)
 	if (IS_ERR(vdev->reg_racing_ctrl))
 		vdev->reg_racing_ctrl = NULL;
 
+	vdev->clk_sel = devm_clk_get_optional(dev, "sel");
+	if (IS_ERR(vdev->clk_sel)) {
+		ret = dev_err_probe(dev, PTR_ERR(vdev->clk_sel),
+				    "failed to get sel clock\n");
+		goto err_put_larbs;
+	}
 	vdev->clk_soc = devm_clk_get(dev, "soc");
 	if (IS_ERR(vdev->clk_soc)) {
 		ret = dev_err_probe(dev, PTR_ERR(vdev->clk_soc),

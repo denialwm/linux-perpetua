@@ -142,6 +142,7 @@ struct mtk_vdec_vcp_dev {
 	void __iomem *reg_racing_ctrl;
 
 	int irq[MTK_VDEC_HW_NUM];
+	struct clk *clk_sel;
 	struct clk *clk_soc;
 	struct clk *clk_lat;
 	struct clk *clk_core;
@@ -258,6 +259,7 @@ struct mtk_vdec_vcp_bs *mtk_vdec_vcp_pop_free_bs(struct mtk_vdec_vcp_ctx *ctx);
 extern const struct v4l2_ioctl_ops mtk_vdec_vcp_ioctl_ops;
 extern const struct v4l2_m2m_ops mtk_vdec_vcp_m2m_ops;
 void mtk_vdec_vcp_init_default_caps(struct mtk_vdec_vcp_dev *dev);
+void mtk_vdec_vcp_set_default_fmts(struct mtk_vdec_vcp_ctx *ctx);
 int mtk_vdec_vcp_ctx_init(struct mtk_vdec_vcp_ctx *ctx);
 void mtk_vdec_vcp_ctx_release(struct mtk_vdec_vcp_ctx *ctx);
 int mtk_vdec_vcp_queue_init(void *priv, struct vb2_queue *src_vq,

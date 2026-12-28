@@ -52,6 +52,4 @@ void mtk_vcp_unregister_vdec_rx(struct mtk_vcp *vcp);
 int mtk_vcp_send_vdec_ipi(struct mtk_vcp *vcp, const void *data, size_t len,
 			  unsigned int timeout_ms);
 
-int mtk_vcp_vdec_clk_enable(struct mtk_vcp *vcp, bool enable);
-
 #endif /* __LINUX_SOC_MEDIATEK_MTK_VCP_H */

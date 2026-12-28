@@ -8,8 +8,6 @@
  *  - MMUP clock mux configuration and SPM MM_PROC_DORMANT power control
  *  - ATF DAPC and VCP reset SMCs
  *  - Hardware mailbox IPI transport (mbox0..mbox3)
- *  - Direct topckgen/HWV vdec_sel clock mux control (without handing
- *    SoC-wide MMDVFS clock/voltage ownership over to VCP)
  */
 
 #include <linux/arm-smccc.h>
@@ -66,16 +64,9 @@
 
 #define VCP_MAX_SMI_LINKS			4
 
-/* TOPCKGEN (0x10000000) VDEC (CLK_CFG_13) and MMUP (CLK_CFG_20) clock muxes */
-#define TOP_CLK_CFG_UPDATE1			0x0008
-#define  TOP_MUX_VDEC_UPD_BIT			BIT(21)
+/* TOPCKGEN (0x10000000) MMUP (CLK_CFG_20) clock mux */
 #define TOP_CLK_CFG_UPDATE2			0x000c
 #define  TOP_MUX_MMUP_UPD_BIT			BIT(19)
-#define TOP_CLK_CFG_13				0x00e0
-#define TOP_CLK_CFG_13_SET			0x00e4
-#define TOP_CLK_CFG_13_CLR			0x00e8
-#define  TOP_VDEC_SEL_MASK			0xfU
-#define  TOP_VDEC_SEL_MAINPLL_D5_D2		4U
 #define TOP_CLK_CFG_20				0x0150
 #define TOP_CLK_CFG_20_SET			0x0154
 #define TOP_CLK_CFG_20_CLR			0x0158
@@ -84,12 +75,6 @@
 #define  TOP_MMUP_SEL_26M			(0U << TOP_MMUP_SEL_SHIFT)
 #define  TOP_MMUP_SEL_MAINPLL_D3		(5U << TOP_MMUP_SEL_SHIFT)
 #define  TOP_MMUP_PDN_BIT			BIT(15)
-
-/* HWV (0x10320000) vdec_sel clock mux gate (HW_CCF_CG_23, bit 7) */
-#define HWV_CG_23_SET				0x00b8
-#define HWV_CG_23_CLR				0x00bc
-#define HWV_CG_23_DONE				0x1c5c
-#define  HWV_VDEC_SEL_BIT			BIT(7)
 
 /* Mailbox layout (is64d = 1, 64 x 32-bit slots per mbox, 2 slots per pin bit) */
 #define VCP_MBOX_COUNT				4
@@ -145,7 +130,6 @@ struct mtk_vcp {
 	void __iomem *cfg;
 	void __iomem *cfg_core0;
 	struct regmap *topckgen;
-	struct regmap *hwv;
 	int wdt_irq;
 	struct vcp_mbox mbox[VCP_MBOX_COUNT];
 	struct device *smi_devs[VCP_MAX_SMI_LINKS];
@@ -162,9 +146,6 @@ struct mtk_vcp {
 	unsigned int generation;
 	u32 tcm_size;
 	struct completion ready_comp;
-
-	struct mutex vdec_clk_lock;
-	unsigned int vdec_clk_refcnt;
 
 	spinlock_t rx_lock;
 	mtk_vcp_ipi_cb_t vdec_rx_cb;
@@ -743,64 +724,6 @@ int mtk_vcp_send_vdec_ipi(struct mtk_vcp *vcp, const void *data, size_t len,
 }
 EXPORT_SYMBOL_GPL(mtk_vcp_send_vdec_ipi);
 
-static int mtk_vcp_hwv_vdec_sel(struct mtk_vcp *vcp, bool enable)
-{
-	u32 val;
-	int ret;
-
-	if (!vcp->hwv)
-		return 0;
-
-	if (enable && vcp->topckgen) {
-		regmap_read(vcp->topckgen, TOP_CLK_CFG_13, &val);
-		if ((val & TOP_VDEC_SEL_MASK) == 0) {
-			/*
-			 * Select OPP0 vdec_sel (mainpll_d5_d2, 218.4 MHz),
-			 * valid at minimum Vcore without VCP MMDVFS voting.
-			 */
-			regmap_write(vcp->topckgen, TOP_CLK_CFG_13_CLR,
-				     TOP_VDEC_SEL_MASK);
-			regmap_write(vcp->topckgen, TOP_CLK_CFG_13_SET,
-				     TOP_VDEC_SEL_MAINPLL_D5_D2);
-			regmap_write(vcp->topckgen, TOP_CLK_CFG_UPDATE1,
-				     TOP_MUX_VDEC_UPD_BIT);
-			udelay(5);
-		}
-	}
-
-	regmap_write(vcp->hwv, enable ? HWV_CG_23_SET : HWV_CG_23_CLR,
-		     HWV_VDEC_SEL_BIT);
-	udelay(1);
-	ret = regmap_read_poll_timeout_atomic(vcp->hwv, HWV_CG_23_DONE, val,
-					      val & HWV_VDEC_SEL_BIT, 5, 30000);
-	if (ret)
-		dev_warn(vcp->dev, "HWV vdec_sel %s timeout (done=0x%x)\n",
-			 enable ? "enable" : "disable", val);
-	return ret;
-}
-
-int mtk_vcp_vdec_clk_enable(struct mtk_vcp *vcp, bool enable)
-{
-	int ret = 0;
-
-	if (!vcp)
-		return -ENODEV;
-
-	mutex_lock(&vcp->vdec_clk_lock);
-
-	if (enable) {
-		if (vcp->vdec_clk_refcnt++ == 0)
-			ret = mtk_vcp_hwv_vdec_sel(vcp, true);
-	} else {
-		if (vcp->vdec_clk_refcnt && --vcp->vdec_clk_refcnt == 0)
-			mtk_vcp_hwv_vdec_sel(vcp, false);
-	}
-
-	mutex_unlock(&vcp->vdec_clk_lock);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(mtk_vcp_vdec_clk_enable);
-
 struct mtk_vcp *mtk_vcp_get_by_phandle(struct device *dev, const char *prop)
 {
 	struct device_node *np;
@@ -935,7 +858,6 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 
 	vcp->dev = dev;
 	mutex_init(&vcp->power_lock);
-	mutex_init(&vcp->vdec_clk_lock);
 	spin_lock_init(&vcp->rx_lock);
 	init_completion(&vcp->ready_comp);
 
@@ -956,11 +878,6 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 	if (IS_ERR(vcp->topckgen))
 		return dev_err_probe(dev, PTR_ERR(vcp->topckgen),
 				     "failed to get topckgen regmap\n");
-
-	vcp->hwv = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,hwv");
-	if (IS_ERR(vcp->hwv))
-		return dev_err_probe(dev, PTR_ERR(vcp->hwv),
-				     "failed to get hwv regmap\n");
 
 	of_property_read_u32(dev->of_node, "mediatek,vcp-sram-size", &vcp->tcm_size);
 	if (!vcp->tcm_size)

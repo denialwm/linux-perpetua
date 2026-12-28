@@ -75,7 +75,7 @@ static void mtk_vdec_vcp_pw_on(struct mtk_vdec_vcp_dev *dev)
 
 	mutex_lock(&dev->pw_lock);
 	if (dev->pw_refcnt++ == 0) {
-		ret = mtk_vcp_vdec_clk_enable(dev->vcp, true);
+		ret = clk_prepare_enable(dev->clk_sel);
 		if (ret)
 			dev_warn(dev->dev, "vdec_sel enable failed: %d\n", ret);
 	}
@@ -95,7 +95,7 @@ static void mtk_vdec_vcp_pw_off(struct mtk_vdec_vcp_dev *dev)
 	for (i = 0; i < dev->num_larbs; i++)
 		pm_runtime_put_sync(dev->larbs[i]);
 	if (dev->pw_refcnt && --dev->pw_refcnt == 0)
-		mtk_vcp_vdec_clk_enable(dev->vcp, false);
+		clk_disable_unprepare(dev->clk_sel);
 	mutex_unlock(&dev->pw_lock);
 }
 

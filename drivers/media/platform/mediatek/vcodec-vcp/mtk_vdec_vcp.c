@@ -34,9 +34,9 @@ static const struct mtk_vdec_video_fmt mtk_vdec_default_fmts[] = {
 	{ .fourcc = V4L2_PIX_FMT_NV12,  .type = MTK_VDEC_FMT_FRAME, .num_planes = 1 },
 };
 
-static inline struct mtk_vdec_vcp_ctx *fh_to_ctx(struct v4l2_fh *fh)
+static inline struct mtk_vdec_vcp_ctx *file_to_ctx(struct file *file)
 {
-	return container_of(fh, struct mtk_vdec_vcp_ctx, fh);
+	return container_of(file_to_v4l2_fh(file), struct mtk_vdec_vcp_ctx, fh);
 }
 
 static inline struct mtk_vdec_vcp_buf *vb_to_mtk_buf(struct vb2_v4l2_buffer *vb)
@@ -152,10 +152,12 @@ static void mtk_vdec_prepare_fb(struct mtk_vdec_vcp_ctx *ctx,
 	pfb->status = MTK_FB_ST_INIT;
 
 	for (i = 0; i < pfb->num_planes; i++) {
+		unsigned int sz = (pfb->num_planes == 1) ?
+				  (ctx->picinfo.fb_sz[0] + ctx->picinfo.fb_sz[1]) :
+				  ctx->picinfo.fb_sz[i];
+
 		pfb->planes[i].dma_addr = vb2_dma_contig_plane_dma_addr(vb, i);
-		pfb->planes[i].size = ctx->picinfo.fb_sz[i] ?
-				      ctx->picinfo.fb_sz[i] :
-				      vb->planes[i].length;
+		pfb->planes[i].size = sz ? sz : vb->planes[i].length;
 	}
 
 	dst_buf->used = true;
@@ -168,6 +170,7 @@ static void mtk_vdec_set_frame_work(struct work_struct *work)
 	struct mtk_vdec_vcp_ctx *ctx =
 		container_of(work, struct mtk_vdec_vcp_ctx, set_frame_work);
 	struct vb2_v4l2_buffer *dst_vb;
+	bool sent = false;
 
 	if (ctx->input_driven != MTK_VDEC_INPUT_DRIVEN_PUT_FRM || ctx->is_flushing)
 		return;
@@ -187,7 +190,11 @@ static void mtk_vdec_set_frame_work(struct work_struct *work)
 
 		if (mtk_vdec_vcp_if_send_fb(ctx, &dst_buf->fb) < 0)
 			break;
+		sent = true;
 	}
+
+	if (sent && !ctx->is_flushing)
+		v4l2_m2m_try_schedule(ctx->m2m_ctx);
 }
 
 static void mtk_vdec_trigger_set_frame(struct mtk_vdec_vcp_ctx *ctx)
@@ -214,9 +221,13 @@ static void mtk_vdec_drain_disp_fbs(struct mtk_vdec_vcp_ctx *ctx)
 			continue;
 
 		for (i = 0; i < vb->vb2_buf.num_planes; i++) {
-			unsigned int sz = ctx->picinfo.fb_sz[i] ?
-					  ctx->picinfo.fb_sz[i] :
+			unsigned int pic_sz = (vb->vb2_buf.num_planes == 1) ?
+					      (ctx->picinfo.fb_sz[0] +
+					       ctx->picinfo.fb_sz[1]) :
+					      ctx->picinfo.fb_sz[i];
+			unsigned int sz = pic_sz ? pic_sz :
 					  ctx->q_data[MTK_VDEC_Q_DST].sizeimage[i];
+
 			vb2_set_plane_payload(&vb->vb2_buf, i, no_output ? 0 : sz);
 		}
 
@@ -362,7 +373,10 @@ static void mtk_vdec_update_pic_info(struct mtk_vdec_vcp_ctx *ctx)
 
 	for (i = 0; i < dst_q->fmt.num_planes && i < MTK_VDEC_VCP_MAX_PLANES; i++) {
 		dst_q->bytesperline[i] = ctx->picinfo.buf_w;
-		dst_q->sizeimage[i] = ctx->picinfo.fb_sz[i];
+		dst_q->sizeimage[i] = (dst_q->fmt.num_planes == 1) ?
+				      (ctx->picinfo.fb_sz[0] +
+				       ctx->picinfo.fb_sz[1]) :
+				      ctx->picinfo.fb_sz[i];
 	}
 }
 
@@ -791,44 +805,24 @@ static const struct v4l2_ctrl_ops mtk_vdec_ctrl_ops = {
 	.g_volatile_ctrl = mtk_vdec_g_volatile_ctrl,
 };
 
-int mtk_vdec_vcp_ctx_init(struct mtk_vdec_vcp_ctx *ctx)
+void mtk_vdec_vcp_set_default_fmts(struct mtk_vdec_vcp_ctx *ctx)
 {
 	struct mtk_vdec_vcp_dev *dev = ctx->dev;
-	struct v4l2_ctrl *ctrl;
 	const struct mtk_vdec_video_fmt *src_fmt, *dst_fmt;
-	int i;
 
-	mutex_init(&ctx->state_lock);
-	mutex_init(&ctx->ipi_use_lock);
-	mutex_init(&ctx->buf_lock);
-	mutex_init(&ctx->worker_lock);
-	INIT_LIST_HEAD(&ctx->list);
-	INIT_WORK(&ctx->decode_work, mtk_vdec_decode_work);
-	INIT_WORK(&ctx->set_frame_work, mtk_vdec_set_frame_work);
-	for (i = 0; i < MTK_VDEC_HW_NUM; i++)
-		init_waitqueue_head(&ctx->irq_wq[i]);
+	src_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_H264, MTK_VDEC_FMT_DEC);
+	if (!src_fmt)
+		src_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_DEC);
 
-	ctx->flush_buf = kzalloc_obj(*ctx->flush_buf);
-	if (!ctx->flush_buf)
-		return -ENOMEM;
-
-	v4l2_ctrl_handler_init(&ctx->ctrl_hdl, 1);
-	ctrl = v4l2_ctrl_new_std(&ctx->ctrl_hdl, &mtk_vdec_ctrl_ops,
-				 V4L2_CID_MIN_BUFFERS_FOR_CAPTURE,
-				 1, 32, 1, MTK_VDEC_MIN_DPB);
-	if (ctx->ctrl_hdl.error) {
-		int err = ctx->ctrl_hdl.error;
-
-		v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
-		kfree(ctx->flush_buf);
-		return err;
-	}
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
-	ctx->fh.ctrl_handler = &ctx->ctrl_hdl;
-
-	src_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_DEC);
-	dst_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_FRAME);
+	dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12M, MTK_VDEC_FMT_FRAME);
+	if (!dst_fmt)
+		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_NV12,
+					    MTK_VDEC_FMT_FRAME);
+	if (!dst_fmt)
+		dst_fmt = mtk_vdec_find_fmt(dev, V4L2_PIX_FMT_MM21,
+					    MTK_VDEC_FMT_FRAME);
+	if (!dst_fmt)
+		dst_fmt = mtk_vdec_first_fmt(dev, MTK_VDEC_FMT_FRAME);
 
 	ctx->q_data[MTK_VDEC_Q_SRC] = (struct mtk_vdec_vcp_q_data) {
 		.fmt = *src_fmt,
@@ -861,6 +855,43 @@ int mtk_vdec_vcp_ctx_init(struct mtk_vdec_vcp_ctx *ctx)
 			ctx->q_data[MTK_VDEC_Q_DST].coded_width *
 			ctx->q_data[MTK_VDEC_Q_DST].coded_height * 3 / 2;
 	}
+}
+
+int mtk_vdec_vcp_ctx_init(struct mtk_vdec_vcp_ctx *ctx)
+{
+	struct v4l2_ctrl *ctrl;
+	int i;
+
+	mutex_init(&ctx->state_lock);
+	mutex_init(&ctx->ipi_use_lock);
+	mutex_init(&ctx->buf_lock);
+	mutex_init(&ctx->worker_lock);
+	INIT_LIST_HEAD(&ctx->list);
+	INIT_WORK(&ctx->decode_work, mtk_vdec_decode_work);
+	INIT_WORK(&ctx->set_frame_work, mtk_vdec_set_frame_work);
+	for (i = 0; i < MTK_VDEC_HW_NUM; i++)
+		init_waitqueue_head(&ctx->irq_wq[i]);
+
+	ctx->flush_buf = kzalloc_obj(*ctx->flush_buf);
+	if (!ctx->flush_buf)
+		return -ENOMEM;
+
+	v4l2_ctrl_handler_init(&ctx->ctrl_hdl, 1);
+	ctrl = v4l2_ctrl_new_std(&ctx->ctrl_hdl, &mtk_vdec_ctrl_ops,
+				 V4L2_CID_MIN_BUFFERS_FOR_CAPTURE,
+				 1, 32, 1, MTK_VDEC_MIN_DPB);
+	if (ctx->ctrl_hdl.error) {
+		int err = ctx->ctrl_hdl.error;
+
+		v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
+		kfree(ctx->flush_buf);
+		return err;
+	}
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+	ctx->fh.ctrl_handler = &ctx->ctrl_hdl;
+
+	mtk_vdec_vcp_set_default_fmts(ctx);
 
 	ctx->dpb_size = MTK_VDEC_MIN_DPB;
 	ctx->colorspace = V4L2_COLORSPACE_DEFAULT;
@@ -888,6 +919,42 @@ static int vidioc_querycap(struct file *file, void *priv,
 	return 0;
 }
 
+static bool mtk_vdec_is_std_v4l2_fourcc(u32 fourcc)
+{
+	switch (fourcc) {
+	case V4L2_PIX_FMT_H264:
+	case V4L2_PIX_FMT_HEVC:
+	case V4L2_PIX_FMT_VP8:
+	case V4L2_PIX_FMT_VP9:
+	case V4L2_PIX_FMT_AV1:
+	case V4L2_PIX_FMT_MPEG4:
+	case V4L2_PIX_FMT_MPEG2:
+	case V4L2_PIX_FMT_MPEG1:
+	case V4L2_PIX_FMT_H263:
+	case V4L2_PIX_FMT_RV30:
+	case V4L2_PIX_FMT_RV40:
+	case V4L2_PIX_FMT_VC1_ANNEX_G:
+	case V4L2_PIX_FMT_VC1_ANNEX_L:
+	case V4L2_PIX_FMT_MJPEG:
+	case V4L2_PIX_FMT_NV12:
+	case V4L2_PIX_FMT_NV12M:
+	case V4L2_PIX_FMT_NV21:
+	case V4L2_PIX_FMT_NV21M:
+	case V4L2_PIX_FMT_YUV420:
+	case V4L2_PIX_FMT_YUV420M:
+	case V4L2_PIX_FMT_YVU420:
+	case V4L2_PIX_FMT_YVU420M:
+	case V4L2_PIX_FMT_MM21:
+	case V4L2_PIX_FMT_MT21C:
+	case V4L2_PIX_FMT_MT2110T:
+	case V4L2_PIX_FMT_MT2110R:
+	case V4L2_PIX_FMT_P010:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int vidioc_enum_fmt(struct mtk_vdec_vcp_dev *dev,
 			   struct v4l2_fmtdesc *f, enum mtk_vdec_fmt_type type)
 {
@@ -898,6 +965,14 @@ static int vidioc_enum_fmt(struct mtk_vdec_vcp_dev *dev,
 			continue;
 		if (idx == f->index) {
 			f->pixelformat = dev->fmts[i].fourcc;
+			if (type == MTK_VDEC_FMT_DEC)
+				f->flags |= V4L2_FMT_FLAG_DYN_RESOLUTION;
+			if (!mtk_vdec_is_std_v4l2_fourcc(f->pixelformat)) {
+				if (type == MTK_VDEC_FMT_DEC)
+					f->flags |= V4L2_FMT_FLAG_COMPRESSED;
+				snprintf(f->description, sizeof(f->description),
+					 "MediaTek %p4cc", &f->pixelformat);
+			}
 			return 0;
 		}
 		idx++;
@@ -908,24 +983,23 @@ static int vidioc_enum_fmt(struct mtk_vdec_vcp_dev *dev,
 static int vidioc_enum_fmt_vid_out(struct file *file, void *priv,
 				   struct v4l2_fmtdesc *f)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_dev *dev = video_drvdata(file);
 
-	return vidioc_enum_fmt(ctx->dev, f, MTK_VDEC_FMT_DEC);
+	return vidioc_enum_fmt(dev, f, MTK_VDEC_FMT_DEC);
 }
 
 static int vidioc_enum_fmt_vid_cap(struct file *file, void *priv,
 				   struct v4l2_fmtdesc *f)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_dev *dev = video_drvdata(file);
 
-	return vidioc_enum_fmt(ctx->dev, f, MTK_VDEC_FMT_FRAME);
+	return vidioc_enum_fmt(dev, f, MTK_VDEC_FMT_FRAME);
 }
 
 static int vidioc_enum_framesizes(struct file *file, void *priv,
 				  struct v4l2_frmsizeenum *fsize)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
-	struct mtk_vdec_vcp_dev *dev = ctx->dev;
+	struct mtk_vdec_vcp_dev *dev = video_drvdata(file);
 	unsigned int i;
 
 	if (fsize->index != 0)
@@ -968,13 +1042,30 @@ static int vidioc_try_fmt_common(struct mtk_vdec_vcp_ctx *ctx,
 
 		pix->width = ALIGN(w, 16);
 		pix->height = ALIGN(h, 32);
+		if (ctx->state >= MTK_VDEC_STATE_HEADER && ctx->picinfo.buf_w) {
+			pix->width = max(pix->width, ctx->picinfo.buf_w);
+			pix->height = max(pix->height, ctx->picinfo.buf_h);
+		}
 		pix->plane_fmt[0].bytesperline = pix->width;
 		if (fmt->num_planes == 2) {
 			pix->plane_fmt[1].bytesperline = pix->width;
 			pix->plane_fmt[0].sizeimage = pix->width * pix->height;
 			pix->plane_fmt[1].sizeimage = pix->plane_fmt[0].sizeimage / 2;
+			if (ctx->state >= MTK_VDEC_STATE_HEADER) {
+				pix->plane_fmt[0].sizeimage =
+					max(pix->plane_fmt[0].sizeimage,
+					    ctx->picinfo.fb_sz[0]);
+				pix->plane_fmt[1].sizeimage =
+					max(pix->plane_fmt[1].sizeimage,
+					    ctx->picinfo.fb_sz[1]);
+			}
 		} else {
 			pix->plane_fmt[0].sizeimage = pix->width * pix->height * 3 / 2;
+			if (ctx->state >= MTK_VDEC_STATE_HEADER)
+				pix->plane_fmt[0].sizeimage =
+					max(pix->plane_fmt[0].sizeimage,
+					    ctx->picinfo.fb_sz[0] +
+					    ctx->picinfo.fb_sz[1]);
 		}
 	}
 
@@ -985,12 +1076,12 @@ static int vidioc_try_fmt_common(struct mtk_vdec_vcp_ctx *ctx,
 
 static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
-	return vidioc_try_fmt_common(fh_to_ctx(priv), f, NULL);
+	return vidioc_try_fmt_common(file_to_ctx(file), f, NULL);
 }
 
 static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_ctx *ctx = file_to_ctx(file);
 	struct mtk_vdec_vcp_q_data *q_data = mtk_vdec_get_q_data(ctx, f->type);
 	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
 	unsigned int i;
@@ -1014,11 +1105,12 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 
 static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_ctx *ctx = file_to_ctx(file);
 	struct mtk_vdec_vcp_q_data *q_data = mtk_vdec_get_q_data(ctx, f->type);
 	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->m2m_ctx, f->type);
 	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
 	const struct mtk_vdec_video_fmt *fmt;
+	u32 prev_fourcc = q_data->fmt.fourcc;
 	unsigned int i;
 
 	if (vb2_is_busy(vq))
@@ -1039,6 +1131,11 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		ctx->ycbcr_enc = pix->ycbcr_enc;
 		ctx->quantization = pix->quantization;
 		ctx->xfer_func = pix->xfer_func;
+		if (ctx->state != MTK_VDEC_STATE_FREE &&
+		    prev_fourcc != fmt->fourcc) {
+			mtk_vdec_vcp_if_deinit(ctx);
+			ctx->state = MTK_VDEC_STATE_FREE;
+		}
 		return mtk_vdec_ensure_inst(ctx);
 	}
 
@@ -1051,7 +1148,7 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 static int vidioc_g_selection(struct file *file, void *priv,
 			      struct v4l2_selection *s)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_ctx *ctx = file_to_ctx(file);
 	struct mtk_vdec_vcp_q_data *q_data = &ctx->q_data[MTK_VDEC_Q_DST];
 
 	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
@@ -1083,7 +1180,7 @@ static int vidioc_try_decoder_cmd(struct file *file, void *priv,
 static int vidioc_decoder_cmd(struct file *file, void *priv,
 			      struct v4l2_decoder_cmd *cmd)
 {
-	struct mtk_vdec_vcp_ctx *ctx = fh_to_ctx(priv);
+	struct mtk_vdec_vcp_ctx *ctx = file_to_ctx(file);
 	struct vb2_queue *src_vq, *dst_vq;
 	int ret;
 
