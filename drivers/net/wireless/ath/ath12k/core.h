@@ -955,6 +955,9 @@ struct ath12k_base {
 	 * (a laptop) keeps the chip in D3hot instead.
 	 */
 	bool suspend_drops_link;
+
+	/* Wake-up was enabled, and is off while suspend powers the chip down */
+	bool suspend_wakeup;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;
