@@ -330,31 +330,7 @@
 		vddio-supply = <&mt6368_vsim2>;
 	};
 
-	/* Rear camera candidate 1: GalaxyCore GC13A0 (13 MP, 0x22 >> 1). */
-	gc13a0: camera-sensor@11 {
-		compatible = "galaxycore,gc13a0";
-		reg = <0x11>;
-		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
-		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
-		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
-		avdd-supply = <&cam_avdd>;
-		dvdd-supply = <&cam0_dvdd>;
-		dovdd-supply = <&mt6368_vsim2>;
-		reset-gpios = <&pio 116 GPIO_ACTIVE_LOW>;
-		orientation = <1>;
-		rotation = <0>;
-		lens-focus = <&rear_lens>;
-
-		port {
-			gc13a0_out: endpoint {
-				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <600000000>;
-				remote-endpoint = <&seninf_csi1_in0>;
-			};
-		};
-	};
-
-	/* Rear camera candidate 2: OmniVision OV13B10 (13 MP, 0x6c >> 1). */
+	/* Rear camera: OmniVision OV13B10 (13 MP, 0x6c >> 1). */
 	ov13b10: camera-sensor@36 {
 		compatible = "ovti,ov13b10";
 		reg = <0x36>;
@@ -373,7 +349,7 @@
 			ov13b10_out: endpoint {
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <560000000>;
-				remote-endpoint = <&seninf_csi1_in1>;
+				remote-endpoint = <&seninf_csi1_in0>;
 			};
 		};
 	};
@@ -548,30 +524,7 @@
 	pinctrl-0 = <&i2c9_pins>, <&cam1_mclk_pins>;
 	status = "okay";
 
-	/* Front camera candidate 1: Samsung S5K4H7 (8 MP, 0x20 >> 1). */
-	s5k4h7: camera-sensor@10 {
-		compatible = "samsung,s5k4h7";
-		reg = <0x10>;
-		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
-		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
-		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
-		avdd-supply = <&cam_avdd>;
-		dvdd-supply = <&cam1_dvdd>;
-		dovdd-supply = <&mt6368_vsim2>;
-		reset-gpios = <&pio 118 GPIO_ACTIVE_LOW>;
-		orientation = <0>;
-		rotation = <0>;
-
-		port {
-			s5k4h7_out: endpoint {
-				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <336000000>;
-				remote-endpoint = <&seninf_csi0_in0>;
-			};
-		};
-	};
-
-	/* Front camera candidate 2: SmartSens SC820CS / D154 (8 MP, 0x6c >> 1). */
+	/* Front camera: SmartSens SC820CS / D154 (8 MP, 0x6c >> 1). */
 	sc820cs: camera-sensor@36 {
 		compatible = "smartsens,d154";
 		reg = <0x36>;
@@ -589,7 +542,7 @@
 			sc820cs_out: endpoint {
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <330000000>;
-				remote-endpoint = <&seninf_csi0_in1>;
+				remote-endpoint = <&seninf_csi0_in0>;
 			};
 		};
 	};
@@ -1006,12 +959,6 @@
 	seninf_csi0_in0: endpoint@0 {
 		reg = <0>;
 		data-lanes = <1 2 3 4>;
-		remote-endpoint = <&s5k4h7_out>;
-	};
-
-	seninf_csi0_in1: endpoint@1 {
-		reg = <1>;
-		data-lanes = <1 2 3 4>;
 		remote-endpoint = <&sc820cs_out>;
 	};
 };
@@ -1019,12 +966,6 @@
 &seninf_csi1_in {
 	seninf_csi1_in0: endpoint@0 {
 		reg = <0>;
-		data-lanes = <1 2 3 4>;
-		remote-endpoint = <&gc13a0_out>;
-	};
-
-	seninf_csi1_in1: endpoint@1 {
-		reg = <1>;
 		data-lanes = <1 2 3 4>;
 		remote-endpoint = <&ov13b10_out>;
 	};
