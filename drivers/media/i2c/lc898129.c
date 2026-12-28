@@ -359,9 +359,9 @@ static int lc898129_power_on(struct device *dev)
 		ret = pm_runtime_resume_and_get(&lens->gyro->dev);
 		if (ret)
 			goto err_supplies;
-	}
 
-	lc898129_ois_init(lens);
+		lc898129_ois_init(lens);
+	}
 
 	ret = lc898129_move(lens, lens->focus->val);
 	if (ret)
@@ -405,11 +405,12 @@ static int lc898129_init_controls(struct lc898129 *lens)
 {
 	struct v4l2_ctrl_handler *hdl = &lens->ctrls;
 
-	v4l2_ctrl_handler_init(hdl, 2);
+	v4l2_ctrl_handler_init(hdl, lens->gyro ? 2 : 1);
 	lens->focus = v4l2_ctrl_new_std(hdl, &lc898129_ctrl_ops,
 					V4L2_CID_FOCUS_ABSOLUTE, 0,
 					lens->focus_max, 1, 0);
-	lens->ois_mode = v4l2_ctrl_new_std_menu_items(hdl,
+	if (lens->gyro)
+		lens->ois_mode = v4l2_ctrl_new_std_menu_items(hdl,
 					&lc898129_ctrl_ops,
 					V4L2_CID_CAMERA_OIS_MODE,
 					ARRAY_SIZE(lc898129_ois_modes) - 1,
@@ -467,33 +468,33 @@ static int lc898129_probe(struct i2c_client *client)
 		}
 	}
 
+	if (device_property_present(dev, "ois-gyro")) {
+		endpoint = fwnode_find_reference(dev_fwnode(dev), "ois-gyro", 0);
+		if (IS_ERR(endpoint))
+			return dev_err_probe(dev, PTR_ERR(endpoint),
+					     "invalid OIS gyro reference\n");
+
+		lens->gyro = i2c_find_device_by_fwnode(endpoint);
+		fwnode_handle_put(endpoint);
+		if (!lens->gyro)
+			return -EPROBE_DEFER;
+		if (!lens->gyro->dev.driver) {
+			put_device(&lens->gyro->dev);
+			return -EPROBE_DEFER;
+		}
+	}
+
 	v4l2_i2c_subdev_init(&lens->sd, client, &lc898129_ops);
 	lens->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	lens->sd.entity.function = MEDIA_ENT_F_LENS;
 
 	ret = lc898129_init_controls(lens);
 	if (ret)
-		return ret;
+		goto err_gyro;
 
 	ret = media_entity_pads_init(&lens->sd.entity, 0, NULL);
 	if (ret)
 		goto err_ctrls;
-
-	endpoint = fwnode_find_reference(dev_fwnode(dev), "ois-gyro", 0);
-	if (!IS_ERR(endpoint)) {
-		lens->gyro = i2c_find_device_by_fwnode(endpoint);
-		fwnode_handle_put(endpoint);
-		if (!lens->gyro) {
-			ret = -EPROBE_DEFER;
-			goto err_media;
-		}
-		if (!lens->gyro->dev.driver) {
-			put_device(&lens->gyro->dev);
-			lens->gyro = NULL;
-			ret = -EPROBE_DEFER;
-			goto err_media;
-		}
-	}
 
 	pm_runtime_enable(dev);
 
@@ -505,14 +506,12 @@ static int lc898129_probe(struct i2c_client *client)
 
 err_pm:
 	pm_runtime_disable(dev);
-err_media:
-	if (lens->gyro) {
-		put_device(&lens->gyro->dev);
-		lens->gyro = NULL;
-	}
 	media_entity_cleanup(&lens->sd.entity);
 err_ctrls:
 	v4l2_ctrl_handler_free(&lens->ctrls);
+err_gyro:
+	if (lens->gyro)
+		put_device(&lens->gyro->dev);
 	return ret;
 }
 
