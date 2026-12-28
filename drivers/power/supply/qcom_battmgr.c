@@ -3315,7 +3315,8 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		return;
 	}
 
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
 	    opcode == BATTMGR_OPLUS_GAUGE_BUFFER) {
 		const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
 		unsigned int i;
@@ -5513,7 +5514,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	/* No end threshold: the firmware ends the charge. */
 	battmgr->oplus.end_threshold = 100;
 
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
 	    !device_property_read_u32(dev, "oneplus,series-cells", &battmgr->oplus.series_cells) &&
 	    !battmgr->oplus.series_cells)
 		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
