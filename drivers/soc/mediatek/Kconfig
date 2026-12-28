@@ -58,14 +58,15 @@ config MTK_INFRACFG
 
 config MTK_LPM
 	bool "MediaTek Low-Power Management (LPM) PSCI CPU idle support"
-	depends on ARM_PSCI_CPUIDLE && HAVE_ARM_SMCCC && OF
+	depends on ARM_PSCI_CPUIDLE && HAVE_ARM_SMCCC && ARM_ARCH_TIMER && OF
 	help
 	  Say yes here to enable MediaTek's Low-Power Management (LPM)
-	  handshake with Trusted Firmware-A on SoCs such as MT6897.
-	  TF-A rejects PSCI CPU_SUSPEND idle states until Linux clears
-	  the CPU PM sysram, registers the SPM wake interrupt and
-	  CIRQ-preserved interrupts, configures SPM constraints, and
-	  explicitly unlocks PSCI power-state validation.
+	  handshake with Trusted Firmware-A and MCUPM on SoCs such as
+	  MT6897. TF-A rejects PSCI CPU_SUSPEND idle states until Linux
+	  synchronizes the arch-counter timestamp to MCUPM's shared
+	  mailbox, registers the SPM wake interrupt and CIRQ-preserved
+	  interrupts, configures SPM constraints, and waits for TF-A's
+	  post-reset boot gate and MCUPM MCDI readiness.
 
 config MTK_PMIC_WRAP
 	tristate "MediaTek PMIC Wrapper Support"

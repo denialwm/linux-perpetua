@@ -3,19 +3,24 @@
  * MediaTek Low-Power Management (LPM) PSCI CPU idle enablement
  *
  * On MediaTek SoCs such as MT6897, Preloader/LK loads the SPM and MCUPM
- * firmware before Linux boots, but Trusted Firmware-A (TF-A) keeps PSCI
- * CPU_SUSPEND power-state validation locked until Linux finishes its LPM
- * handshake:
+ * firmware before Linux boots, and Trusted Firmware-A (TF-A) gates PSCI
+ * CPU_SUSPEND power-state validation behind both a post-reset boot delay
+ * (CNTPCT_EL0 >= 0x1efe9201, 40.0 s at 13 MHz) and an AP/MCUPM handshake:
  *   1. Clear the CPU PM sysram payload area (preserving the 8-byte header).
- *   2. Register the SPM wakeup interrupt and pass its GIC hwirq to TF-A so
+ *   2. Synchronize the arch-counter / sched_clock base into MCUPM MBOX 4
+ *      (slots 12..15) so MCUPM's MCDI task completes initialization and
+ *      moves TASK_STA from INIT (1) to INIT_FINISH/WAIT (2/3) once TF-A
+ *      sets AP_READY=1 in MBOX 3.
+ *   3. Register the SPM wakeup interrupt and pass its GIC hwirq to TF-A so
  *      SPM can pend it on system wakeup.
- *   3. Register CIRQ-preserved interrupts (irq-remain) with TF-A so wake
+ *   4. Register CIRQ-preserved interrupts (irq-remain) with TF-A so wake
  *      interrupts are not lost when MCUSYS and the GIC power down.
- *   4. Initialize SPM resource-control defaults and resource constraints.
- *   5. Wrap cpuidle-psci ->enter_s2idle callbacks to bracket s2idle entries
+ *   5. Initialize SPM resource-control defaults and resource constraints.
+ *   6. Wrap cpuidle-psci ->enter_s2idle callbacks to bracket s2idle entries
  *      with SUSPEND_SRC SET/CLR SMCs, and add a CPU latency QoS barrier so
  *      runtime idle governors never select the suspend-only s2idle state.
- *   6. Unlock TF-A's PSCI power-state validation gate.
+ *   7. Keep runtime PSCI states disabled until both TF-A's boot delay and
+ *      MCUPM's MCDI ready state are satisfied, then arm the requested depth.
  *
  * The mtk_lpm.max_depth parameter (boot cmdline or sysfs) gates how deep
  * PSCI idle is allowed to go (0=WFI only, 1=cpu-off, 2=cluster-off,
@@ -27,6 +32,7 @@
 #include <linux/atomic.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/clocksource.h>
 #include <linux/cpu_pm.h>
 #include <linux/cpuidle.h>
 #include <linux/cpumask.h>
@@ -35,17 +41,24 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
+#include <linux/jiffies.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/percpu.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_qos.h>
 #include <linux/psci.h>
+#include <linux/sched/clock.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/timecounter.h>
 #include <linux/workqueue.h>
 
+#include <asm/arch_timer.h>
 #include <asm/cpuidle.h>
 #include <uapi/linux/psci.h>
 
@@ -99,6 +112,39 @@
 #define MTK_LPM_SYSRAM_CPUSYS_CNT		0x1e8
 #define MTK_LPM_SYSRAM_CPU_ONLINE		0x1f8
 
+/*
+ * MCUPM shared mailbox SRAM window (MBOX 3 at +0x00 and MBOX 4 at +0xa0):
+ *   - MBOX 3 holds the AP/MCUPM MCDI ready and task-state slots.
+ *   - MBOX 4 slots 12..15 hold the 64-bit arch-counter / sched_clock base;
+ *     MCUPM's MCDI task waits for a non-zero version header in TS_H before
+ *     advancing TASK_STA from INIT (1) to INIT_FINISH (2) / WAIT (3).
+ */
+#define MTK_MCUPM_MBOX_AP_READY			0x00
+#define MTK_MCUPM_MBOX_TASK_STA			0x20
+#define MTK_MCUPM_MBOX_TS_TICK_H		0xd0
+#define MTK_MCUPM_MBOX_TS_TICK_L		0xd4
+#define MTK_MCUPM_MBOX_TS_H			0xd8
+#define MTK_MCUPM_MBOX_TS_L			0xdc
+#define MTK_MCUPM_MBOX_MIN_SIZE			0xe0
+
+#define MTK_MCUPM_TASK_INIT			1U
+#define MTK_MCUPM_TASK_INIT_FINISH		2U
+
+#define MTK_MCUPM_TS_HEADER_FREEZE		BIT(31)
+#define MTK_MCUPM_TS_HEADER_VER_MASK		GENMASK(30, 28)
+#define MTK_MCUPM_TS_VAL_HI_MASK		GENMASK(27, 0)
+#define MTK_MCUPM_TS_MAX_VER			7U
+#define MTK_MCUPM_TS_REFRESH_MS			(30U * 60U * MSEC_PER_SEC)
+
+/*
+ * MT6897 TF-A rejects PSCI CPU_SUSPEND until CNTPCT_EL0 reaches 0x1efe9201
+ * (40.0 s post-reset at 13 MHz) and MCUPM reports TASK_STA >= INIT_FINISH.
+ */
+#define MT6897_TFA_BOOT_DELAY_TICKS		0x1efe9201ULL
+#define MTK_LPM_ARM_MARGIN_MS			50U
+#define MTK_LPM_MCUPM_POLL_MS			200U
+#define MTK_LPM_MCUPM_POLL_RETRIES		25U
+
 /* Consecutive rejections with zero successes before disabling a state */
 #define MTK_LPM_MAX_REJECT_STREAK		8U
 
@@ -131,6 +177,7 @@ struct mtk_lpm_soc_data {
 	u32 sysram_info_offset;
 	u32 resource_ctrl_count;
 	u32 rc_enable_mask;
+	u64 tfa_boot_delay_ticks;
 	const struct mtk_lpm_irq_remain *irq_remain;
 	size_t num_irq_remain;
 };
@@ -149,11 +196,22 @@ struct mtk_lpm_cpu_state {
 
 struct mtk_lpm {
 	struct device *dev;
+	const struct mtk_lpm_soc_data *soc;
 	void __iomem *sysram;
 	resource_size_t sysram_size;
+	void __iomem *mcupm_mbox;
 	struct pm_qos_request s2idle_qos_req;
 	struct work_struct reject_work;
+	struct delayed_work arm_work;
+	struct delayed_work ts_work;
+	/* Protects ts_tc, ts_ver, and MBOX 4 timesync slot updates */
+	spinlock_t ts_lock;
+	struct cyclecounter ts_cc;
+	struct timecounter ts_tc;
+	u8 ts_ver;
+	unsigned int mcupm_poll_retries;
 	unsigned int active_depth;
+	bool boot_armed;
 	bool s2idle_qos_active;
 	bool psci_unlocked;
 };
@@ -163,13 +221,12 @@ static DEFINE_MUTEX(mtk_lpm_lock);
 static struct mtk_lpm *mtk_lpm_active;
 
 /*
- * Default to cpu-off (depth 1) so first hardware bring-up verifies TF-A's
- * PSCI unlock safely before stepping up to cluster-off (2), mcusys-off (3),
- * system deep idle (4), and s2idle (5) at runtime or via kernel cmdline.
+ * Default to system deep idle (depth 4); can be overridden via kernel cmdline
+ * or sysfs (0=WFI, 1=cpu-off, 2=cluster-off, 3=mcusys-off, 4=system-*, 5=s2idle).
  * A per-CPU circuit breaker disables any state that repeatedly fails with
  * zero successes, preventing rejected-SMC spin loops.
  */
-static unsigned int mtk_lpm_max_depth = MTK_LPM_DEPTH_CPU;
+static unsigned int mtk_lpm_max_depth = MTK_LPM_DEPTH_SYSTEM;
 
 static __cpuidle unsigned long mtk_lpm_smc(u8 user, u16 id, unsigned long a2,
 					   unsigned long a3, unsigned long a4)
@@ -550,7 +607,8 @@ static int mtk_lpm_apply_depth_locked(struct mtk_lpm *lpm, unsigned int depth)
 	cpuidle_pause_and_lock();
 	cpuidle_resume_and_unlock();
 
-	dev_info(lpm->dev, "PSCI idle max_depth set to %u\n", depth);
+	if (lpm->boot_armed)
+		dev_info(lpm->dev, "PSCI idle max_depth set to %u\n", depth);
 	return 0;
 }
 
@@ -672,6 +730,188 @@ static int mtk_lpm_setup_cpuidle(struct mtk_lpm *lpm)
 	return 0;
 }
 
+static u64 mtk_lpm_read_cntpct(void)
+{
+#ifdef CONFIG_ARM64
+	return __arch_counter_get_cntpct_stable();
+#else
+	return arch_timer_read_counter();
+#endif
+}
+
+static u64 mtk_lpm_ts_read(struct cyclecounter *cc)
+{
+	return mtk_lpm_read_cntpct();
+}
+
+static void mtk_lpm_timesync_update(struct mtk_lpm *lpm, bool freeze)
+{
+	unsigned long flags;
+	u32 header;
+	u64 tick, ts;
+
+	if (!lpm->mcupm_mbox || !lpm->ts_cc.mult)
+		return;
+
+	spin_lock_irqsave(&lpm->ts_lock, flags);
+
+	ts = timecounter_read(&lpm->ts_tc);
+	tick = lpm->ts_tc.cycle_last;
+
+	lpm->ts_ver = (lpm->ts_ver % MTK_MCUPM_TS_MAX_VER) + 1;
+	header = FIELD_PREP(MTK_MCUPM_TS_HEADER_VER_MASK, lpm->ts_ver);
+	if (freeze)
+		header |= MTK_MCUPM_TS_HEADER_FREEZE;
+
+	/*
+	 * MCUPM polls TS_H for a version change and then verifies that TICK_H
+	 * and TS_H carry the same version. Device MMIO writel() orders all
+	 * four stores so TS_H becomes visible last.
+	 */
+	writel(header | (u32)((tick >> 32) & MTK_MCUPM_TS_VAL_HI_MASK),
+	       lpm->mcupm_mbox + MTK_MCUPM_MBOX_TS_TICK_H);
+	writel(lower_32_bits(tick),
+	       lpm->mcupm_mbox + MTK_MCUPM_MBOX_TS_TICK_L);
+	writel(lower_32_bits(ts),
+	       lpm->mcupm_mbox + MTK_MCUPM_MBOX_TS_L);
+	writel(header | (u32)((ts >> 32) & MTK_MCUPM_TS_VAL_HI_MASK),
+	       lpm->mcupm_mbox + MTK_MCUPM_MBOX_TS_H);
+
+	spin_unlock_irqrestore(&lpm->ts_lock, flags);
+}
+
+static void mtk_lpm_ts_work(struct work_struct *work)
+{
+	struct mtk_lpm *lpm = container_of(work, struct mtk_lpm, ts_work.work);
+
+	mtk_lpm_timesync_update(lpm, false);
+	schedule_delayed_work(&lpm->ts_work,
+			      msecs_to_jiffies(MTK_MCUPM_TS_REFRESH_MS));
+}
+
+static void mtk_lpm_timesync_init(struct mtk_lpm *lpm)
+{
+	u32 freq;
+
+	if (!lpm->mcupm_mbox)
+		return;
+
+	freq = arch_timer_get_cntfrq();
+	if (!freq) {
+		dev_warn(lpm->dev,
+			 "arch timer frequency is zero; skipping MCUPM timesync\n");
+		return;
+	}
+
+	lpm->ts_cc.read = mtk_lpm_ts_read;
+	lpm->ts_cc.mask = CLOCKSOURCE_MASK(56);
+	clocks_calc_mult_shift(&lpm->ts_cc.mult, &lpm->ts_cc.shift,
+			       freq, NSEC_PER_SEC, 3600);
+	timecounter_init(&lpm->ts_tc, &lpm->ts_cc, sched_clock());
+
+	mtk_lpm_timesync_update(lpm, false);
+	schedule_delayed_work(&lpm->ts_work,
+			      msecs_to_jiffies(MTK_MCUPM_TS_REFRESH_MS));
+}
+
+static void mtk_lpm_kick_mcupm_handshake(struct mtk_lpm *lpm)
+{
+	unsigned long flags;
+	u32 ap_ready, task_sta;
+
+	if (!lpm->mcupm_mbox || !psci_ops.cpu_suspend)
+		return;
+
+	ap_ready = readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_AP_READY);
+	task_sta = readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_TASK_STA);
+	if (ap_ready || task_sta != MTK_MCUPM_TASK_INIT)
+		return;
+
+	/*
+	 * TF-A writes AP_READY=1 to MBOX 3 during its first PSCI CPU_SUSPEND
+	 * validation pass (returning -EINVAL while its boot gate is closed).
+	 * Issue one standby-state probe so MCUPM finishes MCDI initialization
+	 * well before runtime PSCI idle states are armed.
+	 */
+	local_irq_save(flags);
+	psci_ops.cpu_suspend(0, 0);
+	local_irq_restore(flags);
+}
+
+static unsigned int mtk_lpm_remaining_boot_delay_ms(const struct mtk_lpm *lpm)
+{
+	u64 now, delta, freq;
+
+	if (!lpm->soc->tfa_boot_delay_ticks)
+		return 0;
+
+	now = mtk_lpm_read_cntpct();
+	if (now >= lpm->soc->tfa_boot_delay_ticks)
+		return 0;
+
+	freq = arch_timer_get_cntfrq();
+	if (!freq)
+		return 0;
+
+	delta = lpm->soc->tfa_boot_delay_ticks - now;
+	return (unsigned int)div64_u64(delta * MSEC_PER_SEC, freq) +
+	       MTK_LPM_ARM_MARGIN_MS;
+}
+
+static void mtk_lpm_arm_work(struct work_struct *work)
+{
+	struct mtk_lpm *lpm = container_of(work, struct mtk_lpm, arm_work.work);
+	unsigned int delay_ms;
+	u32 task_sta = 0;
+
+	mutex_lock(&mtk_lpm_lock);
+
+	if (!mtk_lpm_max_depth) {
+		mutex_unlock(&mtk_lpm_lock);
+		return;
+	}
+
+	delay_ms = mtk_lpm_remaining_boot_delay_ms(lpm);
+	if (delay_ms) {
+		schedule_delayed_work(&lpm->arm_work, msecs_to_jiffies(delay_ms));
+		mutex_unlock(&mtk_lpm_lock);
+		return;
+	}
+
+	if (lpm->mcupm_mbox) {
+		mtk_lpm_kick_mcupm_handshake(lpm);
+		task_sta = readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_TASK_STA);
+		if (task_sta < MTK_MCUPM_TASK_INIT_FINISH) {
+			if (++lpm->mcupm_poll_retries <= MTK_LPM_MCUPM_POLL_RETRIES) {
+				schedule_delayed_work(&lpm->arm_work,
+						      msecs_to_jiffies(MTK_LPM_MCUPM_POLL_MS));
+				mutex_unlock(&mtk_lpm_lock);
+				return;
+			}
+			dev_warn(lpm->dev,
+				 "MCUPM MCDI not ready after %u ms (ap_ready=%u, task_sta=%u); keeping WFI\n",
+				 MTK_LPM_MCUPM_POLL_RETRIES * MTK_LPM_MCUPM_POLL_MS,
+				 readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_AP_READY),
+				 task_sta);
+			mutex_unlock(&mtk_lpm_lock);
+			return;
+		}
+	}
+
+	if (mtk_lpm_apply_depth_locked(lpm, mtk_lpm_max_depth)) {
+		mtk_lpm_max_depth = MTK_LPM_DEPTH_WFI;
+		mtk_lpm_apply_depth_locked(lpm, MTK_LPM_DEPTH_WFI);
+		lpm->boot_armed = true;
+	} else {
+		lpm->boot_armed = true;
+		dev_info(lpm->dev,
+			 "armed PSCI idle max_depth=%u (mcupm task_sta=%u)\n",
+			 mtk_lpm_max_depth, task_sta);
+	}
+
+	mutex_unlock(&mtk_lpm_lock);
+}
+
 static int mtk_lpm_max_depth_set(const char *val, const struct kernel_param *kp)
 {
 	unsigned int depth;
@@ -685,8 +925,34 @@ static int mtk_lpm_max_depth_set(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 
 	mutex_lock(&mtk_lpm_lock);
-	if (mtk_lpm_active)
+	if (!mtk_lpm_active) {
+		mtk_lpm_max_depth = depth;
+		mutex_unlock(&mtk_lpm_lock);
+		return 0;
+	}
+
+	if (depth == MTK_LPM_DEPTH_WFI) {
+		cancel_delayed_work(&mtk_lpm_active->arm_work);
 		ret = mtk_lpm_apply_depth_locked(mtk_lpm_active, depth);
+		if (!ret)
+			mtk_lpm_max_depth = depth;
+		mutex_unlock(&mtk_lpm_lock);
+		return ret;
+	}
+
+	if (!mtk_lpm_active->boot_armed) {
+		unsigned int delay_ms =
+			mtk_lpm_remaining_boot_delay_ms(mtk_lpm_active);
+
+		mtk_lpm_max_depth = depth;
+		mtk_lpm_active->mcupm_poll_retries = 0;
+		mod_delayed_work(system_wq, &mtk_lpm_active->arm_work,
+				 msecs_to_jiffies(delay_ms));
+		mutex_unlock(&mtk_lpm_lock);
+		return 0;
+	}
+
+	ret = mtk_lpm_apply_depth_locked(mtk_lpm_active, depth);
 	if (!ret)
 		mtk_lpm_max_depth = depth;
 	mutex_unlock(&mtk_lpm_lock);
@@ -757,13 +1023,35 @@ static int mtk_lpm_probe(struct platform_device *pdev)
 	if (!lpm)
 		return -ENOMEM;
 	lpm->dev = dev;
+	lpm->soc = soc;
+	spin_lock_init(&lpm->ts_lock);
 	INIT_WORK(&lpm->reject_work, mtk_lpm_reject_work);
+	INIT_DELAYED_WORK(&lpm->arm_work, mtk_lpm_arm_work);
+	INIT_DELAYED_WORK(&lpm->ts_work, mtk_lpm_ts_work);
+	platform_set_drvdata(pdev, lpm);
 
 	sysram = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(sysram))
 		return PTR_ERR(sysram);
 	lpm->sysram = sysram;
 	lpm->sysram_size = resource_size(res);
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (res) {
+		resource_size_t mbox_size = resource_size(res);
+
+		if (mbox_size < MTK_MCUPM_MBOX_MIN_SIZE) {
+			dev_warn(dev, "mcupm-mbox resource too small (%pa)\n",
+				 &mbox_size);
+		} else {
+			void __iomem *mbox;
+
+			mbox = devm_ioremap_resource(dev, res);
+			if (IS_ERR(mbox))
+				return PTR_ERR(mbox);
+			lpm->mcupm_mbox = mbox;
+		}
+	}
 
 	if (lpm->sysram_size >= 8) {
 		hdr0 = readl(sysram);
@@ -823,21 +1111,46 @@ static int mtk_lpm_probe(struct platform_device *pdev)
 		 hdr0, hdr1, irqd_to_hwirq(irq_d), spm_irq_ret, cpc_sync_ret,
 		 psci_res.a0, migrate_type, psci_tos_resident_on(0));
 
+	mtk_lpm_timesync_init(lpm);
+	mtk_lpm_kick_mcupm_handshake(lpm);
+
 	mutex_lock(&mtk_lpm_lock);
 	ret = mtk_lpm_setup_cpuidle(lpm);
 	if (!ret) {
-		if (mtk_lpm_apply_depth_locked(lpm, mtk_lpm_max_depth)) {
-			/*
-			 * Fall back cleanly to WFI runtime idle with frozen
-			 * tick during s2idle if TF-A refused PSCI unlock.
-			 */
-			mtk_lpm_max_depth = MTK_LPM_DEPTH_WFI;
-			mtk_lpm_apply_depth_locked(lpm, MTK_LPM_DEPTH_WFI);
+		unsigned int delay_ms = mtk_lpm_remaining_boot_delay_ms(lpm);
+		u32 task_sta = lpm->mcupm_mbox ?
+			readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_TASK_STA) :
+			MTK_MCUPM_TASK_INIT_FINISH;
+
+		/* Start cleanly at WFI with s2idle state bound before arming. */
+		mtk_lpm_apply_depth_locked(lpm, MTK_LPM_DEPTH_WFI);
+
+		if (mtk_lpm_max_depth == MTK_LPM_DEPTH_WFI) {
+			lpm->boot_armed = true;
+		} else if (!delay_ms && task_sta >= MTK_MCUPM_TASK_INIT_FINISH) {
+			lpm->boot_armed = true;
+			if (mtk_lpm_apply_depth_locked(lpm, mtk_lpm_max_depth)) {
+				mtk_lpm_max_depth = MTK_LPM_DEPTH_WFI;
+				mtk_lpm_apply_depth_locked(lpm, MTK_LPM_DEPTH_WFI);
+			}
+		} else {
+			unsigned int wait_ms = delay_ms ? delay_ms :
+					       MTK_LPM_MCUPM_POLL_MS;
+
+			dev_info(dev,
+				 "deferring PSCI depth %u for %u ms (mcupm ap_ready=%u, task_sta=%u)\n",
+				 mtk_lpm_max_depth, wait_ms,
+				 lpm->mcupm_mbox ?
+				 readl(lpm->mcupm_mbox + MTK_MCUPM_MBOX_AP_READY) : 0,
+				 task_sta);
+			schedule_delayed_work(&lpm->arm_work,
+					      msecs_to_jiffies(wait_ms));
 		}
 	}
 	mutex_unlock(&mtk_lpm_lock);
 
 	if (ret) {
+		cancel_delayed_work_sync(&lpm->ts_work);
 		if (lpm->s2idle_qos_active) {
 			cpu_latency_qos_remove_request(&lpm->s2idle_qos_req);
 			lpm->s2idle_qos_active = false;
@@ -848,6 +1161,41 @@ static int mtk_lpm_probe(struct platform_device *pdev)
 
 	return ret;
 }
+
+static int mtk_lpm_suspend_noirq(struct device *dev)
+{
+	struct mtk_lpm *lpm = dev_get_drvdata(dev);
+
+	if (lpm && lpm->mcupm_mbox) {
+		cancel_delayed_work_sync(&lpm->ts_work);
+		mtk_lpm_timesync_update(lpm, true);
+	}
+
+	return 0;
+}
+
+static int mtk_lpm_resume_noirq(struct device *dev)
+{
+	struct mtk_lpm *lpm = dev_get_drvdata(dev);
+
+	if (lpm && lpm->mcupm_mbox && lpm->ts_cc.mult) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&lpm->ts_lock, flags);
+		timecounter_init(&lpm->ts_tc, &lpm->ts_cc, sched_clock());
+		spin_unlock_irqrestore(&lpm->ts_lock, flags);
+
+		mtk_lpm_timesync_update(lpm, false);
+		schedule_delayed_work(&lpm->ts_work,
+				      msecs_to_jiffies(MTK_MCUPM_TS_REFRESH_MS));
+	}
+
+	return 0;
+}
+
+static DEFINE_NOIRQ_DEV_PM_OPS(mtk_lpm_pm_ops,
+			       mtk_lpm_suspend_noirq,
+			       mtk_lpm_resume_noirq);
 
 #define MT6897_GIC_SPI(n)		((n) + 32)
 #define MT6897_R12_KP_IRQ_B		BIT(2)
@@ -880,6 +1228,7 @@ static const struct mtk_lpm_soc_data mt6897_lpm_data = {
 	.resource_ctrl_count = 8,
 	/* Enable SPM resource constraints: vcore (0), bus26m (1), syspll (2) */
 	.rc_enable_mask = BIT(0) | BIT(1) | BIT(2),
+	.tfa_boot_delay_ticks = MT6897_TFA_BOOT_DELAY_TICKS,
 	.irq_remain = mt6897_irq_remain,
 	.num_irq_remain = ARRAY_SIZE(mt6897_irq_remain),
 };
@@ -894,6 +1243,7 @@ static struct platform_driver mtk_lpm_driver = {
 	.driver = {
 		.name = "mtk-lpm",
 		.of_match_table = mtk_lpm_of_match,
+		.pm = pm_sleep_ptr(&mtk_lpm_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };
