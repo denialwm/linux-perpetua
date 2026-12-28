@@ -10,6 +10,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
@@ -429,6 +430,20 @@
 
 		llcc-lpi-region@ff800000 {
 			reg = <0 0xff800000 0 0x600000>;
+			no-map;
+		};
+
+		/* For the audio modules the ADSP loads while it runs */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0xc00000>;
+			/*
+			 * fastrpc hands all of it to the ADSP when it probes;
+			 * a reusable pool would still lend its free pages to
+			 * Linux.
+			 */
 			no-map;
 		};
 	};
@@ -1546,6 +1561,14 @@
 			"qcom/sm8550/motorola/rtwo/adsp_dtb.mdt";
 
 	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+			/delete-property/ qcom,non-secure-domain;
+		};
+	};
 };
 
 &remoteproc_cdsp {
