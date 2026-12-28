@@ -1887,6 +1887,34 @@ static int swrm_reg_show(struct seq_file *s_file, void *data)
 DEFINE_SHOW_ATTRIBUTE(swrm_reg);
 #endif
 
+/*
+ * The bus clock is a gate in an LPASS macro, which the macro only opens while
+ * it is awake itself. The macros are suspended by force in system sleep, so
+ * the macro has to go down after its bus and come back before it.
+ *
+ * fw_devlink sees to that, but gives the dependency up when the macro's
+ * driver has not registered by the deferred probe timeout. A macro whose
+ * driver loads later and defers its probe then moves behind its bus: the bus
+ * resumes first, finds the macro asleep, and no later suspend succeeds.
+ */
+static void qcom_swrm_link_clock_provider(struct device *dev)
+{
+	struct device_node *np = of_parse_phandle(dev->of_node, "clocks", 0);
+	struct platform_device *macro;
+
+	if (!np)
+		return;
+
+	macro = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!macro)
+		return;
+
+	if (!device_link_add(dev, &macro->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+		dev_warn(dev, "no device link to %s\n", dev_name(&macro->dev));
+	put_device(&macro->dev);
+}
+
 static int qcom_swrm_multi_master_setup(struct qcom_swrm_ctrl *ctrl)
 {
 	struct of_phandle_args args;
@@ -2048,6 +2076,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 		ret = dev_err_probe(dev, PTR_ERR(ctrl->hclk), "unable to get iface clock\n");
 		goto err_init;
 	}
+	qcom_swrm_link_clock_provider(dev);
 
 	ret = clk_prepare_enable(ctrl->hclk);
 	if (ret) {
