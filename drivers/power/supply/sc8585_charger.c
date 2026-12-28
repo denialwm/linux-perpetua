@@ -668,6 +668,8 @@ static int sc8585_read_telemetry_locked(struct sc8585 *cp,
 					struct sc8585_sample *sample)
 {
 	u8 raw[SC8585_ADC_BLOCK_LEN];
+	u16 raw_ibus, raw_vbus, raw_vusb, raw_vwpc, raw_vout, raw_vbat;
+	u16 raw_ibat, raw_tdie;
 	bool temporary_adc = false;
 	unsigned int ctrl, stat;
 	int ret;
@@ -702,18 +704,43 @@ static int sc8585_read_telemetry_locked(struct sc8585 *cp,
 	if (ret)
 		return ret;
 
-	/* SC8585 (vendor == 4) big-endian 16-bit ADC channel scaling. */
-	sample->ibus_ua = get_unaligned_be16(&raw[0]) * 1875;
-	sample->vbus_uv = get_unaligned_be16(&raw[2]) * 6250;
-	sample->vusb_uv = get_unaligned_be16(&raw[4]) * 6250;
-	sample->vwpc_uv = get_unaligned_be16(&raw[6]) * 6250;
-	sample->vout_uv = get_unaligned_be16(&raw[8]) * 1250;
-	sample->vbat_uv = get_unaligned_be16(&raw[10]) * 1250;
-	sample->ibat_ua = get_unaligned_be16(&raw[12]) * 3125;
-	/* Channel 7 (raw[14..15]) is TS/NTC percentage; channel 8 is TDIE (0.5 C/LSB). */
-	sample->tdie_decidegc = get_unaligned_be16(&raw[16]) * 5;
 	sample->charging = !!(ctrl & SC8585_CHG_EN_BIT);
 	sample->ovpgate_on = !!(stat & SC8585_OVPGATE_STAT_BIT);
+
+	/*
+	 * SC8585 (vendor == 4) big-endian 16-bit ADC channel scaling.
+	 * Unpopulated channels (notably IBAT on SC8585) or disabled-ADC reads
+	 * return 0xffff; report 0 cleanly instead of overflowing into garbage.
+	 */
+	raw_ibus = get_unaligned_be16(&raw[0]);
+	raw_vbus = get_unaligned_be16(&raw[2]);
+	raw_vusb = get_unaligned_be16(&raw[4]);
+	raw_vwpc = get_unaligned_be16(&raw[6]);
+	raw_vout = get_unaligned_be16(&raw[8]);
+	raw_vbat = get_unaligned_be16(&raw[10]);
+	raw_ibat = get_unaligned_be16(&raw[12]);
+	raw_tdie = get_unaligned_be16(&raw[16]);
+
+	sample->ibus_ua = raw_ibus == 0xffff ? 0 : raw_ibus * 1875;
+	sample->vbus_uv = raw_vbus == 0xffff ? 0 : raw_vbus * 6250;
+	sample->vusb_uv = raw_vusb == 0xffff ? 0 : raw_vusb * 6250;
+	sample->vwpc_uv = raw_vwpc == 0xffff ? 0 : raw_vwpc * 6250;
+	sample->vout_uv = raw_vout == 0xffff ? 0 : raw_vout * 1250;
+	sample->vbat_uv = raw_vbat == 0xffff ? 0 : raw_vbat * 1250;
+
+	if (!sample->charging || raw_ibat == 0xffff) {
+		sample->ibat_ua = 0;
+		sample->ibat_valid = false;
+	} else {
+		sample->ibat_ua = raw_ibat * 3125;
+		sample->ibat_valid = true;
+	}
+
+	/* Channel 7 (raw[14..15]) is TS/NTC percentage; channel 8 is TDIE (0.5 C/LSB). */
+	if (raw_tdie == 0xffff)
+		sample->tdie_decidegc = 0;
+	else
+		sample->tdie_decidegc = ((((raw[16] & 0x01) << 8) | raw[17])) * 5;
 
 	return 0;
 }
@@ -827,7 +854,8 @@ static int sc8585_debugfs_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "vout_uv: %d\n", sample.vout_uv);
 		seq_printf(s, "vbat_uv: %d\n", sample.vbat_uv);
 		seq_printf(s, "ibus_ua: %d\n", sample.ibus_ua);
-		seq_printf(s, "ibat_ua: %d\n", sample.ibat_ua);
+		seq_printf(s, "ibat_ua: %d (%s)\n", sample.ibat_ua,
+			   sample.ibat_valid ? "valid" : "n/a");
 		seq_printf(s, "tdie_decidegc: %d\n", sample.tdie_decidegc);
 	}
 

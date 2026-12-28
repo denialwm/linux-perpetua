@@ -299,6 +299,7 @@ struct xiaomi_mca {
 	u32 pd_5v_pdo_ma;
 	bool pd_9v_active;
 	bool pd_9v_failed;
+	bool dry_run_pd9v_logged;
 
 	enum mca_jeita_zone jeita_zone;
 	bool warm_vbat_hold;
@@ -652,6 +653,7 @@ static void xiaomi_mca_sync_cached_locked(struct xiaomi_mca *mca)
 
 static void xiaomi_mca_reset_attach_state_locked(struct xiaomi_mca *mca)
 {
+	memset(mca->pdos, 0, sizeof(mca->pdos));
 	mca->num_pdos = 0;
 	mca->pdos_valid = false;
 	mca->has_pd_9v = false;
@@ -659,6 +661,7 @@ static void xiaomi_mca_reset_attach_state_locked(struct xiaomi_mca *mca)
 	mca->pd_5v_pdo_ma = 0;
 	mca->pd_9v_active = false;
 	mca->pd_9v_failed = false;
+	mca->dry_run_pd9v_logged = false;
 	mca->vbat_ovp_tripped = false;
 	mca->warm_vbat_hold = false;
 	mca->lpd_fault = false;
@@ -867,11 +870,15 @@ static int xiaomi_mca_request_pd_9v_locked(struct xiaomi_mca *mca)
 	}
 
 	if (READ_ONCE(read_only)) {
-		dev_info(mca->dev,
-			 "[dry-run] would request 9000 mV fixed PDO (SC8585 VUSB_OVP=%u mV OVPGATE=1)\n",
-			 vusb_ovp_mv);
+		if (!mca->dry_run_pd9v_logged) {
+			dev_info(mca->dev,
+				 "[dry-run] would request 9000 mV fixed PDO (SC8585 VUSB_OVP=%u mV OVPGATE=1)\n",
+				 vusb_ovp_mv);
+			mca->dry_run_pd9v_logged = true;
+		}
 		return 0;
 	}
+	mca->dry_run_pd9v_logged = false;
 
 	/* Clamp ICL to 500 mA before voltage transition. */
 	ret = xiaomi_mca_write_u32(mca, MCA_PROP_INPUT_CURRENT_LIMIT, 500);
@@ -1449,9 +1456,12 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 
 static void xiaomi_mca_handle_otg_boost(struct xiaomi_mca *mca, bool enable)
 {
+	bool prev_otg, want_ovpgate = !enable, cur_ovpgate = false;
+	bool ovpgate_changed = false;
 	int ret;
 
 	mutex_lock(&mca->lock);
+	prev_otg = mca->otg_boost;
 	mca->otg_boost = enable;
 	if (enable && mca->pd_9v_active)
 		xiaomi_mca_drop_pd_to_5v_locked(mca);
@@ -1459,15 +1469,21 @@ static void xiaomi_mca_handle_otg_boost(struct xiaomi_mca *mca, bool enable)
 
 	if (mca->cp) {
 		/* Disable SC8585 OVPGATE while OTG 5 V boost is active; restore when off. */
-		ret = sc8585_set_ovpgate(mca->cp, !enable);
-		if (ret)
-			dev_err(mca->dev,
-				"OTG boost=%d: failed to set SC8585 OVPGATE=%d (%d)\n",
-				enable, !enable, ret);
-		else
+		ret = sc8585_get_ovpgate(mca->cp, &cur_ovpgate);
+		if (ret || cur_ovpgate != want_ovpgate) {
+			ret = sc8585_set_ovpgate(mca->cp, want_ovpgate);
+			if (ret) {
+				dev_err(mca->dev,
+					"OTG boost=%d: failed to set SC8585 OVPGATE=%d (%d)\n",
+					enable, want_ovpgate, ret);
+				return;
+			}
+			ovpgate_changed = true;
+		}
+		if (enable != prev_otg || ovpgate_changed)
 			dev_info(mca->dev,
 				 "OTG boost=%d: SC8585 OVPGATE=%d\n",
-				 enable, !enable);
+				 enable, want_ovpgate);
 	}
 }
 
@@ -2056,15 +2072,17 @@ static int xiaomi_mca_debugfs_status_show(struct seq_file *s, void *unused)
 
 	seq_printf(s, "pdos (%u valid, has_9v=%d):\n",
 		   mca->num_pdos, mca->has_pd_9v);
-	for (i = 0; i < MCA_MAX_PDOS; i++) {
-		u32 min_mv = le32_to_cpu(mca->pdos[i].min_mv);
-		u32 max_mv = le32_to_cpu(mca->pdos[i].max_mv);
-		u32 max_ma = le32_to_cpu(mca->pdos[i].max_ma);
-		u32 ptype = le32_to_cpu(mca->pdos[i].type);
+	if (mca->num_pdos) {
+		for (i = 0; i < MCA_MAX_PDOS; i++) {
+			u32 min_mv = le32_to_cpu(mca->pdos[i].min_mv);
+			u32 max_mv = le32_to_cpu(mca->pdos[i].max_mv);
+			u32 max_ma = le32_to_cpu(mca->pdos[i].max_ma);
+			u32 ptype = le32_to_cpu(mca->pdos[i].type);
 
-		if (min_mv || max_mv || max_ma)
-			seq_printf(s, "  [%u] type=%u %u..%u mV %u mA\n",
-				   i, ptype, min_mv, max_mv, max_ma);
+			if (min_mv || max_mv || max_ma)
+				seq_printf(s, "  [%u] type=%u %u..%u mV %u mA\n",
+					   i, ptype, min_mv, max_mv, max_ma);
+		}
 	}
 	mutex_unlock(&mca->lock);
 

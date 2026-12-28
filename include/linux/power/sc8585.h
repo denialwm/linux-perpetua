@@ -29,10 +29,11 @@ enum sc8585_mode {
  * @vwpc_uv: wireless receiver input voltage in microvolts
  * @vout_uv: charge pump output voltage in microvolts
  * @vbat_uv: battery voltage at the pump sense pins in microvolts
- * @ibat_ua: battery current in microamps
+ * @ibat_ua: battery current in microamps (0 when not charging or unavailable)
  * @tdie_decidegc: die temperature in tenths of a degree Celsius
  * @ovpgate_on: live OVPGATE conduction status (reg 0x0f bit 7)
- * @charging: live CHG_EN bit (reg 0x0b bit 7; always false in Phase 2A)
+ * @charging: live CHG_EN bit (reg 0x0b bit 7)
+ * @ibat_valid: true when @ibat_ua reflects a valid hardware IBAT ADC sample
  */
 struct sc8585_sample {
 	int ibus_ua;
@@ -45,6 +46,7 @@ struct sc8585_sample {
 	int tdie_decidegc;
 	bool ovpgate_on;
 	bool charging;
+	bool ibat_valid;
 };
 
 #if IS_REACHABLE(CONFIG_CHARGER_SC8585)
