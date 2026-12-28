@@ -925,6 +925,12 @@ enum ath11k_pm_policy {
 struct ath11k_base {
 	enum ath11k_hw_rev hw_rev;
 	enum ath11k_firmware_mode fw_mode;
+	/*
+	 * The host powers the link off in system suspend: a device tree host
+	 * without PCIe DRV, such as a Qualcomm DWC controller. An ACPI host
+	 * (a laptop) keeps the chip in D3hot instead.
+	 */
+	bool suspend_drops_link;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath11k_qmi qmi;
