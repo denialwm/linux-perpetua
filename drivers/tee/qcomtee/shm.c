@@ -110,9 +110,7 @@ static int qcomtee_shm_register(struct tee_context *ctx, struct tee_shm *shm,
 
 static int qcomtee_shm_unregister(struct tee_context *ctx, struct tee_shm *shm)
 {
-	qcom_tzmem_shm_bridge_delete(shm->sec_world_id);
-
-	return 0;
+	return qcom_tzmem_shm_bridge_delete(shm->sec_world_id);
 }
 
 /* Large legacy trusted applications exceed the buddy allocator's maximum
@@ -211,11 +209,18 @@ static int pool_op_alloc(struct tee_shm_pool *pool, struct tee_shm *shm,
 
 static void pool_op_free(struct tee_shm_pool *pool, struct tee_shm *shm)
 {
-	if (!qcomtee_shm_needs_cma(shm->size)) {
-		tee_dyn_shm_free_helper(shm, qcomtee_shm_unregister);
+	if (qcomtee_shm_unregister(shm->ctx, shm)) {
+		pr_err("keeping pages for shm paddr %pa size %zu after SHM bridge delete failure\n",
+		       &shm->paddr, shm->size);
+		kfree(shm->pages);
+		shm->pages = NULL;
+		shm->kaddr = NULL;
 		return;
 	}
-	qcomtee_shm_unregister(shm->ctx, shm);
+	if (!qcomtee_shm_needs_cma(shm->size)) {
+		tee_dyn_shm_free_helper(shm, NULL);
+		return;
+	}
 	memzero_explicit(shm->kaddr, shm->size);
 	dma_release_from_contiguous(NULL, shm->pages[0], shm->num_pages);
 	kfree(shm->pages);
