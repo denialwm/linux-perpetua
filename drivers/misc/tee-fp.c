@@ -10,7 +10,9 @@
  *
  * Where the secure world drives an SPI controller that Linux clocks, as
  * Trusty does on the gs101, the node lists the controller's clocks, and
- * they run while the sensor is powered.
+ * they run while the sensor is powered. Where the controller's block runs
+ * only while someone asks its interconnect for bandwidth, as the QUPs of
+ * Qualcomm SoCs do, the node names that path, and it is asked for then too.
  */
 #include <linux/atomic.h>
 #include <linux/clk.h>
@@ -18,6 +20,7 @@
 #include <linux/fs.h>
 #include <linux/tee_fp.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/kref.h>
 #include <linux/miscdevice.h>
@@ -50,6 +53,7 @@ struct tee_fp {
 	struct regulator *vdd, *vio;
 	struct clk_bulk_data *clks;
 	int num_clks;
+	struct icc_path *path;
 	wait_queue_head_t wait;
 	atomic_t sequence;
 	u32 seen, reset_sequence;
@@ -74,6 +78,27 @@ static void tee_fp_reset(struct tee_fp *fp)
 	fp->reset_sequence++;
 }
 
+/* Keeps the SPI controller reachable for the secure world. */
+static int tee_fp_bus_on(struct tee_fp *fp)
+{
+	int ret;
+
+	/* The least there is, as the secure world sets the bus speed itself. */
+	ret = icc_set_bw(fp->path, 1, 1);
+	if (ret)
+		return ret;
+	ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+	if (ret)
+		icc_set_bw(fp->path, 0, 0);
+	return ret;
+}
+
+static void tee_fp_bus_off(struct tee_fp *fp)
+{
+	clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+	icc_set_bw(fp->path, 0, 0);
+}
+
 static int tee_fp_power_on(struct tee_fp *fp)
 {
 	int ret;
@@ -91,7 +116,7 @@ static int tee_fp_power_on(struct tee_fp *fp)
 			return ret;
 		}
 	}
-	ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+	ret = tee_fp_bus_on(fp);
 	if (ret) {
 		if (fp->vio)
 			regulator_disable(fp->vio);
@@ -127,7 +152,7 @@ static int tee_fp_power_off(struct tee_fp *fp)
 		enable_irq(fp->irq);
 		return ret;
 	}
-	clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+	tee_fp_bus_off(fp);
 	fp->powered = false;
 	return 0;
 }
@@ -324,6 +349,11 @@ static int tee_fp_probe(struct platform_device *pdev)
 		ret = fp->num_clks;
 		goto fail;
 	}
+	fp->path = devm_of_icc_get(dev, NULL);
+	if (IS_ERR(fp->path)) {
+		ret = PTR_ERR(fp->path);
+		goto fail;
+	}
 	fp->irq = gpiod_to_irq(fp->interrupt);
 	if (fp->irq < 0) {
 		ret = fp->irq;
@@ -384,12 +414,12 @@ static int tee_fp_suspend(struct device *dev)
 		} else if (device_may_wakeup(dev)) {
 			ret = enable_irq_wake(fp->irq);
 			if (!ret) {
-				clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+				tee_fp_bus_off(fp);
 				fp->suspended_wakeup = true;
 			}
 		} else {
 			disable_irq(fp->irq);
-			clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+			tee_fp_bus_off(fp);
 			fp->suspended_powered = true;
 		}
 	}
@@ -404,13 +434,13 @@ static int tee_fp_resume(struct device *dev)
 
 	mutex_lock(&fp->lock);
 	if (fp->suspended_wakeup) {
-		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+		ret = tee_fp_bus_on(fp);
 		if (!ret) {
 			disable_irq_wake(fp->irq);
 			fp->suspended_wakeup = false;
 		}
 	} else if (fp->suspended_powered) {
-		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+		ret = tee_fp_bus_on(fp);
 		if (!ret) {
 			enable_irq(fp->irq);
 			fp->suspended_powered = false;
