@@ -35,6 +35,11 @@ properties:
     description: Clock of the SPI controller the secure world drives the
       sensor through, kept on while the sensor is in use.
 
+  interconnects:
+    maxItems: 1
+    description: Path that keeps the block of that SPI controller running,
+      asked for while the sensor is in use.
+
   pinctrl-0: true
   pinctrl-names:
     const: default
