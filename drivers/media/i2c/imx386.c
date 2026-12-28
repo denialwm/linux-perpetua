@@ -776,6 +776,7 @@ static int imx386_enum_frame_size(struct v4l2_subdev *sd,
 }
 
 static int imx386_set_fmt(struct v4l2_subdev *sd,
+			  const struct v4l2_subdev_client_info *ci,
 			  struct v4l2_subdev_state *state,
 			  struct v4l2_subdev_format *sdf)
 {
@@ -801,6 +802,7 @@ static int imx386_set_fmt(struct v4l2_subdev *sd,
 }
 
 static int imx386_get_selection(struct v4l2_subdev *sd,
+				const struct v4l2_subdev_client_info *ci,
 				struct v4l2_subdev_state *state,
 				struct v4l2_subdev_selection *sel)
 {
