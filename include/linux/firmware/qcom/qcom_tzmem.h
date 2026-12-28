@@ -64,7 +64,7 @@ phys_addr_t qcom_tzmem_to_phys(void *ptr);
 
 #if IS_ENABLED(CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE)
 int qcom_tzmem_shm_bridge_create(phys_addr_t paddr, size_t size, u64 *handle);
-void qcom_tzmem_shm_bridge_delete(u64 handle);
+int qcom_tzmem_shm_bridge_delete(u64 handle);
 #else
 static inline int qcom_tzmem_shm_bridge_create(phys_addr_t paddr,
 					       size_t size, u64 *handle)
@@ -72,8 +72,9 @@ static inline int qcom_tzmem_shm_bridge_create(phys_addr_t paddr,
 	return 0;
 }
 
-static inline void qcom_tzmem_shm_bridge_delete(u64 handle)
+static inline int qcom_tzmem_shm_bridge_delete(u64 handle)
 {
+	return 0;
 }
 #endif
 
