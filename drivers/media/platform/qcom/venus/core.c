@@ -1351,9 +1351,11 @@ static const struct venus_resources sm7250_res = {
 	.clks = { "core", "iface", "bus" },
 	.clks_num = 3,
 	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	/* The CVP core (MVS1), which runs the encoder's pre-processing */
+	.vcodec1_clks = { "vcodec1_core", "vcodec1_bus" },
 	.vcodec_clks_num = 2,
-	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
-	.vcodec_pmdomains_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
+	.vcodec_pmdomains_num = 3,
 	.opp_pmdomain = (const char *[]) { "cx" },
 	.opp_pmdomain_num = 1,
 	.vcodec_num = 1,
