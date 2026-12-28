@@ -24,11 +24,14 @@
 
 #include <linux/arm-smccc.h>
 #include <linux/array_size.h>
+#include <linux/atomic.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/cpu_pm.h>
 #include <linux/cpuidle.h>
 #include <linux/cpumask.h>
 #include <linux/device.h>
+#include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
@@ -38,9 +41,12 @@
 #include <linux/percpu.h>
 #include <linux/platform_device.h>
 #include <linux/pm_qos.h>
+#include <linux/psci.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/string.h>
+#include <linux/workqueue.h>
 
+#include <asm/cpuidle.h>
 #include <uapi/linux/psci.h>
 
 #define MTK_LPM_SMC_MAGIC			0xDA000000UL
@@ -51,6 +57,7 @@
 /* LPM SMC action flags */
 #define MTK_LPM_SMC_ACT_SET			BIT(0)
 #define MTK_LPM_SMC_ACT_CLR			BIT(1)
+#define MTK_LPM_SMC_ACT_GET			BIT(2)
 #define MTK_LPM_SMC_ACT_PUSH			BIT(3)
 #define MTK_LPM_SMC_ACT_SUBMIT			BIT(5)
 
@@ -61,6 +68,7 @@
 #define MTK_LPM_USER_CPU_PM_LP			3
 
 /* CPU_PM SMC IDs */
+#define MTK_LPM_CPU_PM_MCUSYS_STATUS		0
 #define MTK_LPM_CPU_PM_IRQ_REMAIN_ALLOC		2
 #define MTK_LPM_CPU_PM_IRQ_REMAIN_ADD		3
 #define MTK_LPM_CPU_PM_IRQ_REMAIN_SUBMIT	4
@@ -71,15 +79,28 @@
 #define MTK_LPM_SPM_DBG_DOE_RC			18
 
 /* SPM SMC IDs */
+#define MTK_LPM_SPM_FW_TYPE			3
 #define MTK_LPM_SPM_SET_PENDING_IRQ_INIT	5
 
 /* CPU_PM_LP SMC IDs */
+#define MTK_LPM_CPU_PM_LP_CPC_COMMAND		0
 #define MTK_LPM_CPU_PM_LP_IRQS_REMAIN_ALLOC	1
 #define MTK_LPM_CPU_PM_LP_IRQS_REMAIN_CTRL	2
 #define MTK_LPM_CPU_PM_LP_IRQS_REMAIN_IRQ	3
 #define MTK_LPM_CPU_PM_LP_IRQS_REMAIN_WAKE_CAT	4
 #define MTK_LPM_CPU_PM_LP_IRQS_REMAIN_WAKE_SRC	5
 #define MTK_LPM_CPU_PM_LP_SUSPEND_SRC		6
+
+/* CPC configuration sub-commands */
+#define MTK_LPM_CPC_EVENT_CONFIG		2
+#define MTK_LPM_CPC_CONFIG_TIME_SYNC		2
+
+/* CPU PM sysram debug offsets (lpm_dbg_syssram_v1) */
+#define MTK_LPM_SYSRAM_CPUSYS_CNT		0x1e8
+#define MTK_LPM_SYSRAM_CPU_ONLINE		0x1f8
+
+/* Consecutive rejections with zero successes before disabling a state */
+#define MTK_LPM_MAX_REJECT_STREAK		8U
 
 /* PSCI extended state-ID fields used by MediaTek TF-A */
 #define MTK_PSCI_AFFINITY_MASK			GENMASK(25, 24)
@@ -114,18 +135,25 @@ struct mtk_lpm_soc_data {
 	size_t num_irq_remain;
 };
 
-typedef int (*mtk_lpm_s2idle_fn_t)(struct cpuidle_device *dev,
-				   struct cpuidle_driver *drv, int idx);
-
 struct mtk_lpm_cpu_state {
-	mtk_lpm_s2idle_fn_t orig_s2idle[CPUIDLE_STATE_MAX];
+	u32 state_param[CPUIDLE_STATE_MAX];
 	u8 state_depth[CPUIDLE_STATE_MAX];
+	u16 reject_streak[CPUIDLE_STATE_MAX];
+	int reject_err[CPUIDLE_STATE_MAX];
+	bool reject_from_cpu_pm[CPUIDLE_STATE_MAX];
+	bool succeeded[CPUIDLE_STATE_MAX];
+	bool tripped[CPUIDLE_STATE_MAX];
+	atomic_t trip_pending[CPUIDLE_STATE_MAX];
 	bool bound;
 };
 
 struct mtk_lpm {
 	struct device *dev;
+	void __iomem *sysram;
+	resource_size_t sysram_size;
 	struct pm_qos_request s2idle_qos_req;
+	struct work_struct reject_work;
+	unsigned int active_depth;
 	bool s2idle_qos_active;
 	bool psci_unlocked;
 };
@@ -138,41 +166,141 @@ static struct mtk_lpm *mtk_lpm_active;
  * Default to cpu-off (depth 1) so first hardware bring-up verifies TF-A's
  * PSCI unlock safely before stepping up to cluster-off (2), mcusys-off (3),
  * system deep idle (4), and s2idle (5) at runtime or via kernel cmdline.
+ * A per-CPU circuit breaker disables any state that repeatedly fails with
+ * zero successes, preventing rejected-SMC spin loops.
  */
 static unsigned int mtk_lpm_max_depth = MTK_LPM_DEPTH_CPU;
 
-static __cpuidle long mtk_lpm_smc(u8 user, u16 id, unsigned long a2,
-				  unsigned long a3, unsigned long a4)
+static __cpuidle unsigned long mtk_lpm_smc(u8 user, u16 id, unsigned long a2,
+					   unsigned long a3, unsigned long a4)
 {
 	struct arm_smccc_res res;
 
 	arm_smccc_smc(MTK_SIP_MTK_LPM_CONTROL, MTK_LPM_SMC_UID(user, id),
 		      a2, a3, a4, 0, 0, 0, &res);
 
-	return (long)res.a0;
+	return res.a0;
+}
+
+static bool mtk_lpm_smc_failed(unsigned long ret)
+{
+	return (long)ret < 0 || (s32)ret < 0;
+}
+
+static __cpuidle void mtk_lpm_wfi_fallback(void)
+{
+	ct_cpuidle_enter();
+	cpu_do_idle();
+	ct_cpuidle_exit();
+}
+
+static __cpuidle int mtk_lpm_enter_idle(struct cpuidle_device *dev,
+					struct cpuidle_driver *drv, int idx)
+{
+	struct mtk_lpm_cpu_state *cs = this_cpu_ptr(&mtk_lpm_cpu_states);
+	struct mtk_lpm *lpm = READ_ONCE(mtk_lpm_active);
+	bool from_cpu_pm = false;
+	int ret;
+
+	if (unlikely(idx <= 0 || idx >= CPUIDLE_STATE_MAX))
+		return -1;
+
+	/*
+	 * Never invoke the suspend-only s2idle state from runtime idle, and
+	 * stop hitting TF-A as soon as this state's rejection breaker trips.
+	 */
+	if (unlikely(cs->state_depth[idx] == MTK_LPM_DEPTH_S2IDLE ||
+		     READ_ONCE(cs->tripped[idx]))) {
+		mtk_lpm_wfi_fallback();
+		return 0;
+	}
+
+	ret = cpu_pm_enter();
+	if (unlikely(ret)) {
+		from_cpu_pm = true;
+	} else {
+		ret = psci_cpu_suspend_enter(cs->state_param[idx]);
+		cpu_pm_exit();
+	}
+
+	if (unlikely(ret)) {
+		if (!cs->succeeded[idx] &&
+		    ++cs->reject_streak[idx] >= MTK_LPM_MAX_REJECT_STREAK) {
+			cs->reject_err[idx] = ret;
+			cs->reject_from_cpu_pm[idx] = from_cpu_pm;
+			WRITE_ONCE(cs->tripped[idx], true);
+			atomic_set(&cs->trip_pending[idx], 1);
+			if (lpm)
+				schedule_work(&lpm->reject_work);
+			mtk_lpm_wfi_fallback();
+		}
+		return -1;
+	}
+
+	cs->reject_streak[idx] = 0;
+	cs->succeeded[idx] = true;
+	return idx;
 }
 
 static __cpuidle int mtk_lpm_enter_s2idle(struct cpuidle_device *dev,
 					  struct cpuidle_driver *drv, int idx)
 {
 	struct mtk_lpm_cpu_state *cs = this_cpu_ptr(&mtk_lpm_cpu_states);
-	mtk_lpm_s2idle_fn_t orig;
-	int ret;
+	struct mtk_lpm *lpm = READ_ONCE(mtk_lpm_active);
+	int target = 0, j, ret;
 
-	if (unlikely(idx <= 0 || idx >= CPUIDLE_STATE_MAX))
-		return -EINVAL;
+	if (unlikely(idx <= 0 || idx >= CPUIDLE_STATE_MAX)) {
+		mtk_lpm_wfi_fallback();
+		return idx;
+	}
 
-	orig = cs->orig_s2idle[idx];
-	if (unlikely(!orig))
-		return -EBUSY;
+	if (lpm && READ_ONCE(lpm->psci_unlocked)) {
+		unsigned int depth = READ_ONCE(lpm->active_depth);
 
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP, MTK_LPM_CPU_PM_LP_SUSPEND_SRC,
-		    MTK_LPM_SMC_ACT_SET, smp_processor_id(), 0);
-	ret = orig(dev, drv, idx);
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP, MTK_LPM_CPU_PM_LP_SUSPEND_SRC,
-		    MTK_LPM_SMC_ACT_CLR, smp_processor_id(), 0);
+		for (j = idx; j >= 1; j--) {
+			if (cs->state_depth[j] > depth)
+				continue;
+			if (READ_ONCE(cs->tripped[j]))
+				continue;
+			if (cs->state_depth[j] != MTK_LPM_DEPTH_S2IDLE &&
+			    dev->states_usage[j].disable)
+				continue;
+			target = j;
+			break;
+		}
+	}
 
-	return ret;
+	if (target > 0) {
+		bool is_s2idle = cs->state_depth[target] == MTK_LPM_DEPTH_S2IDLE;
+
+		if (is_s2idle)
+			mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP,
+				    MTK_LPM_CPU_PM_LP_SUSPEND_SRC,
+				    MTK_LPM_SMC_ACT_SET,
+				    smp_processor_id(), 0);
+
+		ret = cpu_pm_enter();
+		if (!ret) {
+			ret = psci_cpu_suspend_enter(cs->state_param[target]);
+			cpu_pm_exit();
+		}
+
+		if (is_s2idle)
+			mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP,
+				    MTK_LPM_CPU_PM_LP_SUSPEND_SRC,
+				    MTK_LPM_SMC_ACT_CLR,
+				    smp_processor_id(), 0);
+
+		if (!ret)
+			return idx;
+	}
+
+	/*
+	 * Always wait for an interrupt in WFI if PSCI is disabled or rejected
+	 * so s2idle never spins tick_freeze()/tick_unfreeze() in a tight loop.
+	 */
+	mtk_lpm_wfi_fallback();
+	return idx;
 }
 
 static irqreturn_t mtk_lpm_spm_irq(int irq, void *data)
@@ -200,17 +328,24 @@ static u8 mtk_lpm_psci_state_depth(u32 psci_param)
 	return MTK_LPM_DEPTH_CPU;
 }
 
-static void mtk_lpm_register_irq_remain(const struct mtk_lpm_soc_data *soc)
+static void mtk_lpm_register_irq_remain(struct device *dev,
+					const struct mtk_lpm_soc_data *soc)
 {
+	unsigned long ret_pm, ret_lp;
 	size_t i;
 
 	if (!soc->num_irq_remain)
 		return;
 
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM, MTK_LPM_CPU_PM_IRQ_REMAIN_ALLOC,
-		    soc->num_irq_remain, 0, 0);
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP, MTK_LPM_CPU_PM_LP_IRQS_REMAIN_ALLOC,
-		    MTK_LPM_SMC_ACT_SET, soc->num_irq_remain, 0);
+	ret_pm = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+			     MTK_LPM_CPU_PM_IRQ_REMAIN_ALLOC,
+			     soc->num_irq_remain, 0, 0);
+	ret_lp = mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP,
+			     MTK_LPM_CPU_PM_LP_IRQS_REMAIN_ALLOC,
+			     MTK_LPM_SMC_ACT_SET, soc->num_irq_remain, 0);
+	if (mtk_lpm_smc_failed(ret_pm) || mtk_lpm_smc_failed(ret_lp))
+		dev_warn(dev, "irq-remain alloc returned pm=%#lx lp=%#lx\n",
+			 ret_pm, ret_lp);
 
 	for (i = 0; i < soc->num_irq_remain; i++) {
 		const struct mtk_lpm_irq_remain *ent = &soc->irq_remain[i];
@@ -232,10 +367,14 @@ static void mtk_lpm_register_irq_remain(const struct mtk_lpm_soc_data *soc)
 			    MTK_LPM_SMC_ACT_PUSH, 0, 0);
 	}
 
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM, MTK_LPM_CPU_PM_IRQ_REMAIN_SUBMIT,
-		    0, 0, 0);
-	mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP, MTK_LPM_CPU_PM_LP_IRQS_REMAIN_CTRL,
-		    MTK_LPM_SMC_ACT_SUBMIT, 0, 0);
+	ret_pm = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+			     MTK_LPM_CPU_PM_IRQ_REMAIN_SUBMIT, 0, 0, 0);
+	ret_lp = mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP,
+			     MTK_LPM_CPU_PM_LP_IRQS_REMAIN_CTRL,
+			     MTK_LPM_SMC_ACT_SUBMIT, 0, 0);
+	if (mtk_lpm_smc_failed(ret_pm) || mtk_lpm_smc_failed(ret_lp))
+		dev_warn(dev, "irq-remain submit returned pm=%#lx lp=%#lx\n",
+			 ret_pm, ret_lp);
 }
 
 static void mtk_lpm_init_spm_constraints(const struct mtk_lpm_soc_data *soc)
@@ -256,13 +395,80 @@ static void mtk_lpm_init_spm_constraints(const struct mtk_lpm_soc_data *soc)
 	}
 }
 
+static void mtk_lpm_reject_work(struct work_struct *work)
+{
+	struct mtk_lpm *lpm = container_of(work, struct mtk_lpm, reject_work);
+	bool disabled_any = false;
+	unsigned int cpu;
+
+	mutex_lock(&mtk_lpm_lock);
+
+	for_each_possible_cpu(cpu) {
+		struct mtk_lpm_cpu_state *cs = per_cpu_ptr(&mtk_lpm_cpu_states, cpu);
+		struct cpuidle_device *dev = per_cpu(cpuidle_devices, cpu);
+		struct cpuidle_driver *drv;
+		int idx;
+
+		if (!cs->bound || !dev)
+			continue;
+
+		drv = cpuidle_get_cpu_driver(dev);
+		if (!drv)
+			continue;
+
+		for (idx = 1; idx < drv->state_count && idx < CPUIDLE_STATE_MAX; idx++) {
+			unsigned long val_get;
+			u32 online = 0, cpusys = 0;
+
+			if (!atomic_xchg(&cs->trip_pending[idx], 0))
+				continue;
+
+			if (cs->state_depth[idx] != MTK_LPM_DEPTH_S2IDLE) {
+				cpuidle_driver_state_disabled(drv, idx, true);
+				disabled_any = true;
+			}
+
+			val_get = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+					      MTK_LPM_CPU_PM_VALIDATE_PWR_STATE,
+					      MTK_LPM_SMC_ACT_GET, 0, 0);
+			if (lpm->sysram &&
+			    lpm->sysram_size >= MTK_LPM_SYSRAM_CPU_ONLINE + 4) {
+				cpusys = readl(lpm->sysram +
+					       MTK_LPM_SYSRAM_CPUSYS_CNT);
+				online = readl(lpm->sysram +
+					       MTK_LPM_SYSRAM_CPU_ONLINE);
+			}
+
+			dev_warn(lpm->dev,
+				 "cpu%u state%d (%s, param=%#x) rejected %u times (ret=%d, src=%s, valid=%d, validate=%#lx, online=%#x, cpusys=%#x); disabled\n",
+				 cpu, idx, drv->states[idx].name,
+				 cs->state_param[idx], cs->reject_streak[idx],
+				 cs->reject_err[idx],
+				 cs->reject_from_cpu_pm[idx] ? "cpu_pm" : "psci",
+				 psci_power_state_is_valid(cs->state_param[idx]),
+				 val_get, online, cpusys);
+		}
+	}
+
+	if (disabled_any) {
+		cpuidle_pause_and_lock();
+		cpuidle_resume_and_unlock();
+	}
+
+	mutex_unlock(&mtk_lpm_lock);
+}
+
 static int mtk_lpm_apply_depth_locked(struct mtk_lpm *lpm, unsigned int depth)
 {
 	unsigned int cpu;
 	int idx;
 
 	if (depth >= MTK_LPM_DEPTH_CPU && !lpm->psci_unlocked) {
-		long smc_ret;
+		unsigned long val_before, smc_ret, val_after, spm_fw, mcusys_sta;
+
+		val_before = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+					 MTK_LPM_CPU_PM_VALIDATE_PWR_STATE,
+					 MTK_LPM_SMC_ACT_GET, 0, 0);
 
 		cpuidle_pause_and_lock();
 		smc_ret = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
@@ -270,18 +476,45 @@ static int mtk_lpm_apply_depth_locked(struct mtk_lpm *lpm, unsigned int depth)
 				      MTK_LPM_SMC_ACT_SET, PSCI_RET_SUCCESS, 0);
 		cpuidle_resume_and_unlock();
 
-		if (smc_ret < 0) {
+		val_after = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+					MTK_LPM_CPU_PM_VALIDATE_PWR_STATE,
+					MTK_LPM_SMC_ACT_GET, 0, 0);
+		spm_fw = mtk_lpm_smc(MTK_LPM_USER_SPM, MTK_LPM_SPM_FW_TYPE,
+				     MTK_LPM_SMC_ACT_GET, 0, 0);
+		mcusys_sta = mtk_lpm_smc(MTK_LPM_USER_CPU_PM,
+					 MTK_LPM_CPU_PM_MCUSYS_STATUS,
+					 MTK_LPM_SMC_ACT_GET, 0, 0);
+
+		dev_info(lpm->dev,
+			 "TF-A unlock: validate %#lx->%#lx (set=%#lx), spm_fw=%#lx, mcusys=%#lx\n",
+			 val_before, val_after, smc_ret, spm_fw, mcusys_sta);
+
+		if (mtk_lpm_smc_failed(smc_ret) || smc_ret) {
 			dev_err(lpm->dev,
-				"TF-A rejected PSCI power-state unlock: %ld\n",
-				smc_ret);
+				"TF-A rejected PSCI power-state unlock: %#lx (s32=%d)\n",
+				smc_ret, (s32)smc_ret);
 			return -EOPNOTSUPP;
 		}
 
-		lpm->psci_unlocked = true;
-		dev_info(lpm->dev,
-			 "unlocked PSCI CPU_SUSPEND validation (smc=%ld)\n",
-			 smc_ret);
+		WRITE_ONCE(lpm->psci_unlocked, true);
 	}
+
+	/* Reset rejection breakers and update active depth while CPUs are out of idle. */
+	cpuidle_pause_and_lock();
+	for_each_possible_cpu(cpu) {
+		struct mtk_lpm_cpu_state *cs = per_cpu_ptr(&mtk_lpm_cpu_states, cpu);
+
+		if (!cs->bound)
+			continue;
+
+		for (idx = 1; idx < CPUIDLE_STATE_MAX; idx++) {
+			cs->reject_streak[idx] = 0;
+			WRITE_ONCE(cs->tripped[idx], false);
+			atomic_set(&cs->trip_pending[idx], 0);
+		}
+	}
+	WRITE_ONCE(lpm->active_depth, depth);
+	cpuidle_resume_and_unlock();
 
 	for_each_possible_cpu(cpu) {
 		struct mtk_lpm_cpu_state *cs = per_cpu_ptr(&mtk_lpm_cpu_states, cpu);
@@ -296,8 +529,18 @@ static int mtk_lpm_apply_depth_locked(struct mtk_lpm *lpm, unsigned int depth)
 			continue;
 
 		for (idx = 1; idx < drv->state_count && idx < CPUIDLE_STATE_MAX; idx++) {
-			bool disable = !lpm->psci_unlocked ||
-				       cs->state_depth[idx] > depth;
+			bool disable;
+
+			/*
+			 * Keep the suspend-only s2idle state enabled so s2idle
+			 * always enters mtk_lpm_enter_s2idle() with the tick
+			 * frozen (falling back to WFI when depth < 5).
+			 */
+			if (cs->state_depth[idx] == MTK_LPM_DEPTH_S2IDLE)
+				disable = false;
+			else
+				disable = !lpm->psci_unlocked ||
+					  cs->state_depth[idx] > depth;
 
 			cpuidle_driver_state_disabled(drv, idx, disable);
 		}
@@ -350,15 +593,18 @@ static int mtk_lpm_setup_cpuidle(struct mtk_lpm *lpm)
 
 			if (!of_property_read_u32(state_np,
 						  "arm,psci-suspend-param",
-						  &param))
+						  &param)) {
+				cs->state_param[state_idx] = param;
 				cs->state_depth[state_idx] =
 					mtk_lpm_psci_state_depth(param);
-			else
+			} else {
+				cs->state_param[state_idx] = 0;
 				cs->state_depth[state_idx] = MTK_LPM_DEPTH_CPU;
+			}
 
 			of_node_put(state_np);
 
-			/* Keep every PSCI state disabled until TF-A is unlocked. */
+			/* Keep every PSCI state disabled until callbacks are bound. */
 			cpuidle_driver_state_disabled(drv, state_idx, true);
 
 			if (cs->state_depth[state_idx] == MTK_LPM_DEPTH_S2IDLE &&
@@ -382,12 +628,26 @@ static int mtk_lpm_setup_cpuidle(struct mtk_lpm *lpm)
 	}
 
 	if (!bound_cpus) {
+		struct device_node *idle_np;
+
+		idle_np = of_find_compatible_node(NULL, NULL, "arm,idle-state");
+		if (idle_np) {
+			of_node_put(idle_np);
+			return -EPROBE_DEFER;
+		}
 		dev_warn(lpm->dev,
 			 "psci_idle driver not registered; skipping PSCI unlock\n");
 		return -ENODEV;
 	}
 
+	if (s2idle_barrier_us) {
+		cpu_latency_qos_add_request(&lpm->s2idle_qos_req,
+					    s2idle_barrier_us);
+		lpm->s2idle_qos_active = true;
+	}
+
 	cpuidle_pause_and_lock();
+	WRITE_ONCE(mtk_lpm_active, lpm);
 	for_each_possible_cpu(cpu) {
 		struct mtk_lpm_cpu_state *cs = per_cpu_ptr(&mtk_lpm_cpu_states, cpu);
 		struct cpuidle_device *dev = per_cpu(cpuidle_devices, cpu);
@@ -402,20 +662,12 @@ static int mtk_lpm_setup_cpuidle(struct mtk_lpm *lpm)
 			continue;
 
 		for (idx = 1; idx < drv->state_count && idx < CPUIDLE_STATE_MAX; idx++) {
-			if (!drv->states[idx].enter_s2idle)
-				continue;
-
-			cs->orig_s2idle[idx] = drv->states[idx].enter_s2idle;
-			drv->states[idx].enter_s2idle = mtk_lpm_enter_s2idle;
+			drv->states[idx].enter = mtk_lpm_enter_idle;
+			if (drv->states[idx].enter_s2idle)
+				drv->states[idx].enter_s2idle = mtk_lpm_enter_s2idle;
 		}
 	}
 	cpuidle_resume_and_unlock();
-
-	if (s2idle_barrier_us) {
-		cpu_latency_qos_add_request(&lpm->s2idle_qos_req,
-					    s2idle_barrier_us);
-		lpm->s2idle_qos_active = true;
-	}
 
 	return 0;
 }
@@ -451,33 +703,76 @@ module_param_cb(max_depth, &mtk_lpm_max_depth_ops, &mtk_lpm_max_depth, 0644);
 MODULE_PARM_DESC(max_depth,
 		 "Maximum enabled PSCI idle depth: 0=WFI, 1=cpu-off, 2=cluster-off, 3=mcusys-off, 4=system, 5=s2idle");
 
+static int mtk_lpm_check_psci_idle(struct device *dev)
+{
+	struct device_node *idle_np;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct cpuidle_device *cdev = per_cpu(cpuidle_devices, cpu);
+		struct cpuidle_driver *drv;
+
+		if (!cdev)
+			continue;
+
+		drv = cpuidle_get_cpu_driver(cdev);
+		if (drv && drv->name && !strcmp(drv->name, "psci_idle") &&
+		    drv->state_count > 1)
+			return 0;
+	}
+
+	idle_np = of_find_compatible_node(NULL, NULL, "arm,idle-state");
+	if (idle_np) {
+		of_node_put(idle_np);
+		return -EPROBE_DEFER;
+	}
+
+	dev_warn(dev, "psci_idle driver not registered; skipping PSCI unlock\n");
+	return -ENODEV;
+}
+
 static int mtk_lpm_probe(struct platform_device *pdev)
 {
 	const struct mtk_lpm_soc_data *soc;
 	struct device *dev = &pdev->dev;
+	struct arm_smccc_res psci_res;
 	struct resource *res;
 	void __iomem *sysram;
 	struct irq_data *irq_d;
 	struct mtk_lpm *lpm;
-	int spm_irq, ret;
-	long smc_ret;
+	unsigned long spm_irq_ret, cpc_sync_ret;
+	u32 hdr0 = 0, hdr1 = 0;
+	int spm_irq, migrate_type, ret;
+	bool spm_irq_wake = false;
 
 	soc = of_device_get_match_data(dev);
 	if (!soc)
 		return -EINVAL;
 
+	ret = mtk_lpm_check_psci_idle(dev);
+	if (ret)
+		return ret;
+
 	lpm = devm_kzalloc(dev, sizeof(*lpm), GFP_KERNEL);
 	if (!lpm)
 		return -ENOMEM;
 	lpm->dev = dev;
+	INIT_WORK(&lpm->reject_work, mtk_lpm_reject_work);
 
 	sysram = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(sysram))
 		return PTR_ERR(sysram);
+	lpm->sysram = sysram;
+	lpm->sysram_size = resource_size(res);
 
-	if (resource_size(res) > soc->sysram_info_offset) {
+	if (lpm->sysram_size >= 8) {
+		hdr0 = readl(sysram);
+		hdr1 = readl(sysram + 4);
+	}
+
+	if (lpm->sysram_size > soc->sysram_info_offset) {
 		memset_io(sysram + soc->sysram_info_offset, 0,
-			  resource_size(res) - soc->sysram_info_offset);
+			  lpm->sysram_size - soc->sysram_info_offset);
 	}
 
 	spm_irq = platform_get_irq(pdev, 0);
@@ -492,32 +787,63 @@ static int mtk_lpm_probe(struct platform_device *pdev)
 	ret = enable_irq_wake(spm_irq);
 	if (ret)
 		dev_warn(dev, "failed to enable SPM IRQ wake: %d\n", ret);
+	else
+		spm_irq_wake = true;
 
 	irq_d = irq_get_irq_data(spm_irq);
-	if (!irq_d)
+	if (!irq_d) {
+		if (spm_irq_wake)
+			disable_irq_wake(spm_irq);
 		return -EINVAL;
+	}
 
-	smc_ret = mtk_lpm_smc(MTK_LPM_USER_SPM, MTK_LPM_SPM_SET_PENDING_IRQ_INIT,
-			      MTK_LPM_SMC_ACT_SET, irqd_to_hwirq(irq_d), 0);
-	if (smc_ret < 0)
-		dev_warn(dev, "TF-A rejected SPM pending IRQ %lu: %ld\n",
-			 irqd_to_hwirq(irq_d), smc_ret);
+	spm_irq_ret = mtk_lpm_smc(MTK_LPM_USER_SPM,
+				  MTK_LPM_SPM_SET_PENDING_IRQ_INIT,
+				  MTK_LPM_SMC_ACT_SET,
+				  irqd_to_hwirq(irq_d), 0);
+	if (mtk_lpm_smc_failed(spm_irq_ret) || spm_irq_ret)
+		dev_warn(dev, "TF-A rejected SPM pending IRQ %lu: %#lx\n",
+			 irqd_to_hwirq(irq_d), spm_irq_ret);
 
-	mtk_lpm_register_irq_remain(soc);
+	mtk_lpm_register_irq_remain(dev, soc);
 	mtk_lpm_init_spm_constraints(soc);
+
+	cpc_sync_ret = mtk_lpm_smc(MTK_LPM_USER_CPU_PM_LP,
+				   MTK_LPM_CPU_PM_LP_CPC_COMMAND,
+				   MTK_LPM_CPC_EVENT_CONFIG,
+				   MTK_LPM_CPC_CONFIG_TIME_SYNC, 0);
+
+	arm_smccc_smc(PSCI_1_0_FN_PSCI_FEATURES, PSCI_0_2_FN64_CPU_SUSPEND,
+		      0, 0, 0, 0, 0, 0, &psci_res);
+	migrate_type = psci_ops.migrate_info_type ?
+		       psci_ops.migrate_info_type() : -1;
+
+	dev_info(dev,
+		 "init: sysram=%#x/%#x, spm_irq=%lu(ret=%#lx), cpc_sync=%#lx, psci_feat=%#lx, migrate=%d, tos_cpu0=%d\n",
+		 hdr0, hdr1, irqd_to_hwirq(irq_d), spm_irq_ret, cpc_sync_ret,
+		 psci_res.a0, migrate_type, psci_tos_resident_on(0));
 
 	mutex_lock(&mtk_lpm_lock);
 	ret = mtk_lpm_setup_cpuidle(lpm);
 	if (!ret) {
-		ret = mtk_lpm_apply_depth_locked(lpm, mtk_lpm_max_depth);
-		if (!ret)
-			mtk_lpm_active = lpm;
+		if (mtk_lpm_apply_depth_locked(lpm, mtk_lpm_max_depth)) {
+			/*
+			 * Fall back cleanly to WFI runtime idle with frozen
+			 * tick during s2idle if TF-A refused PSCI unlock.
+			 */
+			mtk_lpm_max_depth = MTK_LPM_DEPTH_WFI;
+			mtk_lpm_apply_depth_locked(lpm, MTK_LPM_DEPTH_WFI);
+		}
 	}
 	mutex_unlock(&mtk_lpm_lock);
 
-	if (ret && lpm->s2idle_qos_active) {
-		cpu_latency_qos_remove_request(&lpm->s2idle_qos_req);
-		lpm->s2idle_qos_active = false;
+	if (ret) {
+		if (lpm->s2idle_qos_active) {
+			cpu_latency_qos_remove_request(&lpm->s2idle_qos_req);
+			lpm->s2idle_qos_active = false;
+		}
+		if (spm_irq_wake)
+			disable_irq_wake(spm_irq);
 	}
 
 	return ret;
@@ -571,4 +897,13 @@ static struct platform_driver mtk_lpm_driver = {
 		.suppress_bind_attrs = true,
 	},
 };
-builtin_platform_driver(mtk_lpm_driver);
+
+/*
+ * Register right after cpuidle-psci (subsys_initcall) and before timer-mediatek
+ * (device_initcall) so PSCI states are gated before the broadcast timer probes.
+ */
+static int __init mtk_lpm_init(void)
+{
+	return platform_driver_register(&mtk_lpm_driver);
+}
+subsys_initcall_sync(mtk_lpm_init);
