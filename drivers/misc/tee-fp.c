@@ -20,8 +20,10 @@
 #include <linux/fs.h>
 #include <linux/tee_fp.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hrtimer.h>
 #include <linux/interrupt.h>
 #include <linux/kref.h>
+#include <linux/ktime.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -31,8 +33,12 @@
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+
+#define TEE_FP_RESET_MIN_INTERVAL_NS	(10ULL * NSEC_PER_MSEC)
 
 struct tee_fp_data {
 	unsigned int settle_us;
@@ -56,6 +62,7 @@ struct tee_fp {
 	wait_queue_head_t wait;
 	atomic_t sequence;
 	u32 seen, reset_sequence;
+	u64 last_reset_ns;
 	int irq;
 	bool opened, powered, removed, suspended_powered, suspended_wakeup;
 };
@@ -63,6 +70,26 @@ struct tee_fp {
 static void tee_fp_free(struct kref *ref)
 {
 	kfree(container_of(ref, struct tee_fp, ref));
+}
+
+static int tee_fp_wait_reset_interval(struct tee_fp *fp)
+{
+	u64 now = ktime_get_ns();
+	ktime_t deadline;
+
+	if (!fp->last_reset_ns || now < fp->last_reset_ns ||
+	    now - fp->last_reset_ns >= TEE_FP_RESET_MIN_INTERVAL_NS)
+		return 0;
+
+	deadline = ns_to_ktime(fp->last_reset_ns + TEE_FP_RESET_MIN_INTERVAL_NS);
+	for (;;) {
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (!schedule_hrtimeout_range(&deadline, 100 * NSEC_PER_USEC,
+					      HRTIMER_MODE_ABS))
+			return 0;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+	}
 }
 
 static void tee_fp_reset(struct tee_fp *fp)
@@ -75,6 +102,7 @@ static void tee_fp_reset(struct tee_fp *fp)
 	}
 	usleep_range(fp->settle_us, fp->settle_us + 1000);
 	fp->reset_sequence++;
+	fp->last_reset_ns = ktime_get_ns();
 }
 
 static int tee_fp_power_on(struct tee_fp *fp)
@@ -227,12 +255,15 @@ static long tee_fp_ioctl(struct file *file, unsigned int cmd,
 		ret = tee_fp_power_off(fp);
 		break;
 	case TEE_FP_IOC_RESET:
-		if (!fp->reset)
+		if (!fp->reset) {
 			ret = -EOPNOTSUPP;
-		else if (!fp->powered)
+		} else if (!fp->powered) {
 			ret = -EHOSTDOWN;
-		else
-			tee_fp_reset(fp);
+		} else {
+			ret = tee_fp_wait_reset_interval(fp);
+			if (!ret)
+				tee_fp_reset(fp);
+		}
 		break;
 	case TEE_FP_IOC_GET_STATE:
 		state = (struct tee_fp_state) {
