@@ -2308,18 +2308,9 @@ static int qcom_pcie_set_link_vote(struct qcom_pcie *pcie, u32 speed, u32 width)
 	return ret;
 }
 
-static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
+static int qcom_pcie_vote_from_status(struct qcom_pcie *pcie, u16 status)
 {
-	u32 offset, status, width, speed;
-	struct dw_pcie *pci = pcie->pci;
-
-	if (pci->pp.bridge->change_link_speed && pcie->reset_failed)
-		return -EIO;
-
-	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
-	if (!offset)
-		return -ENODEV;
-	status = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+	u32 width, speed;
 
 	if (status == 0xffff)
 		return -EIO;
@@ -2330,11 +2321,27 @@ static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
 	width = FIELD_GET(PCI_EXP_LNKSTA_NLW, status);
 
 	/* Also applies when restoring the operating point after CESTA. */
-	if (pci->pp.bridge->change_link_speed &&
+	if (pcie->pci->pp.bridge->change_link_speed &&
 	    ((status & PCI_EXP_LNKSTA_LT) || !speed || speed > 2 || !width || width > 2))
 		return -EAGAIN;
 
 	return qcom_pcie_set_link_vote(pcie, speed, width);
+}
+
+static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
+{
+	struct dw_pcie *pci = pcie->pci;
+	u16 offset, status;
+
+	if (pci->pp.bridge->change_link_speed && pcie->reset_failed)
+		return -EIO;
+
+	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	if (!offset)
+		return -ENODEV;
+	status = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+
+	return qcom_pcie_vote_from_status(pcie, status);
 }
 
 static int qcom_pcie_set_max_opp(struct device *dev)
@@ -3430,18 +3437,33 @@ static int qcom_cesta_step(struct qcom_pcie *pcie, enum crm_step step,
 	return ret;
 }
 
-static int qcom_cesta_wait_link(struct qcom_pcie *pcie)
+static int qcom_cesta_wait_link(struct qcom_pcie *pcie, u16 *lnksta)
 {
 	struct dw_pcie *pci = pcie->pci;
+	u16 mask = PCI_EXP_LNKSTA_DLLLA;
 	u16 status;
 	int ret;
 
+	/* For a link vote, wait for training to finish even if DLLLA is set. */
+	if (lnksta && pci->pp.bridge->change_link_speed) {
+		if (pcie->reset_failed)
+			return -EIO;
+		mask |= PCI_EXP_LNKSTA_LT;
+	}
+
 	ret = readw_poll_timeout_atomic(pci->dbi_base + pcie->cesta->lnksta, status,
-					status == 0xffff || (status & PCI_EXP_LNKSTA_DLLLA),
+					status == 0xffff ||
+					(status & mask) == PCI_EXP_LNKSTA_DLLLA,
 					10, 10000);
 	if (ret)
 		return ret;
-	return status == 0xffff ? -EIO : 0;
+	if (status == 0xffff)
+		return -EIO;
+
+	if (lnksta)
+		*lnksta = status;
+
+	return 0;
 }
 
 static int qcom_cesta_confirm(struct qcom_pcie *pcie)
@@ -3556,6 +3578,7 @@ static int qcom_cesta_reclaim(struct qcom_pcie *pcie, bool abort)
 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
 	struct qcom_cesta *cesta = pcie->cesta;
 	struct device *dev = pcie->pci->dev;
+	u16 status;
 	int ret;
 
 	if (cesta->opp_off) {
@@ -3617,10 +3640,10 @@ static int qcom_cesta_reclaim(struct qcom_pcie *pcie, bool abort)
 	if (ret)
 		goto fail;
 	cesta->routed = false;
-	ret = qcom_cesta_wait_link(pcie);
+	ret = qcom_cesta_wait_link(pcie, &status);
 	if (ret)
 		goto fail;
-	ret = qcom_pcie_icc_opp_update(pcie);
+	ret = qcom_pcie_vote_from_status(pcie, status);
 	if (ret)
 		goto fail;
 	ret = qcom_cesta_unblock(pcie);
@@ -3640,7 +3663,7 @@ static int qcom_cesta_suspend(struct qcom_pcie *pcie)
 	enum crm_stage stage;
 	int ret, err;
 
-	ret = qcom_cesta_wait_link(pcie);
+	ret = qcom_cesta_wait_link(pcie, NULL);
 	if (ret)
 		goto fail;
 	ret = qcom_cesta_notify(pcie, PHY_PCIE_CESTA_PREPARE);
