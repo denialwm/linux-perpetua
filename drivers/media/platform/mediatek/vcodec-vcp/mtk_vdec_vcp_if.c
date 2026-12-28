@@ -23,9 +23,11 @@
 #define MTK_VDEC_MAX_ALLOC_SIZE		(128U * 1024U * 1024U)
 #define MTK_VDEC_VCP_STR_LEN		256U
 
-static char vcp_property[MTK_VDEC_VCP_STR_LEN];
+static char vcp_property[MTK_VDEC_VCP_STR_LEN] =
+	"vendor.mtk.vdec.frame.layout.debug 1 vendor.mtk.vdec.frame.layout.mode 0";
 module_param_string(vcp_property, vcp_property, sizeof(vcp_property), 0644);
-MODULE_PARM_DESC(vcp_property, "Optional VCP VDEC property string");
+MODULE_PARM_DESC(vcp_property,
+		 "VCP VDEC property string (defaults to uncompressed MM21 layout)");
 
 static char vcp_log[MTK_VDEC_VCP_STR_LEN];
 module_param_string(vcp_log, vcp_log, sizeof(vcp_log), 0644);
@@ -41,6 +43,25 @@ MODULE_PARM_DESC(vcp_log, "Optional VCP VDEC log configuration string");
 #define MTK_VDEC_MISC_RDMA_CRC_REG	(103U * 4U)
 #define MTK_VDEC_SOC_GCON_MCORE_IRQ	(9U * 4U)
 #define MTK_VDEC_RACING_INFO_OFFSET	0x100U
+
+static int mtk_vdec_ipi_status_to_errno(s32 status)
+{
+	switch (status) {
+	case MTK_VDEC_IPI_OK:
+		return 0;
+	case MTK_VDEC_IPI_MAX_INST:
+		return -EBUSY;
+	case MTK_VDEC_IPI_ILSEQ:
+		return -EILSEQ;
+	case MTK_VDEC_IPI_INVALID_ID:
+		return -EINVAL;
+	case MTK_VDEC_IPI_DMA_FAIL:
+		return -ENOMEM;
+	case MTK_VDEC_IPI_FAIL:
+	default:
+		return -EINVAL;
+	}
+}
 
 static enum mtk_vdec_codec_id mtk_vdec_fourcc_to_codec_id(u32 fourcc)
 {
@@ -801,10 +822,16 @@ static int mtk_vdec_vcp_ipi_thread(void *arg)
 		if (msg->msg_id == VCU_IPIMSG_DEC_CHECK_CODEC_ID) {
 			enum mtk_vdec_codec_id cid =
 				mtk_vdec_fourcc_to_codec_id(ctx->q_data[MTK_VDEC_Q_SRC].fmt.fourcc);
+			bool match = cid != MTK_VDEC_CODEC_UNKNOWN &&
+				     msg->codec_id == cid &&
+				     msg->status == 0;
 
-			msg->status = (cid != MTK_VDEC_CODEC_UNKNOWN &&
-				       msg->codec_id == cid &&
-				       msg->status == 0) ? 0 : -1;
+			if (msg->codec_id >= 0 && msg->codec_id < 32)
+				inst->checked_codecs |= BIT(msg->codec_id);
+			if (match)
+				inst->codec_matched = true;
+
+			msg->status = match ? 0 : -1;
 			msg->msg_id = AP_IPIMSG_DEC_CHECK_CODEC_ID_DONE;
 			msg->ctx_id = ctx->id;
 			mtk_vdec_send_ack(dev, msg, sizeof(*msg));
@@ -920,7 +947,7 @@ static int mtk_vdec_vcp_ipi_thread(void *arg)
 			case VCU_IPIMSG_DEC_QUERY_CAP_DONE:
 			case VCU_IPIMSG_DEC_BACKUP_DONE:
 			case VCU_IPIMSG_DEC_RESUME_DONE:
-				inst->failure = msg->status;
+				inst->failure = mtk_vdec_ipi_status_to_errno(msg->status);
 				inst->signaled = true;
 				wake_up(&inst->wq);
 				break;
@@ -1217,8 +1244,12 @@ int mtk_vdec_vcp_if_init(struct mtk_vdec_vcp_ctx *ctx)
 
 	ret = mtk_vdec_vcp_ipi_send(inst, &msg, sizeof(msg), false);
 	if (ret || !inst->vsi) {
-		dev_err(dev->dev, "[%u] AP_IPIMSG_DEC_INIT failed: %d\n",
-			ctx->id, ret);
+		u32 fourcc = ctx->q_data[MTK_VDEC_Q_SRC].fmt.fourcc;
+
+		dev_err(dev->dev,
+			"[%u] AP_IPIMSG_DEC_INIT failed for %p4cc (cid=%u matched=%u probed=0x%x): %d\n",
+			ctx->id, &fourcc, mtk_vdec_fourcc_to_codec_id(fourcc),
+			inst->codec_matched, inst->checked_codecs, ret);
 		mutex_lock(&dev->ctx_mutex);
 		list_del_init(&ctx->list);
 		ctx->inst = NULL;

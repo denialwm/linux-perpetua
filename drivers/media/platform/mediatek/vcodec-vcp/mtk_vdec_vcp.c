@@ -1312,11 +1312,12 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct mtk_vdec_vcp_ctx *ctx = file_to_ctx(file);
 	struct mtk_vdec_vcp_q_data *q_data = mtk_vdec_get_q_data(ctx, f->type);
+	struct mtk_vdec_vcp_q_data prev_q = *q_data;
 	struct vb2_queue *vq = v4l2_m2m_get_vq(ctx->m2m_ctx, f->type);
 	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
 	const struct mtk_vdec_video_fmt *fmt;
-	u32 prev_fourcc = q_data->fmt.fourcc;
 	unsigned int i;
+	int ret;
 
 	if (vb2_is_busy(vq))
 		return -EBUSY;
@@ -1337,11 +1338,14 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		ctx->quantization = pix->quantization;
 		ctx->xfer_func = pix->xfer_func;
 		if (ctx->state != MTK_VDEC_STATE_FREE &&
-		    prev_fourcc != fmt->fourcc) {
+		    prev_q.fmt.fourcc != fmt->fourcc) {
 			mtk_vdec_vcp_if_deinit(ctx);
 			ctx->state = MTK_VDEC_STATE_FREE;
 		}
-		return mtk_vdec_ensure_inst(ctx);
+		ret = mtk_vdec_ensure_inst(ctx);
+		if (ret)
+			*q_data = prev_q;
+		return ret;
 	}
 
 	if (ctx->inst && ctx->inst->vsi)

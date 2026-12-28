@@ -113,6 +113,8 @@ struct mtk_vdec_vcp_inst {
 	struct mtk_vdec_vsi *vsi;
 	u64 vcu_inst_addr;
 	unsigned int vcp_gen;
+	u32 checked_codecs;
+	bool codec_matched;
 	bool abort;
 
 	wait_queue_head_t wq;
