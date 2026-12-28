@@ -965,7 +965,11 @@ static const struct cci_reg_sequence ovx9500_init[] = {
 	{ CCI_REG8(0x4825), 0x34 },
 	{ CCI_REG8(0x4826), 0x48 },
 	{ CCI_REG8(0x4837), 0x04 },
-	{ CCI_REG8(0x4840), 0x11 },
+	/*
+	 * Disable MIPI C-PHY Enhanced Packet Delimiter (EPD, bit 0; stock
+	 * sets 0x11) because qcom-camss CSID does not enable RX EPD mode.
+	 */
+	{ CCI_REG8(0x4840), 0x10 },
 	{ CCI_REG8(0x4853), 0x04 },
 	{ CCI_REG8(0x4860), 0x01 },
 	{ CCI_REG8(0x4861), 0xef },
