@@ -18,7 +18,6 @@ obj-$(CONFIG_USB_CDNS_SUPPORT)	+= cdns3/
 obj-$(CONFIG_USB_FOTG210)	+= fotg210/
 
 obj-$(CONFIG_USB_MON)		+= mon/
-obj-$(CONFIG_USB_MTU3)		+= mtu3/
 
 obj-$(CONFIG_USB_PCI)		+= host/
 obj-$(CONFIG_USB_EHCI_HCD)	+= host/
@@ -33,6 +32,10 @@ obj-$(CONFIG_USB_FSL_USB2)	+= host/
 obj-$(CONFIG_USB_FOTG210_HCD)	+= host/
 obj-$(CONFIG_USB_MAX3421_HCD)	+= host/
 obj-$(CONFIG_USB_XEN_HCD)	+= host/
+
+# Link mtu3 after host/ so built-in xhci-mtk registers before mtu3
+# populates its child xHCI device and queues default-mode role switches.
+obj-$(CONFIG_USB_MTU3)		+= mtu3/
 
 obj-$(CONFIG_USB_C67X00_HCD)	+= c67x00/
 

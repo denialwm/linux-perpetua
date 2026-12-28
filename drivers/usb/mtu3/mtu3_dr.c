@@ -67,15 +67,16 @@ static int ssusb_port0_switch(struct ssusb_mtk *ssusb,
 
 static void switch_port_to_host(struct ssusb_mtk *ssusb)
 {
-	u32 check_clk = 0;
+	u32 check_clk = SSUSB_XHCI_RST_B_STS;
 
 	dev_dbg(ssusb->dev, "%s\n", __func__);
 
+	mtu3_clrbits(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL1, SSUSB_IP_HOST_PDN);
 	ssusb_port0_switch(ssusb, USB2_PORT, true);
 
 	if (ssusb->otg_switch.is_u3_drd) {
 		ssusb_port0_switch(ssusb, USB3_PORT, true);
-		check_clk = SSUSB_U3_MAC_RST_B_STS;
+		check_clk |= SSUSB_U3_MAC_RST_B_STS;
 	}
 
 	ssusb_check_clocks(ssusb, check_clk);
