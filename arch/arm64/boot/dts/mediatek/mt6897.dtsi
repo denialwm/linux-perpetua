@@ -35,6 +35,9 @@
 			compatible = "arm,cortex-a510";
 			reg = <0x000>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off_l
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
 			#cooling-cells = <2>;
@@ -45,6 +48,9 @@
 			compatible = "arm,cortex-a510";
 			reg = <0x100>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off_l
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
 			#cooling-cells = <2>;
@@ -55,6 +61,9 @@
 			compatible = "arm,cortex-a510";
 			reg = <0x200>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off_l
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
 			#cooling-cells = <2>;
@@ -65,6 +74,9 @@
 			compatible = "arm,cortex-a510";
 			reg = <0x300>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l &mcusys_off_l
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
 			#cooling-cells = <2>;
@@ -75,6 +87,9 @@
 			compatible = "arm,cortex-a715";
 			reg = <0x400>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m &mcusys_off_m
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
 			#cooling-cells = <2>;
@@ -85,6 +100,9 @@
 			compatible = "arm,cortex-a715";
 			reg = <0x500>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m &mcusys_off_m
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
 			#cooling-cells = <2>;
@@ -95,6 +113,9 @@
 			compatible = "arm,cortex-a715";
 			reg = <0x600>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m &mcusys_off_m
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
 			#cooling-cells = <2>;
@@ -105,9 +126,148 @@
 			compatible = "arm,cortex-a715";
 			reg = <0x700>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_b &cluster_off_b &mcusys_off_b
+					   &system_mem &system_pll &system_bus
+					   &system_vcore &s2idle>;
 			performance-domains = <&performance 2>;
 			capacity-dmips-mhz = <1080>;
 			#cooling-cells = <2>;
+		};
+
+		/*
+		 * Stock MT6897 PSCI idle states in platform-coordinated mode.
+		 * Their local timers stop; systimer@1cc10000 is the broadcast
+		 * device. TF-A rejects PSCI CPU_SUSPEND until mtk-lpm unlocks
+		 * power-state validation.
+		 */
+		idle-states {
+			entry-method = "psci";
+
+			cpu_off_l: cpu-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <126>;
+				exit-latency-us = <251>;
+				min-residency-us = <5700>;
+			};
+
+			cpu_off_m: cpu-off-m {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <77>;
+				exit-latency-us = <179>;
+				min-residency-us = <2520>;
+			};
+
+			cpu_off_b: cpu-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <52>;
+				exit-latency-us = <129>;
+				min-residency-us = <1890>;
+			};
+
+			cluster_off_l: cluster-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <143>;
+				exit-latency-us = <420>;
+				min-residency-us = <5700>;
+			};
+
+			cluster_off_m: cluster-off-m {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <82>;
+				exit-latency-us = <253>;
+				min-residency-us = <3020>;
+			};
+
+			cluster_off_b: cluster-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <46>;
+				exit-latency-us = <150>;
+				min-residency-us = <2460>;
+			};
+
+			mcusys_off_l: mcusys-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x02010007>;
+				local-timer-stop;
+				entry-latency-us = <697>;
+				exit-latency-us = <627>;
+				min-residency-us = <5700>;
+			};
+
+			mcusys_off_m: mcusys-off-m {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x02010007>;
+				local-timer-stop;
+				entry-latency-us = <563>;
+				exit-latency-us = <486>;
+				min-residency-us = <4100>;
+			};
+
+			mcusys_off_b: mcusys-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x02010007>;
+				local-timer-stop;
+				entry-latency-us = <524>;
+				exit-latency-us = <337>;
+				min-residency-us = <4570>;
+			};
+
+			system_mem: system-mem {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x0201000f>;
+				local-timer-stop;
+				entry-latency-us = <697>;
+				exit-latency-us = <886>;
+				min-residency-us = <5700>;
+			};
+
+			system_pll: system-pll {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x0201001f>;
+				local-timer-stop;
+				entry-latency-us = <697>;
+				exit-latency-us = <936>;
+				min-residency-us = <5700>;
+			};
+
+			system_bus: system-bus {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x0201007f>;
+				local-timer-stop;
+				entry-latency-us = <697>;
+				exit-latency-us = <2686>;
+				min-residency-us = <5700>;
+			};
+
+			system_vcore: system-vcore {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x020100ff>;
+				local-timer-stop;
+				entry-latency-us = <940>;
+				exit-latency-us = <3500>;
+				min-residency-us = <35200>;
+			};
+
+			s2idle: s2idle {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x020180ff>;
+				local-timer-stop;
+				entry-latency-us = <10000>;
+				exit-latency-us = <10000>;
+				min-residency-us = <0xffffffff>;
+			};
 		};
 
 		cpu-map {
@@ -215,6 +375,13 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		/* CPU PM sysram and SPM wake interrupt for TF-A LPM handshake. */
+		lpm: low-power-controller@11b000 {
+			compatible = "mediatek,mt6897-lpm";
+			reg = <0 0x0011b000 0 0x500>;
+			interrupts = <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH 0>;
+		};
 
 		/* Run by the MCUPM firmware, which publishes its tables here. */
 		performance: performance-controller@11bc10 {
