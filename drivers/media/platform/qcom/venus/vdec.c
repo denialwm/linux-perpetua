@@ -404,6 +404,10 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		inst->fmt_cap = fmt;
 		inst->output2_buf_size =
 			venus_helper_get_framesz(pixfmt_cap, orig_pixmp.width, orig_pixmp.height);
+		if (pixfmt_cap == V4L2_PIX_FMT_NV12)
+			inst->output2_buf_size =
+				venus_helper_get_nv12_framesz(inst, orig_pixmp.width,
+							      orig_pixmp.height);
 	}
 
 	return 0;
