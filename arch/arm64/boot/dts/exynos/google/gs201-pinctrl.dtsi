@@ -486,6 +486,12 @@
 		#interrupt-cells = <2>;
 	};
 
+	nfc_rst: nfc-rst-pins {
+		samsung,pins = "gph1-5";
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
 	pcie0_clkreq: pcie0-clkreq-pins {
 		samsung,pins = "gph0-1";
 		samsung,pin-function = <GS101_PIN_FUNC_2>;
