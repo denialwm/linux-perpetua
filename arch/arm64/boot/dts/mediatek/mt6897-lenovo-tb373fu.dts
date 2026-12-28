@@ -151,6 +151,7 @@
 		mediatek,speaker-codecs = <&aw88395_0>, <&aw88395_1>,
 					  <&aw88395_2>, <&aw88395_3>;
 		mediatek,pmic-codec = <&mt6368_codec>;
+		mediatek,dptx-codec = <&dp_tx>;
 	};
 
 	i2c-sensor {

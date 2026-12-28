@@ -518,6 +518,7 @@
 			power-domains = <&spm MT6897_POWER_DOMAIN_DP_TX>;
 			mode-switch;
 			orientation-switch;
+			#sound-dai-cells = <0>;
 			status = "disabled";
 		};
 
