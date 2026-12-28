@@ -809,6 +809,41 @@ bool dev_pm_genpd_get_hwmode(struct device *dev)
 EXPORT_SYMBOL_GPL(dev_pm_genpd_get_hwmode);
 
 /**
+ * dev_pm_genpd_check_hwmode_on() - Verify control mode and physical power
+ * @dev: Device attached to the domain
+ * @hwmode: Expected hardware (true) or software (false) control
+ *
+ * Check the device's cached mode and ask the provider to verify both the
+ * mode and power-on status in hardware. The caller must keep the device
+ * attached and prevent autonomous power-down for as long as it needs the
+ * domain on. This is a snapshot, not a power vote or a resume operation.
+ *
+ * Return: 0 on confirmation, -ENODEV without a domain, -EOPNOTSUPP without
+ * a provider check, -EIO on a mode mismatch or a provider error code.
+ */
+int dev_pm_genpd_check_hwmode_on(struct device *dev, bool hwmode)
+{
+	struct generic_pm_domain *genpd;
+	int ret;
+
+	genpd = dev_to_genpd_safe(dev);
+	if (!genpd)
+		return -ENODEV;
+	if (!genpd->check_hwmode_on)
+		return -EOPNOTSUPP;
+
+	genpd_lock(genpd);
+	if (dev_gpd_data(dev)->hw_mode != hwmode)
+		ret = -EIO;
+	else
+		ret = genpd->check_hwmode_on(genpd, hwmode);
+	genpd_unlock(genpd);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(dev_pm_genpd_check_hwmode_on);
+
+/**
  * dev_pm_genpd_rpm_always_on() - Control if the PM domain can be powered off.
  *
  * @dev: Device for which the PM domain may need to stay on for.

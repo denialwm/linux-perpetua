@@ -949,12 +949,18 @@ struct ath12k_base {
 	bool power_save_blocked;
 	/* The host holds the link through suspend (Qualcomm PCIe DRV). */
 	bool suspend_keeps_link;
+	/* ... and does so whether or not the device is armed for wakeup. */
+	bool suspend_keeps_link_always;
 	/*
 	 * The host powers the link off in system suspend: a device tree host
 	 * without PCIe DRV, such as a Qualcomm DWC controller. An ACPI host
 	 * (a laptop) keeps the chip in D3hot instead.
 	 */
 	bool suspend_drops_link;
+
+	/* MSI data the firmware signals a WoW wakeup with, if it has its own */
+	bool wake_msi_valid;
+	u32 wake_msi;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;
@@ -989,6 +995,8 @@ struct ath12k_base {
 	struct {
 		struct completion wakeup_completed;
 		u32 wmi_conf_rx_decap_mode;
+		/* set while the firmware is in WoW and may wake the host */
+		bool wake_armed;
 	} wow;
 
 	struct ath12k_ce ce;
@@ -1070,6 +1078,8 @@ struct ath12k_base {
 	/* continuous recovery fail count */
 	atomic_t fail_cont_count;
 	unsigned long reset_fail_timeout;
+	/* when the last reset was queued, in jiffies */
+	unsigned long reset_queued;
 
 	/* bumped when the QMI server goes away */
 	atomic_t fw_generation;
@@ -1286,6 +1296,8 @@ int ath12k_core_resume(struct ath12k_base *ab);
 int ath12k_core_suspend(struct ath12k_base *ab);
 int ath12k_core_suspend_late(struct ath12k_base *ab);
 bool ath12k_core_wow_suspended(struct ath12k_base *ab);
+void ath12k_core_queue_reset(struct ath12k_base *ab);
+bool ath12k_core_reset_pending(struct ath12k_base *ab);
 extern int ath12k_wow_flags, ath12k_wow_d0; /* DRV-DEBUG */
 void ath12k_core_hw_group_unassign(struct ath12k_base *ab);
 u8 ath12k_get_num_partner_link(struct ath12k *ar);

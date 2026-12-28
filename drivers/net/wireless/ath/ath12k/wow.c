@@ -36,6 +36,30 @@ static inline bool ath12k_wow_is_p2p_vdev(struct ath12k_vif *ahvif)
 		ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_P2P_GO);
 }
 
+/*
+ * The firmware refuses WoW entry close to the next TBTT of the station it
+ * serves. A retry a whole number of beacon intervals later lands at the same
+ * beacon phase and is refused again, so wait one and a half intervals.
+ */
+static unsigned int ath12k_wow_retry_wait_ms(struct ath12k *ar)
+{
+	struct ath12k_link_vif *arvif;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
+		    !arvif->is_up || !arvif->beacon_interval)
+			continue;
+
+		return clamp_t(u32,
+			       ieee80211_tu_to_usec(arvif->beacon_interval) * 3 / 2 /
+			       USEC_PER_MSEC, 50, 500);
+	}
+
+	return ATH12K_WOW_RETRY_WAIT_MS;
+}
+
 int ath12k_wow_enable(struct ath12k *ar)
 {
 	struct ath12k_base *ab = ar->ab;
@@ -70,7 +94,7 @@ int ath12k_wow_enable(struct ath12k *ar)
 
 		ath12k_warn(ab, "htc suspend not complete, retrying (try %d)\n",
 			    i);
-		msleep(ATH12K_WOW_RETRY_WAIT_MS);
+		msleep(ath12k_wow_retry_wait_ms(ar));
 	}
 
 	ath12k_warn(ab, "htc suspend not complete, failing after %d tries\n", i);
@@ -104,14 +128,14 @@ int ath12k_wow_wakeup(struct ath12k *ar)
 static int ath12k_wow_vif_cleanup(struct ath12k_link_vif *arvif)
 {
 	struct ath12k *ar = arvif->ar;
-	int i, ret;
+	int i, ret, err = 0;
 
 	for (i = 0; i < WOW_EVENT_MAX; i++) {
 		ret = ath12k_wmi_wow_add_wakeup_event(ar, arvif->vdev_id, i, 0);
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to issue wow wakeup for event %s on vdev %i: %d\n",
 				    wow_wakeup_event(i), arvif->vdev_id, ret);
-			return ret;
+			err = err ?: ret;
 		}
 	}
 
@@ -120,17 +144,17 @@ static int ath12k_wow_vif_cleanup(struct ath12k_link_vif *arvif)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to delete wow pattern %d for vdev %i: %d\n",
 				    i, arvif->vdev_id, ret);
-			return ret;
+			err = err ?: ret;
 		}
 	}
 
-	return 0;
+	return err;
 }
 
 static int ath12k_wow_cleanup(struct ath12k *ar)
 {
 	struct ath12k_link_vif *arvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
@@ -142,11 +166,11 @@ static int ath12k_wow_cleanup(struct ath12k *ar)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to clean wow wakeups on vdev %i: %d\n",
 				    arvif->vdev_id, ret);
-			return ret;
+			err = err ?: ret;
 		}
 	}
 
-	return 0;
+	return err;
 }
 
 /* Convert a 802.3 format to a 802.11 format.
@@ -393,22 +417,21 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 
 		if (wowlan->nd_config) {
 			struct wmi_pno_scan_req_arg *pno;
-			int ret;
 
 			pno = kzalloc_obj(*pno);
 			if (!pno)
 				return -ENOMEM;
 
-			ar->nlo_enabled = true;
-
 			ret = ath12k_wow_pno_check_and_convert(ar, arvif->vdev_id,
 							       wowlan->nd_config, pno);
-			if (!ret) {
-				ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
-				__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
-			}
-
+			if (!ret)
+				ret = ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
 			kfree(pno);
+			if (ret)
+				return ret;
+
+			ar->nlo_enabled = true;
+			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
 		}
 		break;
 	default:
@@ -513,14 +536,9 @@ static int ath12k_wow_vdev_clean_nlo(struct ath12k *ar, u32 vdev_id)
 
 	pno->enable = 0;
 	ret = ath12k_wmi_wow_config_pno(ar, vdev_id, pno);
-	if (ret) {
-		ath12k_warn(ar->ab, "failed to disable PNO: %d", ret);
-		goto out;
-	}
+	if (ret)
+		ath12k_warn(ar->ab, "failed to disable PNO: %d\n", ret);
 
-	ar->nlo_enabled = false;
-
-out:
 	kfree(pno);
 	return ret;
 }
@@ -540,7 +558,7 @@ static int ath12k_wow_vif_clean_nlo(struct ath12k_link_vif *arvif)
 static int ath12k_wow_nlo_cleanup(struct ath12k *ar)
 {
 	struct ath12k_link_vif *arvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
@@ -555,11 +573,14 @@ static int ath12k_wow_nlo_cleanup(struct ath12k *ar)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to clean nlo settings on vdev %i: %d\n",
 				    arvif->vdev_id, ret);
-			return ret;
+			err = err ?: ret;
 		}
 	}
 
-	return 0;
+	if (!err)
+		ar->nlo_enabled = false;
+
+	return err;
 }
 
 static int ath12k_wow_set_hw_filter(struct ath12k *ar)
@@ -576,7 +597,14 @@ static int ath12k_wow_set_hw_filter(struct ath12k *ar)
 
 		arg.vdev_id = arvif->vdev_id;
 		arg.enable = true;
-		arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ICMPV6_MC;
+		/*
+		 * A chip that is not sent M3 answers ARP itself: let the
+		 * requests reach the ARP offload.
+		 */
+		if (ar->ab->suspend_keeps_link_always)
+			arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ARP_BC;
+		else
+			arg.hw_filter_bitmap = WMI_HW_DATA_FILTER_DROP_NON_ICMPV6_MC;
 		ret = ath12k_wmi_hw_data_filter_cmd(ar, &arg);
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to set hw data filter on vdev %i: %d\n",
@@ -592,7 +620,7 @@ static int ath12k_wow_clear_hw_filter(struct ath12k *ar)
 {
 	struct wmi_hw_data_filter_arg arg;
 	struct ath12k_link_vif *arvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
@@ -608,11 +636,11 @@ static int ath12k_wow_clear_hw_filter(struct ath12k *ar)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to clear hw data filter on vdev %i: %d\n",
 				    arvif->vdev_id, ret);
-			return ret;
+			err = err ?: ret;
 		}
 	}
 
-	return 0;
+	return err;
 }
 
 static void ath12k_wow_generate_ns_mc_addr(struct ath12k_base *ab,
@@ -744,7 +772,7 @@ static int ath12k_wow_arp_ns_offload(struct ath12k *ar, bool enable)
 	struct wmi_arp_ns_offload_arg *offload;
 	struct ath12k_link_vif *arvif;
 	struct ath12k_vif *ahvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
@@ -771,20 +799,23 @@ static int ath12k_wow_arp_ns_offload(struct ath12k *ar, bool enable)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to set arp ns offload vdev %i: enable %d, ret %d\n",
 				    arvif->vdev_id, enable, ret);
-			kfree(offload);
-			return ret;
+			if (enable) {
+				err = ret;
+				break;
+			}
+			err = err ?: ret;
 		}
 	}
 
 	kfree(offload);
 
-	return 0;
+	return err;
 }
 
 static int ath12k_gtk_rekey_offload(struct ath12k *ar, bool enable)
 {
 	struct ath12k_link_vif *arvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
@@ -803,7 +834,7 @@ static int ath12k_gtk_rekey_offload(struct ath12k *ar, bool enable)
 			if (ret) {
 				ath12k_warn(ar->ab, "failed to request rekey info vdev %i, ret %d\n",
 					    arvif->vdev_id, ret);
-				return ret;
+				err = err ?: ret;
 			}
 		}
 
@@ -812,11 +843,15 @@ static int ath12k_gtk_rekey_offload(struct ath12k *ar, bool enable)
 		if (ret) {
 			ath12k_warn(ar->ab, "failed to offload gtk reky vdev %i: enable %d, ret %d\n",
 				    arvif->vdev_id, enable, ret);
-			return ret;
+			if (enable) {
+				err = ret;
+				break;
+			}
+			err = err ?: ret;
 		}
 	}
 
-	return 0;
+	return err;
 }
 
 static int ath12k_wow_protocol_offload(struct ath12k *ar, bool enable)
@@ -845,17 +880,20 @@ static int ath12k_wow_set_keepalive(struct ath12k *ar,
 				    u32 interval)
 {
 	struct ath12k_link_vif *arvif;
-	int ret;
+	int ret, err = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
 	list_for_each_entry(arvif, &ar->arvifs, list) {
 		ret = ath12k_mac_vif_set_keepalive(arvif, method, interval);
-		if (ret)
-			return ret;
+		if (ret) {
+			if (interval != WMI_STA_KEEPALIVE_INTERVAL_DISABLE)
+				return ret;
+			err = err ?: ret;
+		}
 	}
 
-	return 0;
+	return err;
 }
 
 int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
@@ -863,11 +901,19 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 {
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
+	bool abort_suspend = ar->ab->suspend_keeps_link_always;
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	ret =  ath12k_wow_cleanup(ar);
+	if (ath12k_core_reset_pending(ar->ab))
+		return -EBUSY;
+
+	/* The reset failed, there is no firmware to put into WoW */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+		return 1;
+
+	ret = ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",
 			    ret);
@@ -881,24 +927,28 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
-	ret = ath12k_wow_protocol_offload(ar, true);
+	ret = ath12k_wow_arp_ns_offload(ar, true);
+	if (ret)
+		goto disable_arp;
+
+	ret = ath12k_gtk_rekey_offload(ar, true);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set wow protocol offload events: %d\n",
 			    ret);
-		goto cleanup;
+		goto disable_gtk;
 	}
 
 	ret = ath12k_mac_wait_tx_complete(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to wait tx complete: %d\n", ret);
-		goto cleanup;
+		goto disable_gtk;
 	}
 
 	ret = ath12k_wow_set_hw_filter(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set hw filter: %d\n",
 			    ret);
-		goto cleanup;
+		goto clear_filter;
 	}
 
 	ret = ath12k_wow_set_keepalive(ar,
@@ -906,13 +956,16 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 				       WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to enable wow keepalive: %d\n", ret);
-		goto cleanup;
+		goto disable_keepalive;
 	}
 
+	/* Firmware can signal a wake before the suspend ACK arrives. */
+	WRITE_ONCE(ar->ab->wow.wake_armed, true);
 	ret = ath12k_wow_enable(ar);
 	if (ret) {
+		WRITE_ONCE(ar->ab->wow.wake_armed, false);
 		ath12k_warn(ar->ab, "failed to start wow: %d\n", ret);
-		goto cleanup;
+		goto disable_keepalive;
 	}
 
 	ath12k_hif_irq_disable(ar->ab);
@@ -924,16 +977,42 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto wakeup;
 	}
 
-	goto exit;
+	return 0;
 
 wakeup:
-	ath12k_wow_wakeup(ar);
+	/* the wakeup completes with an event from the firmware */
+	ath12k_hif_ce_irq_enable(ar->ab);
+	ath12k_hif_irq_enable(ar->ab);
+	WRITE_ONCE(ar->ab->wow.wake_armed, false);
+	if (ath12k_wow_wakeup(ar)) {
+		/* no power cycle on this host would bring the firmware back */
+		if (abort_suspend)
+			goto exit;
+		ath12k_wow_cleanup(ar);
+		return 1;
+	}
 
+	/* After HIF failure, abort even on hosts that normally fall back. */
+	abort_suspend = true;
+disable_keepalive:
+	if (ath12k_wow_set_keepalive(ar, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+				     WMI_STA_KEEPALIVE_INTERVAL_DISABLE))
+		ath12k_warn(ar->ab, "failed to undo wow keepalive\n");
+clear_filter:
+	ath12k_wow_clear_hw_filter(ar);
+disable_gtk:
+	ath12k_gtk_rekey_offload(ar, false);
+disable_arp:
+	ath12k_wow_arp_ns_offload(ar, false);
 cleanup:
+	ath12k_wow_nlo_cleanup(ar);
 	ath12k_wow_cleanup(ar);
-
 exit:
-	return ret ? 1 : 0;
+	/* A positive value lets mac80211 continue without WoW. */
+	if (!abort_suspend)
+		return 1;
+
+	return ret < 0 ? ret : -EIO;
 }
 EXPORT_SYMBOL(ath12k_wow_op_suspend);
 
@@ -955,6 +1034,17 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
+
+	WRITE_ONCE(ar->ab->wow.wake_armed, false);
+
+	/*
+	 * The firmware crashed while suspended. The reset starts it again and
+	 * restarts mac80211, as after any other crash. It leaves the interrupts
+	 * for the restart to enable.
+	 */
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags) ||
+	    ah->state == ATH12K_HW_STATE_RESTARTING)
+		return 0;
 
 	ret = ath12k_hif_resume(ar->ab);
 	if (ret) {
@@ -998,26 +1088,26 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 		goto exit;
 	}
 
+	return 0;
+
 exit:
-	if (ret) {
-		switch (ah->state) {
-		case ATH12K_HW_STATE_ON:
-			ah->state = ATH12K_HW_STATE_RESTARTING;
-			ret = 1;
-			break;
-		case ATH12K_HW_STATE_OFF:
-		case ATH12K_HW_STATE_RESTARTING:
-		case ATH12K_HW_STATE_RESTARTED:
-		case ATH12K_HW_STATE_WEDGED:
-		case ATH12K_HW_STATE_TM:
-			ath12k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
-				    ah->state);
-			ret = -EIO;
-			break;
-		}
+	if (ah->state != ATH12K_HW_STATE_ON) {
+		ath12k_warn(ar->ab, "encountered unexpected device state %d on resume, cannot recover\n",
+			    ah->state);
+		return -EIO;
 	}
 
-	return ret;
+	/*
+	 * The firmware is gone. Asking mac80211 to restart the hardware here
+	 * would start it before the reset, which needs the wiphy lock, has
+	 * brought the firmware back. That start fails, and mac80211 forgets
+	 * its interfaces without removing them from ar->arvifs. Resume as if
+	 * nothing happened and leave the restart to the reset.
+	 */
+	if (!test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+		ath12k_core_queue_reset(ar->ab);
+
+	return 0;
 }
 EXPORT_SYMBOL(ath12k_wow_op_resume);
 

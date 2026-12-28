@@ -14,6 +14,8 @@
 #include "pci.h"
 
 #define MHI_TIMEOUT_DEFAULT_MS	90000
+#define ATH12K_MHI_SUSPEND_RETRIES	3
+#define ATH12K_MHI_SUSPEND_RETRY_US	5000
 #define OTP_INVALID_BOARD_ID	0xFFFF
 #define OTP_VALID_DUALMAC_BOARD_ID_MASK		0x1000
 #define MHI_CB_INVALID	0xff
@@ -155,11 +157,7 @@ static void ath12k_mhi_op_status_cb(struct mhi_controller *mhi_cntrl,
 			break;
 		}
 
-		if (!(test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))) {
-			set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
-			set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
-			queue_work(ab->workqueue_aux, &ab->reset_work);
-		}
+		ath12k_core_queue_reset(ab);
 		break;
 	default:
 		break;
@@ -332,7 +330,9 @@ static void ath12k_mhi_set_state_bit(struct ath12k_pci *ab_pci,
 	case ATH12K_MHI_POWER_OFF:
 	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
 	case ATH12K_MHI_FORCE_POWER_OFF:
+		clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state);
+		clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_TRIGGER_RDDM, &ab_pci->mhi_state);
 		clear_bit(ATH12K_MHI_RDDM_DONE, &ab_pci->mhi_state);
 		break;
@@ -369,12 +369,13 @@ static int ath12k_mhi_check_state_bit(struct ath12k_pci *ab_pci,
 		    !test_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state))
 			return 0;
 		break;
+	case ATH12K_MHI_POWER_OFF:
+	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
 	case ATH12K_MHI_FORCE_POWER_OFF:
+		/* Also from suspend: a crashed device may never leave it */
 		if (test_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state))
 			return 0;
 		break;
-	case ATH12K_MHI_POWER_OFF:
-	case ATH12K_MHI_POWER_OFF_KEEP_DEV:
 	case ATH12K_MHI_SUSPEND:
 		if (test_bit(ATH12K_MHI_POWER_ON, &ab_pci->mhi_state) &&
 		    !test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state))
@@ -401,6 +402,38 @@ static int ath12k_mhi_check_state_bit(struct ath12k_pci *ab_pci,
 		   ab_pci->mhi_state);
 
 	return -EINVAL;
+}
+
+/*
+ * A chip in M3 cannot use the link: it neither answers ARP nor a group rekey.
+ * On a host that keeps the link usable in every suspend only the host side is
+ * suspended, and the chip stays in M2.
+ *
+ * A pending packet or wake vote is transient: retry before giving up.
+ */
+static int ath12k_mhi_pm_suspend(struct ath12k_pci *ab_pci)
+{
+	int ret, i;
+
+	for (i = 0; ; i++) {
+		if (ab_pci->ab->suspend_keeps_link_always)
+			ret = mhi_pm_fast_suspend(ab_pci->mhi_ctrl);
+		else
+			ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+		if (ret != -EBUSY || i == ATH12K_MHI_SUSPEND_RETRIES)
+			return ret;
+
+		usleep_range(ATH12K_MHI_SUSPEND_RETRY_US,
+			     ATH12K_MHI_SUSPEND_RETRY_US + 1000);
+	}
+}
+
+static int ath12k_mhi_pm_resume(struct ath12k_pci *ab_pci)
+{
+	if (ab_pci->ab->suspend_keeps_link_always)
+		return mhi_pm_fast_resume(ab_pci->mhi_ctrl);
+
+	return mhi_pm_resume(ab_pci->mhi_ctrl);
 }
 
 static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
@@ -451,10 +484,10 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		ret = 0;
 		break;
 	case ATH12K_MHI_SUSPEND:
-		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+		ret = ath12k_mhi_pm_suspend(ab_pci);
 		break;
 	case ATH12K_MHI_RESUME:
-		ret = mhi_pm_resume(ab_pci->mhi_ctrl);
+		ret = ath12k_mhi_pm_resume(ab_pci);
 		break;
 	case ATH12K_MHI_TRIGGER_RDDM:
 		ret = mhi_force_rddm_mode(ab_pci->mhi_ctrl);
@@ -507,20 +540,22 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	 */
 	if (is_suspend)
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF_KEEP_DEV);
+	else if (test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state))
+		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_FORCE_POWER_OFF);
 	else
 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF);
 
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
-void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
+int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
+	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
-void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
+int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
+	return ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)

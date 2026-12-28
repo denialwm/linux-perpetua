@@ -69,6 +69,11 @@ enum phy_ufs_state {
 enum phy_pcie_state {
 	PHY_PCIE_DRV_ENTER,
 	PHY_PCIE_DRV_EXIT,
+	/* Reserve before switching ownership; exit or abort only under host control. */
+	PHY_PCIE_CESTA_PREPARE,
+	PHY_PCIE_CESTA_ENTER,
+	PHY_PCIE_CESTA_EXIT,
+	PHY_PCIE_CESTA_ABORT,
 };
 
 union phy_notify {

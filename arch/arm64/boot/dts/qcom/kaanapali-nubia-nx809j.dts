@@ -1827,6 +1827,8 @@
 };
 
 &pcie0 {
+	/* CESTA holds the Wi-Fi link through suspend only up to Gen2 */
+	max-link-speed = <2>;
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
 

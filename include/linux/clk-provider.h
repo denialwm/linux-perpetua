@@ -30,6 +30,7 @@
  * * CLK_IS_CRITICAL - do not gate, ever
  * * CLK_OPS_PARENT_ENABLE - parents need enable during gate/ungate, set rate and re-parent
  * * CLK_DUTY_CYCLE_PARENT - duty cycle call may be forwarded to the parent clock
+ * * CLK_HANDOFF_PARENT - allow a child gate to skip parking this source
  */
 /* Please update clk_flags[] in drivers/clk/clk.c when making changes here! */
 #define CLK_SET_RATE_GATE	BIT(0)
@@ -46,6 +47,7 @@
 #define CLK_IS_CRITICAL		BIT(11)
 #define CLK_OPS_PARENT_ENABLE	BIT(12)
 #define CLK_DUTY_CYCLE_PARENT	BIT(13)
+#define CLK_HANDOFF_PARENT	BIT(14)
 
 struct clk;
 struct clk_hw;
@@ -250,6 +252,19 @@ struct clk_spread_spectrum {
  *
  * @terminate:  Free any resource allocated by init.
  *
+ * @handoff: Atomically release the gate vote. On error leave it unchanged
+ *           unless the provider implements recover_handoff.
+ *           Both providers must remain registered through reclaim. Their
+ *           enable callbacks must restore state even after external changes
+ *           and leave no vote on error.
+ *           CLK_HANDOFF_PARENT suppresses only the source's disable. The
+ *           pair must tolerate unprepare, runtime PM put and removal of
+ *           upstream votes without disturbing autonomous operation.
+ *
+ * @recover_handoff: Reassert and verify the gate vote after a failed handoff.
+ *                   Called under the enable lock on reclaim, with the original
+ *                   references held. Must be safe to retry. Return 0 on success.
+ *
  * @debug_init:	Set up type-specific debugfs entries for this clock.  This
  *		is called once, after the debugfs directory entry for this
  *		clock has been created.  The dentry pointer representing that
@@ -303,6 +318,8 @@ struct clk_ops {
 	int		(*init)(struct clk_hw *hw);
 	void		(*terminate)(struct clk_hw *hw);
 	void		(*debug_init)(struct clk_hw *hw, struct dentry *dentry);
+	int		(*handoff)(struct clk_hw *hw);
+	int		(*recover_handoff)(struct clk_hw *hw);
 };
 
 /**
