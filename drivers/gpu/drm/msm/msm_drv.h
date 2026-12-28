@@ -301,6 +301,7 @@ bool msm_dsi_is_cmd_mode(struct msm_dsi *msm_dsi);
 bool msm_dsi_is_bonded_dsi(struct msm_dsi *msm_dsi);
 bool msm_dsi_is_master_dsi(struct msm_dsi *msm_dsi);
 bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi);
+bool msm_dsi_no_boot_splash(struct msm_dsi *msm_dsi);
 bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi);
 unsigned long msm_dsi_cmd_pixel_rate(struct msm_dsi *msm_dsi,
 				     const struct drm_display_mode *mode);
@@ -342,6 +343,10 @@ static inline bool msm_dsi_is_master_dsi(struct msm_dsi *msm_dsi)
 	return false;
 }
 static inline bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi)
+{
+	return false;
+}
+static inline bool msm_dsi_no_boot_splash(struct msm_dsi *msm_dsi)
 {
 	return false;
 }
@@ -463,12 +468,14 @@ void msm_mdss_unregister(void);
 int msm_count_mdss(void);
 void msm_mdss_takeover(struct device *dev);
 bool msm_mdss_boot_display(struct device *dev);
+void msm_mdss_dump_diag(struct device *dev);
 #else
 static inline void msm_mdss_register(void) {}
 static inline void msm_mdss_unregister(void) {}
 static inline int msm_count_mdss(void) { return 0; }
 static inline void msm_mdss_takeover(struct device *dev) {}
 static inline bool msm_mdss_boot_display(struct device *dev) { return false; }
+static inline void msm_mdss_dump_diag(struct device *dev) {}
 #endif
 
 #ifdef CONFIG_DEBUG_FS

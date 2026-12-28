@@ -12,10 +12,13 @@
 #include <linux/irqchip.h>
 #include <linux/irqdesc.h>
 #include <linux/irqchip/chained_irq.h>
+#include <linux/jiffies.h>
 #include <linux/of_platform.h>
+#include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/reset.h>
 
 #include <linux/soc/qcom/ubwc.h>
@@ -53,6 +56,9 @@ struct msm_mdss {
 	 * switches them itself, on in the order listed and off in reverse.
 	 */
 	struct dev_pm_domain_list *pd_list;
+	bool cold_boot_reset;
+	u32 wait_pci_vendor;
+	u32 wait_pci_device;
 };
 
 static int msm_mdss_parse_data_bus_icc_path(struct device *dev,
@@ -369,8 +375,15 @@ static int msm_mdss_disable(struct msm_mdss *msm_mdss)
 	if (msm_mdss->reg_bus_path)
 		icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
 
-	if (msm_mdss->pd_list)
+	if (msm_mdss->pd_list) {
+		/*
+		 * Give hardware a brief window to settle once clocks are off
+		 * before collapsing power domains.
+		 */
+		if (msm_mdss->cold_boot_reset)
+			usleep_range(1000, 2000);
 		msm_mdss_power_domains_off(msm_mdss, msm_mdss->pd_list->num_pds);
+	}
 
 	return 0;
 }
@@ -388,11 +401,15 @@ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
 	irq_set_chained_handler_and_data(irq, NULL, NULL);
 }
 
-static int msm_mdss_reset(struct device *dev)
+static int msm_mdss_reset(struct device *dev, bool cold_boot_reset)
 {
 	struct reset_control *reset;
 
-	reset = reset_control_get_optional_exclusive(dev, NULL);
+	if (cold_boot_reset)
+		reset = fwnode_reset_control_array_get(dev_fwnode(dev),
+						       RESET_CONTROL_OPTIONAL_EXCLUSIVE);
+	else
+		reset = reset_control_get_optional_exclusive(dev, NULL);
 	if (!reset) {
 		/* Optional reset not specified */
 		return 0;
@@ -408,6 +425,11 @@ static int msm_mdss_reset(struct device *dev)
 	 */
 	msleep(20);
 	reset_control_deassert(reset);
+	if (cold_boot_reset) {
+		/* Match msm_mdss_takeover(): wait after deassert before register writes. */
+		msleep(20);
+		dev_dbg(dev, "early MDSS core reset (assert 20ms, deassert 20ms)\n");
+	}
 
 	reset_control_put(reset);
 
@@ -449,27 +471,32 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 {
 	const struct msm_mdss_data *mdss_data;
 	struct msm_mdss *msm_mdss;
+	bool cold_boot_reset = of_property_read_bool(pdev->dev.of_node,
+						     "qcom,cold-boot-reset");
 	/*
 	 * Kaanapali's command-mode panels show only the frames the MDSS sends
 	 * them: a reset here stopped the bootloader's scanout, and the panel
 	 * kept its last frame, the boot log, in the rescue too, which never
 	 * starts msm. The reset waits for msm to take the display over.
 	 * SM8750's reset here stopped the bootloader's video stream and its
-	 * PLLs before the DSI hosts could take it over.
+	 * PLLs before the DSI hosts could take it over, unless the board DT
+	 * explicitly opts into qcom,cold-boot-reset.
 	 * SC7280 boards describing a boot display (only the Motorola Edge 2021
 	 * so far) reset here under the boot framebuffer that still owns the
 	 * scanout, so their reset also waits for msm.
 	 */
 	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
-			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") ||
+			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") &&
+			   !cold_boot_reset) ||
 			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
 			   of_property_present(pdev->dev.of_node, "memory-region"));
+	u32 wait_pci[2];
 	int ret;
 	int irq;
 
 	if (!late_reset) {
 		msm_mdss_quiesce_boot_panel();
-		ret = msm_mdss_reset(&pdev->dev);
+		ret = msm_mdss_reset(&pdev->dev, cold_boot_reset);
 		if (ret)
 			return ERR_PTR(ret);
 	}
@@ -477,6 +504,13 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	msm_mdss = devm_kzalloc_obj(&pdev->dev, *msm_mdss);
 	if (!msm_mdss)
 		return ERR_PTR(-ENOMEM);
+
+	msm_mdss->cold_boot_reset = cold_boot_reset;
+	if (!of_property_read_u32_array(pdev->dev.of_node,
+					"qcom,wait-pci-device", wait_pci, 2)) {
+		msm_mdss->wait_pci_vendor = wait_pci[0];
+		msm_mdss->wait_pci_device = wait_pci[1];
+	}
 
 	if (late_reset) {
 		msm_mdss->takeover_reset =
@@ -591,7 +625,38 @@ static int mdss_probe(struct platform_device *pdev)
 	struct msm_mdss *mdss;
 	bool is_mdp5 = of_device_is_compatible(pdev->dev.of_node, "qcom,mdss");
 	struct device *dev = &pdev->dev;
+	u32 wait_pci[2];
 	int ret;
+
+	/*
+	 * Defer MDSS probe until the co-rail PCIe device has enumerated so
+	 * neither MDSS init nor the boot power cycle overlaps PCIe training.
+	 */
+	if (IS_ENABLED(CONFIG_PCI) &&
+	    !of_property_read_u32_array(dev->of_node, "qcom,wait-pci-device",
+					wait_pci, 2)) {
+		unsigned long defer_deadline = (unsigned long)INITIAL_JIFFIES +
+					       10 * HZ;
+		struct pci_dev *pci = pci_get_device(wait_pci[0], wait_pci[1],
+						     NULL);
+
+		if (pci) {
+			pci_dev_put(pci);
+			msleep(120);
+			dev_dbg(dev, "%s: PCI device %04x:%04x ready\n",
+				__func__, wait_pci[0], wait_pci[1]);
+		} else {
+			if (time_before(jiffies, defer_deadline)) {
+				dev_dbg(dev,
+					"%s: deferring for PCI device %04x:%04x\n",
+					__func__, wait_pci[0], wait_pci[1]);
+				return -EPROBE_DEFER;
+			}
+			dev_warn(dev,
+				 "%s: PCI device %04x:%04x still absent after 10s; proceeding\n",
+				 __func__, wait_pci[0], wait_pci[1]);
+		}
+	}
 
 	mdss = msm_mdss_init(pdev, is_mdp5);
 	if (IS_ERR(mdss))
@@ -609,10 +674,50 @@ static int mdss_probe(struct platform_device *pdev)
 	 */
 	if (of_device_is_compatible(dev->of_node, "qcom,eliza-mdss") ||
 	    of_device_is_compatible(dev->of_node, "qcom,sm8550-mdss") ||
-	    of_device_is_compatible(dev->of_node, "qcom,sm8475-mdss")) {
-		dev_pm_genpd_release_boot_on(dev);
+	    of_device_is_compatible(dev->of_node, "qcom,sm8475-mdss") ||
+	    mdss->cold_boot_reset) {
+		if (mdss->pd_list) {
+			int i;
+
+			for (i = 0; i < mdss->pd_list->num_pds; i++)
+				dev_pm_genpd_release_boot_on(mdss->pd_list->pd_devs[i]);
+		} else {
+			dev_pm_genpd_release_boot_on(dev);
+		}
 		pm_runtime_get_sync(dev);
 		pm_runtime_put_sync(dev);
+		if (mdss->cold_boot_reset) {
+			int pd0 = (mdss->pd_list && mdss->pd_list->num_pds > 0) ?
+				  dev_pm_genpd_is_on(mdss->pd_list->pd_devs[0]) : -1;
+			int pd1 = (mdss->pd_list && mdss->pd_list->num_pds > 1) ?
+				  dev_pm_genpd_is_on(mdss->pd_list->pd_devs[1]) : -1;
+
+			dev_dbg(dev, "MDSS post-reset power cycle done (pd0_on=%d pd1_on=%d)\n",
+				pd0, pd1);
+			/*
+			 * Re-power once cleanly and run the block resets with
+			 * kernel-owned clocks and zero active boot DMA so
+			 * RETAIN_FF_ENABLE cannot carry stale bootloader state
+			 * into the first DSI command transfer.
+			 */
+			usleep_range(10000, 12000);
+			ret = pm_runtime_resume_and_get(dev);
+			if (!ret) {
+				int rst_ret = msm_mdss_reset(dev, true);
+
+				if (rst_ret)
+					dev_warn(dev, "post-power-cycle MDSS reset failed: %d\n",
+						 rst_ret);
+				else
+					msm_mdss_setup_ubwc(mdss);
+				pm_runtime_put_sync(dev);
+				dev_dbg(dev, "MDSS post-power-cycle clean reset done (rst=%d)\n",
+					rst_ret);
+			} else {
+				dev_warn(dev, "post-power-cycle MDSS resume failed: %d\n",
+					 ret);
+			}
+		}
 	}
 
 	/*
@@ -723,6 +828,33 @@ void msm_mdss_takeover(struct device *dev)
 	if (!msm_mdss->takeover_reset)
 		return;
 
+	if (IS_ENABLED(CONFIG_PCI) && msm_mdss->wait_pci_vendor &&
+	    msm_mdss->wait_pci_device) {
+		int waited;
+		bool found = false;
+
+		for (waited = 0; waited < 1500; waited += 10) {
+			struct pci_dev *pdev = pci_get_device(msm_mdss->wait_pci_vendor,
+							      msm_mdss->wait_pci_device,
+							      NULL);
+
+			if (pdev) {
+				pci_dev_put(pdev);
+				found = true;
+				break;
+			}
+			usleep_range(10000, 12000);
+		}
+		if (found)
+			msleep(120);
+		dev_dbg(msm_mdss->dev,
+			"waited %d ms for PCI device %04x:%04x before MDSS takeover (%s)\n",
+			waited, msm_mdss->wait_pci_vendor,
+			msm_mdss->wait_pci_device,
+			found ? "ready" : "timeout");
+	}
+
+	dev_dbg(msm_mdss->dev, "takeover: MDSS core reset (assert 20ms, deassert 20ms)\n");
 	reset_control_assert(msm_mdss->takeover_reset);
 	/* As msm_mdss_reset(): held about a frame. */
 	msleep(20);
@@ -748,6 +880,48 @@ bool msm_mdss_boot_display(struct device *dev)
 		return false;
 
 	return of_property_present(dev->parent->of_node, "memory-region");
+}
+
+void msm_mdss_dump_diag(struct device *dev)
+{
+	struct msm_mdss *msm_mdss;
+	int pd0 = -1, pd1 = -1;
+	bool rpm_active, pds_on = true;
+
+	if (!dev || !dev->parent ||
+	    dev->parent->driver != &mdss_platform_driver.driver)
+		return;
+
+	msm_mdss = dev_get_drvdata(dev->parent);
+	if (!msm_mdss || !msm_mdss->mmio)
+		return;
+
+	rpm_active = pm_runtime_active(msm_mdss->dev);
+	if (msm_mdss->pd_list) {
+		if (msm_mdss->pd_list->num_pds > 0) {
+			pd0 = dev_pm_genpd_is_on(msm_mdss->pd_list->pd_devs[0]);
+			if (pd0 <= 0)
+				pds_on = false;
+		}
+		if (msm_mdss->pd_list->num_pds > 1) {
+			pd1 = dev_pm_genpd_is_on(msm_mdss->pd_list->pd_devs[1]);
+			if (pd1 <= 0)
+				pds_on = false;
+		}
+	}
+
+	if (rpm_active && pds_on) {
+		u32 intr = readl_relaxed(msm_mdss->mmio + REG_MDSS_HW_INTR_STATUS);
+		u32 ubwc = readl_relaxed(msm_mdss->mmio + REG_MDSS_UBWC_STATIC);
+
+		dev_err(msm_mdss->dev,
+			"mdss diag: rpm=%d pd0_on=%d pd1_on=%d intr=0x%08x ubwc_static=0x%08x\n",
+			rpm_active, pd0, pd1, intr, ubwc);
+	} else {
+		dev_err(msm_mdss->dev,
+			"mdss diag: rpm=%d pd0_on=%d pd1_on=%d (mmio skipped)\n",
+			rpm_active, pd0, pd1);
+	}
 }
 
 void __init msm_mdss_register(void)
