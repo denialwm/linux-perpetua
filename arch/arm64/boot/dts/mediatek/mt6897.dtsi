@@ -1473,14 +1473,24 @@
 			      <0 0x1ecfb10c 0 0x4>,
 			      <0 0x1ecfc000 0 0x100>,
 			      <0 0x1ecfc100 0 0x4>,
-			      <0 0x1ecfc10c 0 0x4>;
+			      <0 0x1ecfc10c 0 0x4>,
+			      <0 0x1ecfd000 0 0x100>,
+			      <0 0x1ecfd100 0 0x4>,
+			      <0 0x1ecfd10c 0 0x4>,
+			      <0 0x1ecfe000 0 0x100>,
+			      <0 0x1ecfe100 0 0x4>,
+			      <0 0x1ecfe10c 0 0x4>;
 			reg-names = "sram", "cfg", "cfg_core0",
 				    "mbox0_base", "mbox0_set", "mbox0_clr",
-				    "mbox1_base", "mbox1_set", "mbox1_clr";
+				    "mbox1_base", "mbox1_set", "mbox1_clr",
+				    "mbox2_base", "mbox2_set", "mbox2_clr",
+				    "mbox3_base", "mbox3_set", "mbox3_clr";
 			interrupts = <GIC_SPI 857 IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 859 IRQ_TYPE_LEVEL_HIGH 0>,
-				     <GIC_SPI 860 IRQ_TYPE_LEVEL_HIGH 0>;
-			interrupt-names = "wdt", "mbox0", "mbox1";
+				     <GIC_SPI 860 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 861 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 862 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "wdt", "mbox0", "mbox1", "mbox2", "mbox3";
 			iommus = <&mdp_iommu 0x50560>;
 			mediatek,smi = <&mmsram_smi_2x1_sub_comm4>,
 				       <&smi_mdp_2x1_subcommon>,
