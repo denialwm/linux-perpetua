@@ -21,17 +21,18 @@ properties:
     const: qcom,sm7250-venus
 
   power-domains:
-    minItems: 3
-    maxItems: 3
+    minItems: 4
+    maxItems: 4
 
   power-domain-names:
     items:
       - const: venus
       - const: vcodec0
+      - const: vcodec1
       - const: cx
 
   clocks:
-    maxItems: 5
+    maxItems: 7
 
   clock-names:
     items:
@@ -40,6 +41,8 @@ properties:
       - const: bus
       - const: vcodec0_core
       - const: vcodec0_bus
+      - const: vcodec1_core
+      - const: vcodec1_bus
 
   iommus:
     maxItems: 2
@@ -71,6 +74,16 @@ properties:
 
     deprecated: true
     additionalProperties: false
+
+  secure-non-pixel:
+    description:
+      The encoder's persist buffer is reached through this stream, from the
+      CP_NON_PIXEL address window.
+    properties:
+      compatible:
+        const: qcom,sm7250-venus-cp-nonpixel
+    required:
+      - compatible
 
   video-encoder:
     type: object
@@ -107,19 +120,24 @@ examples:
 
         power-domains = <&videocc MVSC_GDSC>,
                         <&videocc MVS0_GDSC>,
+                        <&videocc MVS1_GDSC>,
                         <&rpmhpd RPMHPD_CX>;
-        power-domain-names = "venus", "vcodec0", "cx";
+        power-domain-names = "venus", "vcodec0", "vcodec1", "cx";
 
         clocks = <&videocc VIDEOCC_MVSC_CORE_CLK>,
                  <&videocc VIDEOCC_VENUS_AHB_CLK>,
                  <&videocc VIDEOCC_MVSC_CTL_AXI_CLK>,
                  <&videocc VIDEOCC_MVS0_CORE_CLK>,
-                 <&videocc VIDEOCC_MVS0_AXI_CLK>;
+                 <&videocc VIDEOCC_MVS0_AXI_CLK>,
+                 <&videocc VIDEOCC_MVS1_CORE_CLK>,
+                 <&videocc VIDEOCC_MVS1_AXI_CLK>;
         clock-names = "core",
                       "iface",
                       "bus",
                       "vcodec0_core",
-                      "vcodec0_bus";
+                      "vcodec0_bus",
+                      "vcodec1_core",
+                      "vcodec1_bus";
 
         iommus = <&apps_smmu 0x1380 0x60>,
                  <&apps_smmu 0x1360 0x0>;
@@ -128,5 +146,10 @@ examples:
         interconnects = <&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>,
                         <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>;
         interconnect-names = "video-mem", "cpu-cfg";
+
+        secure-non-pixel {
+            compatible = "qcom,sm7250-venus-cp-nonpixel";
+            iommus = <&apps_smmu 0x1304 0xe0>;
+        };
     };
 ...
