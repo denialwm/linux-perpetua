@@ -95,6 +95,7 @@ void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host, struct device *km
 void msm_dsi_host_drop_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_holds_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_boot_stream_fits(struct mipi_dsi_host *host, bool is_bonded_dsi);
+bool msm_dsi_host_no_boot_splash(struct mipi_dsi_host *host);
 void msm_dsi_host_end_boot_stream(struct mipi_dsi_host *host);
 void msm_dsi_host_unregister(struct mipi_dsi_host *host);
 void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,
@@ -167,6 +168,7 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 void msm_dsi_phy_disable(struct msm_dsi_phy *phy);
 void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
 			     enum msm_dsi_phy_usecase uc);
+void msm_dsi_phy_request_rail_cycle(struct msm_dsi_phy *phy);
 void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy);
 int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy);
 void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy);

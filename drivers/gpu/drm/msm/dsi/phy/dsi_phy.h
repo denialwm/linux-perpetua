@@ -110,6 +110,8 @@ struct msm_dsi_phy {
 
 	struct regulator_bulk_data *supplies;
 	struct clk *ahb_clk;
+	bool ahb_clk_prepared;
+	bool ahb_clk_enabled;
 
 	struct msm_dsi_dphy_timing timing;
 	const struct msm_dsi_phy_cfg *cfg;
@@ -130,6 +132,7 @@ struct msm_dsi_phy {
 	struct mutex lock;
 	/* Driver owns the PHY: regulators on, ops.enable done, PM ref held. */
 	bool enabled;
+	bool cold_cycle_shared_vdds;
 };
 
 /*
