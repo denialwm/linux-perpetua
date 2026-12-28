@@ -2233,8 +2233,13 @@ static void bq27xxx_external_power_changed(struct power_supply *psy)
 {
 	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
 
-	/* After charger plug in/out wait 0.5s for things to stabilize */
-	mod_delayed_work(system_percpu_wq, &di->work, HZ / 2);
+	/*
+	 * Refresh quickly on BQ27Z561 after charger plug in/out so userspace
+	 * observes the current transition promptly; keep the 0.5s settle delay
+	 * on all other gauges.
+	 */
+	mod_delayed_work(system_percpu_wq, &di->work,
+			 di->chip == BQ27Z561 ? HZ / 5 : HZ / 2);
 }
 
 int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
