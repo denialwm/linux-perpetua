@@ -398,7 +398,7 @@
 			constant-charge-current-max-microamp = <3150000>;
 			input-current-limit-microamp = <3000000>;
 			charge-term-current-microamp = <350000>;
-			power-supplies = <&mt6375_tcpc>;
+			mediatek,tcpc = <&mt6375_tcpc>;
 			mediatek,fuel-gauge = <&mm8013>;
 		};
 

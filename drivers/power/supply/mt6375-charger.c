@@ -535,6 +535,11 @@ static struct power_supply *mt6375_get_tcpm_psy(struct mt6375_charger *chg)
 	}
 
 	psy = power_supply_get_by_reference(dev_fwnode(chg->dev),
+					    "mediatek,tcpc");
+	if (!IS_ERR_OR_NULL(psy))
+		return psy;
+
+	psy = power_supply_get_by_reference(dev_fwnode(chg->dev),
 					    "power-supplies");
 	if (IS_ERR_OR_NULL(psy))
 		return NULL;
