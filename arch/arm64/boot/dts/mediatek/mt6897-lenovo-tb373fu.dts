@@ -119,6 +119,18 @@
 			reg = <0 0x8d900000 0 0x1400000>;
 		};
 
+		/* Preloaded RV55 VCP firmware image authenticated by LK from vcp_b. */
+		vcp_firmware: memory@beb00000 {
+			reg = <0 0xbeb00000 0 0x800000>;
+			no-map;
+		};
+
+		/* GenieZone hyp-mmu protected MM-IOMMU page-table pool. */
+		smmu_protpgd: memory@f9e00000 {
+			reg = <0 0xf9e00000 0 0x2200000>;
+			no-map;
+		};
+
 		/* Beanpod iSEE TEE shared memory pool carved out by LK. */
 		security_tee_ree: memory@23bc00000 {
 			compatible = "mediatek,security_tee_ree";
@@ -865,6 +877,14 @@
 };
 
 &ufshci {
+	status = "okay";
+};
+
+&vcp {
+	status = "okay";
+};
+
+&vdec {
 	status = "okay";
 };
 
