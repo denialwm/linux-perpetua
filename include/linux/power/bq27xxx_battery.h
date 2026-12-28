@@ -67,6 +67,7 @@ struct bq27xxx_device_info {
 	int voltage_max_design;
 	bool removed;
 	unsigned long last_update;
+	unsigned long settle_until;
 	union power_supply_propval last_status;
 	struct delayed_work work;
 	struct power_supply *bat;
