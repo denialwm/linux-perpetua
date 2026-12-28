@@ -675,9 +675,13 @@ static int asus_glymur_ec_suspend(struct device *dev)
 	int ret;
 
 	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_ENTER);
+	/* A device whose suspend failed gets no resume to enable it again. */
+	if (ret < 0)
+		return ret;
+
 	if (ec->client->irq > 0)
 		disable_irq(ec->client->irq);
-	return ret;
+	return 0;
 }
 
 static int asus_glymur_ec_resume(struct device *dev)
