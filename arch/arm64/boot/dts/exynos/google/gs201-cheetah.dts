@@ -457,24 +457,6 @@
 				regulator-max-microvolt = <1950000>;
 			};
 
-			ldo9s: ldo9s {
-				regulator-name = "vdd_gnss_core";
-				regulator-min-microvolt = <725000>;
-				regulator-max-microvolt = <1300000>;
-			};
-
-			ldo10s: ldo10s {
-				regulator-name = "vdd_gnss_rf";
-				regulator-min-microvolt = <1600000>;
-				regulator-max-microvolt = <1950000>;
-			};
-
-			ldo11s: ldo11s {
-				regulator-name = "vdd_gnss_aux";
-				regulator-min-microvolt = <1600000>;
-				regulator-max-microvolt = <1950000>;
-			};
-
 			/*
 			 * L12S_CAMIO: the 1.8 V I/O supply of every camera
 			 * sensor, EEPROM, actuator and the laser AF. Stock
