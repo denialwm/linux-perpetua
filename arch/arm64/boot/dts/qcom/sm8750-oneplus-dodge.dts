@@ -298,6 +298,12 @@
 		};
 	};
 
+	/* Two cells in series; the stock rating (5920 mAh / 6000 mAh typ.) counts both. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <2960000>;
+	};
+
 	/* Read-only ADSP battery manager telemetry (no fuel-gauge / charger writes) */
 	pmic_glink: pmic-glink {
 		compatible = "oneplus,sm8750-pmic-glink",
@@ -309,6 +315,8 @@
 
 		orientation-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
 
+		monitored-battery = <&battery>;
+		oneplus,series-cells = <2>;
 		oneplus,read-only;
 		oneplus,allow-otg-vbus;
 
