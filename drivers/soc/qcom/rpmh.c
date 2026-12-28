@@ -260,6 +260,7 @@ static int rpmh_write_sync(const struct device *dev, enum rpmh_state state,
 		/* An unsuccessful send has no completion callback. */
 		refcount_dec(&req->refs);
 	} else if (!wait_for_completion_timeout(&req->done, RPMH_TIMEOUT_MS)) {
+		rpmh_rsc_log_busy(ctrlr_to_drv(get_rpmh_ctrlr(dev)));
 		ret = -ETIMEDOUT;
 	} else if (value) {
 		*value = req->cmd[0].data;
@@ -473,6 +474,7 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 		if (!time_left) {
 			/* Pending acknowledgments retain the batch after timeout. */
 			WARN_ON(1);
+			rpmh_rsc_log_busy(ctrlr_to_drv(ctrlr));
 			ret = -ETIMEDOUT;
 			goto exit;
 		}

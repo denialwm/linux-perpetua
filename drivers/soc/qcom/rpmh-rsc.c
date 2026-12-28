@@ -635,6 +635,39 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
 }
 
 /**
+ * rpmh_rsc_log_busy() - Log the TCSes that still wait for an acknowledgment.
+ * @drv: The controller.
+ *
+ * For a request that timed out. A command whose status lacks
+ * CMD_STATUS_COMPL was never acknowledged. When all of a TCS's commands have
+ * it and its bit is set in the interrupt status, the answer came and the
+ * interrupt did not.
+ */
+void rpmh_rsc_log_busy(struct rsc_drv *drv)
+{
+	unsigned long enable;
+	int i, j;
+
+	guard(spinlock_irqsave)(&drv->lock);
+
+	dev_err(drv->dev, "no answer: interrupt status %#x, enabled %#x\n",
+		readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]),
+		readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]));
+
+	for_each_set_bit(i, drv->tcs_in_use, MAX_TCS_NR) {
+		enable = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
+		dev_err(drv->dev, "TCS %d: control %#x, status %#x\n", i,
+			read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], i),
+			read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], i));
+		for_each_set_bit(j, &enable, MAX_CMDS_PER_TCS)
+			dev_err(drv->dev, "TCS %d: address %#x, data %#x, status %#x\n", i,
+				read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], i, j),
+				read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], i, j),
+				read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], i, j));
+	}
+}
+
+/**
  * rpmh_rsc_send_data() - Write / trigger active-only message.
  * @drv: The controller.
  * @msg: The data to be sent.
@@ -678,6 +711,7 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 		spin_unlock_irq(&drv->lock);
 		dev_err(drv->dev, "TCS unavailable for RPMh address %#x\n",
 			msg->cmds[0].addr);
+		rpmh_rsc_log_busy(drv);
 		return -ETIMEDOUT;
 	}
 
