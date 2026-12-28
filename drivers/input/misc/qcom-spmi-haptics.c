@@ -92,6 +92,7 @@
 #define  MMAP_PAT_REGS			4
 
 #define FIFO_INIT_FILL			320
+#define FIFO_INIT_FILL_HAP530		1024
 #define FIFO_STOP_MARGIN_MS		15
 
 #define HAPTICS_AUTOSUSPEND_MS		1000
@@ -175,6 +176,7 @@ struct haptics_play_req {
  * @fifo_mem_step:     bytes per unit of MMAP_FIFO length, or 0 for fixed FIFO
  * @fifo_thresh_step:  bytes per unit of the FIFO empty threshold
  * @fifo_empty_thresh: FIFO empty refill threshold in bytes
+ * @fifo_init_fill:    maximum initial FIFO preload in bytes
  * @fault_clr:         all the bits of FAULT_CLR
  * @pat_mmap:          the PATx_MEM partitions are set in MMAP_PAT1..4
  * @has_ramp_dn_cfg2:  RAMP_DN_CFG2 register is present
@@ -185,6 +187,7 @@ struct qcom_haptics_hw {
 	u32 fifo_mem_step;
 	u32 fifo_thresh_step;
 	u32 fifo_empty_thresh;
+	u32 fifo_init_fill;
 	u8 fault_clr;
 	bool pat_mmap;
 	bool has_ramp_dn_cfg2;
@@ -196,6 +199,7 @@ static const struct qcom_haptics_hw hap520_hv = {
 	.mem_bytes		= 640,
 	.fifo_thresh_step	= 40,
 	.fifo_empty_thresh	= 280,
+	.fifo_init_fill		= FIFO_INIT_FILL,
 	.fault_clr		= FAULT_CLR_HAP525,
 };
 
@@ -205,6 +209,7 @@ static const struct qcom_haptics_hw hap525_hv = {
 	.fifo_mem_step		= 128,
 	.fifo_thresh_step	= 32,
 	.fifo_empty_thresh	= 256,
+	.fifo_init_fill		= FIFO_INIT_FILL,
 	.fault_clr		= FAULT_CLR_HAP525,
 	.pat_mmap		= true,
 	.has_ramp_dn_cfg2	= true,
@@ -217,6 +222,7 @@ static const struct qcom_haptics_hw hap530_hv = {
 	.fifo_mem_step		= 64,
 	.fifo_thresh_step	= 64,
 	.fifo_empty_thresh	= 256,
+	.fifo_init_fill		= FIFO_INIT_FILL_HAP530,
 	.fault_clr		= FAULT_CLR_HAP530,
 	.has_ramp_dn_cfg2	= true,
 	.has_mem_flush		= true,
@@ -613,7 +619,7 @@ static int haptics_start_fifo(struct qcom_haptics *h, int effect_id)
 	guard(mutex)(&h->fifo_lock);
 
 	/* Write the initial chunk and initialise streaming state */
-	init_len = min_t(u32, eff->data_len, FIFO_INIT_FILL);
+	init_len = min3(eff->data_len, h->hw->fifo_init_fill, h->fifo_len);
 	err = haptics_write_fifo_chunk(h, eff->fifo_data, init_len);
 	if (err)
 		return err;
