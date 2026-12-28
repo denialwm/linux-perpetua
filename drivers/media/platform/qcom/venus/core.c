@@ -1378,10 +1378,7 @@ static const struct venus_resources sm7250_res = {
 	.cp_nonpixel_size = 0x24800000,
 	.fwname = "qcom/vpu-1.0/venus.mbn",
 	.dec_nodename = "video-decoder",
-	/*
-	 * No encoder yet: the firmware takes the first frame and never
-	 * returns it, stopping in the pre-processor's CVP stage.
-	 */
+	.enc_nodename = "video-encoder",
 };
 
 /*
