@@ -121,6 +121,7 @@ struct sc8585 {
 
 	enum sc8585_mode mode;
 	bool adc_enabled;
+	bool suspended;
 
 	u32 vbat_ovp_mv;
 	u32 vbat_ovp_alarm_mv;
@@ -489,6 +490,10 @@ int sc8585_set_ovpgate(struct sc8585 *cp, bool enable)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
 	for (i = 0; i < SC8585_OVPGATE_RETRY_COUNT; i++) {
 		ret = regmap_update_bits(cp->regmap, SC8585_REG_CHG_CTRL,
 					 SC8585_OVPGATE_EN_BIT, want);
@@ -537,6 +542,10 @@ int sc8585_get_ovpgate(struct sc8585 *cp, bool *enabled)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = regmap_read(cp->regmap, SC8585_REG_GATE_STAT, &val);
 	mutex_unlock(&cp->lock);
 	if (ret)
@@ -563,6 +572,10 @@ int sc8585_get_vusb_ovp_mv(struct sc8585 *cp, unsigned int *mv)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = regmap_read(cp->regmap, SC8585_REG_VUSB_OVP, &val);
 	mutex_unlock(&cp->lock);
 	if (ret)
@@ -591,6 +604,10 @@ int sc8585_set_mode(struct sc8585 *cp, enum sc8585_mode mode)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = sc8585_apply_mode_locked(cp, mode);
 	mutex_unlock(&cp->lock);
 	return ret;
@@ -610,6 +627,10 @@ int sc8585_set_adc_enable(struct sc8585 *cp, bool enable)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = regmap_update_bits(cp->regmap, SC8585_REG_ADC_CTRL,
 				 SC8585_ADC_EN_BIT,
 				 enable ? SC8585_ADC_EN_BIT : 0);
@@ -633,6 +654,10 @@ int sc8585_kick_wdt(struct sc8585 *cp)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = regmap_read(cp->regmap, SC8585_REG_WDT_CTRL, &val);
 	mutex_unlock(&cp->lock);
 	return ret;
@@ -709,6 +734,10 @@ int sc8585_read_telemetry(struct sc8585 *cp, struct sc8585_sample *sample)
 		return -EINVAL;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return -EBUSY;
+	}
 	ret = sc8585_read_telemetry_locked(cp, sample);
 	mutex_unlock(&cp->lock);
 	return ret;
@@ -723,6 +752,10 @@ static irqreturn_t sc8585_irq_handler(int irq, void *data)
 	int ret;
 
 	mutex_lock(&cp->lock);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return IRQ_HANDLED;
+	}
 	ret = regmap_read(cp->regmap, SC8585_REG_VBUS_ERR, &vbus_err);
 	if (!ret)
 		ret = regmap_read(cp->regmap, SC8585_REG_CHG_CTRL, &ctrl);
@@ -773,6 +806,11 @@ static int sc8585_debugfs_status_show(struct seq_file *s, void *unused)
 	mutex_lock(&cp->lock);
 
 	seq_printf(s, "mode: %u (0=4:1, 1=2:1, 2=1:1)\n", cp->mode);
+	seq_printf(s, "suspended: %d\n", cp->suspended);
+	if (cp->suspended) {
+		mutex_unlock(&cp->lock);
+		return 0;
+	}
 	seq_printf(s, "configured_limits_mv_ma: vbat_ovp=%u vbat_alarm=%u vusb_ovp=%u vbus_ovp=%u vout_ovp=%u ibus_ocp=%u\n",
 		   cp->vbat_ovp_mv, cp->vbat_ovp_alarm_mv, cp->vusb_ovp_mv,
 		   cp->vbus_ovp_mv, cp->vout_ovp_mv, cp->ibus_ocp_ma);
@@ -978,6 +1016,10 @@ static int sc8585_suspend(struct device *dev)
 	if (!cp)
 		return 0;
 
+	/* Mask and drain threaded IRQ before taking lock or suspending I2C. */
+	if (cp->client->irq > 0)
+		disable_irq(cp->client->irq);
+
 	/* Keep OVPGATE conducting so buck charging continues across suspend. */
 	mutex_lock(&cp->lock);
 	regmap_clear_bits(cp->regmap, SC8585_REG_CHG_CTRL, SC8585_CHG_EN_BIT);
@@ -986,10 +1028,8 @@ static int sc8585_suspend(struct device *dev)
 				  SC8585_ADC_EN_BIT);
 		cp->adc_enabled = false;
 	}
+	cp->suspended = true;
 	mutex_unlock(&cp->lock);
-
-	if (cp->client->irq > 0)
-		disable_irq(cp->client->irq);
 
 	return 0;
 }
@@ -1000,6 +1040,10 @@ static int sc8585_resume(struct device *dev)
 
 	if (!cp)
 		return 0;
+
+	mutex_lock(&cp->lock);
+	cp->suspended = false;
+	mutex_unlock(&cp->lock);
 
 	if (cp->client->irq > 0)
 		enable_irq(cp->client->irq);

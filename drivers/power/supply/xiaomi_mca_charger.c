@@ -258,12 +258,15 @@ struct xiaomi_mca {
 	/* Link / lifecycle state (protected by rx_lock). */
 	bool service_up;
 	bool detached;
+	bool suspended;
+	bool link_dirty;
 
 	/* Async notification ring buffer (protected by rx_lock). */
 	struct mca_notify_event notif_ring[MCA_NOTIFY_QUEUE_SIZE];
 	unsigned int notif_head;
 	unsigned int notif_tail;
 
+	struct workqueue_struct *wq;
 	struct work_struct link_work;
 	struct work_struct notify_work;
 	struct delayed_work policy_work;
@@ -394,18 +397,17 @@ static bool xiaomi_mca_is_pd_type(u32 type)
 }
 
 /*
- * Normalize raw SoCCP bus voltage/current telemetry to mV / mA.
- * Disassembly confirms mV / mA for charger controls; auto-scaling >100 V /
- * >50 A protects against uV/uA readbacks while debugfs logs raw integers.
+ * SoCCP bus voltage (0x20002) and bus current (0x20004) telemetry are always
+ * reported in microvolts / microamps (verified live and in mca_strategy_buckchg).
  */
 static u32 xiaomi_mca_raw_volt_to_mv(u32 raw)
 {
-	return raw > 100000U ? raw / 1000U : raw;
+	return (s32)raw <= 0 ? 0U : raw / 1000U;
 }
 
 static u32 xiaomi_mca_raw_curr_to_ma(u32 raw)
 {
-	return raw > 50000U ? raw / 1000U : raw;
+	return (s32)raw <= 0 ? 0U : raw / 1000U;
 }
 
 static int xiaomi_mca_rpc(struct xiaomi_mca *mca, u32 opcode, u32 prop_id,
@@ -596,7 +598,8 @@ static void xiaomi_mca_callback(const void *data, size_t len, void *priv)
 				if (data_avail)
 					memcpy(ev->data, notif->data, data_avail);
 				mca->notif_head = next;
-				queue_work(system_dfl_wq, &mca->notify_work);
+				if (!mca->suspended)
+					queue_work(mca->wq, &mca->notify_work);
 			} else {
 				dev_warn_ratelimited(mca->dev,
 						     "MCA notify ring full, dropping id=%u\n",
@@ -620,8 +623,12 @@ static void xiaomi_mca_pdr_notify(void *priv, int state)
 		mca->resp_ready = false;
 		complete(&mca->rpc_ack);
 	}
-	if (!mca->detached)
-		queue_work(system_dfl_wq, &mca->link_work);
+	if (!mca->detached) {
+		if (mca->suspended)
+			mca->link_dirty = true;
+		else
+			queue_work(mca->wq, &mca->link_work);
+	}
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 }
 
@@ -1257,7 +1264,7 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 	int ret;
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	up = mca->service_up && !mca->detached;
+	up = mca->service_up && !mca->detached && !mca->suspended;
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 	if (!up)
 		return;
@@ -1297,16 +1304,25 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 		return;
 	}
 
-	/* Fallback to SoCCP pack telemetry if bq27z561 had a transient I2C error. */
+	/*
+	 * Fallback to SoCCP pack telemetry if bq27z561 had a transient I2C
+	 * error. MCA_PROP_PACK_VBAT (0x02026) is in mV and MCA_PROP_PACK_TBAT
+	 * (0x0202a) is in whole degrees Celsius (1 C/LSB).
+	 */
 	telemetry_ok = gauge_ok;
 	if (!telemetry_ok) {
 		u32 pack_v = 0, pack_t = 0;
 
 		if (!xiaomi_mca_read_u32(mca, MCA_PROP_PACK_VBAT, &pack_v) &&
 		    !xiaomi_mca_read_u32(mca, MCA_PROP_PACK_TBAT, &pack_t)) {
-			vbat_mv = (int)pack_v;
-			temp_decidegc = (s32)pack_t;
-			telemetry_ok = true;
+			s32 pack_t_c = (s32)pack_t;
+
+			if (pack_v >= 2500U && pack_v <= 5000U &&
+			    pack_t_c >= -40 && pack_t_c <= 100) {
+				vbat_mv = (int)pack_v;
+				temp_decidegc = pack_t_c * 10;
+				telemetry_ok = true;
+			}
 		}
 	}
 
@@ -1425,8 +1441,8 @@ static void xiaomi_mca_policy_work(struct work_struct *work)
 
 	/* Poll every 5 s while USB is online to track JEITA, OVP, and thresholds. */
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	if (mca->service_up && !mca->detached)
-		mod_delayed_work(system_dfl_wq, &mca->policy_work,
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->policy_work,
 				 msecs_to_jiffies(MCA_POLL_ONLINE_MS));
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 }
@@ -1465,7 +1481,8 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 
 	for (;;) {
 		spin_lock_irqsave(&mca->rx_lock, flags);
-		if (mca->notif_tail == mca->notif_head) {
+		if (mca->suspended || mca->detached ||
+		    mca->notif_tail == mca->notif_head) {
 			spin_unlock_irqrestore(&mca->rx_lock, flags);
 			break;
 		}
@@ -1559,8 +1576,8 @@ static void xiaomi_mca_notify_work(struct work_struct *work)
 
 	if (schedule_policy) {
 		spin_lock_irqsave(&mca->rx_lock, flags);
-		if (mca->service_up && !mca->detached)
-			mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+		if (mca->service_up && !mca->detached && !mca->suspended)
+			mod_delayed_work(mca->wq, &mca->policy_work, 0);
 		spin_unlock_irqrestore(&mca->rx_lock, flags);
 	}
 }
@@ -1571,12 +1588,17 @@ static void xiaomi_mca_link_work(struct work_struct *work)
 	struct mca_icl_status icl_st = {};
 	u32 fv_raw = 0, iterm_raw = 0, icl_raw = 0, otg_boost = 0;
 	unsigned long flags;
-	bool up;
+	bool up, susp;
 	int ret;
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
+	susp = mca->suspended;
+	if (susp)
+		mca->link_dirty = true;
 	up = mca->service_up && !mca->detached;
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
+	if (susp)
+		return;
 
 	if (!up) {
 		cancel_delayed_work_sync(&mca->policy_work);
@@ -1627,8 +1649,8 @@ static void xiaomi_mca_link_work(struct work_struct *work)
 	power_supply_changed(mca->usb_psy);
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	if (mca->service_up && !mca->detached)
-		mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->policy_work, 0);
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 }
 
@@ -1716,8 +1738,8 @@ static int xiaomi_mca_gauge_ext_set(struct power_supply *psy,
 	}
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	if (mca->service_up && !mca->detached)
-		mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->policy_work, 0);
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 
 	power_supply_changed(mca->gauge);
@@ -1810,8 +1832,8 @@ static int xiaomi_mca_usb_set_property(struct power_supply *psy,
 	mutex_unlock(&mca->lock);
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	if (mca->service_up && !mca->detached)
-		mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+	if (mca->service_up && !mca->detached && !mca->suspended)
+		mod_delayed_work(mca->wq, &mca->policy_work, 0);
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 
 	return 0;
@@ -1877,8 +1899,8 @@ static int xiaomi_mca_cooling_set_cur_state(struct thermal_cooling_device *cdev,
 
 	if (changed) {
 		spin_lock_irqsave(&mca->rx_lock, flags);
-		if (mca->service_up && !mca->detached)
-			mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+		if (mca->service_up && !mca->detached && !mca->suspended)
+			mod_delayed_work(mca->wq, &mca->policy_work, 0);
 		spin_unlock_irqrestore(&mca->rx_lock, flags);
 	}
 
@@ -2015,11 +2037,11 @@ static int xiaomi_mca_debugfs_status_show(struct seq_file *s, void *unused)
 		if (!xiaomi_mca_read_u32(mca, MCA_PROP_VSYS_VOLT, &val))
 			seq_printf(s, "  0x0200c vsys_volt: %u\n", val);
 		if (!xiaomi_mca_read_u32(mca, MCA_PROP_PACK_VBAT, &val))
-			seq_printf(s, "  0x02026 pack_vbat: %u\n", val);
+			seq_printf(s, "  0x02026 pack_vbat: %u mV\n", val);
 		if (!xiaomi_mca_read_u32(mca, MCA_PROP_PACK_IBAT, &val))
 			seq_printf(s, "  0x02027 pack_ibat: %d\n", (s32)val);
 		if (!xiaomi_mca_read_u32(mca, MCA_PROP_PACK_TBAT, &val))
-			seq_printf(s, "  0x0202a pack_tbat: %d\n", (s32)val);
+			seq_printf(s, "  0x0202a pack_tbat: %d C\n", (s32)val);
 		if (!xiaomi_mca_read_prop(mca, MCA_PROP_ICL_STATUS, &icl_st, sizeof(icl_st)))
 			seq_printf(s, "  0x02029 icl_status: max=%u aicl=%u thm=%u sts=%u\n",
 				   le32_to_cpu(icl_st.max_icl),
@@ -2094,6 +2116,11 @@ static void xiaomi_mca_release_hw(void *data)
 			xiaomi_mca_write_u8(mca, MCA_PROP_ENABLE_CHARGING, 1);
 	}
 	mutex_unlock(&mca->lock);
+}
+
+static void xiaomi_mca_destroy_wq(void *wq)
+{
+	destroy_workqueue(wq);
 }
 
 static void xiaomi_mca_abort_rpc(void *data)
@@ -2179,6 +2206,19 @@ static int xiaomi_mca_probe(struct auxiliary_device *adev,
 	if (IS_ERR(mca->cp))
 		return dev_err_probe(dev, PTR_ERR(mca->cp),
 				     "waiting for SC8585 charge pump\n");
+
+	/*
+	 * Dedicated freezable workqueue ensures charger work cannot run while
+	 * I2C bus/fuel gauge/SC8585 are suspended during s2idle. Registered
+	 * before work autocancel so LIFO teardown drains works first.
+	 */
+	mca->wq = alloc_workqueue("xiaomi-mca",
+				  WQ_FREEZABLE | WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+	if (!mca->wq)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(dev, xiaomi_mca_destroy_wq, mca->wq);
+	if (ret)
+		return ret;
 
 	/*
 	 * Register work autocancel and RPC abort BEFORE client allocation so
@@ -2272,9 +2312,29 @@ static void xiaomi_mca_shutdown(struct auxiliary_device *adev)
 static int xiaomi_mca_suspend(struct device *dev)
 {
 	struct xiaomi_mca *mca = dev_get_drvdata(dev);
+	unsigned long flags;
+	bool had_link_work;
 
-	if (mca)
-		cancel_delayed_work_sync(&mca->policy_work);
+	if (!mca)
+		return 0;
+
+	/*
+	 * Gate new work before draining in-flight work. Incoming GLINK
+	 * notifications stay buffered in notif_ring and link transitions set
+	 * link_dirty so resume reconciles every event once I2C is awake.
+	 */
+	spin_lock_irqsave(&mca->rx_lock, flags);
+	mca->suspended = true;
+	spin_unlock_irqrestore(&mca->rx_lock, flags);
+
+	cancel_delayed_work_sync(&mca->policy_work);
+	cancel_work_sync(&mca->notify_work);
+	had_link_work = cancel_work_sync(&mca->link_work);
+	if (had_link_work) {
+		spin_lock_irqsave(&mca->rx_lock, flags);
+		mca->link_dirty = true;
+		spin_unlock_irqrestore(&mca->rx_lock, flags);
+	}
 
 	return 0;
 }
@@ -2288,8 +2348,17 @@ static int xiaomi_mca_resume(struct device *dev)
 		return 0;
 
 	spin_lock_irqsave(&mca->rx_lock, flags);
-	if (mca->service_up && !mca->detached)
-		mod_delayed_work(system_dfl_wq, &mca->policy_work, 0);
+	mca->suspended = false;
+	if (!mca->detached) {
+		if (mca->link_dirty) {
+			mca->link_dirty = false;
+			queue_work(mca->wq, &mca->link_work);
+		}
+		if (mca->notif_tail != mca->notif_head)
+			queue_work(mca->wq, &mca->notify_work);
+		if (mca->service_up)
+			mod_delayed_work(mca->wq, &mca->policy_work, 0);
+	}
 	spin_unlock_irqrestore(&mca->rx_lock, flags);
 
 	return 0;
