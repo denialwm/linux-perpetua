@@ -643,7 +643,7 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
  * - This is only used for "ACTIVE_ONLY" since the limitations of this
  *   function don't make sense for sleep/wake cases.
  * - To do the transfer, we will grab a whole TCS for ourselves--we don't
- *   try to share. If there are none available we'll wait indefinitely
+ *   try to share. If there are none available we'll wait up to 10 seconds
  *   for a free one.
  * - This function will not wait for the commands to be finished, only for
  *   data to be programmed into the RPMh. See rpmh_tx_done() which will
@@ -654,12 +654,13 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
  *   the interrupt handler to run. If the interrupts is set to run on the
  *   active CPU this can never happen if interrupts are disabled.
  *
- * Return: 0 on success, -EINVAL on error.
+ * Return: 0 on success, negative error code on failure.
  */
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 {
 	struct tcs_group *tcs;
 	int tcs_id;
+	long time_left;
 
 	might_sleep();
 
@@ -669,10 +670,16 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 
 	spin_lock_irq(&drv->lock);
 
-	/* Wait forever for a free tcs. It better be there eventually! */
-	wait_event_lock_irq(drv->tcs_wait,
-			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
-			    drv->lock);
+	/* A missing acknowledgment must not block every subsequent voter. */
+	time_left = wait_event_lock_irq_timeout(drv->tcs_wait,
+						(tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+						drv->lock, msecs_to_jiffies(10000));
+	if (!time_left) {
+		spin_unlock_irq(&drv->lock);
+		dev_err(drv->dev, "TCS unavailable for RPMh address %#x\n",
+			msg->cmds[0].addr);
+		return -ETIMEDOUT;
+	}
 
 	tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);

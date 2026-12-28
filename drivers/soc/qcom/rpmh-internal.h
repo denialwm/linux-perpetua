@@ -8,6 +8,8 @@
 #define __RPM_INTERNAL_H__
 
 #include <linux/bitmap.h>
+#include <linux/completion.h>
+#include <linux/refcount.h>
 #include <linux/wait.h>
 #include <soc/qcom/tcs.h>
 
@@ -60,6 +62,9 @@ struct tcs_group {
  * @completion: triggered when request is done
  * @dev: the device making the request
  * @needs_free: check to free dynamically allocated request object
+ * @refs: caller and completion references for an allocated request
+ * @done: completion storage owned by an allocated request
+ * @batch: owner of a request within an active batch
  */
 struct rpmh_request {
 	struct tcs_request msg;
@@ -67,6 +72,9 @@ struct rpmh_request {
 	struct completion *completion;
 	const struct device *dev;
 	bool needs_free;
+	refcount_t refs;
+	struct completion done;
+	struct batch_cache_req *batch;
 };
 
 /**
