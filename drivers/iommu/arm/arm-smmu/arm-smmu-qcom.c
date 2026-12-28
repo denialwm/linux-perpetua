@@ -431,6 +431,7 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ .compatible = "qcom,sm6225-mdss" },
 	{ .compatible = "qcom,sm6350-mdss" },
 	{ .compatible = "qcom,sm6375-mdss" },
+	{ .compatible = "qcom,sm7250-mdss" },
 	{ .compatible = "qcom,sm8150-mdss" },
 	{ .compatible = "qcom,sm8250-mdss" },
 	{ .compatible = "qcom,sm8450-mdss" },
@@ -542,6 +543,15 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	 */
 	if (of_device_is_compatible(smmu->dev->of_node, "qcom,glymur-smmu-500"))
 		smmu_domain->cfg.force_min_tlbival_granule = true;
+
+	/*
+	 * SM7250 leaves stale leaf entries behind even with TLBIVAL issued
+	 * for every 4K page: its video codec kept reading the pages that
+	 * were mapped at an IOVA before it was unmapped and reused.
+	 * Invalidating by ASID does not show this.
+	 */
+	if (of_device_is_compatible(smmu->dev->of_node, "qcom,sm7250-smmu-500"))
+		smmu_domain->cfg.flush_leaf_prefer_tlbiasid = true;
 
 	client_match = qsmmu->data->client_match;
 

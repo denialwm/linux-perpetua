@@ -2423,7 +2423,51 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
  * memory-region and hands to the SCM, and only at a 4 MiB aligned address.
  * The tzmem pool is that memory; the alignment is checked rather than assumed
  * so a pool layout change fails the load loudly instead of in the TZ.
+ *
+ * A board without that region has a TZ that takes an image from any memory
+ * shared with it, such as SM6225's. That TZ refuses the image (-EINVAL) when
+ * the memory ends with the image's last page, so share the length of the
+ * metadata again, and a page, past it. Downstream never meets this, as it
+ * shares the whole of its 16 MiB heap.
  */
+static bool qcom_scm_has_qseecom_heap(struct device *dev)
+{
+	return of_property_match_string(dev->of_node, "memory-region-names",
+					"qseecom") >= 0;
+}
+
+static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
+					struct qcom_tzmem_pool **pool)
+{
+	size_t size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
+	struct qcom_tzmem_pool_config cfg = {
+		.policy		= QCOM_TZMEM_POLICY_STATIC,
+		.initial_size	= size,
+	};
+	void *buf;
+
+	*pool = NULL;
+	if (qcom_scm_has_qseecom_heap(__scm->dev))
+		return qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M),
+					GFP_KERNEL);
+
+	*pool = qcom_tzmem_pool_new(&cfg);
+	if (IS_ERR(*pool))
+		return NULL;
+
+	buf = qcom_tzmem_alloc(*pool, size, GFP_KERNEL);
+	if (!buf)
+		qcom_tzmem_pool_free(*pool);
+
+	return buf;
+}
+
+static void qcom_scm_qseecom_img_free(void *buf, struct qcom_tzmem_pool *pool)
+{
+	qcom_tzmem_free(buf);
+	if (pool)
+		qcom_tzmem_pool_free(pool);
+}
 
 /**
  * qcom_scm_qseecom_app_start() - Load and start a QSEE trusted application.
@@ -2442,6 +2486,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 {
 	struct qcom_scm_qseecom_resp res = {};
 	struct qcom_scm_desc desc = {};
+	struct qcom_tzmem_pool *pool;
 	phys_addr_t phys;
 	void *buf;
 	int ret;
@@ -2449,14 +2494,14 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	if (!img_len || mdt_len > img_len)
 		return -EINVAL;
 
-	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+	buf = qcom_scm_qseecom_img_alloc(mdt_len, img_len, &pool);
 	if (!buf)
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
 	phys = qcom_tzmem_to_phys(buf);
-	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M)) {
+	if (!pool && (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
 		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
-		qcom_tzmem_free(buf);
+		qcom_scm_qseecom_img_free(buf, pool);
 		return -ENOMEM;
 	}
 
@@ -2484,7 +2529,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 	qcom_scm_bw_disable();
 	qcom_scm_clk_disable();
 out_free:
-	qcom_tzmem_free(buf);
+	qcom_scm_qseecom_img_free(buf, pool);
 	if (ret)
 		return ret;
 	if (res.result != QSEECOM_RESULT_SUCCESS) {
@@ -2501,10 +2546,14 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
  * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started
  * with qcom_scm_qseecom_app_start().
  * @app_id: its ID
+ * @cb:     serves the listener requests the application makes while it
+ *          stops (may be NULL), as for qcom_scm_qseecom_app_send_cb()
+ * @ctx:    passed to @cb
  *
  * Return: zero on success.
  */
-int qcom_scm_qseecom_app_shutdown(u32 app_id)
+int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
+				  void *ctx)
 {
 	struct qcom_scm_desc desc = {};
 	struct qcom_scm_qseecom_resp res = {};
@@ -2517,7 +2566,7 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id)
 	desc.args[0] = app_id;
 
 	mutex_lock(&qcom_scm_qseecom_send_lock);
-	ret = qcom_scm_qseecom_call(&desc, &res);
+	ret = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
 	mutex_unlock(&qcom_scm_qseecom_send_lock);
 	if (ret)
 		return ret;
@@ -2658,6 +2707,12 @@ static int qcom_scm_qseecom_init(struct qcom_scm *scm)
 
 #endif /* CONFIG_QCOM_QSEECOM */
 
+/*
+ * The smcinvoke command QTEE takes: older QTEEs, such as SM6225's, only have
+ * the legacy one, which downstream's smcinvoke used before the current one.
+ */
+static u32 qcom_scm_qtee_invoke_cmd = QCOM_SCM_SMCINVOKE_INVOKE;
+
 /**
  * qcom_scm_qtee_invoke_smc() - Invoke a QTEE object.
  * @inbuf: start address of memory area used for inbound buffer.
@@ -2678,7 +2733,7 @@ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
 {
 	struct qcom_scm_desc desc = {
 		.svc = QCOM_SCM_SVC_SMCINVOKE,
-		.cmd = QCOM_SCM_SMCINVOKE_INVOKE,
+		.cmd = qcom_scm_qtee_invoke_cmd,
 		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
 		.args[0] = inbuf,
 		.args[1] = inbuf_size,
@@ -2767,6 +2822,21 @@ int qcom_scm_qtee_callback_response(phys_addr_t buf, size_t buf_size,
 }
 EXPORT_SYMBOL(qcom_scm_qtee_callback_response);
 
+/**
+ * qcom_scm_qtee_is_legacy() - Does QTEE take the legacy smcinvoke command?
+ *
+ * Such a QTEE is older, and does not snoop the CPU caches: its callers must
+ * clean the buffers they share with it before an invocation and invalidate
+ * them after.
+ *
+ * Return: true if the legacy command invokes QTEE objects.
+ */
+bool qcom_scm_qtee_is_legacy(void)
+{
+	return qcom_scm_qtee_invoke_cmd == QCOM_SCM_SMCINVOKE_INVOKE_LEGACY;
+}
+EXPORT_SYMBOL(qcom_scm_qtee_is_legacy);
+
 static void qcom_scm_gunyah_wdt_free(void *data)
 {
 	struct platform_device *gunyah_wdt_dev = data;
@@ -2836,8 +2906,14 @@ static void qcom_scm_qtee_init(struct qcom_scm *scm)
 	 * handler. If it is not supported, -EIO is returned.
 	 */
 	ret = qcom_scm_qtee_invoke_smc(0, 0, 0, 0, &result, &response_type);
-	if (ret == -EIO)
-		return;
+	if (ret == -EIO) {
+		qcom_scm_qtee_invoke_cmd = QCOM_SCM_SMCINVOKE_INVOKE_LEGACY;
+		ret = qcom_scm_qtee_invoke_smc(0, 0, 0, 0, &result,
+					       &response_type);
+		if (ret == -EIO)
+			return;
+		dev_info(scm->dev, "qtee: legacy smcinvoke\n");
+	}
 
 	/* Setup QTEE interface device. */
 	qtee_dev = platform_device_register_data(scm->dev, "qcomtee",
@@ -3139,8 +3215,8 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	pool_config.policy = QCOM_TZMEM_POLICY_ON_DEMAND;
 	/*
 	 * Only a node that hands the SCM a region named "qseecom" (its heap
-	 * for trusted-application images) loads images; other devices keep
-	 * the small pool.
+	 * for trusted-application images) loads images into this pool; other
+	 * devices keep it small.
 	 */
 	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
 				     "qseecom") >= 0)

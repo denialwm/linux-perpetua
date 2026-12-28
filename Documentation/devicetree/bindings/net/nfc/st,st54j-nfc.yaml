@@ -42,6 +42,13 @@ properties:
       The controller's reset input; it is held in reset while the line is
       inactive.
 
+  clocks:
+    maxItems: 1
+    description:
+      Reference clock for the controller's RF section, such as the PMU
+      CLKOUT pad supplying the board's TCXO. The controller needs it while
+      open to couple its field to a tag.
+
 required:
   - compatible
   - reg

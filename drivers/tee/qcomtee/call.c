@@ -6,6 +6,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/cred.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/tee.h>
@@ -743,6 +744,8 @@ static int qcomtee_probe(struct platform_device *pdev)
 	qcomtee = kzalloc_obj(*qcomtee);
 	if (!qcomtee)
 		return -ENOMEM;
+
+	qcomtee_legacy = qcom_scm_qtee_is_legacy();
 
 	pool = qcomtee_shm_pool_alloc();
 	if (IS_ERR(pool)) {

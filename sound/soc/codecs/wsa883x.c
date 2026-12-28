@@ -485,6 +485,7 @@ struct wsa883x_priv {
 	struct mutex sp_lock;
 	unsigned int temperature;
 	bool pa_on;
+	bool unmuted;
 };
 
 enum {
@@ -1102,8 +1103,10 @@ static int wsa883x_update_status(struct sdw_slave *slave,
 {
 	struct wsa883x_priv *wsa883x = dev_get_drvdata(&slave->dev);
 
-	if (status == SDW_SLAVE_UNATTACHED)
+	if (status == SDW_SLAVE_UNATTACHED) {
 		wsa883x->hw_init = false;
+		regcache_mark_dirty(wsa883x->regmap);
+	}
 
 	/*
 	 * When the bus is reset on resume, the amplifier attaches while this
@@ -1115,6 +1118,7 @@ static int wsa883x_update_status(struct sdw_slave *slave,
 		if (!pm_runtime_active(wsa883x->dev)) {
 			/* Enumerated again while asleep: the registers are lost. */
 			wsa883x->hw_init = false;
+			regcache_mark_dirty(wsa883x->regmap);
 			return 0;
 		}
 		return wsa883x_init(wsa883x);
@@ -1291,6 +1295,14 @@ static int wsa883x_spkr_event(struct snd_soc_dapm_widget *w,
 		snd_soc_component_write_field(component, WSA883X_PDM_WD_CTL,
 					      WSA883X_PDM_EN_MASK,
 					      WSA883X_PDM_ENABLE);
+		if (wsa883x->unmuted) {
+			snd_soc_component_write_field(component, WSA883X_DRE_CTL_1,
+						      WSA883X_DRE_GAIN_EN_MASK,
+						      WSA883X_DRE_GAIN_FROM_CSR);
+			snd_soc_component_write_field(component, WSA883X_PA_FSM_CTL,
+						      WSA883X_GLOBAL_PA_EN_MASK,
+						      WSA883X_GLOBAL_PA_ENABLE);
+		}
 
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
@@ -1393,7 +1405,9 @@ static int wsa883x_set_sdw_stream(struct snd_soc_dai *dai,
 static int wsa883x_digital_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct snd_soc_component *component = dai->component;
+	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
 
+	wsa883x->unmuted = !mute;
 	if (mute) {
 		snd_soc_component_write_field(component, WSA883X_DRE_CTL_1,
 					      WSA883X_DRE_GAIN_EN_MASK, 0);
@@ -1702,7 +1716,6 @@ static int wsa883x_runtime_suspend(struct device *dev)
 	struct regmap *regmap = dev_get_regmap(dev, NULL);
 
 	regcache_cache_only(regmap, true);
-	regcache_mark_dirty(regmap);
 
 	return 0;
 }
@@ -1714,16 +1727,16 @@ static int wsa883x_runtime_resume(struct device *dev)
 	int ret;
 
 	regcache_cache_only(regmap, false);
-	/* The init update_status left for runtime resume, see there */
-	ret = wsa883x_init(wsa883x);
-	if (ret)
-		dev_warn(dev, "Failed to initialise the amplifier: %d\n", ret);
 	ret = regcache_sync(regmap);
 	if (ret) {
 		regcache_cache_only(regmap, true);
 		regcache_mark_dirty(regmap);
 		return ret;
 	}
+	/* The init update_status left for runtime resume, see there */
+	ret = wsa883x_init(wsa883x);
+	if (ret)
+		dev_warn(dev, "Failed to initialise the amplifier: %d\n", ret);
 
 	return 0;
 }
