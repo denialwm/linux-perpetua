@@ -1,16 +1,67 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /*
  * Device Tree binding constants for MediaTek MT6897 clocks.
- * Uses canonical MT6897 baseline clock IDs so independent subsystems merge cleanly.
+ * Uses canonical MT6897 baseline clock IDs across all clock controllers.
  */
 
 #ifndef _DT_BINDINGS_CLK_MT6897_H
 #define _DT_BINDINGS_CLK_MT6897_H
 
 /* TOPCKGEN */
+#define CLK_TOP_CAMTG2_SEL				14
+#define CLK_TOP_CAMTG3_SEL				15
+#define CLK_TOP_CAMTG4_SEL				16
+#define CLK_TOP_CAMTG5_SEL				17
+#define CLK_TOP_CAMTG6_SEL				18
+#define CLK_TOP_CAMTG7_SEL				19
+#define CLK_TOP_CAMTG8_SEL				20
 #define CLK_TOP_MSDC30_1_SEL				24
+#define CLK_TOP_SENINF_SEL				33
+#define CLK_TOP_SENINF1_SEL				34
+#define CLK_TOP_SENINF2_SEL				35
+#define CLK_TOP_SENINF3_SEL				36
+#define CLK_TOP_SENINF4_SEL				37
+#define CLK_TOP_SENINF5_SEL				38
+#define CLK_TOP_CCU_AHB_SEL				59
+#define CLK_TOP_CAM_SEL					80
+#define CLK_TOP_CAMTM_SEL				81
+#define CLK_TOP_DPE_SEL					82
+#define CLK_TOP_MAINPLL_D4				117
+#define CLK_TOP_MAINPLL_D4_D2				118
 #define CLK_TOP_MAINPLL_D6_D2				125
+#define CLK_TOP_UNIVPLL_D4				132
+#define CLK_TOP_UNIVPLL_D4_D2				133
+#define CLK_TOP_UNIVPLL_D5				136
+#define CLK_TOP_UNIVPLL_D6				139
+#define CLK_TOP_UNIVPLL_D6_D2				140
 #define CLK_TOP_UNIVPLL_D6_D4				141
+#define CLK_TOP_UNIVPLL_D6_D8				142
+#define CLK_TOP_UNIVPLL_D6_D16				143
+#define CLK_TOP_UNIVPLL_D7				144
+#define CLK_TOP_UNIVPLL_192M_D8				147
+#define CLK_TOP_UNIVPLL_192M_D10			148
+#define CLK_TOP_UNIVPLL_192M_D16			149
+#define CLK_TOP_UNIVPLL_192M_D32			150
+#define CLK_TOP_IMGPLL_D2				165
+#define CLK_TOP_MMPLL_D4				168
+#define CLK_TOP_MMPLL_D5				170
+#define CLK_TOP_MMPLL_D5_D2				171
+#define CLK_TOP_MMPLL_D6				172
+#define CLK_TOP_MMPLL_D7				174
+#define CLK_TOP_TVDPLL					176
+#define CLK_TOP_TVDPLL_D16				180
+#define CLK_TOP_TCK_26M_MX9				185
+#define CLK_TOP_F26M_CK_D2				189
+#define CLK_TOP_OSC_D2					191
+#define CLK_TOP_OSC_D3					192
+#define CLK_TOP_OSC_D4					193
+#define CLK_TOP_OSC_D5					194
+#define CLK_TOP_OSC_D6					195
+#define CLK_TOP_OSC_D8					197
+#define CLK_TOP_OSC_D10					198
+#define CLK_TOP_OSC_D20					201
+#define CLK_TOP_OSC_D32					202
+#define CLK_TOP_OSC_D40					203
 #define CLK_TOP_NR_CLK					343
 
 /* PERICFG_AO */
@@ -18,6 +69,62 @@
 #define CLK_PERAOP_MSDC1_FCLK				23
 #define CLK_PERAOP_MSDC1_HCLK				24
 #define CLK_PERAO_NR_CLK				31
+
+/* VLP_CKSYS */
+#define CLK_VLP_CK_CAMTG_SEL				15
+#define CLK_VLP_CK_CCUSYS_SEL				19
+#define CLK_VLP_CK_NR_CLK				68
+
+/* IMP_IIC_WRAP_EN */
+#define CLK_IMPEN_AP_CLOCK_I2C2				0
+#define CLK_IMPEN_AP_CLOCK_I2C4				1
+#define CLK_IMPEN_AP_CLOCK_I2C10			2
+#define CLK_IMPEN_AP_CLOCK_I2C11			3
+#define CLK_IMPEN_NR_CLK				4
+
+/* IMP_IIC_WRAP_ES */
+#define CLK_IMPES_AP_CLOCK_I2C8				0
+#define CLK_IMPES_AP_CLOCK_I2C9				1
+#define CLK_IMPES_AP_CLOCK_I2C12			2
+#define CLK_IMPES_AP_CLOCK_I2C13			3
+#define CLK_IMPES_NR_CLK				4
+
+/* CAM_MAIN */
+#define CLK_CAM_MAIN_LARB13_CON_0			0
+#define CLK_CAM_MAIN_LARB14_CON_0			1
+#define CLK_CAM_MAIN_LARB27_CON_0			2
+#define CLK_CAM_MAIN_LARB29_CON_0			3
+#define CLK_CAM_MAIN_CAM_CON_0				4
+#define CLK_CAM_MAIN_CAM_SUBA_CON_0			5
+#define CLK_CAM_MAIN_CAM_SUBB_CON_0			6
+#define CLK_CAM_MAIN_CAM_SUBC_CON_0			7
+#define CLK_CAM_MAIN_CAM_MRAW_CON_0			8
+#define CLK_CAM_MAIN_CAMTG_CON_0			9
+#define CLK_CAM_MAIN_SENINF_CON_0			10
+#define CLK_CAM_MAIN_CAMSV_TOP_CON_0			11
+#define CLK_CAM_MAIN_ADLRD_CON_0			12
+#define CLK_CAM_MAIN_ADLWR_CON_0			13
+#define CLK_CAM_MAIN_UISP_CON_0				14
+#define CLK_CAM_MAIN_FAKE_ENG_CON_0			15
+#define CLK_CAM_MAIN_CAM2MM0_GALS_CON_0			16
+#define CLK_CAM_MAIN_CAM2MM1_GALS_CON_0			17
+#define CLK_CAM_MAIN_CAM2SYS_GALS_CON_0			18
+#define CLK_CAM_MAIN_CAM2MM2_GALS_CON_0			19
+#define CLK_CAM_MAIN_CCUSYS_CON_0			20
+#define CLK_CAM_MAIN_IPS_CON_0				21
+#define CLK_CAM_MAIN_CAM_DPE_CON_0			22
+#define CLK_CAM_MAIN_CAM_ASG_CON_0			23
+#define CLK_CAM_MAIN_CAMSV_A_CON_1			24
+#define CLK_CAM_MAIN_CAMSV_B_CON_1			25
+#define CLK_CAM_MAIN_CAMSV_C_CON_1			26
+#define CLK_CAM_MAIN_CAMSV_D_CON_1			27
+#define CLK_CAM_MAIN_CAMSV_E_CON_1			28
+#define CLK_CAM_MAIN_CAMSV_CON_1			29
+#define CLK_CAM_M_NR_CLK				30
+
+/* CAM_VCORE */
+#define CLK_CAM_VCORE_MM0_SUBCOMMON_DCM_DIS		0
+#define CLK_CAM_VCORE_NR_CLK				1
 
 /* VDEC_SOC_GCON_BASE (0x1600f000) */
 #define CLK_VDE1_LAT_CKEN				0
