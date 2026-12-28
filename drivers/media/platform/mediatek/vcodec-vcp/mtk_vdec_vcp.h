@@ -86,6 +86,7 @@ struct mtk_vdec_vcp_buf {
 	bool ready_to_display;
 	bool queued_in_vb2;
 	bool queued_in_v4l2;
+	bool in_rdy_q;
 };
 
 struct mtk_vdec_vcp_q_data {
