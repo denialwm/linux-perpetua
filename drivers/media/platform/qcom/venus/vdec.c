@@ -865,8 +865,15 @@ static int vdec_output_conf(struct venus_inst *inst)
 		if (ret)
 			return ret;
 
-		if (bufreq.size > inst->output_buf_size)
-			return -EINVAL;
+		/*
+		 * The driver allocates the DPB, so it can take the size the
+		 * firmware asks for; the output buffers come from user space.
+		 */
+		if (bufreq.size > inst->output_buf_size) {
+			if (inst->dpb_buftype != HFI_BUFFER_OUTPUT)
+				return -EINVAL;
+			inst->output_buf_size = bufreq.size;
+		}
 
 		if (inst->dpb_fmt) {
 			ret = venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT2,
@@ -874,8 +881,11 @@ static int vdec_output_conf(struct venus_inst *inst)
 			if (ret)
 				return ret;
 
-			if (bufreq.size > inst->output2_buf_size)
-				return -EINVAL;
+			if (bufreq.size > inst->output2_buf_size) {
+				if (inst->dpb_buftype != HFI_BUFFER_OUTPUT2)
+					return -EINVAL;
+				inst->output2_buf_size = bufreq.size;
+			}
 		}
 
 		if (inst->output2_buf_size) {
