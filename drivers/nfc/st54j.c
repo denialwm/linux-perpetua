@@ -8,6 +8,7 @@
  * three-byte packet header, then the payload the header announces.
  */
 
+#include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -46,6 +47,8 @@ struct st54j {
 	struct i2c_client *client;
 	struct nci_dev *ndev;
 	struct gpio_desc *reset;
+	struct clk *clk;
+	bool clk_on;
 	/* NFC_MODE_SET(on) restarts the controller: its CORE_RESET_NTF */
 	struct completion mode_reset;
 	bool await_mode_reset;
@@ -56,6 +59,15 @@ struct st54j {
 static int st54j_open(struct nci_dev *ndev)
 {
 	struct st54j *st = nci_get_drvdata(ndev);
+	int ret;
+
+	/* The reference clock must run before the controller leaves reset. */
+	if (st->clk && !st->clk_on) {
+		ret = clk_prepare_enable(st->clk);
+		if (ret)
+			return ret;
+		st->clk_on = true;
+	}
 
 	/*
 	 * Restart the controller; its boot notification is not wanted yet.
@@ -82,6 +94,11 @@ static int st54j_close(struct nci_dev *ndev)
 	st->powered = false;
 	disable_irq(st->client->irq);
 	gpiod_set_value_cansleep(st->reset, 0);
+
+	if (st->clk_on) {
+		clk_disable_unprepare(st->clk);
+		st->clk_on = false;
+	}
 
 	return 0;
 }
@@ -281,6 +298,11 @@ static int st54j_probe(struct i2c_client *client)
 		return -ENOMEM;
 	st->client = client;
 	init_completion(&st->mode_reset);
+
+	st->clk = devm_clk_get_optional(dev, NULL);
+	if (IS_ERR(st->clk))
+		return dev_err_probe(dev, PTR_ERR(st->clk),
+				     "unable to get reference clock\n");
 
 	/* Held in reset until the NFC core opens the device. */
 	st->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
