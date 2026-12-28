@@ -297,6 +297,7 @@
 			input-current-limit-microamp = <3000000>;
 			charge-term-current-microamp = <350000>;
 			power-supplies = <&mt6375_tcpc>;
+			mediatek,fuel-gauge = <&mm8013>;
 		};
 
 		mt6375_tcpc: tcpc {
@@ -381,7 +382,7 @@
 		};
 	};
 
-	fuel-gauge@55 {
+	mm8013: fuel-gauge@55 {
 		compatible = "mitsumi,mm8013";
 		reg = <0x55>;
 	};

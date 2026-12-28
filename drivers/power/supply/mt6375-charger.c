@@ -15,6 +15,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -114,12 +115,28 @@
 #define MT6375_SDP_UA		500000U
 #define MT6375_MIVR_5V_UV	4500000U
 
+#define MT6375_CHARGE_CTRL_DELTA_SOC	5U
+#define MT6375_CHARGE_HOLD_FLOOR_MARGIN	5U
+#define MT6375_LIMIT_POLL_MS		15000U
+
+#define MT6375_CHARGE_BEHAVIOURS \
+	(BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) | \
+	 BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE))
+
+static unsigned int charge_hold_floor = 15;
+module_param(charge_hold_floor, uint, 0444);
+MODULE_PARM_DESC(charge_hold_floor,
+		 "Battery capacity (%) below which a held charge resumes charging (0 disables, default: 15)");
+
 struct mt6375_charger {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *psy;
+	struct power_supply *gauge;
+	char *gauge_supplicant[1];
 	struct notifier_block psy_nb;
 	struct delayed_work sync_work;
+	struct delayed_work limit_work;
 	struct mutex lock;
 	struct mutex adc_lock;
 
@@ -131,8 +148,20 @@ struct mt6375_charger {
 	u32 cur_mivr_uv;
 	enum power_supply_usb_type usb_type;
 	enum power_supply_charge_behaviour chg_behaviour;
+	unsigned int start_threshold;
+	unsigned int end_threshold;
+	bool soc_limit_holding;
+	bool hold_floor_low;
+	bool hw_chg_en;
+
+	/* Lockless snapshots for instant fuel-gauge extension reads. */
+	int cached_behaviour;
+	int cached_start_thr;
+	int cached_end_thr;
 
 	spinlock_t name_lock;
+	bool suspended;
+	bool removing;
 	char tcpm_name[64];
 };
 
@@ -343,6 +372,152 @@ static int mt6375_hw_init(struct mt6375_charger *chg)
 				  MT6375_CHG_EN_MASK | MT6375_BUCK_EN_MASK);
 }
 
+static void mt6375_sync_cached_locked(struct mt6375_charger *chg)
+{
+	WRITE_ONCE(chg->cached_behaviour, (int)chg->chg_behaviour);
+	WRITE_ONCE(chg->cached_start_thr, (int)chg->start_threshold);
+	WRITE_ONCE(chg->cached_end_thr, (int)chg->end_threshold);
+}
+
+static void mt6375_schedule_limit_work(struct mt6375_charger *chg,
+				       unsigned long delay)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&chg->name_lock, flags);
+	if (!chg->suspended && !chg->removing)
+		mod_delayed_work(system_freezable_wq, &chg->limit_work, delay);
+	spin_unlock_irqrestore(&chg->name_lock, flags);
+}
+
+static void mt6375_update_soc_threshold_locked(struct mt6375_charger *chg,
+					       int soc)
+{
+	unsigned int start = chg->start_threshold;
+	unsigned int end = chg->end_threshold;
+	unsigned int resume;
+	bool hold = chg->soc_limit_holding;
+
+	if (end >= 100U) {
+		hold = false;
+	} else if (soc >= 0) {
+		if (start > 0 && start < end)
+			resume = start;
+		else
+			resume = end > MT6375_CHARGE_CTRL_DELTA_SOC ?
+				 end - MT6375_CHARGE_CTRL_DELTA_SOC : 0;
+
+		if ((unsigned int)soc >= end)
+			hold = true;
+		else if ((unsigned int)soc < resume)
+			hold = false;
+	}
+
+	if (hold != chg->soc_limit_holding) {
+		dev_info(chg->dev, "charge limit %s at %d%% (start=%u%% end=%u%%)\n",
+			 hold ? "holding" : "resuming", soc, start, end);
+		chg->soc_limit_holding = hold;
+	}
+}
+
+/*
+ * A held charge (inhibit-charge bypass or charge limit) keeps the system on
+ * USB power via the buck while battery charging is disabled. If heavy load on
+ * a weak charger drains the battery below charge_hold_floor, temporarily resume
+ * charging until the level climbs MT6375_CHARGE_HOLD_FLOOR_MARGIN above it.
+ */
+static void mt6375_update_hold_floor_locked(struct mt6375_charger *chg, int soc)
+{
+	unsigned int floor = charge_hold_floor;
+	unsigned int resume = floor + MT6375_CHARGE_HOLD_FLOOR_MARGIN;
+	bool want_hold = (chg->chg_behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) ||
+			 chg->soc_limit_holding;
+	bool low = chg->hold_floor_low;
+
+	if (!want_hold || !floor) {
+		low = false;
+	} else if (soc >= 0) {
+		if ((unsigned int)soc < floor)
+			low = true;
+		else if ((unsigned int)soc >= resume)
+			low = false;
+	}
+
+	if (low != chg->hold_floor_low) {
+		dev_info(chg->dev,
+			 "charge hold %s at %d%% (floor=%u%%, resume=%u%%)\n",
+			 low ? "released below safety floor" : "re-engaged",
+			 soc, floor, resume);
+		chg->hold_floor_low = low;
+	}
+}
+
+static void mt6375_limit_work(struct work_struct *work)
+{
+	struct mt6375_charger *chg =
+		container_of(work, struct mt6375_charger, limit_work.work);
+	union power_supply_propval val;
+	unsigned int regval;
+	bool online = false;
+	bool prev_soc_hold, prev_floor_low, want_hold, want_chg_en;
+	bool state_changed = false;
+	bool need_poll = false;
+	int soc = -1;
+	int ret;
+
+	if (!regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &regval))
+		online = !!(regval & MT6375_ST_PWR_RDY_MASK);
+
+	/* Read gauge capacity outside chg->lock to avoid lock inversions. */
+	if (chg->gauge &&
+	    !power_supply_get_property(chg->gauge, POWER_SUPPLY_PROP_CAPACITY, &val))
+		soc = clamp(val.intval, 0, 100);
+
+	mutex_lock(&chg->lock);
+
+	prev_soc_hold = chg->soc_limit_holding;
+	prev_floor_low = chg->hold_floor_low;
+
+	mt6375_update_soc_threshold_locked(chg, soc);
+	mt6375_update_hold_floor_locked(chg, soc);
+
+	want_hold = (chg->chg_behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) ||
+		    chg->soc_limit_holding;
+	want_chg_en = !(want_hold && !chg->hold_floor_low);
+
+	if (want_chg_en != chg->hw_chg_en) {
+		ret = regmap_update_bits(chg->regmap, MT6375_REG_CHG_TOP1,
+					 MT6375_CHG_EN_MASK,
+					 want_chg_en ? MT6375_CHG_EN_MASK : 0);
+		if (ret) {
+			dev_err(chg->dev, "failed to set CHG_EN=%d: %d\n",
+				want_chg_en, ret);
+		} else {
+			chg->hw_chg_en = want_chg_en;
+			state_changed = true;
+		}
+	}
+
+	if (chg->soc_limit_holding != prev_soc_hold ||
+	    chg->hold_floor_low != prev_floor_low)
+		state_changed = true;
+
+	need_poll = online && chg->gauge &&
+		    (chg->end_threshold < 100U ||
+		     chg->chg_behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
+
+	mutex_unlock(&chg->lock);
+
+	if (state_changed) {
+		power_supply_changed(chg->psy);
+		if (chg->gauge)
+			power_supply_changed(chg->gauge);
+	}
+
+	if (need_poll)
+		mt6375_schedule_limit_work(chg, msecs_to_jiffies(MT6375_LIMIT_POLL_MS));
+}
+
 static struct power_supply *mt6375_get_tcpm_psy(struct mt6375_charger *chg)
 {
 	struct power_supply *psy;
@@ -420,7 +595,7 @@ static void mt6375_sync_work(struct work_struct *work)
 		ichg_ua = clamp(aicr_ua, MT6375_SDP_UA, chg->ichg_max_ua);
 	}
 
-	guard(mutex)(&chg->lock);
+	mutex_lock(&chg->lock);
 
 	chg->usb_type = new_type;
 
@@ -437,6 +612,8 @@ static void mt6375_sync_work(struct work_struct *work)
 	if (!ret)
 		ret = mt6375_set_ichg(chg, ichg_ua);
 
+	mutex_unlock(&chg->lock);
+
 	if (ret)
 		dev_err(chg->dev, "failed to apply limits: %d\n", ret);
 	else
@@ -446,6 +623,8 @@ static void mt6375_sync_work(struct work_struct *work)
 			 mivr_uv / 1000, aicr_ua / 1000, ichg_ua / 1000);
 
 	power_supply_changed(chg->psy);
+	if (chg->gauge)
+		mt6375_schedule_limit_work(chg, 0);
 }
 
 static int mt6375_psy_notifier(struct notifier_block *nb, unsigned long evt,
@@ -568,12 +747,41 @@ static int mt6375_get_property(struct power_supply *psy,
 	}
 }
 
+static int mt6375_set_charge_behaviour(struct mt6375_charger *chg, int val)
+{
+	bool changed;
+
+	if (val < 0 || val >= BITS_PER_TYPE(u8) ||
+	    !(MT6375_CHARGE_BEHAVIOURS & BIT(val)))
+		return -EINVAL;
+
+	mutex_lock(&chg->lock);
+	changed = (chg->chg_behaviour != val);
+	chg->chg_behaviour = val;
+	if (chg->chg_behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE &&
+	    !chg->soc_limit_holding)
+		chg->hold_floor_low = false;
+	mt6375_sync_cached_locked(chg);
+	mutex_unlock(&chg->lock);
+
+	if (changed) {
+		mt6375_schedule_limit_work(chg, 0);
+		power_supply_changed(chg->psy);
+		if (chg->gauge)
+			power_supply_changed(chg->gauge);
+	}
+
+	return 0;
+}
+
 static int mt6375_set_property(struct power_supply *psy,
 			       enum power_supply_property psp,
 			       const union power_supply_propval *val)
 {
 	struct mt6375_charger *chg = power_supply_get_drvdata(psy);
-	int ret;
+
+	if (psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return mt6375_set_charge_behaviour(chg, val->intval);
 
 	guard(mutex)(&chg->lock);
 
@@ -586,25 +794,6 @@ static int mt6375_set_property(struct power_supply *psy,
 		return mt6375_set_ichg(chg, clamp_t(int, val->intval,
 						    MT6375_CC_MIN_UA,
 						    chg->ichg_max_ua));
-	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
-		switch (val->intval) {
-		case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
-			ret = regmap_update_bits(chg->regmap,
-						 MT6375_REG_CHG_TOP1,
-						 MT6375_CHG_EN_MASK,
-						 MT6375_CHG_EN_MASK);
-			break;
-		case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
-			ret = regmap_update_bits(chg->regmap,
-						 MT6375_REG_CHG_TOP1,
-						 MT6375_CHG_EN_MASK, 0);
-			break;
-		default:
-			return -EINVAL;
-		}
-		if (!ret)
-			chg->chg_behaviour = val->intval;
-		return ret;
 	default:
 		return -EINVAL;
 	}
@@ -661,16 +850,148 @@ static const struct power_supply_desc mt6375_psy_desc = {
 	.set_property = mt6375_set_property,
 	.property_is_writeable = mt6375_property_is_writeable,
 	.external_power_changed = mt6375_external_power_changed,
-	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
-			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.charge_behaviours = MT6375_CHARGE_BEHAVIOURS,
 };
+
+/* Fuel gauge power_supply extension (UPower / Denial Settings integration). */
+static const enum power_supply_property mt6375_gauge_ext_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+};
+
+static int mt6375_gauge_ext_get(struct power_supply *psy,
+				const struct power_supply_ext *ext,
+				void *data,
+				enum power_supply_property psp,
+				union power_supply_propval *val)
+{
+	struct mt6375_charger *chg = data;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = READ_ONCE(chg->cached_behaviour);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = READ_ONCE(chg->cached_start_thr);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = READ_ONCE(chg->cached_end_thr);
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		val->intval = chg->cv_max_uv;
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+		val->intval = chg->ichg_max_ua;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int mt6375_gauge_ext_set(struct power_supply *psy,
+				const struct power_supply_ext *ext,
+				void *data,
+				enum power_supply_property psp,
+				const union power_supply_propval *val)
+{
+	struct mt6375_charger *chg = data;
+	bool changed;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return mt6375_set_charge_behaviour(chg, val->intval);
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		if (val->intval < 0 || val->intval > 100)
+			return -EINVAL;
+
+		mutex_lock(&chg->lock);
+		changed = (chg->start_threshold != (unsigned int)val->intval);
+		chg->start_threshold = val->intval;
+		mt6375_sync_cached_locked(chg);
+		mutex_unlock(&chg->lock);
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		if (val->intval < 1 || val->intval > 100)
+			return -EINVAL;
+
+		mutex_lock(&chg->lock);
+		changed = (chg->end_threshold != (unsigned int)val->intval);
+		chg->end_threshold = val->intval;
+		if (chg->end_threshold >= 100U) {
+			chg->soc_limit_holding = false;
+			if (chg->chg_behaviour !=
+			    POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+				chg->hold_floor_low = false;
+		}
+		mt6375_sync_cached_locked(chg);
+		mutex_unlock(&chg->lock);
+		break;
+
+	default:
+		return -EINVAL;
+	}
+
+	if (!changed)
+		return 0;
+
+	mt6375_schedule_limit_work(chg, 0);
+	power_supply_changed(chg->gauge);
+	return 0;
+}
+
+static int mt6375_gauge_ext_is_writeable(struct power_supply *psy,
+					 const struct power_supply_ext *ext,
+					 void *data,
+					 enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static const struct power_supply_ext mt6375_gauge_ext = {
+	.name = "mt6375-charger",
+	.charge_behaviours = MT6375_CHARGE_BEHAVIOURS,
+	.properties = mt6375_gauge_ext_props,
+	.num_properties = ARRAY_SIZE(mt6375_gauge_ext_props),
+	.get_property = mt6375_gauge_ext_get,
+	.set_property = mt6375_gauge_ext_set,
+	.property_is_writeable = mt6375_gauge_ext_is_writeable,
+};
+
+static void mt6375_cancel_works(void *data)
+{
+	struct mt6375_charger *chg = data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&chg->name_lock, flags);
+	chg->removing = true;
+	spin_unlock_irqrestore(&chg->name_lock, flags);
+
+	cancel_delayed_work_sync(&chg->limit_work);
+	cancel_delayed_work_sync(&chg->sync_work);
+}
+
+static void mt6375_unreg_gauge_ext(void *gauge)
+{
+	power_supply_unregister_extension(gauge, &mt6375_gauge_ext);
+}
 
 static void mt6375_unreg_notifier(void *data)
 {
 	struct mt6375_charger *chg = data;
 
 	power_supply_unreg_notifier(&chg->psy_nb);
-	cancel_delayed_work_sync(&chg->sync_work);
 }
 
 static int mt6375_charger_probe(struct platform_device *pdev)
@@ -689,11 +1010,30 @@ static int mt6375_charger_probe(struct platform_device *pdev)
 	if (!chg->regmap)
 		return dev_err_probe(dev, -ENODEV, "failed to get parent regmap\n");
 
+	if (fwnode_property_present(dev_fwnode(dev), "mediatek,fuel-gauge")) {
+		chg->gauge = devm_power_supply_get_by_reference(dev,
+								"mediatek,fuel-gauge");
+		if (IS_ERR_OR_NULL(chg->gauge)) {
+			ret = chg->gauge ? PTR_ERR(chg->gauge) : -EPROBE_DEFER;
+			return dev_err_probe(dev, ret, "waiting for fuel gauge\n");
+		}
+		if (chg->gauge->dev.parent &&
+		    !device_link_add(dev, chg->gauge->dev.parent,
+				     DL_FLAG_AUTOREMOVE_CONSUMER))
+			return dev_err_probe(dev, -EINVAL,
+					     "failed to link fuel gauge device\n");
+	}
+
 	mutex_init(&chg->lock);
 	mutex_init(&chg->adc_lock);
 	spin_lock_init(&chg->name_lock);
 	INIT_DELAYED_WORK(&chg->sync_work, mt6375_sync_work);
+	INIT_DELAYED_WORK(&chg->limit_work, mt6375_limit_work);
 	chg->chg_behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	chg->start_threshold = 0;
+	chg->end_threshold = 100;
+	chg->hw_chg_en = true;
+	mt6375_sync_cached_locked(chg);
 
 	chg->cv_max_uv = 4500000;
 	chg->ichg_max_ua = MT6375_CC_MAX_UA;
@@ -720,10 +1060,37 @@ static int mt6375_charger_probe(struct platform_device *pdev)
 
 	psy_cfg.fwnode = dev_fwnode(dev);
 	psy_cfg.drv_data = chg;
+	if (chg->gauge) {
+		chg->gauge_supplicant[0] = (char *)chg->gauge->desc->name;
+		psy_cfg.supplied_to = chg->gauge_supplicant;
+		psy_cfg.num_supplicants = 1;
+	}
 	chg->psy = devm_power_supply_register(dev, &mt6375_psy_desc, &psy_cfg);
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register power supply\n");
+
+	/*
+	 * Register work teardown before the fuel-gauge extension, notifier,
+	 * and IRQs so LIFO devm teardown stops all event sources first.
+	 */
+	ret = devm_add_action_or_reset(dev, mt6375_cancel_works, chg);
+	if (ret)
+		return ret;
+
+	if (chg->gauge) {
+		ret = power_supply_register_extension(chg->gauge,
+						      &mt6375_gauge_ext,
+						      dev, chg);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to register fuel gauge extension\n");
+
+		ret = devm_add_action_or_reset(dev, mt6375_unreg_gauge_ext,
+					       chg->gauge);
+		if (ret)
+			return ret;
+	}
 
 	chg->psy_nb.notifier_call = mt6375_psy_notifier;
 	ret = power_supply_reg_notifier(&chg->psy_nb);
@@ -750,6 +1117,43 @@ static int mt6375_charger_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int mt6375_charger_suspend(struct device *dev)
+{
+	struct mt6375_charger *chg = dev_get_drvdata(dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&chg->name_lock, flags);
+	chg->suspended = true;
+	spin_unlock_irqrestore(&chg->name_lock, flags);
+
+	cancel_delayed_work_sync(&chg->limit_work);
+	return 0;
+}
+
+static int mt6375_charger_resume(struct device *dev)
+{
+	struct mt6375_charger *chg = dev_get_drvdata(dev);
+	unsigned long flags;
+	bool recheck;
+
+	spin_lock_irqsave(&chg->name_lock, flags);
+	chg->suspended = false;
+	spin_unlock_irqrestore(&chg->name_lock, flags);
+
+	recheck = chg->gauge &&
+		  (READ_ONCE(chg->cached_end_thr) < 100 ||
+		   READ_ONCE(chg->cached_behaviour) ==
+		   POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
+	if (recheck)
+		mt6375_schedule_limit_work(chg, 0);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6375_charger_pm_ops,
+				mt6375_charger_suspend,
+				mt6375_charger_resume);
+
 static const struct of_device_id mt6375_charger_of_match[] = {
 	{ .compatible = "mediatek,mt6375-charger" },
 	{}
@@ -760,6 +1164,7 @@ static struct platform_driver mt6375_charger_driver = {
 	.driver = {
 		.name = "mt6375-charger",
 		.of_match_table = mt6375_charger_of_match,
+		.pm = pm_sleep_ptr(&mt6375_charger_pm_ops),
 	},
 	.probe = mt6375_charger_probe,
 };
