@@ -57,6 +57,10 @@ static int __init mtk_wfi_idle_init(void)
 	if (!of_machine_compatible_match(mtk_wfi_idle_machines))
 		return 0;
 
+	/* Yield to cpuidle-psci when DT exposes PSCI idle states. */
+	if (cpuidle_get_driver())
+		return 0;
+
 	return cpuidle_register(&mtk_wfi_idle_driver, NULL);
 }
 device_initcall(mtk_wfi_idle_init);
