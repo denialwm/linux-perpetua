@@ -28,6 +28,7 @@
 #include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/reset-controller.h>
 #include <linux/remoteproc.h>
 #include <linux/sizes.h>
@@ -60,6 +61,8 @@ struct qcom_scm {
 	struct mutex scm_bw_lock;
 	int scm_vote_count;
 	bool scm_bw_enabled;
+	/* the system is going to sleep: drop the vote right after a call */
+	bool scm_bw_suspended;
 	struct delayed_work scm_bw_work;
 
 	u64 dload_mode_addr;
@@ -229,16 +232,22 @@ static void qcom_scm_clk_disable(void)
 
 #define QCOM_SCM_BW_AUTOSUSPEND_MS	50
 
+/* scm_bw_lock held */
+static void qcom_scm_bw_drop(struct qcom_scm *scm)
+{
+	if (!scm->scm_vote_count && scm->scm_bw_enabled) {
+		icc_set_bw(scm->path, 0, 0);
+		scm->scm_bw_enabled = false;
+	}
+}
+
 static void qcom_scm_bw_disable_work(struct work_struct *work)
 {
 	struct qcom_scm *scm = container_of(to_delayed_work(work),
 					    struct qcom_scm, scm_bw_work);
 
 	guard(mutex)(&scm->scm_bw_lock);
-	if (!scm->scm_vote_count && scm->scm_bw_enabled) {
-		icc_set_bw(scm->path, 0, 0);
-		scm->scm_bw_enabled = false;
-	}
+	qcom_scm_bw_drop(scm);
 }
 
 static int qcom_scm_bw_enable(void)
@@ -269,7 +278,11 @@ static void qcom_scm_bw_disable(void)
 		return;
 
 	guard(mutex)(&__scm->scm_bw_lock);
-	if (__scm->scm_vote_count-- == 1)
+	if (__scm->scm_vote_count-- != 1)
+		return;
+	if (__scm->scm_bw_suspended)
+		qcom_scm_bw_drop(__scm);
+	else
 		mod_delayed_work(system_dfl_wq, &__scm->scm_bw_work,
 				 msecs_to_jiffies(QCOM_SCM_BW_AUTOSUSPEND_MS));
 }
@@ -3333,12 +3346,44 @@ static void qcom_scm_shutdown(struct platform_device *pdev)
 	if (__scm->path) {
 		cancel_delayed_work_sync(&__scm->scm_bw_work);
 		guard(mutex)(&__scm->scm_bw_lock);
-		if (!__scm->scm_vote_count && __scm->scm_bw_enabled) {
-			icc_set_bw(__scm->path, 0, 0);
-			__scm->scm_bw_enabled = false;
-		}
+		qcom_scm_bw_drop(__scm);
 	}
 }
+
+/*
+ * Timers stop in s2idle, so a vote still waiting for its delayed work would
+ * keep the memory path up for the whole sleep.
+ */
+static int qcom_scm_suspend_late(struct device *dev)
+{
+	struct qcom_scm *scm = dev_get_drvdata(dev);
+
+	if (!scm->path)
+		return 0;
+
+	scoped_guard(mutex, &scm->scm_bw_lock)
+		scm->scm_bw_suspended = true;
+	cancel_delayed_work_sync(&scm->scm_bw_work);
+
+	guard(mutex)(&scm->scm_bw_lock);
+	qcom_scm_bw_drop(scm);
+
+	return 0;
+}
+
+static int qcom_scm_resume_early(struct device *dev)
+{
+	struct qcom_scm *scm = dev_get_drvdata(dev);
+
+	guard(mutex)(&scm->scm_bw_lock);
+	scm->scm_bw_suspended = false;
+
+	return 0;
+}
+
+static const struct dev_pm_ops qcom_scm_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(qcom_scm_suspend_late, qcom_scm_resume_early)
+};
 
 static const struct of_device_id qcom_scm_dt_match[] = {
 	{ .compatible = "qcom,scm" },
@@ -3359,6 +3404,7 @@ static struct platform_driver qcom_scm_driver = {
 		.name	= "qcom_scm",
 		.of_match_table = qcom_scm_dt_match,
 		.suppress_bind_attrs = true,
+		.pm = pm_sleep_ptr(&qcom_scm_pm_ops),
 	},
 	.probe = qcom_scm_probe,
 	.shutdown = qcom_scm_shutdown,
