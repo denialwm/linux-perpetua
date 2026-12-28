@@ -68,6 +68,34 @@
 		regulator-boot-on;
 	};
 
+	/* Shared 2.8 V analog rail for rear and front camera sensors. */
+	cam_avdd: regulator-cam-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 36 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam0_dvdd: regulator-cam0-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_dvdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&pio 38 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam1_dvdd: regulator-cam1-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_dvdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&pio 37 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	/* 8 GiB; the bootloader passes what is usable. */
 	memory@40000000 {
 		device_type = "memory";
@@ -289,6 +317,68 @@
 	};
 };
 
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>, <&cam0_mclk_pins>;
+	status = "okay";
+
+	rear_lens: lens@c {
+		compatible = "mediatek,gt9772b";
+		reg = <0x0c>;
+		vdd-supply = <&mt6368_vibr>;
+		vddio-supply = <&mt6368_vsim2>;
+	};
+
+	/* Rear camera candidate 1: GalaxyCore GC13A0 (13 MP, 0x22 >> 1). */
+	gc13a0: camera-sensor@11 {
+		compatible = "galaxycore,gc13a0";
+		reg = <0x11>;
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam0_dvdd>;
+		dovdd-supply = <&mt6368_vsim2>;
+		reset-gpios = <&pio 116 GPIO_ACTIVE_LOW>;
+		orientation = <1>;
+		rotation = <0>;
+		lens-focus = <&rear_lens>;
+
+		port {
+			gc13a0_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <600000000>;
+				remote-endpoint = <&seninf_csi1_in0>;
+			};
+		};
+	};
+
+	/* Rear camera candidate 2: OmniVision OV13B10 (13 MP, 0x6c >> 1). */
+	ov13b10: camera-sensor@36 {
+		compatible = "ovti,ov13b10";
+		reg = <0x36>;
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam0_dvdd>;
+		dovdd-supply = <&mt6368_vsim2>;
+		reset-gpios = <&pio 116 GPIO_ACTIVE_LOW>;
+		orientation = <1>;
+		rotation = <0>;
+		lens-focus = <&rear_lens>;
+
+		port {
+			ov13b10_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <560000000>;
+				remote-endpoint = <&seninf_csi1_in1>;
+			};
+		};
+	};
+};
+
 &i2c5 {
 	clock-frequency = <1000000>;
 	status = "okay";
@@ -449,6 +539,59 @@
 		reset-gpios = <&pio 81 GPIO_ACTIVE_HIGH>;
 		awinic,audio-channel = <3>;
 		sound-name-prefix = "Spk3";
+	};
+};
+
+&i2c9 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c9_pins>, <&cam1_mclk_pins>;
+	status = "okay";
+
+	/* Front camera candidate 1: Samsung S5K4H7 (8 MP, 0x20 >> 1). */
+	s5k4h7: camera-sensor@10 {
+		compatible = "samsung,s5k4h7";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam1_dvdd>;
+		dovdd-supply = <&mt6368_vsim2>;
+		reset-gpios = <&pio 118 GPIO_ACTIVE_LOW>;
+		orientation = <0>;
+		rotation = <0>;
+
+		port {
+			s5k4h7_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&seninf_csi0_in0>;
+			};
+		};
+	};
+
+	/* Front camera candidate 2: SmartSens SC820CS / D154 (8 MP, 0x6c >> 1). */
+	sc820cs: camera-sensor@36 {
+		compatible = "smartsens,d154";
+		reg = <0x36>;
+		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_avdd>;
+		dvdd-supply = <&cam1_dvdd>;
+		dovdd-supply = <&mt6368_vsim2>;
+		reset-gpios = <&pio 118 GPIO_ACTIVE_LOW>;
+		orientation = <0>;
+		rotation = <0>;
+
+		port {
+			sc820cs_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <330000000>;
+				remote-endpoint = <&seninf_csi0_in1>;
+			};
+		};
 	};
 };
 
@@ -628,6 +771,12 @@
 		regulator-max-microvolt = <3000000>;
 	};
 
+	mt6368_vibr: vibr {
+		regulator-name = "mt6368_vibr";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+	};
+
 	mt6368_vmc: vmc {
 		regulator-name = "mt6368_vmc";
 		regulator-min-microvolt = <1800000>;
@@ -640,6 +789,12 @@
 		regulator-min-microvolt = <2900000>;
 		regulator-max-microvolt = <3000000>;
 		regulator-enable-ramp-delay = <680>;
+	};
+
+	mt6368_vsim2: vsim2 {
+		regulator-name = "mt6368_vsim2";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
 	};
 
 	vusb: vusb {
@@ -839,7 +994,83 @@
 	};
 };
 
+&seninf_top {
+	vmm-supply = <&mt6319_6_vbuck1>;
+	status = "okay";
+};
+
+&seninf_csi0_in {
+	seninf_csi0_in0: endpoint@0 {
+		reg = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&s5k4h7_out>;
+	};
+
+	seninf_csi0_in1: endpoint@1 {
+		reg = <1>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&sc820cs_out>;
+	};
+};
+
+&seninf_csi1_in {
+	seninf_csi1_in0: endpoint@0 {
+		reg = <0>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&gc13a0_out>;
+	};
+
+	seninf_csi1_in1: endpoint@1 {
+		reg = <1>;
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&ov13b10_out>;
+	};
+};
+
+&camsv1 {
+	vmm-supply = <&mt6319_6_vbuck1>;
+	status = "okay";
+};
+
+&camsv2 {
+	vmm-supply = <&mt6319_6_vbuck1>;
+	status = "okay";
+};
+
 &spmi {
+	/*
+	 * MT6319 buck PMIC at SPMI slave 6 (MT6315-compatible register map).
+	 * vbuck1 supplies the camera VMM rail; vbuck2..4 stay always-on so
+	 * regulator late cleanup never drops bootloader-enabled rails.
+	 */
+	mt6319_6: pmic@6 {
+		compatible = "mediatek,mt6315-regulator";
+		reg = <0x6 SPMI_USID>;
+
+		regulators {
+			mt6319_6_vbuck1: vbuck1 {
+				regulator-name = "mt6319_6_vbuck1";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <850000>;
+			};
+
+			vbuck2 {
+				regulator-name = "mt6319_6_vbuck2";
+				regulator-always-on;
+			};
+
+			vbuck3 {
+				regulator-name = "mt6319_6_vbuck3";
+				regulator-always-on;
+			};
+
+			vbuck4 {
+				regulator-name = "mt6319_6_vbuck4";
+				regulator-always-on;
+			};
+		};
+	};
+
 	mt6685: pmic@9 {
 		compatible = "mediatek,mt6685";
 		reg = <0x9 SPMI_USID>;
