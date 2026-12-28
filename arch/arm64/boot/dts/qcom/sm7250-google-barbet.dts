@@ -684,6 +684,11 @@
 	status = "okay";
 };
 
+&venus {
+	firmware-name = "qcom/sm7250/google/barbet/venus.mdt";
+	status = "okay";
+};
+
 &wifi {
 	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
 	vdd-1.8-xo-supply = <&vreg_l14a_1p8>;
