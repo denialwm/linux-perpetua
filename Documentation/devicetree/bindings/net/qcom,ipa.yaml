@@ -56,6 +56,7 @@ properties:
           - qcom,sm8350-ipa
           - qcom,sm8450-ipa
           - qcom,sm8550-ipa
+          - qcom,sm8750-ipa
       - items:
           - enum:
               - qcom,qcm2290-ipa
