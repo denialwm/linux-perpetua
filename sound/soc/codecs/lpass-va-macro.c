@@ -7,6 +7,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of_clk.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -212,6 +213,12 @@ struct va_macro {
 	bool has_npl_clk;
 
 	int dec_mode[VA_MACRO_NUM_DECIMATORS];
+
+	/* Serializes the capture switch against stream mute/unmute */
+	struct mutex mute_lock;
+	bool capture_muted;
+	unsigned long running_dais;
+
 	struct regmap *regmap;
 	struct clk *mclk;
 	struct clk *npl;
@@ -943,27 +950,81 @@ static int va_macro_get_channel_map(const struct snd_soc_dai *dai,
 	return 0;
 }
 
+static void va_macro_mute_decimator(struct snd_soc_component *component,
+				    unsigned int decimator, bool mute)
+{
+	snd_soc_component_update_bits(component,
+				      CDC_VA_TX0_TX_PATH_CTL +
+				      VA_MACRO_TX_PATH_OFFSET * decimator,
+				      CDC_VA_TX_PATH_PGA_MUTE_EN_MASK,
+				      mute ? CDC_VA_TX_PATH_PGA_MUTE_EN :
+					     CDC_VA_TX_PATH_PGA_MUTE_DISABLE);
+}
+
+static void va_macro_mute_dai(struct snd_soc_component *component,
+			      unsigned int dai_id, bool mute)
+{
+	struct va_macro *va = snd_soc_component_get_drvdata(component);
+	unsigned int decimator;
+
+	for_each_set_bit(decimator, &va->active_ch_mask[dai_id],
+			 VA_MACRO_DEC_MAX)
+		va_macro_mute_decimator(component, decimator, mute);
+}
+
 static int va_macro_digital_mute(struct snd_soc_dai *dai, int mute, int stream)
 {
 	struct snd_soc_component *component = dai->component;
 	struct va_macro *va = snd_soc_component_get_drvdata(component);
-	u16 tx_vol_ctl_reg, decimator;
 
-	for_each_set_bit(decimator, &va->active_ch_mask[dai->id],
-			 VA_MACRO_DEC_MAX) {
-		tx_vol_ctl_reg = CDC_VA_TX0_TX_PATH_CTL +
-					VA_MACRO_TX_PATH_OFFSET * decimator;
-		if (mute)
-			snd_soc_component_update_bits(component, tx_vol_ctl_reg,
-					CDC_VA_TX_PATH_PGA_MUTE_EN_MASK,
-					CDC_VA_TX_PATH_PGA_MUTE_EN);
-		else
-			snd_soc_component_update_bits(component, tx_vol_ctl_reg,
-					CDC_VA_TX_PATH_PGA_MUTE_EN_MASK,
-					CDC_VA_TX_PATH_PGA_MUTE_DISABLE);
-	}
+	guard(mutex)(&va->mute_lock);
+
+	__assign_bit(dai->id, &va->running_dais, !mute);
+	/* A starting stream must not undo the user's capture mute */
+	va_macro_mute_dai(component, dai->id, mute || va->capture_muted);
 
 	return 0;
+}
+
+static int va_macro_capture_switch_get(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct va_macro *va = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&va->mute_lock);
+
+	ucontrol->value.integer.value[0] = !va->capture_muted;
+
+	return 0;
+}
+
+static int va_macro_capture_switch_put(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct va_macro *va = snd_soc_component_get_drvdata(component);
+	bool mute = !ucontrol->value.integer.value[0];
+	unsigned int i;
+
+	guard(mutex)(&va->mute_lock);
+
+	if (va->capture_muted == mute)
+		return 0;
+
+	va->capture_muted = mute;
+
+	if (mute) {
+		/* Include idle decimators: one may be routed to a live stream */
+		for (i = 0; i < VA_MACRO_NUM_DECIMATORS; i++)
+			va_macro_mute_decimator(component, i, true);
+	} else {
+		/* The others are unmuted when their stream starts */
+		for_each_set_bit(i, &va->running_dais, VA_MACRO_MAX_DAIS)
+			va_macro_mute_dai(component, i, false);
+	}
+
+	return 1;
 }
 
 static const struct snd_soc_dai_ops va_macro_dai_ops = {
@@ -1465,6 +1526,16 @@ static const struct snd_kcontrol_new va_macro_snd_controls[] = {
 	SOC_SINGLE_S8_TLV("VA_DEC3 Volume", CDC_VA_TX3_TX_VOL_CTL,
 			  -84, 40, digital_gain),
 
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "VA Capture Switch",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
+			  SNDRV_CTL_ELEM_ACCESS_MIC_LED,
+		.info = snd_ctl_boolean_mono_info,
+		.get = va_macro_capture_switch_get,
+		.put = va_macro_capture_switch_put,
+	},
+
 	SOC_ENUM_EXT("VA_DEC0 MODE", dec_mode_mux_enum[0],
 		     va_macro_dec_mode_get, va_macro_dec_mode_put),
 	SOC_ENUM_EXT("VA_DEC1 MODE", dec_mode_mux_enum[1],
@@ -1715,6 +1786,10 @@ static int va_macro_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	va->dev = dev;
+
+	ret = devm_mutex_init(dev, &va->mute_lock);
+	if (ret)
+		return ret;
 
 	va->macro = devm_clk_get_optional(dev, "macro");
 	if (IS_ERR(va->macro))
