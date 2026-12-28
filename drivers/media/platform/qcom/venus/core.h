@@ -544,11 +544,8 @@ struct venus_inst {
 #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
 #define IS_V3(core)	((core)->res->hfi_version == HFI_VERSION_3XX)
 #define IS_V4(core)	((core)->res->hfi_version == HFI_VERSION_4XX)
-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
+/* SM7250 (IRIS1) speaks HFI 6XX here even when iris drives the IRIS2 SoCs. */
 #define IS_V6(core)	((core)->res->hfi_version == HFI_VERSION_6XX)
-#else
-#define IS_V6(core)	(((void)(core), 0))
-#endif
 
 #define IS_AR50(core)		((core)->res->vpu_version == VPU_VERSION_AR50)
 #define IS_AR50_LITE(core)	((core)->res->vpu_version == VPU_VERSION_AR50_LITE)

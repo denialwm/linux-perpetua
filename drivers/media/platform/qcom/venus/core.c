@@ -1248,6 +1248,57 @@ static const struct venus_resources qcm2290_res = {
 };
 #endif
 
+static const struct freq_tbl sm7250_freq_table[] = {
+	{ 0, 365000000 },
+	{ 0, 338000000 },
+	{ 0, 240000000 },
+};
+
+static const struct bw_tbl sm7250_bw_table_enc[] = {
+	{  972000,  996000, 0, 1905000, 0 },	/* 3840x2160@30 */
+	{  489600,  645000, 0,  977000, 0 },	/* 1920x1080@60 */
+	{  244800,  332000, 0,	498000, 0 },	/* 1920x1080@30 */
+};
+
+static const struct bw_tbl sm7250_bw_table_dec[] = {
+	{ 1036800, 1224000, 0, 2079000, 0 },	/* 4096x2160@30 */
+	{  489600,  812000, 0,  998000, 0 },	/* 1920x1080@60 */
+	{  244800,  416000, 0,  509000, 0 },	/* 1920x1080@30 */
+};
+
+static const struct venus_resources sm7250_res = {
+	.freq_tbl = sm7250_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(sm7250_freq_table),
+	.bw_tbl_enc = sm7250_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(sm7250_bw_table_enc),
+	.bw_tbl_dec = sm7250_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sm7250_bw_table_dec),
+	.clks = { "core", "iface", "bus" },
+	.clks_num = 3,
+	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	.vcodec_clks_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
+	.vcodec_pmdomains_num = 2,
+	.opp_pmdomain = (const char *[]) { "cx" },
+	.opp_pmdomain_num = 1,
+	.vcodec_num = 1,
+	.max_load = 3916800,
+	.hfi_version = HFI_VERSION_6XX,
+	.vpu_version = VPU_VERSION_IRIS1,
+	.num_vpp_pipes = 2,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xe0000000 - 1,
+	.cp_start = 0,
+	.cp_size = 0x25800000,
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.fwname = "qcom/vpu-1.0/venus.mbn",
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
 /*
  * SM6225 has the same AR50_LITE core. Its phones ship only OEM-signed
  * firmware of their own, older than QCM2290's minimum: the Moto G42's
@@ -1308,6 +1359,7 @@ static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,sc7280-venus", .data = &sc7280_res, },
 	{ .compatible = "qcom,sm8250-venus", .data = &sm8250_res, },
 #endif
+	{ .compatible = "qcom,sm7250-venus", .data = &sm7250_res, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, venus_dt_match);

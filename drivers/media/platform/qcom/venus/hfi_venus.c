@@ -380,7 +380,8 @@ static void venus_soft_int(struct venus_hfi_device *hdev)
 	void __iomem *cpu_ic_base = hdev->core->cpu_ic_base;
 	u32 clear_bit;
 
-	if (IS_V6(hdev->core) || (IS_V4(hdev->core) && is_lite(hdev->core)))
+	if ((IS_V6(hdev->core) && !IS_IRIS1(hdev->core)) ||
+	    (IS_V4(hdev->core) && is_lite(hdev->core)))
 		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT_V6);
 	else
 		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT);
@@ -542,12 +543,27 @@ static int venus_run(struct venus_hfi_device *hdev)
 	 */
 	venus_set_registers(hdev);
 
+	if (IS_IRIS1(hdev->core)) {
+		void __iomem *wrapper_base = hdev->core->wrapper_base;
+
+		/* Let the controller's clocks run, as the firmware expects. */
+		writel(0, wrapper_base + WRAPPER_CPU_CGC_DIS);
+		writel(0, wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
+
 	writel(hdev->ifaceq_table.da, cpu_cs_base + UC_REGION_ADDR);
 	writel(SHARED_QSIZE, cpu_cs_base + UC_REGION_SIZE);
 	writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_SCIACMDARG2);
 	writel(0x01, cpu_cs_base + CPU_CS_SCIACMDARG1);
 	if (hdev->sfr.da)
 		writel(hdev->sfr.da, cpu_cs_base + SFR_ADDR);
+
+	if (IS_IRIS1(hdev->core)) {
+		/* The DSP's queues: the CPU's, as no DSP session is used. */
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSG);
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSGAG0);
+		writel(SHARED_QSIZE, cpu_cs_base + CPU_CS_VMIMSGAG1);
+	}
 
 	ret = venus_boot_core(hdev);
 	if (ret) {
@@ -571,7 +587,11 @@ static int venus_halt_axi(struct venus_hfi_device *hdev)
 	u32 mask_val;
 	int ret;
 
-	if (IS_AR50_LITE(hdev->core))
+	/*
+	 * IRIS1 is powered off with no AXI halt, as by the vendor driver: it
+	 * has neither the V6 bridge controls nor the VBIF of the older cores.
+	 */
+	if (IS_AR50_LITE(hdev->core) || IS_IRIS1(hdev->core))
 		return 0;
 
 	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {

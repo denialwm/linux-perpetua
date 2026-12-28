@@ -52,6 +52,11 @@
 #define CPU_CS_SCIACMDARG3			0x58
 
 #define CPU_CS_VCICMD				0x20
+
+/* The DSP's queue table and region, on IRIS1 */
+#define CPU_CS_VMIMSG				0x34
+#define CPU_CS_VMIMSGAG0			0x38
+#define CPU_CS_VMIMSGAG1			0x3c
 #define CPU_CS_VCICMD_ARP_OFF			BIT(0)
 
 #define SFR_ADDR				0x5c
