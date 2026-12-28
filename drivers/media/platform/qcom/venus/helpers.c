@@ -1079,14 +1079,14 @@ int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 lev
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_profile_level);
 
-static u32 get_framesize_raw_nv12(u32 width, u32 height)
+static u32 get_framesize_raw_nv12_stride(u32 width, u32 height, u32 align)
 {
 	u32 y_stride, uv_stride, y_plane;
 	u32 y_sclines, uv_sclines, uv_plane;
 	u32 size;
 
-	y_stride = ALIGN(width, 128);
-	uv_stride = ALIGN(width, 128);
+	y_stride = ALIGN(width, align);
+	uv_stride = ALIGN(width, align);
 	y_sclines = ALIGN(height, 32);
 	uv_sclines = ALIGN(((height + 1) >> 1), 16);
 
@@ -1096,6 +1096,35 @@ static u32 get_framesize_raw_nv12(u32 width, u32 height)
 
 	return ALIGN(size, SZ_4K);
 }
+
+static u32 get_framesize_raw_nv12(u32 width, u32 height)
+{
+	return get_framesize_raw_nv12_stride(width, height, 128);
+}
+
+/*
+ * The IRIS1 firmware writes every second row of its MPEG-2 output at the
+ * stride rounded down to a multiple of 256 bytes, so give it a stride that is
+ * one. Other codecs, and MPEG-2 on other cores, keep 128.
+ */
+u32 venus_helper_get_opb_stride_align(struct venus_inst *inst)
+{
+	if (IS_IRIS1(inst->core) && inst->fmt_out &&
+	    inst->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG2)
+		return 256;
+
+	return 128;
+}
+EXPORT_SYMBOL_GPL(venus_helper_get_opb_stride_align);
+
+/* The size of an NV12 output frame at the session's output stride. */
+u32 venus_helper_get_nv12_framesz(struct venus_inst *inst, u32 width,
+				  u32 height)
+{
+	return get_framesize_raw_nv12_stride(width, height,
+					     venus_helper_get_opb_stride_align(inst));
+}
+EXPORT_SYMBOL_GPL(venus_helper_get_nv12_framesz);
 
 static u32 get_framesize_raw_nv12_ubwc(u32 width, u32 height)
 {
@@ -1327,6 +1356,7 @@ int venus_helper_set_format_constraints(struct venus_inst *inst)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
 	struct hfi_uncompressed_plane_actual_constraints_info pconstraint;
+	u32 align = venus_helper_get_opb_stride_align(inst);
 
 	if (!IS_V6(inst->core))
 		return 0;
@@ -1337,12 +1367,12 @@ int venus_helper_set_format_constraints(struct venus_inst *inst)
 
 	pconstraint.buffer_type = HFI_BUFFER_OUTPUT2;
 	pconstraint.num_planes = 2;
-	pconstraint.plane_format[0].stride_multiples = 128;
+	pconstraint.plane_format[0].stride_multiples = align;
 	pconstraint.plane_format[0].max_stride = 8192;
 	pconstraint.plane_format[0].min_plane_buffer_height_multiple = 32;
 	pconstraint.plane_format[0].buffer_alignment = 256;
 
-	pconstraint.plane_format[1].stride_multiples = 128;
+	pconstraint.plane_format[1].stride_multiples = align;
 	pconstraint.plane_format[1].max_stride = 8192;
 	pconstraint.plane_format[1].min_plane_buffer_height_multiple = 16;
 	pconstraint.plane_format[1].buffer_alignment = 256;
