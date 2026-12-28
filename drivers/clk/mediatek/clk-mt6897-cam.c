@@ -88,13 +88,49 @@ static const struct mtk_gate_regs cam_m1_cg_regs = {
 	.sta_ofs = 0x4c,
 };
 
+/*
+ * camsys_main and cam_vcore reside inside the CAM_MAIN and CAM_VCORE MTCMOS
+ * power domains and supply subsys clocks to scpsys itself, so they cannot
+ * attach runtime PM power domains without creating a probe cycle. Omit
+ * .is_enabled so clk_summary and CCF queries never read powered-off MMIO.
+ */
+static int mt6897_cam_gate_enable_setclr(struct clk_hw *hw)
+{
+	return mtk_clk_gate_ops_setclr.enable(hw);
+}
+
+static void mt6897_cam_gate_disable_setclr(struct clk_hw *hw)
+{
+	mtk_clk_gate_ops_setclr.disable(hw);
+}
+
+static const struct clk_ops mt6897_cam_gate_ops_setclr = {
+	.enable = mt6897_cam_gate_enable_setclr,
+	.disable = mt6897_cam_gate_disable_setclr,
+};
+
+static int mt6897_cam_gate_enable_no_setclr_inv(struct clk_hw *hw)
+{
+	return mtk_clk_gate_ops_no_setclr_inv.enable(hw);
+}
+
+static void mt6897_cam_gate_disable_no_setclr_inv(struct clk_hw *hw)
+{
+	mtk_clk_gate_ops_no_setclr_inv.disable(hw);
+}
+
+static const struct clk_ops mt6897_cam_gate_ops_no_setclr_inv = {
+	.enable = mt6897_cam_gate_enable_no_setclr_inv,
+	.disable = mt6897_cam_gate_disable_no_setclr_inv,
+};
+
 #define GATE_CAM_M0(_id, _name, _parent, _shift) {	\
 		.id = _id,				\
 		.name = _name,				\
 		.parent_name = _parent,			\
 		.regs = &cam_m0_cg_regs,		\
 		.shift = _shift,			\
-		.ops = &mtk_clk_gate_ops_setclr,	\
+		.ops = &mt6897_cam_gate_ops_setclr,	\
 		.flags = CLK_IGNORE_UNUSED,		\
 	}
 
@@ -104,7 +140,7 @@ static const struct mtk_gate_regs cam_m1_cg_regs = {
 		.parent_name = _parent,			\
 		.regs = &cam_m1_cg_regs,		\
 		.shift = _shift,			\
-		.ops = &mtk_clk_gate_ops_setclr,	\
+		.ops = &mt6897_cam_gate_ops_setclr,	\
 		.flags = CLK_IGNORE_UNUSED,		\
 	}
 
@@ -156,7 +192,7 @@ static const struct mtk_gate cam_vcore_clks[] = {
 		.parent_name = "clk26m",
 		.regs = &cam_vcore_cg_regs,
 		.shift = 1,
-		.ops = &mtk_clk_gate_ops_no_setclr_inv,
+		.ops = &mt6897_cam_gate_ops_no_setclr_inv,
 		.flags = CLK_IGNORE_UNUSED,
 	},
 };
