@@ -254,6 +254,16 @@ static int vdec_check_src_change(struct venus_inst *inst)
 {
 	int ret;
 
+	/*
+	 * FFmpeg queries the CAPTURE format right after it queues bytestream
+	 * and drops the packet it holds when that fails: give the firmware
+	 * time to parse the header before answering.
+	 */
+	if (inst->subscriptions & V4L2_EVENT_SOURCE_CHANGE &&
+	    inst->codec_state == VENUS_DEC_STATE_INIT && !inst->reconfig)
+		wait_event_timeout(inst->reconf_wait, inst->reconfig,
+				   msecs_to_jiffies(1000));
+
 	if (inst->subscriptions & V4L2_EVENT_SOURCE_CHANGE &&
 	    inst->codec_state == VENUS_DEC_STATE_INIT &&
 	    !inst->reconfig)
