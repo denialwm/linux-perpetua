@@ -12,6 +12,8 @@
 #include "camss.h"
 #include "camss-vfe.h"
 
+#define IS_VFE_680(vfe) \
+	    (vfe->camss->res->version == CAMSS_8450)
 #define IS_VFE_690(vfe) \
 	    ((vfe->camss->res->version == CAMSS_8775P) \
 	    || (vfe->camss->res->version == CAMSS_8300))
@@ -44,16 +46,21 @@
  * Bus client mapping:
  *
  * Full VFE:
+ * VFE_680: 24 = RDI0, 25 = RDI1, 26 = RDI2
  * VFE_690: 16 = RDI0, 17 = RDI1, 18 = RDI2
  * VFE_780: 23 = RDI0, 24 = RDI1, 25 = RDI2
  *
  * VFE LITE:
+ * VFE_680 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3
  * VFE_690 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4, 5 = RDI5
  * VFE_780 : 0 = RDI0, 1 = RDI1, 2 = RDI2, 3 = RDI3, 4 = RDI4
  */
+#define RDI_WM_680(n)	((vfe_is_lite(vfe) ? 0x0 : 0x18) + (n))
 #define RDI_WM_690(n)	((vfe_is_lite(vfe) ? 0x0 : 0x10) + (n))
 #define RDI_WM_780(n)	((vfe_is_lite(vfe) ? 0x0 : 0x17) + (n))
-#define RDI_WM(n)	(IS_VFE_690(vfe) ? RDI_WM_690(n) : RDI_WM_780(n))
+#define RDI_WM(n)	(IS_VFE_690(vfe) ? RDI_WM_690(n) : \
+			 IS_VFE_680(vfe) ? RDI_WM_680(n) : \
+			 RDI_WM_780(n))
 
 #define VFE_BUS_WM_CGC_OVERRIDE		(BUS_REG_BASE + 0x08)
 #define		WM_CGC_OVERRIDE_ALL		(0x7FFFFFF)
@@ -90,7 +97,7 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 
 	writel(0x0, vfe->base + VFE_BUS_WM_TEST_BUS_CTRL);
 
-	if (IS_VFE_690(vfe))
+	if (IS_VFE_690(vfe) || IS_VFE_680(vfe))
 		writel(ALIGN(pix->plane_fmt[0].bytesperline, 16) * pix->height,
 		       vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
 	else
@@ -131,7 +138,7 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, u32 addr,
 {
 	wm = RDI_WM(wm);
 
-	if (IS_VFE_690(vfe))
+	if (IS_VFE_690(vfe) || IS_VFE_680(vfe))
 		writel(addr, vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
 	else
 		writel((addr >> 8), vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
