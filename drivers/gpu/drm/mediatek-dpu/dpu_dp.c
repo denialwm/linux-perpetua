@@ -21,6 +21,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/usb/typec.h>
@@ -149,6 +150,8 @@
 /* PS5170 I2C address & orientation codes */
 #define PS5170_I2C_ADDR				0x28
 #define PS5170_ORIENTATION_NONE			0x80
+#define PS5170_ORIENTATION_NORMAL_USB		0xC0
+#define PS5170_ORIENTATION_FLIP_USB		0xD0
 #define PS5170_ORIENTATION_NORMAL_DP		0xA0
 #define PS5170_ORIENTATION_FLIP_DP		0xB0
 #define PS5170_ORIENTATION_NORMAL_USBDP		0xE0
@@ -172,6 +175,9 @@ struct dpu_dp {
 	struct gpio_desc *ps5170_en_gpio;
 	bool ps5170_probed;
 	bool has_ps5170;
+	bool ps5170_powered;
+	bool ps5170_aux_en;
+	u8 ps5170_mode;
 
 	u32 phy_params[6];
 	bool has_dt_phy_params;
@@ -188,6 +194,7 @@ struct dpu_dp {
 	enum typec_orientation orientation;
 	unsigned int typec_lanes;
 	bool aux_swap;
+	bool safe_mode;
 	bool dp_altmode_active;
 	bool hpd_high;
 	bool irq_hpd_pending;
@@ -393,12 +400,35 @@ static int dp_ps5170_init_regs(struct dpu_dp *dp)
 	return val == 0x20 ? 0 : -ENODEV;
 }
 
-static void dp_ps5170_configure(struct dpu_dp *dp, bool enable)
+static void dp_ps5170_power_off(struct dpu_dp *dp)
 {
+	if (!dp->has_ps5170 || !dp->ps5170_powered)
+		return;
+
+	ps5170_write_reg(dp->ps5170_adap, 0x40, PS5170_ORIENTATION_NONE);
+	ps5170_write_reg(dp->ps5170_adap, 0xa0, 0x02);
+	ps5170_write_reg(dp->ps5170_adap, 0xa1, 0x00);
+	if (dp->ps5170_en_gpio)
+		gpiod_set_value_cansleep(dp->ps5170_en_gpio, 0);
+	dp_voter_clr(&dp->ps5170_voter);
+	dp->ps5170_powered = false;
+	dp->ps5170_aux_en = false;
+	dp->ps5170_mode = PS5170_ORIENTATION_NONE;
+}
+
+static void dp_ps5170_update(struct dpu_dp *dp)
+{
+	bool want_aux = false;
+	bool need_init = false;
 	u8 mode_val;
 
 	if (!dp->ps5170_adap)
 		return;
+
+	if (dp->orientation == TYPEC_ORIENTATION_NONE) {
+		dp_ps5170_power_off(dp);
+		return;
+	}
 
 	if (!dp->ps5170_probed) {
 		dp->ps5170_probed = true;
@@ -409,6 +439,9 @@ static void dp_ps5170_configure(struct dpu_dp *dp, bool enable)
 		}
 		if (dp_ps5170_init_regs(dp) == 0) {
 			dp->has_ps5170 = true;
+			dp->ps5170_powered = true;
+			dp->ps5170_mode = PS5170_ORIENTATION_NONE;
+			dp->ps5170_aux_en = false;
 			dev_info(dp->dev, "PS5170 redriver detected at 0x%02x\n",
 				 PS5170_I2C_ADDR);
 		} else {
@@ -423,36 +456,56 @@ static void dp_ps5170_configure(struct dpu_dp *dp, bool enable)
 	if (!dp->has_ps5170)
 		return;
 
-	if (!enable) {
-		ps5170_write_reg(dp->ps5170_adap, 0x40, PS5170_ORIENTATION_NONE);
-		ps5170_write_reg(dp->ps5170_adap, 0xa0, 0x02);
-		ps5170_write_reg(dp->ps5170_adap, 0xa1, 0x00);
-		if (dp->ps5170_en_gpio)
-			gpiod_set_value_cansleep(dp->ps5170_en_gpio, 0);
-		dp_voter_clr(&dp->ps5170_voter);
-		return;
-	}
-
-	dp_voter_set(&dp->ps5170_voter);
-	if (dp->ps5170_en_gpio) {
-		gpiod_set_value_cansleep(dp->ps5170_en_gpio, 1);
-		msleep(20);
-	}
-	dp_ps5170_init_regs(dp);
-	msleep(20);
-
-	if (dp->orientation == TYPEC_ORIENTATION_REVERSE)
-		mode_val = (dp->typec_lanes == 4) ?
+	if (dp->safe_mode) {
+		mode_val = PS5170_ORIENTATION_NONE;
+	} else if (dp->dp_altmode_active && dp->typec_lanes == 4) {
+		mode_val = (dp->orientation == TYPEC_ORIENTATION_REVERSE) ?
 			   PS5170_ORIENTATION_FLIP_DP :
-			   PS5170_ORIENTATION_FLIP_USBDP;
-	else
-		mode_val = (dp->typec_lanes == 4) ?
-			   PS5170_ORIENTATION_NORMAL_DP :
+			   PS5170_ORIENTATION_NORMAL_DP;
+		want_aux = true;
+	} else if (dp->dp_altmode_active && dp->typec_lanes == 2) {
+		mode_val = (dp->orientation == TYPEC_ORIENTATION_REVERSE) ?
+			   PS5170_ORIENTATION_FLIP_USBDP :
 			   PS5170_ORIENTATION_NORMAL_USBDP;
+		want_aux = true;
+	} else {
+		mode_val = (dp->orientation == TYPEC_ORIENTATION_REVERSE) ?
+			   PS5170_ORIENTATION_FLIP_USB :
+			   PS5170_ORIENTATION_NORMAL_USB;
+	}
+
+	if (dp->ps5170_powered && dp->ps5170_mode == mode_val &&
+	    dp->ps5170_aux_en == want_aux)
+		return;
+
+	if (!dp->ps5170_powered) {
+		dp_voter_set(&dp->ps5170_voter);
+		if (dp->ps5170_en_gpio) {
+			gpiod_set_value_cansleep(dp->ps5170_en_gpio, 1);
+			msleep(20);
+		}
+		need_init = true;
+	} else if (want_aux && !dp->ps5170_aux_en) {
+		need_init = true;
+	}
+
+	if (need_init) {
+		dp_ps5170_init_regs(dp);
+		msleep(20);
+		dp->ps5170_powered = true;
+	}
 
 	ps5170_write_reg(dp->ps5170_adap, 0x40, mode_val);
-	ps5170_write_reg(dp->ps5170_adap, 0xa0, 0x00);
-	ps5170_write_reg(dp->ps5170_adap, 0xa1, 0x04);
+	if (want_aux) {
+		ps5170_write_reg(dp->ps5170_adap, 0xa0, 0x00);
+		ps5170_write_reg(dp->ps5170_adap, 0xa1, 0x04);
+	} else {
+		ps5170_write_reg(dp->ps5170_adap, 0xa0, 0x02);
+		ps5170_write_reg(dp->ps5170_adap, 0xa1, 0x00);
+	}
+
+	dp->ps5170_mode = mode_val;
+	dp->ps5170_aux_en = want_aux;
 }
 
 static void dp_tx_set_idle_pattern(struct dpu_dp *dp, bool enable)
@@ -524,7 +577,7 @@ static int dp_tx_power_on(struct dpu_dp *dp)
 	}
 
 	dp_voter_set(&dp->vs2_voter);
-	dp_ps5170_configure(dp, true);
+	dp_ps5170_update(dp);
 
 	dp_tx_set_idle_pattern(dp, true);
 
@@ -609,7 +662,7 @@ static void dp_tx_power_off(struct dpu_dp *dp)
 	dp_write16(dp, DP_PHY_1040, 0x0);
 	dp_write16(dp, DP_PHY_0038, 0x555);
 
-	dp_ps5170_configure(dp, false);
+	dp_ps5170_update(dp);
 	dp_voter_clr(&dp->vs2_voter);
 	pm_runtime_put_sync(dp->dev);
 
@@ -1392,6 +1445,7 @@ static int dp_typec_switch_set(struct typec_switch_dev *sw,
 	switch (orientation) {
 	case TYPEC_ORIENTATION_NORMAL:
 		uds_update_bits(dp, UDS_V2_ORIENTATION_FLIP, 0);
+		dp->safe_mode = false;
 		dp->aux_swap = true;
 		if (dp->powered)
 			dp_tx_set_aux_swap(dp, true);
@@ -1399,6 +1453,7 @@ static int dp_typec_switch_set(struct typec_switch_dev *sw,
 	case TYPEC_ORIENTATION_REVERSE:
 		uds_update_bits(dp, UDS_V2_ORIENTATION_FLIP,
 				UDS_V2_ORIENTATION_FLIP);
+		dp->safe_mode = false;
 		dp->aux_swap = false;
 		if (dp->powered)
 			dp_tx_set_aux_swap(dp, false);
@@ -1406,12 +1461,15 @@ static int dp_typec_switch_set(struct typec_switch_dev *sw,
 	case TYPEC_ORIENTATION_NONE:
 	default:
 		uds_update_bits(dp, UDS_V2_DP_4LANE, 0);
+		dp->safe_mode = false;
 		dp->dp_altmode_active = false;
 		dp->hpd_high = false;
 		dp->typec_lanes = 0;
 		schedule_work(&dp->hpd_work);
 		break;
 	}
+
+	dp_ps5170_update(dp);
 
 	dev_info(dp->dev, "Type-C orientation=%d aux_swap=%d\n",
 		 orientation, dp->aux_swap);
@@ -1431,14 +1489,17 @@ static int dp_typec_mux_set(struct typec_mux_dev *mux,
 	    state->mode == TYPEC_STATE_USB ||
 	    !state->alt || state->alt->svid != USB_TYPEC_DP_SID || !data) {
 		uds_update_bits(dp, UDS_V2_DP_4LANE, 0);
+		dp->safe_mode = (state->mode == TYPEC_STATE_SAFE);
 		dp->dp_altmode_active = false;
 		dp->hpd_high = false;
 		dp->typec_lanes = 0;
+		dp_ps5170_update(dp);
 		schedule_work(&dp->hpd_work);
 		mutex_unlock(&dp->lock);
 		return 0;
 	}
 
+	dp->safe_mode = false;
 	switch (state->mode) {
 	case TYPEC_DP_STATE_C:
 	case TYPEC_DP_STATE_E:
@@ -1458,6 +1519,8 @@ static int dp_typec_mux_set(struct typec_mux_dev *mux,
 	dp->hpd_high = !!(data->status & DP_STATUS_HPD_STATE);
 	if (data->status & DP_STATUS_IRQ_HPD)
 		dp->irq_hpd_pending = true;
+
+	dp_ps5170_update(dp);
 
 	dev_info(dp->dev, "DP Alt Mode: mode=%lu conf=0x%x status=0x%x lanes=%u hpd=%d\n",
 		 state->mode, data->conf, data->status, dp->typec_lanes, dp->hpd_high);
@@ -1607,6 +1670,7 @@ static void dpu_dp_remove(struct platform_device *pdev)
 
 	mutex_lock(&dp->lock);
 	dp_tx_power_off(dp);
+	dp_ps5170_power_off(dp);
 	mutex_unlock(&dp->lock);
 
 	pm_runtime_disable(dp->dev);
@@ -1615,6 +1679,38 @@ static void dpu_dp_remove(struct platform_device *pdev)
 	if (dp->ps5170_adap)
 		i2c_put_adapter(dp->ps5170_adap);
 }
+
+static int dpu_dp_suspend(struct device *dev)
+{
+	struct dpu_dp *dp = dev_get_drvdata(dev);
+
+	mutex_lock(&dp->lock);
+	if (!dp->powered)
+		dp_ps5170_power_off(dp);
+	mutex_unlock(&dp->lock);
+	return 0;
+}
+
+static int dpu_dp_resume(struct device *dev)
+{
+	struct dpu_dp *dp = dev_get_drvdata(dev);
+
+	mutex_lock(&dp->lock);
+	if (dp->orientation == TYPEC_ORIENTATION_REVERSE)
+		uds_update_bits(dp, UDS_V2_ORIENTATION_FLIP,
+				UDS_V2_ORIENTATION_FLIP);
+	else if (dp->orientation == TYPEC_ORIENTATION_NORMAL)
+		uds_update_bits(dp, UDS_V2_ORIENTATION_FLIP, 0);
+
+	uds_update_bits(dp, UDS_V2_DP_4LANE,
+			(dp->dp_altmode_active && dp->typec_lanes == 4) ?
+			UDS_V2_DP_4LANE : 0);
+	dp_ps5170_update(dp);
+	mutex_unlock(&dp->lock);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(dpu_dp_pm_ops, dpu_dp_suspend, dpu_dp_resume);
 
 static const struct of_device_id dpu_dp_of_match[] = {
 	{ .compatible = "mediatek,mt6897-dp-tx" },
@@ -1627,6 +1723,7 @@ struct platform_driver dpu_dp_platform_driver = {
 	.remove = dpu_dp_remove,
 	.driver = {
 		.name = "mediatek-dpu-dp",
+		.pm = pm_sleep_ptr(&dpu_dp_pm_ops),
 		.of_match_table = dpu_dp_of_match,
 	},
 };
