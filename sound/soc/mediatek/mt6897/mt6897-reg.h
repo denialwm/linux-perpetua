@@ -23,7 +23,9 @@
 
 /* IRQ control */
 #define AFE_IRQ_MCU_EN				0x0100
+#define AFE_CUSTOM_IRQ_MCU_EN			0x0110
 #define AFE_IRQ_MCU_STATUS			0x0120
+#define AFE_CUSTOM_IRQ_MCU_STATUS		0x0124
 #define AFE_IRQ_MCU_CLR				0x0128
 #define AFE_CUSTOM_IRQ_MCU_CLR			0x0130
 #define AFE_IRQ0_MCU_CFG0			0x0140
@@ -32,12 +34,15 @@
 #define AFE_IRQ1_MCU_CFG1			0x014c
 #define AFE_IRQ13_MCU_CFG0			0x01a8
 #define AFE_IRQ13_MCU_CFG1			0x01ac
+#define AFE_CUSTOM_IRQ_MCU_CON_CFG0		0x0240
+#define AFE_CUSTOM_IRQ0_MCU_CNT			0x0268
 
 #define AFE_IRQ_MCU_ON_SFT			0
 #define AFE_IRQ_MCU_FS_SFT			4
 #define AFE_IRQ_MCU_FS_MASK			0x1f
 #define AFE_IRQ_CNT_SFT				0
 #define AFE_IRQ_CNT_MASK			0xffffff
+#define AFE_CUSTOM_IRQ0_MCU_ON_SFT		0
 
 /* ADDA UL0 & MTKAIF0 */
 #define AFE_ADDA_UL0_SRC_CON0			0x0bd0
@@ -148,6 +153,40 @@
 #define ETDM_IN4_SLAVE_SEL_SFT			24
 #define ETDM_IN4_SLAVE_SEL_MASK			(0xf << 24)
 
+/* TDM / DPTX output */
+#define AFE_DPTX_CON				0x18c0
+#define AFE_TDM_CON1				0x18c8
+#define AFE_TDM_CON2				0x18cc
+#define AFE_HDMI_CONN0				0x18e0
+
+#define DPTX_ON					BIT(0)
+#define DPTX_CHANNEL_NUMBER_SFT			1
+#define DPTX_CHANNEL_NUMBER_MASK		(0x1 << 1)
+#define DPTX_16BIT_SFT				2
+#define DPTX_16BIT_MASK				(0x1 << 2)
+#define DPTX_CHANNEL_ENABLE_SFT			8
+#define DPTX_CHANNEL_ENABLE_MASK		(0xff << 8)
+
+#define TDM_EN					BIT(0)
+#define TDM_BCK_INVERSE_SFT			1
+#define TDM_LRCK_INVERSE_SFT			2
+#define TDM_DELAY_DATA_SFT			3
+#define TDM_LEFT_ALIGN				BIT(4)
+#define TDM_WLEN_SFT				8
+#define TDM_CHANNEL_NUM_SFT			10
+#define TDM_CHANNEL_BCK_CYCLES_SFT		12
+#define TDM_LRCK_WIDTH_SFT			24
+
+#define ST_CH_PAIR_SOUT0_SFT			0
+#define ST_CH_PAIR_SOUT1_SFT			4
+#define ST_CH_PAIR_SOUT2_SFT			8
+#define ST_CH_PAIR_SOUT3_SFT			12
+
+#define AFE_HDMI_CONN0_IDENTITY			((0U << 0) | (1U << 3) | \
+						 (2U << 6) | (3U << 9) | \
+						 (4U << 12) | (5U << 15) | \
+						 (6U << 18) | (7U << 21))
+
 /* Interconnection crossbar */
 #define AFE_CONN018_0				0x22c0
 #define AFE_CONN019_0				0x22e0
@@ -206,12 +245,88 @@
 #define VUL0_SEL_FS_MASK			0x1f
 #define VUL0_ON_SFT				28
 
+/* MEMIF HDMI (feeds TDM / DPTX) */
+#define AFE_HDMI_OUT_BASE_MSB			0x5360
+#define AFE_HDMI_OUT_BASE			0x5364
+#define AFE_HDMI_OUT_CUR_MSB			0x5368
+#define AFE_HDMI_OUT_CUR			0x536c
+#define AFE_HDMI_OUT_END_MSB			0x5370
+#define AFE_HDMI_OUT_END			0x5374
+#define AFE_HDMI_OUT_CON0			0x5378
+
+#define HDMI_OUT_HD_MODE_SFT			0
+#define HDMI_OUT_HALIGN_SFT			4
+#define HDMI_OUT_PBUF_SIZE_SFT			12
+#define HDMI_OUT_PBUF_SIZE_MASK			0x3
+#define HDMI_OUT_MINLEN_SFT			20
+#define HDMI_OUT_MINLEN_MASK			0xf
+#define HDMI_CH_NUM_SFT				24
+#define HDMI_CH_NUM_MASK			(0xf << 24)
+#define HDMI_OUT_ON_SFT				28
+#define HDMI_OUT_ON				BIT(28)
+
 /* External syscon clock registers */
 #define PERICFG_AO_PERAO2_CLR			0x0038
 #define PERICFG_AO_AUDIO_CLKS_MASK		0x0007
 
+#define TOPCKGEN_CLK_CFG_UPDATE1		0x0008
+#define TOP_MUX_AUD_ENGEN1_UPD			BIT(9)
+#define TOP_MUX_AUD_ENGEN2_UPD			BIT(10)
+#define TOP_MUX_AUD_1_UPD			BIT(15)
+#define TOP_MUX_AUD_2_UPD			BIT(16)
+#define TOP_MUX_AUDIO_H_UPD			BIT(23)
+
+#define TOPCKGEN_CLK_CFG_10			0x00b0
+#define TOPCKGEN_CLK_CFG_10_SET			0x00b4
+#define TOPCKGEN_CLK_CFG_10_CLR			0x00b8
+#define AUD_ENGEN1_SEL_MASK			(0x3 << 0)
+#define AUD_ENGEN1_APLL1_D4			(0x1 << 0)
+#define AUD_ENGEN1_PDN				BIT(7)
+#define AUD_ENGEN2_SEL_MASK			(0x3 << 8)
+#define AUD_ENGEN2_APLL2_D4			(0x1 << 8)
+#define AUD_ENGEN2_PDN				BIT(15)
+
+#define TOPCKGEN_CLK_CFG_11			0x00c0
+#define TOPCKGEN_CLK_CFG_11_SET			0x00c4
+#define TOPCKGEN_CLK_CFG_11_CLR			0x00c8
+#define AUD_1_SEL_MASK				BIT(16)
+#define AUD_1_APLL1_CK				BIT(16)
+#define AUD_1_PDN				BIT(23)
+#define AUD_2_SEL_MASK				BIT(24)
+#define AUD_2_APLL2_CK				BIT(24)
+#define AUD_2_PDN				BIT(31)
+
+#define TOPCKGEN_CLK_CFG_13			0x00e0
+#define TOPCKGEN_CLK_CFG_13_SET			0x00e4
+#define TOPCKGEN_CLK_CFG_13_CLR			0x00e8
+#define AUDIO_H_SEL_MASK			(0x3 << 16)
+#define AUDIO_H_APLL1_D2			(0x1 << 16)
+#define AUDIO_H_APLL2_D2			(0x2 << 16)
+#define AUDIO_H_PDN				BIT(23)
+
+#define TOPCKGEN_CLK_AUDDIV_0			0x0320
+#define APLL12_DIV_TDMOUT_M_PDN			BIT(13)
+#define APLL12_DIV_TDMOUT_B_PDN			BIT(14)
+#define APLL_TDMOUT_MCK_SEL			BIT(29)
+
+#define TOPCKGEN_CLK_AUDDIV_1			0x0324
+#define APLL12_DIV_TDMOUT_M_INV			BIT(13)
+#define APLL12_DIV_TDMOUT_B_INV			BIT(14)
+
 #define TOPCKGEN_CKSYS_AUD_TOP_CFG		0x032c
 #define TOPCKGEN_CKSYS_AUD_TOP_MON		0x0330
+
+#define TOPCKGEN_CLK_AUDDIV_5			0x033c
+#define APLL12_CK_DIV_TDMOUT_M_SFT		8
+#define APLL12_CK_DIV_TDMOUT_M_MASK		(0xff << 8)
+#define APLL12_CK_DIV_TDMOUT_B_SFT		16
+#define APLL12_CK_DIV_TDMOUT_B_MASK		(0xff << 16)
+
+#define APMIXED_AP_PLL_CON3			0x000c
+#define AP_PLL_APLL1_TUNER_EN			BIT(0)
+#define AP_PLL_APLL2_TUNER_EN			BIT(1)
+#define APMIXED_APLL1_TUNER_CON0		0x0040
+#define APMIXED_APLL2_TUNER_CON0		0x0044
 
 #define APMIXED_APLL1_CON0			0x0328
 #define APMIXED_APLL1_CON1			0x032c

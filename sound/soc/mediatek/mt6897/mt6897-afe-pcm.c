@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * MediaTek MT6897 AFE platform driver (DL0 -> ETDM_OUT4, ADDA_UL0 -> VUL0)
+ * MediaTek MT6897 AFE platform driver
+ * (DL0 -> ETDM_OUT4, ADDA_UL0 -> VUL0, HDMI -> TDM_DPTX)
  */
 
 #include <linux/arm-smccc.h>
@@ -23,6 +24,8 @@
 #include "mt6897-reg.h"
 
 #define MT6897_AFE_PCM_NAME "mt6897-afe-pcm"
+#define MT6897_APLL1_RATE 180633600U
+#define MT6897_APLL2_RATE 196608000U
 
 /* IPM 2.0 sample rate codes */
 enum {
@@ -217,8 +220,13 @@ static void mt6897_afe_ensure_clocks(struct mtk_base_afe *afe)
 				     0x6f28bd4c);
 			regmap_write(priv->apmixedsys, APMIXED_APLL1_CON3,
 				     0x6f28bd4c);
+			regmap_write(priv->apmixedsys, APMIXED_APLL1_TUNER_CON0,
+				     0x6f28bd4d);
 			regmap_update_bits(priv->apmixedsys, APMIXED_APLL1_CON0,
 					   BIT(0), BIT(0));
+			regmap_update_bits(priv->apmixedsys, APMIXED_AP_PLL_CON3,
+					   AP_PLL_APLL1_TUNER_EN,
+					   AP_PLL_APLL1_TUNER_EN);
 			udelay(25);
 		}
 
@@ -234,41 +242,195 @@ static void mt6897_afe_ensure_clocks(struct mtk_base_afe *afe)
 				     0x78fd5264);
 			regmap_write(priv->apmixedsys, APMIXED_APLL2_CON3,
 				     0x78fd5264);
+			regmap_write(priv->apmixedsys, APMIXED_APLL2_TUNER_CON0,
+				     0x78fd5265);
 			regmap_update_bits(priv->apmixedsys, APMIXED_APLL2_CON0,
 					   BIT(0), BIT(0));
+			regmap_update_bits(priv->apmixedsys, APMIXED_AP_PLL_CON3,
+					   AP_PLL_APLL2_TUNER_EN,
+					   AP_PLL_APLL2_TUNER_EN);
 			udelay(25);
 		}
 	}
 }
 
+static void mt6897_topckgen_mux_set(struct regmap *topckgen,
+				    unsigned int set_reg, unsigned int clr_reg,
+				    unsigned int clr_mask, unsigned int set_val,
+				    unsigned int upd_bit)
+{
+	if (!topckgen)
+		return;
+
+	regmap_write(topckgen, clr_reg, clr_mask);
+	if (set_val)
+		regmap_write(topckgen, set_reg, set_val);
+	regmap_write(topckgen, TOPCKGEN_CLK_CFG_UPDATE1, upd_bit);
+}
+
 static void mt6897_apll_tuner_enable(struct mtk_base_afe *afe, bool apll2)
 {
+	struct mt6897_afe_private *priv = afe->platform_priv;
+
+	mutex_lock(&priv->apll_lock);
 	if (apll2) {
-		regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG,
-				   0x0000fff7, 0x00000374);
-		regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG, 0x1, 0x1);
-		regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
-				   AUDIO_APLL2_EN_ON, AUDIO_APLL2_EN_ON);
+		if (priv->apll2_refcnt++ == 0) {
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_11_SET,
+						TOPCKGEN_CLK_CFG_11_CLR,
+						AUD_2_SEL_MASK | AUD_2_PDN,
+						AUD_2_APLL2_CK,
+						TOP_MUX_AUD_2_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_10_SET,
+						TOPCKGEN_CLK_CFG_10_CLR,
+						AUD_ENGEN2_SEL_MASK | AUD_ENGEN2_PDN,
+						AUD_ENGEN2_APLL2_D4,
+						TOP_MUX_AUD_ENGEN2_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_13_SET,
+						TOPCKGEN_CLK_CFG_13_CLR,
+						AUDIO_H_SEL_MASK | AUDIO_H_PDN,
+						AUDIO_H_APLL2_D2,
+						TOP_MUX_AUDIO_H_UPD);
+			regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG,
+					   0x0000fff7, 0x00000374);
+			regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG,
+					   0x1, 0x1);
+			regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
+					   AUDIO_APLL2_EN_ON,
+					   AUDIO_APLL2_EN_ON);
+		}
 	} else {
-		regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG,
-				   0x0000fff7, 0x00000372);
-		regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG, 0x1, 0x1);
-		regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
-				   AUDIO_APLL1_EN_ON, AUDIO_APLL1_EN_ON);
+		if (priv->apll1_refcnt++ == 0) {
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_11_SET,
+						TOPCKGEN_CLK_CFG_11_CLR,
+						AUD_1_SEL_MASK | AUD_1_PDN,
+						AUD_1_APLL1_CK,
+						TOP_MUX_AUD_1_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_10_SET,
+						TOPCKGEN_CLK_CFG_10_CLR,
+						AUD_ENGEN1_SEL_MASK | AUD_ENGEN1_PDN,
+						AUD_ENGEN1_APLL1_D4,
+						TOP_MUX_AUD_ENGEN1_UPD);
+			if (priv->apll2_refcnt == 0)
+				mt6897_topckgen_mux_set(priv->topckgen,
+							TOPCKGEN_CLK_CFG_13_SET,
+							TOPCKGEN_CLK_CFG_13_CLR,
+							AUDIO_H_SEL_MASK | AUDIO_H_PDN,
+							AUDIO_H_APLL1_D2,
+							TOP_MUX_AUDIO_H_UPD);
+			regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG,
+					   0x0000fff7, 0x00000372);
+			regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG,
+					   0x1, 0x1);
+			regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
+					   AUDIO_APLL1_EN_ON,
+					   AUDIO_APLL1_EN_ON);
+		}
 	}
+	mutex_unlock(&priv->apll_lock);
 }
 
 static void mt6897_apll_tuner_disable(struct mtk_base_afe *afe, bool apll2)
 {
+	struct mt6897_afe_private *priv = afe->platform_priv;
+
+	mutex_lock(&priv->apll_lock);
 	if (apll2) {
-		regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
-				   AUDIO_APLL2_EN_ON, 0);
-		regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG, 0x1, 0);
+		if (priv->apll2_refcnt > 0 && --priv->apll2_refcnt == 0) {
+			regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
+					   AUDIO_APLL2_EN_ON, 0);
+			regmap_update_bits(afe->regmap, AFE_APLL2_TUNER_CFG,
+					   0x1, 0);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_10_SET,
+						TOPCKGEN_CLK_CFG_10_CLR,
+						AUD_ENGEN2_SEL_MASK, 0,
+						TOP_MUX_AUD_ENGEN2_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_11_SET,
+						TOPCKGEN_CLK_CFG_11_CLR,
+						AUD_2_SEL_MASK, 0,
+						TOP_MUX_AUD_2_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_13_SET,
+						TOPCKGEN_CLK_CFG_13_CLR,
+						AUDIO_H_SEL_MASK,
+						priv->apll1_refcnt > 0 ?
+						AUDIO_H_APLL1_D2 : 0,
+						TOP_MUX_AUDIO_H_UPD);
+		}
 	} else {
-		regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
-				   AUDIO_APLL1_EN_ON, 0);
-		regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG, 0x1, 0);
+		if (priv->apll1_refcnt > 0 && --priv->apll1_refcnt == 0) {
+			regmap_update_bits(afe->regmap, AUDIO_ENGEN_CON0,
+					   AUDIO_APLL1_EN_ON, 0);
+			regmap_update_bits(afe->regmap, AFE_APLL1_TUNER_CFG,
+					   0x1, 0);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_10_SET,
+						TOPCKGEN_CLK_CFG_10_CLR,
+						AUD_ENGEN1_SEL_MASK, 0,
+						TOP_MUX_AUD_ENGEN1_UPD);
+			mt6897_topckgen_mux_set(priv->topckgen,
+						TOPCKGEN_CLK_CFG_11_SET,
+						TOPCKGEN_CLK_CFG_11_CLR,
+						AUD_1_SEL_MASK, 0,
+						TOP_MUX_AUD_1_UPD);
+			if (priv->apll2_refcnt == 0)
+				mt6897_topckgen_mux_set(priv->topckgen,
+							TOPCKGEN_CLK_CFG_13_SET,
+							TOPCKGEN_CLK_CFG_13_CLR,
+							AUDIO_H_SEL_MASK, 0,
+							TOP_MUX_AUDIO_H_UPD);
+		}
 	}
+	mutex_unlock(&priv->apll_lock);
+}
+
+static void mt6897_tdmout_clk_apply(struct mtk_base_afe *afe, bool apll2,
+				    unsigned int mclk_rate,
+				    unsigned int bck_rate)
+{
+	struct mt6897_afe_private *priv = afe->platform_priv;
+	unsigned int apll_rate = apll2 ? MT6897_APLL2_RATE : MT6897_APLL1_RATE;
+	unsigned int div_m, div_b;
+
+	if (!priv->topckgen || !mclk_rate || !bck_rate)
+		return;
+
+	/* Hardware cascades TDMOUT_B from TDMOUT_M (mck / bck - 1). */
+	div_m = (apll_rate / mclk_rate) - 1;
+	div_b = (mclk_rate / bck_rate) - 1;
+
+	regmap_update_bits(priv->topckgen, TOPCKGEN_CLK_AUDDIV_0,
+			   APLL12_DIV_TDMOUT_M_PDN | APLL12_DIV_TDMOUT_B_PDN |
+			   APLL_TDMOUT_MCK_SEL,
+			   APLL12_DIV_TDMOUT_M_PDN | APLL12_DIV_TDMOUT_B_PDN |
+			   (apll2 ? APLL_TDMOUT_MCK_SEL : 0));
+	regmap_update_bits(priv->topckgen, TOPCKGEN_CLK_AUDDIV_1,
+			   APLL12_DIV_TDMOUT_M_INV | APLL12_DIV_TDMOUT_B_INV, 0);
+	regmap_update_bits(priv->topckgen, TOPCKGEN_CLK_AUDDIV_5,
+			   APLL12_CK_DIV_TDMOUT_M_MASK |
+			   APLL12_CK_DIV_TDMOUT_B_MASK,
+			   ((div_m & 0xff) << APLL12_CK_DIV_TDMOUT_M_SFT) |
+			   ((div_b & 0xff) << APLL12_CK_DIV_TDMOUT_B_SFT));
+	regmap_update_bits(priv->topckgen, TOPCKGEN_CLK_AUDDIV_0,
+			   APLL12_DIV_TDMOUT_M_PDN | APLL12_DIV_TDMOUT_B_PDN, 0);
+}
+
+static void mt6897_tdmout_clk_disable(struct mtk_base_afe *afe)
+{
+	struct mt6897_afe_private *priv = afe->platform_priv;
+
+	if (!priv->topckgen)
+		return;
+
+	regmap_update_bits(priv->topckgen, TOPCKGEN_CLK_AUDDIV_0,
+			   APLL12_DIV_TDMOUT_M_PDN | APLL12_DIV_TDMOUT_B_PDN,
+			   APLL12_DIV_TDMOUT_M_PDN | APLL12_DIV_TDMOUT_B_PDN);
 }
 
 static int mt6897_afe_dram_request(struct device *dev)
@@ -331,6 +493,9 @@ static int mt6897_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
 	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
+	bool is_custom = irq_data->irq_clr_reg == AFE_CUSTOM_IRQ_MCU_CLR;
+	unsigned int mcu_en_reg = is_custom ? AFE_CUSTOM_IRQ_MCU_EN :
+					      AFE_IRQ_MCU_EN;
 	unsigned int counter = runtime->period_size;
 	int fs;
 	int ret;
@@ -338,9 +503,11 @@ static int mt6897_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
-		ret = mtk_memif_set_enable(afe, id);
-		if (ret)
-			return ret;
+		if (id != MT6897_MEMIF_HDMI) {
+			ret = mtk_memif_set_enable(afe, id);
+			if (ret)
+				return ret;
+		}
 
 		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
 		    (runtime->period_size * 1000) / runtime->rate <= 10)
@@ -350,16 +517,18 @@ static int mt6897_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 				   irq_data->irq_cnt_maskbit << irq_data->irq_cnt_shift,
 				   counter << irq_data->irq_cnt_shift);
 
-		fs = afe->irq_fs(substream, runtime->rate);
-		if (fs < 0)
-			return fs;
+		if (irq_data->irq_fs_reg >= 0) {
+			fs = afe->irq_fs(substream, runtime->rate);
+			if (fs < 0)
+				return fs;
 
-		regmap_update_bits(afe->regmap, irq_data->irq_fs_reg,
-				   irq_data->irq_fs_maskbit << irq_data->irq_fs_shift,
-				   fs << irq_data->irq_fs_shift);
+			regmap_update_bits(afe->regmap, irq_data->irq_fs_reg,
+					   irq_data->irq_fs_maskbit << irq_data->irq_fs_shift,
+					   fs << irq_data->irq_fs_shift);
+		}
 
 		if (!runtime->no_period_wakeup) {
-			regmap_update_bits(afe->regmap, AFE_IRQ_MCU_EN,
+			regmap_update_bits(afe->regmap, mcu_en_reg,
 					   BIT(irq_data->id), BIT(irq_data->id));
 			regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
 					   BIT(irq_data->irq_en_shift),
@@ -369,11 +538,12 @@ static int mt6897_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
-		ret = mtk_memif_set_disable(afe, id);
+		ret = (id != MT6897_MEMIF_HDMI) ?
+		      mtk_memif_set_disable(afe, id) : 0;
 
 		regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
 				   BIT(irq_data->irq_en_shift), 0);
-		regmap_update_bits(afe->regmap, AFE_IRQ_MCU_EN,
+		regmap_update_bits(afe->regmap, mcu_en_reg,
 				   BIT(irq_data->id), 0);
 		regmap_write(afe->regmap, irq_data->irq_clr_reg,
 			     BIT(irq_data->irq_clr_shift));
@@ -555,6 +725,140 @@ static const struct snd_soc_dai_ops mt6897_adda_dai_ops = {
 	.hw_params = mt6897_adda_hw_params,
 };
 
+/* TDM_DPTX BE DAI (AFE HDMI_OUT -> TDM -> DP-TX audio) */
+static int mt6897_tdm_dptx_set_sysclk(struct snd_soc_dai *dai,
+				      int clk_id, unsigned int freq, int dir)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	struct mt6897_afe_private *priv = afe->platform_priv;
+
+	if (dir != SND_SOC_CLOCK_OUT)
+		return -EINVAL;
+
+	priv->tdm_dptx_mclk_req = freq;
+	return 0;
+}
+
+static int mt6897_tdm_dptx_hw_params(struct snd_pcm_substream *substream,
+				     struct snd_pcm_hw_params *params,
+				     struct snd_soc_dai *dai)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	struct mt6897_afe_private *priv = afe->platform_priv;
+	unsigned int rate = params_rate(params);
+	unsigned int channels = params_channels(params);
+	snd_pcm_format_t format = params_format(params);
+	unsigned int width = snd_pcm_format_physical_width(format);
+	unsigned int tdm_slots, mclk_rate, bck_rate, apll_rate;
+	unsigned int tdm_con1, tdm_con2, ch_en_mask, ch_num_code;
+	bool apll2 = (rate % 8000) == 0;
+
+	if (channels < 2 || channels > 8)
+		return -EINVAL;
+
+	if (channels <= 2) {
+		tdm_slots = 2;
+		ch_num_code = 0;
+		ch_en_mask = 0x3;
+	} else if (channels <= 4) {
+		tdm_slots = 4;
+		ch_num_code = 1;
+		ch_en_mask = 0xf;
+	} else {
+		tdm_slots = 8;
+		ch_num_code = 2;
+		ch_en_mask = (channels <= 6) ? 0x3f : 0xff;
+	}
+
+	apll_rate = apll2 ? MT6897_APLL2_RATE : MT6897_APLL1_RATE;
+	mclk_rate = priv->tdm_dptx_mclk_req ? priv->tdm_dptx_mclk_req :
+					      rate * 256;
+	bck_rate = rate * tdm_slots * width;
+
+	if (!mclk_rate || apll_rate % mclk_rate != 0 ||
+	    !bck_rate || mclk_rate < bck_rate || mclk_rate % bck_rate != 0) {
+		dev_err(afe->dev,
+			"invalid TDM_DPTX clocks: rate=%u ch=%u w=%u mclk=%u bck=%u\n",
+			rate, channels, width, mclk_rate, bck_rate);
+		return -EINVAL;
+	}
+
+	priv->tdm_dptx_apll2 = apll2;
+	priv->tdm_dptx_mclk_rate = mclk_rate;
+	priv->tdm_dptx_bck_rate = bck_rate;
+
+	if (priv->tdm_dptx_clk_on) {
+		if (priv->tdm_dptx_apll2_active != apll2) {
+			mt6897_tdmout_clk_disable(afe);
+			mt6897_apll_tuner_disable(afe, priv->tdm_dptx_apll2_active);
+			priv->tdm_dptx_apll2_active = apll2;
+			mt6897_apll_tuner_enable(afe, apll2);
+		}
+		mt6897_tdmout_clk_apply(afe, apll2, mclk_rate, bck_rate);
+	}
+
+	/* Identity map HDMI_OUT DMA channels 0..7 to TDM outputs O0..O7 */
+	regmap_write(afe->regmap, AFE_HDMI_CONN0, AFE_HDMI_CONN0_IDENTITY);
+
+	tdm_con1 = TDM_LEFT_ALIGN |
+		   ((width <= 16 ? 1U : 2U) << TDM_WLEN_SFT) |
+		   (ch_num_code << TDM_CHANNEL_NUM_SFT) |
+		   ((width <= 16 ? 0U : 2U) << TDM_CHANNEL_BCK_CYCLES_SFT) |
+		   ((width - 1) << TDM_LRCK_WIDTH_SFT);
+	regmap_write(afe->regmap, AFE_TDM_CON1, tdm_con1);
+
+	regmap_update_bits(afe->regmap, AFE_DPTX_CON,
+			   DPTX_CHANNEL_ENABLE_MASK | DPTX_CHANNEL_NUMBER_MASK |
+			   DPTX_16BIT_MASK,
+			   (ch_en_mask << DPTX_CHANNEL_ENABLE_SFT) |
+			   ((channels <= 2 ? 0U : 1U) << DPTX_CHANNEL_NUMBER_SFT) |
+			   ((width <= 16 ? 1U : 0U) << DPTX_16BIT_SFT));
+
+	tdm_con2 = (0U << ST_CH_PAIR_SOUT0_SFT) |
+		   ((channels >= 3 ? 1U : 4U) << ST_CH_PAIR_SOUT1_SFT) |
+		   ((channels >= 5 ? 2U : 4U) << ST_CH_PAIR_SOUT2_SFT) |
+		   ((channels >= 7 ? 3U : 4U) << ST_CH_PAIR_SOUT3_SFT);
+	regmap_write(afe->regmap, AFE_TDM_CON2, tdm_con2);
+
+	regmap_update_bits(afe->regmap, AFE_HDMI_OUT_CON0,
+			   HDMI_CH_NUM_MASK, channels << HDMI_CH_NUM_SFT);
+
+	return 0;
+}
+
+static int mt6897_tdm_dptx_trigger(struct snd_pcm_substream *substream,
+				   int cmd, struct snd_soc_dai *dai)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		regmap_update_bits(afe->regmap, AFE_HDMI_OUT_CON0,
+				   HDMI_OUT_ON, HDMI_OUT_ON);
+		regmap_update_bits(afe->regmap, AFE_DPTX_CON,
+				   DPTX_ON, DPTX_ON);
+		regmap_update_bits(afe->regmap, AFE_TDM_CON1,
+				   TDM_EN, TDM_EN);
+		return 0;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		regmap_update_bits(afe->regmap, AFE_TDM_CON1, TDM_EN, 0);
+		regmap_update_bits(afe->regmap, AFE_DPTX_CON, DPTX_ON, 0);
+		regmap_update_bits(afe->regmap, AFE_HDMI_OUT_CON0,
+				   HDMI_OUT_ON, 0);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct snd_soc_dai_ops mt6897_tdm_dptx_dai_ops = {
+	.hw_params = mt6897_tdm_dptx_hw_params,
+	.trigger = mt6897_tdm_dptx_trigger,
+	.set_sysclk = mt6897_tdm_dptx_set_sysclk,
+};
+
 static int mt6897_i2s4_event(struct snd_soc_dapm_widget *w,
 			     struct snd_kcontrol *kcontrol, int event)
 {
@@ -618,6 +922,42 @@ static int mt6897_adda_ul_event(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static int mt6897_tdm_dptx_event(struct snd_soc_dapm_widget *w,
+				 struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
+	struct mt6897_afe_private *priv = afe->platform_priv;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		if (!priv->tdm_dptx_mclk_rate || !priv->tdm_dptx_bck_rate) {
+			priv->tdm_dptx_apll2 = true;
+			priv->tdm_dptx_mclk_rate = 48000 * 256;
+			priv->tdm_dptx_bck_rate = 48000 * 2 * 32;
+		}
+		priv->tdm_dptx_apll2_active = priv->tdm_dptx_apll2;
+		mt6897_apll_tuner_enable(afe, priv->tdm_dptx_apll2_active);
+		mt6897_tdmout_clk_apply(afe, priv->tdm_dptx_apll2_active,
+					priv->tdm_dptx_mclk_rate,
+					priv->tdm_dptx_bck_rate);
+		priv->tdm_dptx_clk_on = true;
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		if (priv->tdm_dptx_clk_on) {
+			mt6897_tdmout_clk_disable(afe);
+			mt6897_apll_tuner_disable(afe,
+						  priv->tdm_dptx_apll2_active);
+			priv->tdm_dptx_clk_on = false;
+		}
+		priv->tdm_dptx_mclk_req = 0;
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
 static const char *const mt6897_etdm_fmt_texts[] = {
 	"I2S", "LJ", "RJ", "EIAJ", "DSP_A", "DSP_B",
 };
@@ -663,6 +1003,9 @@ static const struct snd_soc_dapm_widget mt6897_afe_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("ADDA_UL_PWR", SND_SOC_NOPM, 0, 0,
 			    mt6897_adda_ul_event,
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("TDM_DPTX_PWR", SND_SOC_NOPM, 0, 0,
+			    mt6897_tdm_dptx_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 };
 
 static const struct snd_soc_dapm_route mt6897_afe_routes[] = {
@@ -670,11 +1013,21 @@ static const struct snd_soc_dapm_route mt6897_afe_routes[] = {
 	{ "I2SOUT4", NULL, "I2SOUT4_PWR" },
 	{ "VUL0", NULL, "ADDA_UL" },
 	{ "ADDA_UL", NULL, "ADDA_UL_PWR" },
+	{ "TDM_DPTX", NULL, "HDMI" },
+	{ "TDM_DPTX", NULL, "TDM_DPTX_PWR" },
 };
 
 #define MT6897_PCM_RATES (SNDRV_PCM_RATE_8000_48000 | \
 			  SNDRV_PCM_RATE_88200 | \
 			  SNDRV_PCM_RATE_96000)
+
+#define MT6897_HDMI_RATES (SNDRV_PCM_RATE_32000 | \
+			   SNDRV_PCM_RATE_44100 | \
+			   SNDRV_PCM_RATE_48000 | \
+			   SNDRV_PCM_RATE_88200 | \
+			   SNDRV_PCM_RATE_96000 | \
+			   SNDRV_PCM_RATE_176400 | \
+			   SNDRV_PCM_RATE_192000)
 
 #define MT6897_PCM_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | \
 			    SNDRV_PCM_FMTBIT_S24_LE | \
@@ -707,6 +1060,18 @@ static struct snd_soc_dai_driver mt6897_afe_dais[] = {
 		.ops = &mt6897_fe_dai_ops,
 	},
 	{
+		.name = "HDMI",
+		.id = MT6897_MEMIF_HDMI,
+		.playback = {
+			.stream_name = "HDMI",
+			.channels_min = 2,
+			.channels_max = 8,
+			.rates = MT6897_HDMI_RATES,
+			.formats = MT6897_PCM_FORMATS,
+		},
+		.ops = &mt6897_fe_dai_ops,
+	},
+	{
 		.name = "I2SOUT4",
 		.id = MT6897_DAI_I2S_OUT4,
 		.playback = {
@@ -730,6 +1095,18 @@ static struct snd_soc_dai_driver mt6897_afe_dais[] = {
 			.formats = MT6897_PCM_FORMATS,
 		},
 		.ops = &mt6897_adda_dai_ops,
+	},
+	{
+		.name = "TDM_DPTX",
+		.id = MT6897_DAI_TDM_DPTX,
+		.playback = {
+			.stream_name = "TDM_DPTX",
+			.channels_min = 2,
+			.channels_max = 8,
+			.rates = MT6897_HDMI_RATES,
+			.formats = MT6897_PCM_FORMATS,
+		},
+		.ops = &mt6897_tdm_dptx_dai_ops,
 	},
 };
 
@@ -790,6 +1167,37 @@ static const struct mtk_base_memif_data mt6897_memif_data[MT6897_MEMIF_NUM] = {
 		.msb_reg = -1,
 		.msb_shift = -1,
 	},
+	[MT6897_MEMIF_HDMI] = {
+		.name = "HDMI",
+		.id = MT6897_MEMIF_HDMI,
+		.reg_ofs_base = AFE_HDMI_OUT_BASE,
+		.reg_ofs_cur = AFE_HDMI_OUT_CUR,
+		.reg_ofs_end = AFE_HDMI_OUT_END,
+		.reg_ofs_base_msb = AFE_HDMI_OUT_BASE_MSB,
+		.reg_ofs_cur_msb = AFE_HDMI_OUT_CUR_MSB,
+		.reg_ofs_end_msb = AFE_HDMI_OUT_END_MSB,
+		.fs_reg = -1,
+		.fs_shift = -1,
+		.fs_maskbit = -1,
+		.mono_reg = -1,
+		.mono_shift = -1,
+		.enable_reg = AFE_HDMI_OUT_CON0,
+		.enable_shift = HDMI_OUT_ON_SFT,
+		.hd_reg = AFE_HDMI_OUT_CON0,
+		.hd_shift = HDMI_OUT_HD_MODE_SFT,
+		.hd_align_reg = AFE_HDMI_OUT_CON0,
+		.hd_align_mshift = HDMI_OUT_HALIGN_SFT,
+		.agent_disable_reg = -1,
+		.agent_disable_shift = -1,
+		.msb_reg = -1,
+		.msb_shift = -1,
+		.pbuf_reg = AFE_HDMI_OUT_CON0,
+		.pbuf_mask = HDMI_OUT_PBUF_SIZE_MASK,
+		.pbuf_shift = HDMI_OUT_PBUF_SIZE_SFT,
+		.minlen_reg = AFE_HDMI_OUT_CON0,
+		.minlen_mask = HDMI_OUT_MINLEN_MASK,
+		.minlen_shift = HDMI_OUT_MINLEN_SFT,
+	},
 };
 
 static const struct mtk_base_irq_data mt6897_irq_data[MT6897_IRQ_NUM] = {
@@ -821,33 +1229,60 @@ static const struct mtk_base_irq_data mt6897_irq_data[MT6897_IRQ_NUM] = {
 		.irq_clr_shift = 13,
 		.irq_status_shift = 13,
 	},
+	[MT6897_IRQ_31] = {
+		.id = 0,
+		.irq_cnt_reg = AFE_CUSTOM_IRQ0_MCU_CNT,
+		.irq_cnt_shift = AFE_IRQ_CNT_SFT,
+		.irq_cnt_maskbit = AFE_IRQ_CNT_MASK,
+		.irq_fs_reg = -1,
+		.irq_fs_shift = -1,
+		.irq_fs_maskbit = -1,
+		.irq_en_reg = AFE_CUSTOM_IRQ_MCU_CON_CFG0,
+		.irq_en_shift = AFE_CUSTOM_IRQ0_MCU_ON_SFT,
+		.irq_clr_reg = AFE_CUSTOM_IRQ_MCU_CLR,
+		.irq_clr_shift = 0,
+		.irq_status_shift = 0,
+	},
 };
 
 static irqreturn_t mt6897_afe_irq_handler(int irq_id, void *dev)
 {
 	struct mtk_base_afe *afe = dev;
 	unsigned int status = 0, mcu_en = 0, status_mcu;
+	unsigned int cus_status = 0, cus_en = 0, cus_status_mcu;
 	int i;
 
 	regmap_read(afe->regmap, AFE_IRQ_MCU_EN, &mcu_en);
 	regmap_read(afe->regmap, AFE_IRQ_MCU_STATUS, &status);
 	status_mcu = status & mcu_en;
-	if (!status_mcu)
+
+	regmap_read(afe->regmap, AFE_CUSTOM_IRQ_MCU_EN, &cus_en);
+	regmap_read(afe->regmap, AFE_CUSTOM_IRQ_MCU_STATUS, &cus_status);
+	cus_status_mcu = cus_status & cus_en;
+
+	if (!status_mcu && !cus_status_mcu)
 		return IRQ_NONE;
 
 	for (i = 0; i < MT6897_MEMIF_NUM; i++) {
 		struct mtk_base_afe_memif *memif = &afe->memif[i];
 		struct mtk_base_afe_irq *irq;
+		unsigned int mask;
 
 		if (!memif->substream || memif->irq_usage < 0)
 			continue;
 
 		irq = &afe->irqs[memif->irq_usage];
-		if (status_mcu & BIT(irq->irq_data->irq_status_shift))
+		mask = (irq->irq_data->irq_clr_reg == AFE_CUSTOM_IRQ_MCU_CLR) ?
+		       cus_status_mcu : status_mcu;
+		if (mask & BIT(irq->irq_data->irq_status_shift))
 			snd_pcm_period_elapsed(memif->substream);
 	}
 
-	regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, status_mcu);
+	if (status_mcu)
+		regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, status_mcu);
+	if (cus_status_mcu)
+		regmap_write(afe->regmap, AFE_CUSTOM_IRQ_MCU_CLR,
+			     cus_status_mcu);
 	return IRQ_HANDLED;
 }
 
@@ -981,6 +1416,7 @@ static int mt6897_afe_pcm_probe(struct platform_device *pdev)
 
 	mutex_init(&afe->irq_alloc_lock);
 	mutex_init(&priv->dram_lock);
+	mutex_init(&priv->apll_lock);
 	mutex_init(&priv->pinctrl_lock);
 
 	afe->dev = dev;

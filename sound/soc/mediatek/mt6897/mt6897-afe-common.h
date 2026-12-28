@@ -14,15 +14,18 @@
 enum {
 	MT6897_MEMIF_DL0,
 	MT6897_MEMIF_VUL0,
+	MT6897_MEMIF_HDMI,
 	MT6897_MEMIF_NUM,
 	MT6897_DAI_I2S_OUT4 = MT6897_MEMIF_NUM,
 	MT6897_DAI_ADDA,
+	MT6897_DAI_TDM_DPTX,
 	MT6897_DAI_NUM,
 };
 
 enum {
 	MT6897_IRQ_0,
 	MT6897_IRQ_13,
+	MT6897_IRQ_31,
 	MT6897_IRQ_NUM,
 };
 
@@ -42,6 +45,17 @@ struct mt6897_afe_private {
 
 	struct mutex dram_lock;
 	int dram_resource_counter;
+
+	struct mutex apll_lock;
+	int apll1_refcnt;
+	int apll2_refcnt;
+
+	unsigned int tdm_dptx_mclk_req;
+	unsigned int tdm_dptx_mclk_rate;
+	unsigned int tdm_dptx_bck_rate;
+	bool tdm_dptx_apll2;
+	bool tdm_dptx_apll2_active;
+	bool tdm_dptx_clk_on;
 
 	int mtkaif_protocol;
 	int mtkaif_chosen_phase[3];
