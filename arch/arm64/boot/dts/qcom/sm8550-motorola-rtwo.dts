@@ -1328,6 +1328,20 @@
 		};
 	};
 
+	qup_uart14_sleep_rx: qup-uart14-sleep-rx-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart14_sleep_tx: qup-uart14-sleep-tx-state {
+		pins = "gpio78";
+		function = "qup2_se6";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	sde_dsi_active: sde-dsi-active-state {
 		pins = "gpio133";
 		function = "gpio";
@@ -1387,6 +1401,13 @@
 };
 
 &uart14 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 461 IRQ_TYPE_LEVEL_HIGH 0>,
+			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart14_default>, <&qup_uart14_cts_rts>;
+	pinctrl-1 = <&qup_uart14_sleep_tx>, <&qup_uart14_sleep_rx>,
+		    <&qup_uart14_cts_rts>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	bluetooth: bluetooth {
