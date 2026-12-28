@@ -353,6 +353,11 @@ static void pci_host_recover_root_port(struct pci_dev *port)
 
 void pci_host_handle_link_down(struct pci_dev *port)
 {
+	if (IS_ENABLED(CONFIG_PCIEPORTBUS) && pcie_ports_disabled) {
+		pci_info(port, "Link Down with PCIe port services disabled; skipping recovery\n");
+		return;
+	}
+
 	pci_info(port, "Recovering Root Port due to Link Down\n");
 	pci_host_recover_root_port(port);
 }
