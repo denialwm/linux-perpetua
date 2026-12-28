@@ -180,10 +180,10 @@
 #define MTK_IOMMU_ATF_SET_CMD(type, id, bank, cmd) \
 	((cmd) | ((bank) << 8) | ((id) << 16) | ((type) << 24))
 
-static bool sec_bk_init;
+static bool sec_bk_init = true;
 module_param(sec_bk_init, bool, 0444);
 MODULE_PARM_DESC(sec_bk_init,
-		 "Initialize IOMMU secure bank 4 via TF-A SMC during attach (default: false)");
+		 "Initialize IOMMU protected/secure banks 1..4 via TF-A SMC during attach (default: true)");
 
 #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
 				((((pdata)->flags) & (mask)) == (_x))
@@ -1077,6 +1077,67 @@ static phys_addr_t mtk_iommu_iova_to_phys(struct iommu_domain *domain,
 	return pa;
 }
 
+static int mtk_iommu_link_smicomm(struct device *dev,
+				  struct mtk_iommu_data *data)
+{
+	struct mtk_iommu_data *curdata;
+	struct device_link *link;
+	bool linked = false;
+
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SHARE_PGTABLE)) {
+		for_each_m4u(curdata, data->hw_list) {
+			if (!curdata->smicomm_dev)
+				continue;
+			link = device_link_add(dev, curdata->smicomm_dev,
+					       DL_FLAG_PM_RUNTIME |
+					       DL_FLAG_STATELESS);
+			if (!link) {
+				dev_err(dev, "Unable to link %s\n",
+					dev_name(curdata->smicomm_dev));
+				goto err_unlink;
+			}
+			linked = true;
+		}
+		return linked ? 0 : -EINVAL;
+
+err_unlink:
+		list_for_each_entry_continue_reverse(curdata, data->hw_list,
+						     list) {
+			if (curdata->smicomm_dev)
+				device_link_remove(dev, curdata->smicomm_dev);
+		}
+		return -ENODEV;
+	}
+
+	if (!data->smicomm_dev)
+		return -EINVAL;
+
+	link = device_link_add(dev, data->smicomm_dev,
+			       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+	if (!link) {
+		dev_err(dev, "Unable to link %s\n", dev_name(data->smicomm_dev));
+		return -ENODEV;
+	}
+	return 0;
+}
+
+static void mtk_iommu_unlink_smicomm(struct device *dev,
+				     struct mtk_iommu_data *data)
+{
+	struct mtk_iommu_data *curdata;
+
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SHARE_PGTABLE)) {
+		for_each_m4u(curdata, data->hw_list) {
+			if (curdata->smicomm_dev)
+				device_link_remove(dev, curdata->smicomm_dev);
+		}
+		return;
+	}
+
+	if (data->smicomm_dev)
+		device_link_remove(dev, data->smicomm_dev);
+}
+
 static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 {
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
@@ -1085,6 +1146,8 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	struct device *larbdev;
 	unsigned long larbid_msk = 0;
 	unsigned int larbid, larbidx, i;
+	bool smicomm_linked = false;
+	int ret;
 
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
 		return &data->iommu;
@@ -1098,17 +1161,13 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	 */
 	larbid = mtk_iommu_get_larbid(data->plat_data, fwspec->ids[0]);
 	if (larbid >= MTK_LARB_NR_MAX) {
-		if (!MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY) ||
-		    !data->smicomm_dev)
+		if (!MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY))
 			return ERR_PTR(-EINVAL);
 
-		/* Fake LARB (e.g. VCP): link directly to the SMI common. */
-		link = device_link_add(dev, data->smicomm_dev,
-				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
-		if (!link) {
-			dev_err(dev, "Unable to link %s\n", dev_name(data->smicomm_dev));
-			return ERR_PTR(-ENODEV);
-		}
+		/* Fake LARB (e.g. VCP): link directly to the SMI common(s). */
+		ret = mtk_iommu_link_smicomm(dev, data);
+		if (ret)
+			return ERR_PTR(ret);
 		return &data->iommu;
 	}
 
@@ -1129,13 +1188,31 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 
 	for_each_set_bit(larbid, &larbid_msk, 32) {
 		larbdev = data->larb_imu[larbid].dev;
-		if (!larbdev)
-			return ERR_PTR(-EINVAL);
+		if (!larbdev) {
+			/*
+			 * When SKIP_CFG_PORT is set, masters whose LARB is
+			 * managed outside mediatek,larbs (e.g. dual-common
+			 * camera LARBs) still need PM links to the shared
+			 * SMI common(s) so IOMMU clocks and TLBs stay active.
+			 */
+			if (!MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT)) {
+				ret = -EINVAL;
+				goto link_remove;
+			}
+			if (!smicomm_linked) {
+				ret = mtk_iommu_link_smicomm(dev, data);
+				if (ret)
+					goto link_remove;
+				smicomm_linked = true;
+			}
+			continue;
+		}
 
 		link = device_link_add(dev, larbdev,
 				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
 		if (!link) {
 			dev_err(dev, "Unable to link %s\n", dev_name(larbdev));
+			ret = -ENODEV;
 			goto link_remove;
 		}
 	}
@@ -1143,12 +1220,15 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	return &data->iommu;
 
 link_remove:
+	if (smicomm_linked)
+		mtk_iommu_unlink_smicomm(dev, data);
 	for_each_set_bit(i, &larbid_msk, larbid) {
 		larbdev = data->larb_imu[i].dev;
-		device_link_remove(dev, larbdev);
+		if (larbdev)
+			device_link_remove(dev, larbdev);
 	}
 
-	return ERR_PTR(-ENODEV);
+	return ERR_PTR(ret);
 }
 
 static void mtk_iommu_release_device(struct device *dev)
@@ -1158,6 +1238,7 @@ static void mtk_iommu_release_device(struct device *dev)
 	struct device *larbdev;
 	unsigned int larbid, i;
 	unsigned long larbid_msk = 0;
+	bool smicomm_linked = false;
 
 	data = dev_iommu_priv_get(dev);
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
@@ -1165,9 +1246,8 @@ static void mtk_iommu_release_device(struct device *dev)
 
 	larbid = mtk_iommu_get_larbid(data->plat_data, fwspec->ids[0]);
 	if (larbid >= MTK_LARB_NR_MAX) {
-		if (MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY) &&
-		    data->smicomm_dev)
-			device_link_remove(dev, data->smicomm_dev);
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, GET_DOM_ID_LEGACY))
+			mtk_iommu_unlink_smicomm(dev, data);
 		return;
 	}
 
@@ -1179,7 +1259,13 @@ static void mtk_iommu_release_device(struct device *dev)
 
 	for_each_set_bit(larbid, &larbid_msk, 32) {
 		larbdev = data->larb_imu[larbid].dev;
-		device_link_remove(dev, larbdev);
+		if (larbdev) {
+			device_link_remove(dev, larbdev);
+		} else if (MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT) &&
+			   !smicomm_linked) {
+			mtk_iommu_unlink_smicomm(dev, data);
+			smicomm_linked = true;
+		}
 	}
 }
 
@@ -1525,49 +1611,6 @@ err_larbdev_put:
 	return ret;
 }
 
-static ssize_t sec_bank_init_show(struct device *dev,
-				  struct device_attribute *attr, char *buf)
-{
-	struct mtk_iommu_data *data = dev_get_drvdata(dev);
-
-	return sysfs_emit(buf, "inited=%d iommu_id=%u\n",
-			  data->sec_bk_inited, data->plat_data->iommu_id);
-}
-
-static ssize_t sec_bank_init_store(struct device *dev,
-				   struct device_attribute *attr,
-				   const char *buf, size_t count)
-{
-	struct mtk_iommu_data *data = dev_get_drvdata(dev);
-	bool trigger;
-	int ret;
-
-	ret = kstrtobool(buf, &trigger);
-	if (ret)
-		return ret;
-	if (!trigger)
-		return count;
-
-	mutex_lock(&data->mutex);
-	ret = pm_runtime_resume_and_get(dev);
-	if (ret < 0) {
-		mutex_unlock(&data->mutex);
-		return ret;
-	}
-
-	mtk_iommu_sec_bk_smc(data, MTK_IOMMU_ATF_CMD_SEC_INIT);
-	data->sec_bk_inited = true;
-	dev_info(dev, "sec_bank_init post: pt_base=0x%x ctrl=0x%x misc=0x%x\n",
-		 readl_relaxed(data->bank[0].base + REG_MMU_PT_BASE_ADDR),
-		 readl_relaxed(data->bank[0].base + REG_MMU_CTRL_REG),
-		 readl_relaxed(data->bank[0].base + REG_MMU_MISC_CTRL));
-
-	pm_runtime_put(dev);
-	mutex_unlock(&data->mutex);
-	return count;
-}
-static DEVICE_ATTR_RW(sec_bank_init);
-
 static int mtk_iommu_probe(struct platform_device *pdev)
 {
 	struct mtk_iommu_data   *data;
@@ -1731,12 +1774,6 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN)) {
-		ret = device_create_file(dev, &dev_attr_sec_bank_init);
-		if (ret)
-			dev_warn(dev, "failed to create sec_bank_init sysfs attr: %d\n", ret);
-	}
-
 	return 0;
 
 out_device_unregister:
@@ -1761,9 +1798,6 @@ static void mtk_iommu_remove(struct platform_device *pdev)
 	struct mtk_iommu_data *data = platform_get_drvdata(pdev);
 	struct mtk_iommu_bank_data *bank;
 	int i;
-
-	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN))
-		device_remove_file(&pdev->dev, &dev_attr_sec_bank_init);
 
 	iommu_device_sysfs_remove(&data->iommu);
 	iommu_device_unregister(&data->iommu);
@@ -1955,7 +1989,10 @@ static const struct mtk_iommu_plat_data mt6897_data_disp = {
 	.banks_enable = {true},
 	.iova_region  = mt6897_multi_dom_mm,
 	.iova_region_nr = ARRAY_SIZE(mt6897_multi_dom_mm),
-	.larbid_remap = {{0}, {20}, {5}, {7}, {2}, {13}, {14}, {16}},
+	.larbid_remap = {{0}, {21, 33}, {2}, {5}, {7},
+			 {22, 28, 10, 0xff, 38, 12, 40},
+			 {16, 37, 34, 25, 19, 13, 14, 29},
+			 {0xff, 17}},
 };
 
 static const struct mtk_iommu_plat_data mt6897_data_mdp = {
@@ -1971,7 +2008,10 @@ static const struct mtk_iommu_plat_data mt6897_data_mdp = {
 	.banks_enable = {true},
 	.iova_region  = mt6897_multi_dom_mm,
 	.iova_region_nr = ARRAY_SIZE(mt6897_multi_dom_mm),
-	.larbid_remap = {{1}, {21}, {4}, {8}, {3}, {9}, {11}, {15}},
+	.larbid_remap = {{1, 32}, {20}, {3}, {4}, {8},
+			 {15, 11, 18, 0xff, 39, 23, 9},
+			 {13, 36, 17, 35, 26, 27, 29},
+			 {30, 0xff, 0xff, 0xff, 14}},
 };
 
 static const struct mtk_iommu_plat_data mt8167_data = {
