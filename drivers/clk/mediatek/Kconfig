@@ -381,6 +381,13 @@ config COMMON_CLK_MT6877
 	  This driver supports MediaTek MT6877 APMIXEDSYS, MCUSYS and GPU PLL
 	  clocks.
 
+config COMMON_CLK_MT6897
+	tristate "Clock driver for MediaTek MT6897"
+	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports MediaTek MT6897 topckgen and pericfg_ao clocks.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
