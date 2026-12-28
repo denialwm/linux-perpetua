@@ -49,6 +49,9 @@ static DEFINE_SPINLOCK(mt6897_clk_lock);
 #define CLK_CFG_6			0x0070
 #define CLK_CFG_6_SET			0x0074
 #define CLK_CFG_6_CLR			0x0078
+#define CLK_CFG_7			0x0080
+#define CLK_CFG_7_SET			0x0084
+#define CLK_CFG_7_CLR			0x0088
 #define CLK_CFG_8			0x0090
 #define CLK_CFG_8_SET			0x0094
 #define CLK_CFG_8_CLR			0x0098
@@ -70,6 +73,8 @@ static DEFINE_SPINLOCK(mt6897_clk_lock);
 #define TOP_MUX_CAMTG2_SHIFT		14
 #define TOP_MUX_CAMTG4_SHIFT		16
 #define TOP_MUX_MSDC30_1_SHIFT		24
+#define TOP_MUX_USB_TOP_SHIFT		30
+#define TOP_MUX_SSUSB_XHCI_SHIFT	0
 #define TOP_MUX_SENINF_SHIFT		2
 #define TOP_MUX_SENINF1_SHIFT		3
 #define TOP_MUX_SENINF2_SHIFT		4
@@ -92,11 +97,13 @@ static const struct mtk_fixed_clk mt6897_top_fixed_clks[] = {
 	FIXED_CLK(CLK_TOP_UNIVPLL_D4, "univpll_d4", NULL, 624000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D4_D2, "univpll_d4_d2", NULL, 312000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D5, "univpll_d5", NULL, 499200000),
+	FIXED_CLK(CLK_TOP_UNIVPLL_D5_D4, "univpll_d5_d4", NULL, 124800000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D6, "univpll_d6", NULL, 416000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D6_D4, "univpll_d6_d4", NULL, 104000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D6_D8, "univpll_d6_d8", NULL, 52000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D6_D16, "univpll_d6_d16", NULL, 26000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_D7, "univpll_d7", NULL, 356571428),
+	FIXED_CLK(CLK_TOP_UNIVPLL_192M_D4, "univpll_192m_d4", NULL, 48000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_192M_D8, "univpll_192m_d8", NULL, 24000000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_192M_D10, "univpll_192m_d10", NULL, 19200000),
 	FIXED_CLK(CLK_TOP_UNIVPLL_192M_D16, "univpll_192m_d16", NULL, 12000000),
@@ -145,6 +152,12 @@ static const char * const msdc30_1_parents[] = {
 	"clk26m",
 	"univpll_d6_d2",
 	"mainpll_d6_d2",
+	"univpll_d6_d4",
+};
+
+static const char * const usb_parents[] = {
+	"tck_26m_mx9_ck",
+	"univpll_d5_d4",
 	"univpll_d6_d4",
 };
 
@@ -224,6 +237,14 @@ static const struct mtk_mux mt6897_top_muxes[] = {
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_MSDC30_1_SEL, "msdc30_1_sel",
 		msdc30_1_parents, CLK_CFG_6, CLK_CFG_6_SET, CLK_CFG_6_CLR,
 		0, 3, 7, CLK_CFG_UPDATE, TOP_MUX_MSDC30_1_SHIFT),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_USB_TOP_SEL, "usb_sel",
+				   usb_parents, CLK_CFG_7, CLK_CFG_7_SET,
+				   CLK_CFG_7_CLR, 16, 2, 23, CLK_CFG_UPDATE,
+				   TOP_MUX_USB_TOP_SHIFT, TOP_MUX_FLAGS),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_USB_XHCI_SEL, "ssusb_xhci_sel",
+				   usb_parents, CLK_CFG_7, CLK_CFG_7_SET,
+				   CLK_CFG_7_CLR, 24, 2, 31, CLK_CFG_UPDATE1,
+				   TOP_MUX_SSUSB_XHCI_SHIFT, TOP_MUX_FLAGS),
 	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SENINF_SEL, "seninf_sel",
 		seninf_parents, CLK_CFG_8, CLK_CFG_8_SET, CLK_CFG_8_CLR,
 		8, 4, 15, CLK_CFG_UPDATE1, TOP_MUX_SENINF_SHIFT, TOP_MUX_FLAGS),
@@ -275,6 +296,9 @@ static const struct mtk_gate_regs mt6897_perao1_cg_regs = {
 };
 
 static const struct mtk_gate mt6897_perao_clks[] = {
+	GATE_MTK(CLK_PERAOP_SSUSB0_FRMCNT, "peraop_ssusb0_frmcnt",
+		 "univpll_192m_d4", &mt6897_perao1_cg_regs, 4,
+		 &mtk_clk_gate_ops_setclr),
 	GATE_MTK(CLK_PERAOP_MSDC1, "peraop_msdc1", "msdc30_1_sel",
 		 &mt6897_perao1_cg_regs, 10, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(CLK_PERAOP_MSDC1_FCLK, "peraop_msdc1_fclk", "peri_faxi_ck",
