@@ -536,7 +536,8 @@
 
 		vreg_bob1: bob1 {
 			regulator-name = "vreg_bob1";
-			regulator-min-microvolt = <3008000>;
+			/* As stock starts it. LDO14 makes the sensor's 3.2 V of this. */
+			regulator-min-microvolt = <3296000>;
 			regulator-max-microvolt = <3960000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
