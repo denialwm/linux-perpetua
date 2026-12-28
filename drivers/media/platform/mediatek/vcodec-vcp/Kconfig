@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MEDIATEK_VCODEC_VCP
+	tristate "MediaTek VCP-backed stateful video decoder"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on MTK_VCP
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	help
+	  V4L2 stateful memory-to-memory video decoder driver for MediaTek
+	  SoCs (such as MT6897) that run the decoder control firmware on the
+	  Video Co-Processor (VCP) over mailbox IPI. It exposes a multiplanar
+	  V4L2 M2M decoder device supporting H.264, HEVC, VP8, VP9, and AV1.
