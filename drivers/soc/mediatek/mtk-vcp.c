@@ -29,17 +29,19 @@
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk-vcp.h>
 
-/* ATF SiP SMCs */
+/* ATF SiP and GenieZone SMCs */
 #define MTK_SIP_TINYSYS_VCP_CONTROL		0xc200052cU
 #define  VCP_SMC_OP_RESET_SET			2
 #define  VCP_SMC_OP_RESET_RELEASE		3
 #define MTK_SIP_KERNEL_DAPC_MMUP_CONTROL	0xc200052eU
+#define HYP_PMM_IOVA_TO_PHYS			0xbb00ffa6U
 
 /* VCP cfgreg (0x1ec24000) offsets */
 #define VCP_SEMAPHORE				0x0018
 #define VCP_TO_SPM_REG				0x0094
 #define VCP_R_GIPC_IN_SET			0x0098
 #define VCP_R_GIPC_IN_CLR			0x009c
+#define VCP_BUS_DEBUG_OUT			0x0150
 
 /* VCP cfgreg_core0 (0x1ec30000) offsets */
 #define VCP_CORE0_SW_RSTN_CLR			0x0000
@@ -52,6 +54,13 @@
 #define VCP_GPR_C0_H1_REBOOT			0x0058
 #define VCP_CORE0_STATUS			0x0070
 #define VCP_CORE0_MON_PC			0x0080
+#define VCP_CORE0_MON_LR			0x0084
+#define VCP_CORE0_MON_SP			0x0088
+#define VCP_CORE0_T1_MON_PC			0x0160
+#define VCP_CORE0_T1_MON_LR			0x0164
+#define VCP_CORE0_T1_MON_SP			0x0168
+
+#define VCP_MAX_SMI_LINKS			4
 
 /* TOPCKGEN (0x10000000) MMUP clock mux (CLK_CFG_20) */
 #define TOP_CLK_CFG_UPDATE2			0x000c
@@ -140,6 +149,8 @@ struct mtk_vcp {
 	struct regmap *hwv;
 	int wdt_irq;
 	struct vcp_mbox mbox[VCP_MBOX_COUNT];
+	struct device *smi_devs[VCP_MAX_SMI_LINKS];
+	unsigned int smi_dev_nr;
 
 	struct vcp_mem_region mem[MTK_VCP_MEM_MAX];
 	void *dram_virt_base;
@@ -415,6 +426,17 @@ static void mtk_vcp_mmdvfs_init(struct mtk_vcp *vcp)
 	dev_info(vcp->dev, "VCP MMDVFS initialized\n");
 }
 
+static u64 mtk_vcp_hyp_iova_to_phys(dma_addr_t iova)
+{
+	struct arm_smccc_res res;
+	u32 ns_res;
+
+	arm_smccc_smc(HYP_PMM_IOVA_TO_PHYS, lower_32_bits(iova),
+		      upper_32_bits(iova), 0, 0, 0, 0, 0, &res);
+	ns_res = (u32)res.a0;
+	return (((u64)(ns_res & 0x7)) << 32) | (ns_res & ~0xfffU);
+}
+
 static int mtk_vcp_alloc_shared_mem(struct mtk_vcp *vcp)
 {
 	size_t off = 0, total_size;
@@ -462,8 +484,11 @@ static int mtk_vcp_alloc_shared_mem(struct mtk_vcp *vcp)
 		off += PAGE_ALIGN(vcp_mem_sizes[i]);
 	}
 
-	dev_info(vcp->dev, "VCP shared IOVA range %pad + 0x%zx (VDEC SHM %pad)\n",
+	dev_info(vcp->dev,
+		 "VCP shared IOVA range %pad + 0x%zx (packed=0x%x, hyp_pa=0x%llx, VDEC SHM %pad)\n",
 		 &vcp->dram_iova_base, vcp->dram_iova_size,
+		 mtk_vcp_pack_iova(vcp->dram_iova_base),
+		 mtk_vcp_hyp_iova_to_phys(vcp->dram_iova_base),
 		 &vcp->mem[MTK_VCP_MEM_VDEC].iova);
 	return 0;
 }
@@ -522,18 +547,47 @@ static int mtk_vcp_boot_locked(struct mtk_vcp *vcp)
 	timeout = wait_for_completion_timeout(&vcp->ready_comp,
 					      msecs_to_jiffies(3000));
 	if (!timeout) {
+		u32 pc1 = readl(vcp->cfg_core0 + VCP_CORE0_MON_PC);
+		u32 t1_pc1 = readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_PC);
+		u32 pc2, t1_pc2, clk20 = 0;
+
+		udelay(100);
+		pc2 = readl(vcp->cfg_core0 + VCP_CORE0_MON_PC);
+		t1_pc2 = readl(vcp->cfg_core0 + VCP_CORE0_T1_MON_PC);
+		if (vcp->topckgen)
+			regmap_read(vcp->topckgen, TOP_CLK_CFG_20, &clk20);
+
 		dev_err(vcp->dev,
-			"VCP boot timeout! rstn_clr=0x%x status=0x%x pc=0x%x h0=0x%x h1=0x%x smc=%lu\n",
+			"VCP boot timeout! rstn_clr=0x%x status=0x%x pc=0x%x->0x%x lr=0x%x sp=0x%x t1_pc=0x%x->0x%x h0=0x%x h1=0x%x smc=%lu\n",
 			readl(vcp->cfg_core0 + VCP_CORE0_SW_RSTN_CLR),
 			readl(vcp->cfg_core0 + VCP_CORE0_STATUS),
-			readl(vcp->cfg_core0 + VCP_CORE0_MON_PC),
+			pc1, pc2,
+			readl(vcp->cfg_core0 + VCP_CORE0_MON_LR),
+			readl(vcp->cfg_core0 + VCP_CORE0_MON_SP),
+			t1_pc1, t1_pc2,
 			readl(vcp->cfg_core0 + VCP_GPR_C0_H0_REBOOT),
 			readl(vcp->cfg_core0 + VCP_GPR_C0_H1_REBOOT),
 			res.a0);
+		dev_err(vcp->dev,
+			"VCP diag: wdt=0x%x dram=0x%x+0x%x bus_dbg=0x%x spm=0x%x mb0_clr=0x%x mb1_clr=0x%x clk20=0x%x hyp_pa=0x%llx sram=%08x/%08x/%08x\n",
+			readl(vcp->cfg_core0 + VCP_CORE0_WDT_IRQ),
+			readl(vcp->cfg_core0 + VCP_DRAM_RESV_ADDR_REG),
+			readl(vcp->cfg_core0 + VCP_DRAM_RESV_SIZE_REG),
+			readl(vcp->cfg + VCP_BUS_DEBUG_OUT),
+			readl(vcp->cfg + VCP_TO_SPM_REG),
+			readl(vcp->mbox[0].clr),
+			readl(vcp->mbox[1].clr),
+			clk20,
+			mtk_vcp_hyp_iova_to_phys(vcp->dram_iova_base),
+			readl(vcp->sram),
+			readl(vcp->sram + 0x300),
+			readl(vcp->sram + 0x2000));
 		ret = -ETIMEDOUT;
 		goto err_shutdown;
 	}
 
+	/* Clear pending SPM interrupt latched during VCP boot. */
+	writel(0xff, vcp->cfg + VCP_TO_SPM_REG);
 	vcp->generation++;
 	mtk_vcp_mmdvfs_init(vcp);
 	return 0;
@@ -827,6 +881,62 @@ static ssize_t power_state_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(power_state);
 
+static void mtk_vcp_unlink_smi(struct mtk_vcp *vcp)
+{
+	while (vcp->smi_dev_nr > 0) {
+		struct device *smi_dev = vcp->smi_devs[--vcp->smi_dev_nr];
+
+		device_link_remove(vcp->dev, smi_dev);
+		put_device(smi_dev);
+		vcp->smi_devs[vcp->smi_dev_nr] = NULL;
+	}
+}
+
+static int mtk_vcp_link_smi(struct mtk_vcp *vcp)
+{
+	struct device *dev = vcp->dev;
+	int count, i;
+
+	count = of_count_phandle_with_args(dev->of_node, "mediatek,smi", NULL);
+	if (count <= 0)
+		return 0;
+	if (count > VCP_MAX_SMI_LINKS)
+		return -EINVAL;
+
+	for (i = 0; i < count; i++) {
+		struct device_node *smi_node;
+		struct platform_device *smi_pdev;
+		struct device_link *link;
+
+		smi_node = of_parse_phandle(dev->of_node, "mediatek,smi", i);
+		if (!smi_node) {
+			mtk_vcp_unlink_smi(vcp);
+			return -EINVAL;
+		}
+		smi_pdev = of_find_device_by_node(smi_node);
+		of_node_put(smi_node);
+		if (!smi_pdev) {
+			mtk_vcp_unlink_smi(vcp);
+			return -EPROBE_DEFER;
+		}
+		if (!platform_get_drvdata(smi_pdev)) {
+			put_device(&smi_pdev->dev);
+			mtk_vcp_unlink_smi(vcp);
+			return -EPROBE_DEFER;
+		}
+		link = device_link_add(dev, &smi_pdev->dev,
+				       DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME);
+		if (!link) {
+			put_device(&smi_pdev->dev);
+			mtk_vcp_unlink_smi(vcp);
+			return -ENODEV;
+		}
+		vcp->smi_devs[vcp->smi_dev_nr++] = &smi_pdev->dev;
+	}
+
+	return 0;
+}
+
 static int mtk_vcp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -913,13 +1023,21 @@ static int mtk_vcp_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+	ret = mtk_vcp_link_smi(vcp);
 	if (ret)
+		return dev_err_probe(dev, ret, "failed to link VCP SMI suppliers\n");
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+	if (ret) {
+		mtk_vcp_unlink_smi(vcp);
 		return ret;
+	}
 
 	ret = mtk_vcp_alloc_shared_mem(vcp);
-	if (ret)
+	if (ret) {
+		mtk_vcp_unlink_smi(vcp);
 		return dev_err_probe(dev, ret, "failed to allocate VCP shared DRAM\n");
+	}
 
 	pm_runtime_enable(dev);
 	platform_set_drvdata(pdev, vcp);
@@ -946,6 +1064,7 @@ static void mtk_vcp_remove(struct platform_device *pdev)
 
 	pm_runtime_disable(&pdev->dev);
 	mtk_vcp_free_shared_mem(vcp);
+	mtk_vcp_unlink_smi(vcp);
 }
 
 static const struct of_device_id mtk_vcp_of_match[] = {
