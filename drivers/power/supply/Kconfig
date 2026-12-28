@@ -283,6 +283,17 @@ config CHARGER_XIAOMI_MCA
 	  USB-PD 9 V and wall buck charging, enforces JEITA and thermal limits,
 	  and extends the pack fuel gauge with bypass and charge-limit controls.
 
+config CHARGER_SC7601
+	tristate "Southchip SC7601 battery load switch driver"
+	depends on I2C
+	help
+	  Say Y or M here to enable the driver for the Southchip SC7601
+	  current-limiting load switch placed on the secondary cell charging
+	  path of dual-cell foldable devices.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc7601_loadsw.
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
