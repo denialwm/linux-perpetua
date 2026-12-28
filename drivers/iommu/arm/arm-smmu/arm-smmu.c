@@ -355,6 +355,16 @@ static void arm_smmu_tlb_add_page_s1(struct iommu_iotlb_gather *gather,
 				     unsigned long iova, size_t granule,
 				     void *cookie)
 {
+	struct arm_smmu_domain *smmu_domain = cookie;
+
+	/* Like TLBIVMID for stage 2 on SMMUv1: fire early, sync later */
+	if (smmu_domain->cfg.flush_leaf_prefer_tlbiasid) {
+		wmb();
+		arm_smmu_cb_write(smmu_domain->smmu, smmu_domain->cfg.cbndx,
+				  ARM_SMMU_CB_S1_TLBIASID, smmu_domain->cfg.asid);
+		return;
+	}
+
 	arm_smmu_tlb_inv_range_s1(iova, granule, granule, cookie,
 				  ARM_SMMU_CB_S1_TLBIVAL);
 }
