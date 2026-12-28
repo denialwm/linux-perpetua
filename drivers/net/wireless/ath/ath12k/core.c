@@ -182,6 +182,7 @@ static int ath12k_core_suspend_wow(struct ath12k_base *ab)
 
 	wiphy_lock(wiphy);
 
+	ath12k_hif_bw_control(ab, ATH12K_BW_PAUSE);
 	ret = ath12k_mac_wait_tx_complete(ar);
 	if (ret) {
 		ath12k_warn(ab, "failed to wait tx complete: %d\n", ret);
@@ -191,6 +192,8 @@ static int ath12k_core_suspend_wow(struct ath12k_base *ab)
 	ret = ath12k_wow_enable(ar);
 	if (ret) {
 		ath12k_warn(ab, "failed to enable wow during suspend: %d\n", ret);
+		if (ret == -ETIMEDOUT)
+			goto unlock;
 		goto out;
 	}
 
@@ -202,10 +205,14 @@ static int ath12k_core_suspend_wow(struct ath12k_base *ab)
 		ath12k_warn(ab, "failed to suspend hif: %d\n", ret);
 		ath12k_hif_ce_irq_enable(ab);
 		ath12k_hif_irq_enable(ab);
-		ath12k_wow_wakeup(ar);
+		if (ath12k_wow_wakeup(ar))
+			goto unlock;
 	}
 
 out:
+	if (ret)
+		ath12k_hif_bw_control(ab, ATH12K_BW_RESUME);
+unlock:
 	wiphy_unlock(wiphy);
 
 	return ret;
@@ -228,6 +235,8 @@ static int ath12k_core_resume_wow(struct ath12k_base *ab)
 	ret = ath12k_wow_wakeup(ar);
 	if (ret)
 		ath12k_warn(ab, "failed to wake up from wow: %d\n", ret);
+	else
+		ath12k_hif_bw_control(ab, ATH12K_BW_RESUME);
 
 	return ret;
 }
@@ -881,6 +890,7 @@ void ath12k_core_to_group_ref_put(struct ath12k_base *ab)
 
 static void ath12k_core_stop(struct ath12k_base *ab)
 {
+	ath12k_hif_bw_control(ab, ATH12K_BW_STOP);
 	ath12k_link_sta_rhash_tbl_destroy(ab);
 
 	ath12k_core_to_group_ref_put(ab);
@@ -1598,11 +1608,13 @@ err_deinit:
 
 err_firmware_stop:
 	/* A crash mid bring-up swapped the target; do not stop the new instance. */
-	if (atomic_read(&ab->fw_generation) != gen)
+	if (atomic_read(&ab->fw_generation) != gen) {
 		ath12k_warn(ab, "firmware restarted during bring-up (gen %d -> %d), not stopping the new instance\n",
 			    gen, atomic_read(&ab->fw_generation));
-	else
+	} else {
+		ath12k_hif_bw_control(ab, ATH12K_BW_STOP);
 		ath12k_qmi_firmware_stop(ab);
+	}
 
 exit:
 	return ret;
@@ -1956,6 +1968,7 @@ static void ath12k_core_reset(struct work_struct *work)
 
 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset starting\n");
 
+	ath12k_hif_bw_control(ab, ATH12K_BW_STOP);
 	ab->is_reset = true;
 	atomic_set(&ab->recovery_count, 0);
 

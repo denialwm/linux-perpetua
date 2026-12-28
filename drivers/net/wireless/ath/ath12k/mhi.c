@@ -186,9 +186,16 @@ static void ath12k_mhi_op_write_reg(struct mhi_controller *mhi_cntrl,
 	writel(val, addr);
 }
 
+static int ath12k_mhi_op_bw_scale(struct mhi_controller *mhi_ctrl,
+				  u8 speed, u8 width)
+{
+	return pcie_bw_scale(to_pci_dev(mhi_ctrl->cntrl_dev), speed, width);
+}
+
 int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 {
 	struct ath12k_base *ab = ab_pci->ab;
+	const struct mhi_controller_config *config;
 	struct mhi_controller *mhi_ctrl;
 	unsigned int board_id;
 	int ret;
@@ -264,7 +271,15 @@ int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 	mhi_ctrl->read_reg = ath12k_mhi_op_read_reg;
 	mhi_ctrl->write_reg = ath12k_mhi_op_write_reg;
 
-	ret = mhi_register_controller(mhi_ctrl, ab->hw_params->mhi_config);
+	config = ab->hw_params->mhi_config;
+	if (ab->hw_params->mhi_config_bw &&
+	    test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags) &&
+	    pcie_bw_scale_supported(ab_pci->pdev)) {
+		config = ab->hw_params->mhi_config_bw;
+		mhi_ctrl->bw_scale = ath12k_mhi_op_bw_scale;
+	}
+
+	ret = mhi_register_controller(mhi_ctrl, config);
 	if (ret) {
 		ath12k_err(ab, "failed to register to mhi bus, err = %d\n", ret);
 		goto free_controller;

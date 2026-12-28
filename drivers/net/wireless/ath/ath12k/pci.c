@@ -969,12 +969,98 @@ static void ath12k_pci_free_region(struct ath12k_pci *ab_pci)
 		pci_disable_device(pci_dev);
 }
 
+static bool ath12k_pci_bw_control(struct ath12k_base *ab, enum ath12k_bw_op op)
+{
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+	bool enabled = false;
+
+	if (ab->hw_rev != ATH12K_HW_WCN7860_HW20)
+		return false;
+
+	mutex_lock(&ab_pci->bw_lock);
+	if (ab_pci->bw_removed || !ab_pci->mhi_ctrl)
+		goto out;
+
+	switch (op) {
+	case ATH12K_BW_PREPARE:
+		ab_pci->bw_prepared = true;
+		break;
+	case ATH12K_BW_START:
+	case ATH12K_BW_RESUME:
+		/* Only HIF start permits negotiation; WoW can only restore it. */
+		if (op == ATH12K_BW_START ? !ab_pci->bw_prepared : !ab_pci->bw_started)
+			break;
+		ab_pci->bw_prepared = false;
+		ab_pci->bw_paused = false;
+		enabled = (op == ATH12K_BW_START || ab_pci->bw_enabled) &&
+			  test_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags) &&
+			  test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags) &&
+			  !test_bit(ATH12K_PCI_ASPM_RESTORE, &ab_pci->flags) &&
+			  ab_pci->bw_aspm_ok && mhi_bw_ready(ab_pci->mhi_ctrl) &&
+			  pcie_bw_scale_supported(ab_pci->pdev) &&
+			  (op != ATH12K_BW_START || pcie_bw_scale_ready(ab_pci->pdev));
+
+		/* READY may already have attracted a request. Don't strand it. */
+		ab_pci->bw_started = mhi_bw_resume(ab_pci->mhi_ctrl, enabled);
+		enabled = enabled && ab_pci->bw_started;
+		ab_pci->bw_enabled = enabled;
+		break;
+	case ATH12K_BW_REMOVE:
+		ab_pci->bw_removed = true;
+		fallthrough;
+	case ATH12K_BW_STOP:
+		ab_pci->bw_enabled = false;
+		ab_pci->bw_started = false;
+		ab_pci->bw_configured = 0;
+		ab_pci->bw_paused = false;
+		ab_pci->bw_prepared = false;
+		mhi_bw_stop(ab_pci->mhi_ctrl);
+		break;
+	case ATH12K_BW_PAUSE:
+		ab_pci->bw_paused = true;
+		ab_pci->bw_prepared = false;
+		mhi_bw_quiesce(ab_pci->mhi_ctrl);
+		break;
+	}
+out:
+	mutex_unlock(&ab_pci->bw_lock);
+	return enabled;
+}
+
+static void ath12k_pci_bw_configure(struct ath12k *ar)
+{
+	struct ath12k_base *ab = ar->ab;
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+	int ret;
+
+	if (ab->hw_rev != ATH12K_HW_WCN7860_HW20)
+		return;
+
+	/* Serialize the send with STOP. A MAC restart is not a firmware reset. */
+	mutex_lock(&ab_pci->bw_lock);
+	if (!ab_pci->bw_enabled || ab_pci->bw_paused || ab_pci->bw_removed ||
+	    (ab_pci->bw_configured & BIT(ar->pdev_idx)) ||
+	    !mhi_bw_ready(ab_pci->mhi_ctrl))
+		goto out;
+
+	ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_PCIE_CONFIG,
+					WMI_WCN7860_PCIE_CONFIG, ar->pdev->pdev_id);
+	if (ret)
+		ath12k_warn(ab, "failed to send PCIe policy for pdev %u: %d\n",
+			    ar->pdev->pdev_id, ret);
+	else
+		ab_pci->bw_configured |= BIT(ar->pdev_idx);
+out:
+	mutex_unlock(&ab_pci->bw_lock);
+}
+
 static void ath12k_pci_aspm_disable(struct ath12k_pci *ab_pci)
 {
 	struct ath12k_base *ab = ab_pci->ab;
+	int ret;
 
-	pcie_capability_read_word(ab_pci->pdev, PCI_EXP_LNKCTL,
-				  &ab_pci->link_ctl);
+	ret = pcie_capability_read_word(ab_pci->pdev, PCI_EXP_LNKCTL,
+					&ab_pci->link_ctl);
 
 	ath12k_dbg(ab, ATH12K_DBG_PCI, "pci link_ctl 0x%04x L0s %d L1 %d\n",
 		   ab_pci->link_ctl,
@@ -982,8 +1068,10 @@ static void ath12k_pci_aspm_disable(struct ath12k_pci *ab_pci)
 		   u16_get_bits(ab_pci->link_ctl, PCI_EXP_LNKCTL_ASPM_L1));
 
 	/* disable L0s and L1 */
-	pcie_capability_clear_word(ab_pci->pdev, PCI_EXP_LNKCTL,
-				   PCI_EXP_LNKCTL_ASPMC);
+	if (pcie_capability_clear_word(ab_pci->pdev, PCI_EXP_LNKCTL,
+				       PCI_EXP_LNKCTL_ASPMC))
+		ret = -EIO;
+	ab_pci->bw_aspm_ok = !ret;
 
 	set_bit(ATH12K_PCI_ASPM_RESTORE, &ab_pci->flags);
 }
@@ -1010,12 +1098,22 @@ static void ath12k_pci_update_qrtr_node_id(struct ath12k_base *ab)
 
 static void ath12k_pci_aspm_restore(struct ath12k_pci *ab_pci)
 {
-	if (ab_pci->ab->hw_params->supports_aspm &&
-	    test_and_clear_bit(ATH12K_PCI_ASPM_RESTORE, &ab_pci->flags))
-		pcie_capability_clear_and_set_word(ab_pci->pdev, PCI_EXP_LNKCTL,
-						   PCI_EXP_LNKCTL_ASPMC,
-						   ab_pci->link_ctl &
-						   PCI_EXP_LNKCTL_ASPMC);
+	u16 saved = ab_pci->link_ctl & PCI_EXP_LNKCTL_ASPMC;
+	u16 link_ctl;
+	int ret;
+
+	if (!ab_pci->ab->hw_params->supports_aspm ||
+	    !test_and_clear_bit(ATH12K_PCI_ASPM_RESTORE, &ab_pci->flags))
+		return;
+
+	ret = pcie_capability_clear_and_set_word(ab_pci->pdev, PCI_EXP_LNKCTL,
+						 PCI_EXP_LNKCTL_ASPMC, saved);
+	if (ab_pci->ab->hw_rev != ATH12K_HW_WCN7860_HW20)
+		return;
+
+	if (ret || pcie_capability_read_word(ab_pci->pdev, PCI_EXP_LNKCTL, &link_ctl) ||
+	    (link_ctl & PCI_EXP_LNKCTL_ASPMC) != saved)
+		ab_pci->bw_aspm_ok = false;
 }
 
 static void ath12k_pci_cancel_workqueue(struct ath12k_base *ab)
@@ -1210,6 +1308,8 @@ void ath12k_pci_stop(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 
+	ath12k_pci_bw_control(ab, ATH12K_BW_STOP);
+
 	if (!test_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags))
 		return;
 
@@ -1228,6 +1328,7 @@ int ath12k_pci_start(struct ath12k_base *ab)
 	else
 		ath12k_info(ab, "leaving PCI ASPM disabled to avoid MHI M2 problems\n");
 
+	ath12k_pci_bw_control(ab, ATH12K_BW_PREPARE);
 	ath12k_pci_ce_irqs_enable(ab);
 	ath12k_ce_rx_post_buf(ab);
 
@@ -1513,6 +1614,8 @@ int ath12k_pci_power_up(struct ath12k_base *ab)
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 	int ret;
 
+	ath12k_pci_bw_control(ab, ATH12K_BW_STOP);
+
 	ab_pci->register_window = 0;
 	clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
 	ath12k_pci_sw_reset(ab_pci->ab, true);
@@ -1543,6 +1646,8 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 {
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 
+	ath12k_pci_bw_control(ab, ATH12K_BW_STOP);
+
 	if (!test_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags))
 		return;
 
@@ -1557,6 +1662,8 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 }
 
 static const struct ath12k_hif_ops ath12k_pci_hif_ops = {
+	.bw_control = ath12k_pci_bw_control,
+	.bw_configure = ath12k_pci_bw_configure,
 	.start = ath12k_pci_start,
 	.stop = ath12k_pci_stop,
 	.read32 = ath12k_pci_read32,
@@ -1638,6 +1745,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	pci_set_drvdata(pdev, ab);
 	ath12k_pci_pm_prepare(ab->dev);
 	spin_lock_init(&ab_pci->window_lock);
+	mutex_init(&ab_pci->bw_lock);
 
 	ret = ath12k_pci_claim(ab_pci, pdev);
 	if (ret) {
@@ -1748,6 +1856,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	return 0;
 
 err_deinit_arch:
+	ath12k_pci_bw_control(ab, ATH12K_BW_REMOVE);
 	ab_pci->device_family_ops->arch_deinit(ab);
 
 err_free_irq:
@@ -1783,6 +1892,8 @@ static void ath12k_pci_remove(struct pci_dev *pdev)
 {
 	struct ath12k_base *ab = pci_get_drvdata(pdev);
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	ath12k_pci_bw_control(ab, ATH12K_BW_REMOVE);
 
 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
 
@@ -1839,6 +1950,8 @@ static void ath12k_pci_shutdown(struct pci_dev *pdev)
 {
 	struct ath12k_base *ab = pci_get_drvdata(pdev);
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	ath12k_pci_bw_control(ab, ATH12K_BW_REMOVE);
 
 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
 	ath12k_pci_hw_group_power_down(ab->ag);

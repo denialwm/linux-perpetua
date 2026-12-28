@@ -902,10 +902,12 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar = ath12k_ah_to_ar(ah, 0);
 	bool abort_suspend = ar->ab->suspend_keeps_link_always;
+	bool wow_timeout = false;
 	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	ath12k_hif_bw_control(ar->ab, ATH12K_BW_PAUSE);
 	ret = ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",
@@ -958,6 +960,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	if (ret) {
 		WRITE_ONCE(ar->ab->wow.wake_armed, false);
 		ath12k_warn(ar->ab, "failed to start wow: %d\n", ret);
+		/* A missing ACK does not rule out firmware suspend. */
+		wow_timeout = ret == -ETIMEDOUT;
 		goto disable_keepalive;
 	}
 
@@ -980,7 +984,7 @@ wakeup:
 	if (ath12k_wow_wakeup(ar)) {
 		/* no power cycle on this host would bring the firmware back */
 		if (abort_suspend)
-			goto exit;
+			goto failed_wakeup;
 		ath12k_wow_cleanup(ar);
 		return 1;
 	}
@@ -1001,6 +1005,9 @@ cleanup:
 	ath12k_wow_nlo_cleanup(ar);
 	ath12k_wow_cleanup(ar);
 exit:
+	if (!wow_timeout)
+		ath12k_hif_bw_control(ar->ab, ATH12K_BW_RESUME);
+failed_wakeup:
 	/* A positive value lets mac80211 continue without WoW. */
 	if (!abort_suspend)
 		return 1;
@@ -1072,6 +1079,7 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 		goto exit;
 	}
 
+	ath12k_hif_bw_control(ar->ab, ATH12K_BW_RESUME);
 exit:
 	if (ret) {
 		switch (ah->state) {

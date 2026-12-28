@@ -9,7 +9,18 @@
 
 #include "core.h"
 
+enum ath12k_bw_op {
+	ATH12K_BW_PREPARE,
+	ATH12K_BW_START,
+	ATH12K_BW_PAUSE,
+	ATH12K_BW_RESUME,
+	ATH12K_BW_STOP,
+	ATH12K_BW_REMOVE,
+};
+
 struct ath12k_hif_ops {
+	void (*bw_configure)(struct ath12k *ar);
+	bool (*bw_control)(struct ath12k_base *ab, enum ath12k_bw_op op);
 	u32 (*read32)(struct ath12k_base *ab, u32 address);
 	void (*write32)(struct ath12k_base *ab, u32 address, u32 data);
 	void (*irq_enable)(struct ath12k_base *ab);
@@ -32,6 +43,17 @@ struct ath12k_hif_ops {
 	void (*get_ce_msi_idx)(struct ath12k_base *ab, u32 ce_id, u32 *msi_idx);
 	void (*coredump_download)(struct ath12k_base *ab);
 };
+
+static inline void ath12k_hif_bw_configure(struct ath12k *ar)
+{
+	if (ar->ab->hif.ops->bw_configure)
+		ar->ab->hif.ops->bw_configure(ar);
+}
+
+static inline bool ath12k_hif_bw_control(struct ath12k_base *ab, enum ath12k_bw_op op)
+{
+	return ab->hif.ops->bw_control && ab->hif.ops->bw_control(ab, op);
+}
 
 static inline int ath12k_hif_map_service_to_pipe(struct ath12k_base *ab, u16 service_id,
 						 u8 *ul_pipe, u8 *dl_pipe)

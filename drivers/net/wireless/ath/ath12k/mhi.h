@@ -8,6 +8,8 @@
 
 #include "pci.h"
 
+#define MHI_BW_SCALE_CHAN_DB			126
+
 #define PCIE_TXVECDB				0x360
 #define PCIE_TXVECSTATUS			0x368
 #define PCIE_RXVECDB				0x394
