@@ -20,7 +20,9 @@ allOf:
 
 properties:
   compatible:
-    const: samsung,s5kjn5
+    enum:
+      - samsung,s5kjn5
+      - xiaomi,pudding-s5kjn5
 
   reg:
     maxItems: 1
