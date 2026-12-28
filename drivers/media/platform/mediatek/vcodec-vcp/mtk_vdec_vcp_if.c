@@ -178,6 +178,7 @@ static void mtk_vdec_vcp_hw_lock(struct mtk_vdec_vcp_ctx *ctx,
 	ctx->hw_locked[hw_id] = true;
 	mtk_vdec_vcp_clk_on(dev, hw_id);
 	enable_irq(dev->irq[hw_id]);
+	dev_dbg(dev->dev, "[%u] HW lock hw=%d\n", ctx->id, hw_id);
 }
 
 static void mtk_vdec_vcp_hw_unlock(struct mtk_vdec_vcp_ctx *ctx,
@@ -189,6 +190,7 @@ static void mtk_vdec_vcp_hw_unlock(struct mtk_vdec_vcp_ctx *ctx,
 	if (hw_id >= MTK_VDEC_HW_NUM || !ctx->hw_locked[hw_id])
 		return;
 
+	dev_dbg(dev->dev, "[%u] HW unlock hw=%d\n", ctx->id, hw_id);
 	disable_irq(dev->irq[hw_id]);
 	mtk_vdec_vcp_clk_off(dev, hw_id);
 
@@ -302,6 +304,7 @@ static int mtk_vdec_vcp_wait_isr(struct mtk_vdec_vcp_ctx *ctx, int hw_id)
 	}
 	if (ret == -ERESTARTSYS)
 		return -2;
+	dev_dbg(ctx->dev->dev, "[%u] WAITISR hw=%d done\n", ctx->id, hw_id);
 	return 0;
 }
 
@@ -402,6 +405,10 @@ static void mtk_vdec_handle_mem_alloc(struct mtk_vdec_vcp_dev *dev,
 	mutex_lock(&inst->mem_lock);
 	list_add_tail(&node->list, &inst->mem_list);
 	mutex_unlock(&inst->mem_lock);
+
+	dev_dbg(dev->dev, "[%u] MEM_ALLOC type=%u len=%u alloc=%zu iova=%pad\n",
+		inst->ctx->id, msg->mem.type, msg->mem.len, alloc_len,
+		&node->dma_addr);
 }
 
 static void mtk_vdec_handle_mem_free(struct mtk_vdec_vcp_dev *dev,
@@ -939,6 +946,76 @@ void mtk_vdec_vcp_if_remove(struct mtk_vdec_vcp_dev *dev)
 	}
 }
 
+static unsigned int mtk_vdec_cap_fmt_rank(u32 fourcc)
+{
+	switch (fourcc) {
+	case V4L2_PIX_FMT_NV12:
+		return 0;
+	case V4L2_PIX_FMT_NV12M:
+		return 1;
+	case V4L2_PIX_FMT_MM21:
+		return 2;
+	case V4L2_PIX_FMT_NV21:
+		return 3;
+	case V4L2_PIX_FMT_NV21M:
+		return 4;
+	case V4L2_PIX_FMT_YUV420:
+		return 5;
+	case V4L2_PIX_FMT_YUV420M:
+		return 6;
+	case V4L2_PIX_FMT_YVU420:
+		return 7;
+	case V4L2_PIX_FMT_YVU420M:
+		return 8;
+	case V4L2_PIX_FMT_MT21C:
+		return 9;
+	case V4L2_PIX_FMT_MT2110T:
+		return 10;
+	case V4L2_PIX_FMT_MT2110R:
+		return 11;
+	case V4L2_PIX_FMT_P010:
+		return 12;
+	default:
+		return 100;
+	}
+}
+
+/*
+ * Stable-sort capture formats so standard mainline V4L2 formats (NV12, MM21,
+ * etc.) are enumerated before MediaTek vendor fourccs such as M21S.
+ */
+static void mtk_vdec_sort_cap_fmts(struct mtk_vdec_vcp_dev *dev)
+{
+	unsigned int i;
+
+	for (i = 0; i < dev->num_fmts; i++) {
+		struct mtk_vdec_video_fmt cur;
+		unsigned int cur_rank, pos;
+
+		if (dev->fmts[i].type != MTK_VDEC_FMT_FRAME)
+			continue;
+
+		cur = dev->fmts[i];
+		cur_rank = mtk_vdec_cap_fmt_rank(cur.fourcc);
+		pos = i;
+		while (pos > 0) {
+			unsigned int prev = pos;
+
+			while (prev > 0 &&
+			       dev->fmts[prev - 1].type != MTK_VDEC_FMT_FRAME)
+				prev--;
+			if (prev == 0)
+				break;
+			prev--;
+			if (mtk_vdec_cap_fmt_rank(dev->fmts[prev].fourcc) <= cur_rank)
+				break;
+			dev->fmts[pos] = dev->fmts[prev];
+			pos = prev;
+		}
+		dev->fmts[pos] = cur;
+	}
+}
+
 int mtk_vdec_vcp_query_cap(struct mtk_vdec_vcp_ctx *ctx)
 {
 	struct mtk_vdec_vcp_dev *dev = ctx->dev;
@@ -1021,6 +1098,7 @@ int mtk_vdec_vcp_query_cap(struct mtk_vdec_vcp_ctx *ctx)
 		}
 		if (nf > 0) {
 			dev->num_fmts = nf;
+			mtk_vdec_sort_cap_fmts(dev);
 			dev->num_framesizes = nfs;
 			dev->cap_queried = true;
 			dev_info(dev->dev,
@@ -1129,7 +1207,7 @@ void mtk_vdec_vcp_if_deinit(struct mtk_vdec_vcp_ctx *ctx)
 }
 
 int mtk_vdec_vcp_if_reset(struct mtk_vdec_vcp_ctx *ctx,
-			  enum mtk_vdec_reset_type type)
+			  enum mtk_vdec_reset_type type, u8 flush_type)
 {
 	struct mtk_vdec_vcp_inst *inst = ctx->inst;
 	struct mtk_vdec_ap_ipi_cmd msg;
@@ -1137,6 +1215,9 @@ int mtk_vdec_vcp_if_reset(struct mtk_vdec_vcp_ctx *ctx,
 
 	if (!inst || !inst->vcu_inst_addr)
 		return 0;
+
+	if (inst->vsi)
+		inst->vsi->flush_type = flush_type;
 
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_id = AP_IPIMSG_DEC_RESET;
@@ -1180,8 +1261,14 @@ int mtk_vdec_vcp_if_set_param(struct mtk_vdec_vcp_ctx *ctx,
 		inst->vsi->dec_params.dec_param_change |= MTK_DEC_PARAM_FRAME_SIZE;
 		return 0;
 	}
-	case SET_PARAM_DEC_PARAMS:
-		return mtk_vdec_vcp_ipi_send(inst, &msg, sizeof(msg), false);
+	case SET_PARAM_DEC_PARAMS: {
+		int ret;
+
+		ret = mtk_vdec_vcp_ipi_send(inst, &msg, sizeof(msg), false);
+		if (!ret)
+			inst->vsi->dec_params.dec_param_change = 0;
+		return ret;
+	}
 	case SET_PARAM_TOTAL_FRAME_BUFQ_COUNT:
 		msg.data[0] = *(const u32 *)in;
 		return mtk_vdec_vcp_ipi_send(inst, &msg, sizeof(msg), false);
@@ -1254,11 +1341,13 @@ int mtk_vdec_vcp_if_decode(struct mtk_vdec_vcp_ctx *ctx,
 		return -EINVAL;
 
 	if (!bs) {
+		u8 flush = MTK_VDEC_FLUSH_BITSTREAM | MTK_VDEC_FLUSH_FRAME;
+
 		if (!fb)
-			return mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_FLUSH);
+			return mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_FLUSH, flush);
 		return mtk_vdec_vcp_if_reset(ctx,
 					     fb->status ? MTK_VDEC_DRAIN_EOS :
-					     MTK_VDEC_DRAIN);
+					     MTK_VDEC_DRAIN, flush);
 	}
 
 	inst->vsi->dec.vdec_bs_va = (u64)(uintptr_t)bs;

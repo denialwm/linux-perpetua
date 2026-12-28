@@ -180,6 +180,11 @@ enum mtk_vdec_ipi_msg_id {
 	AP_IPIMSG_DEC_CHECK_CODEC_ID_DONE,
 };
 
+enum mtk_vdec_flush_type {
+	MTK_VDEC_FLUSH_BITSTREAM = BIT(0),
+	MTK_VDEC_FLUSH_FRAME = BIT(1),
+};
+
 enum mtk_vdec_reset_type {
 	MTK_VDEC_FLUSH = 0,
 	MTK_VDEC_DRAIN = 1,

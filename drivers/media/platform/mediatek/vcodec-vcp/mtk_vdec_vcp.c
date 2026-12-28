@@ -165,6 +165,36 @@ static void mtk_vdec_prepare_fb(struct mtk_vdec_vcp_ctx *ctx,
 	ctx->fb_list[pfb->index + 1] = (uintptr_t)pfb;
 }
 
+static void mtk_vdec_mark_fb_avail(struct mtk_vdec_vcp_ctx *ctx)
+{
+	atomic_inc(&ctx->fb_seq);
+	WRITE_ONCE(ctx->need_more_output, false);
+}
+
+static bool mtk_vdec_dst_bufs_fit(struct mtk_vdec_vcp_ctx *ctx,
+				  struct vb2_queue *dst_vq)
+{
+	struct mtk_vdec_vcp_q_data *dst_q = &ctx->q_data[MTK_VDEC_Q_DST];
+	unsigned int i, p, nbufs = vb2_get_num_buffers(dst_vq);
+
+	if (!nbufs)
+		return false;
+
+	for (i = 0; i < dst_vq->max_num_buffers; i++) {
+		struct vb2_buffer *b = vb2_get_buffer(dst_vq, i);
+
+		if (!b)
+			continue;
+		if (b->num_planes != dst_q->fmt.num_planes)
+			return false;
+		for (p = 0; p < dst_q->fmt.num_planes; p++) {
+			if (vb2_plane_size(b, p) < dst_q->sizeimage[p])
+				return false;
+		}
+	}
+	return true;
+}
+
 static void mtk_vdec_set_frame_work(struct work_struct *work)
 {
 	struct mtk_vdec_vcp_ctx *ctx =
@@ -172,10 +202,11 @@ static void mtk_vdec_set_frame_work(struct work_struct *work)
 	struct vb2_v4l2_buffer *dst_vb;
 	bool sent = false;
 
-	if (ctx->input_driven != MTK_VDEC_INPUT_DRIVEN_PUT_FRM || ctx->is_flushing)
+	if (ctx->input_driven != MTK_VDEC_INPUT_DRIVEN_PUT_FRM ||
+	    ctx->is_flushing || ctx->res_chg_pending)
 		return;
 
-	while (!ctx->is_flushing) {
+	while (!ctx->is_flushing && !ctx->res_chg_pending) {
 		struct mtk_vdec_vcp_buf *dst_buf;
 
 		mutex_lock(&ctx->buf_lock);
@@ -190,17 +221,19 @@ static void mtk_vdec_set_frame_work(struct work_struct *work)
 
 		if (mtk_vdec_vcp_if_send_fb(ctx, &dst_buf->fb) < 0)
 			break;
+		mtk_vdec_mark_fb_avail(ctx);
 		sent = true;
 	}
 
-	if (sent && !ctx->is_flushing)
+	if (sent && !ctx->is_flushing && !ctx->res_chg_pending)
 		v4l2_m2m_try_schedule(ctx->m2m_ctx);
 }
 
 static void mtk_vdec_trigger_set_frame(struct mtk_vdec_vcp_ctx *ctx)
 {
 	if (ctx->input_driven == MTK_VDEC_INPUT_DRIVEN_PUT_FRM &&
-	    !ctx->is_flushing && ctx->state == MTK_VDEC_STATE_HEADER)
+	    !ctx->is_flushing && !ctx->res_chg_pending &&
+	    ctx->state == MTK_VDEC_STATE_HEADER)
 		queue_work(ctx->dev->set_frame_wq, &ctx->set_frame_work);
 }
 
@@ -254,6 +287,7 @@ static bool mtk_vdec_drain_free_fbs(struct mtk_vdec_vcp_ctx *ctx)
 {
 	struct mtk_vdec_vcp_fb *pfb;
 	bool saw_eos = false;
+	bool requeued = false;
 
 	mutex_lock(&ctx->buf_lock);
 	while ((pfb = mtk_vdec_vcp_pop_free_fb(ctx)) != NULL) {
@@ -288,16 +322,21 @@ static bool mtk_vdec_drain_free_fbs(struct mtk_vdec_vcp_ctx *ctx)
 			} else if (pfb->status == MTK_FB_ST_FREE &&
 				   vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE) {
 				v4l2_m2m_buf_queue(ctx->m2m_ctx, vb);
-				mtk_vdec_trigger_set_frame(ctx);
+				requeued = true;
 			}
 		} else if (!dst_buf->queued_in_vb2 && dst_buf->queued_in_v4l2 &&
 			   vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE) {
 			dst_buf->queued_in_vb2 = true;
 			v4l2_m2m_buf_queue(ctx->m2m_ctx, vb);
-			mtk_vdec_trigger_set_frame(ctx);
+			requeued = true;
 		}
 	}
 	mutex_unlock(&ctx->buf_lock);
+
+	if (requeued) {
+		mtk_vdec_mark_fb_avail(ctx);
+		mtk_vdec_trigger_set_frame(ctx);
+	}
 	return saw_eos;
 }
 
@@ -333,8 +372,10 @@ void mtk_vdec_vcp_put_fb(struct mtk_vdec_vcp_ctx *ctx, bool from_callback,
 			mtk_vdec_queue_eos_event(ctx);
 	}
 
-	if (no_need_put || ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN)
+	if (no_need_put || ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN) {
+		mtk_vdec_mark_fb_avail(ctx);
 		v4l2_m2m_try_schedule(ctx->m2m_ctx);
+	}
 }
 
 static void mtk_vdec_update_pic_info(struct mtk_vdec_vcp_ctx *ctx)
@@ -378,6 +419,16 @@ static void mtk_vdec_update_pic_info(struct mtk_vdec_vcp_ctx *ctx)
 				       ctx->picinfo.fb_sz[1]) :
 				      ctx->picinfo.fb_sz[i];
 	}
+	vsi->dec.fb_num_planes = dst_q->fmt.num_planes;
+
+	dev_dbg(ctx->dev->dev,
+		"[%u] pic=%ux%u buf=%ux%u crop=%ux%u fourcc=%p4cc planes=%u fb_sz=%u/%u dpb=%u bpp=%u lo=%u in_drv=%u async=%d\n",
+		ctx->id, ctx->picinfo.pic_w, ctx->picinfo.pic_h,
+		ctx->picinfo.buf_w, ctx->picinfo.buf_h,
+		ctx->crop.width, ctx->crop.height, &dst_q->fmt.fourcc,
+		dst_q->fmt.num_planes, ctx->picinfo.fb_sz[0],
+		ctx->picinfo.fb_sz[1], ctx->dpb_size, ctx->picinfo.bitdepth,
+		ctx->picinfo.layout_mode, ctx->input_driven, ctx->output_async);
 }
 
 static void mtk_vdec_decode_work(struct work_struct *work)
@@ -388,7 +439,7 @@ static void mtk_vdec_decode_work(struct work_struct *work)
 	struct mtk_vdec_vcp_buf *src_buf, *dst_buf = NULL;
 	struct mtk_vdec_vcp_fb *pfb = NULL;
 	unsigned int src_chg = 0;
-	int ret;
+	int fb_seq, ret;
 
 	mutex_lock(&ctx->worker_lock);
 
@@ -440,7 +491,12 @@ static void mtk_vdec_decode_work(struct work_struct *work)
 	ctx->bs_list[src_buf->bs.index + 1] = (uintptr_t)&src_buf->bs;
 	ctx->timestamp = src_vb->vb2_buf.timestamp;
 
+	fb_seq = atomic_read(&ctx->fb_seq);
 	ret = mtk_vdec_vcp_if_decode(ctx, &src_buf->bs, pfb, &src_chg);
+	dev_dbg(ctx->dev->dev,
+		"[%u] dec idx=%u dma=%pad sz=%zu ret=%d src_chg=0x%x\n",
+		ctx->id, src_buf->bs.index, &src_buf->bs.dma_addr,
+		src_buf->bs.size, ret, src_chg);
 
 	if (!ctx->output_async)
 		mtk_vdec_vcp_put_fb(ctx, false, false);
@@ -454,7 +510,9 @@ static void mtk_vdec_decode_work(struct work_struct *work)
 	} else if (src_chg & MTK_VDEC_RES_CHANGE) {
 		mtk_vdec_clean_free_bs(ctx, &src_buf->bs);
 		mtk_vdec_update_pic_info(ctx);
-		mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_DRAIN);
+		ctx->res_chg_pending = true;
+		mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_DRAIN,
+				      MTK_VDEC_FLUSH_FRAME);
 		if (!ctx->output_async)
 			mtk_vdec_vcp_put_fb(ctx, false, false);
 		if (ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN &&
@@ -463,6 +521,8 @@ static void mtk_vdec_decode_work(struct work_struct *work)
 		mtk_vdec_queue_res_chg_event(ctx);
 	} else if (src_chg & MTK_VDEC_NEED_MORE_OUTPUT_BUF) {
 		mtk_vdec_clean_free_bs(ctx, &src_buf->bs);
+		if (atomic_read(&ctx->fb_seq) == fb_seq)
+			WRITE_ONCE(ctx->need_more_output, true);
 	} else {
 		v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
 		mtk_vdec_clean_free_bs(ctx, NULL);
@@ -485,18 +545,22 @@ static void mtk_vdec_device_run(void *priv)
 static int mtk_vdec_job_ready(void *priv)
 {
 	struct mtk_vdec_vcp_ctx *ctx = priv;
+	struct vb2_v4l2_buffer *src_vb;
 
-	if (ctx->state != MTK_VDEC_STATE_HEADER)
+	if (ctx->state != MTK_VDEC_STATE_HEADER || ctx->res_chg_pending)
 		return 0;
-	if (!v4l2_m2m_num_src_bufs_ready(ctx->m2m_ctx))
+	if (ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN &&
+	    ctx->inst && ctx->inst->vsi && ctx->inst->vsi->ipi_blocked)
+		return 0;
+	src_vb = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
+	if (!src_vb)
+		return 0;
+	if (READ_ONCE(ctx->need_more_output) && !vb_to_mtk_buf(src_vb)->lastframe)
 		return 0;
 	if (ctx->input_driven == MTK_VDEC_NON_INPUT_DRIVEN &&
-	    !v4l2_m2m_num_dst_bufs_ready(ctx->m2m_ctx)) {
-		struct vb2_v4l2_buffer *src_vb = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
-
-		if (!src_vb || !vb_to_mtk_buf(src_vb)->lastframe)
-			return 0;
-	}
+	    !v4l2_m2m_num_dst_bufs_ready(ctx->m2m_ctx) &&
+	    !vb_to_mtk_buf(src_vb)->lastframe)
+		return 0;
 	return 1;
 }
 
@@ -504,6 +568,8 @@ static void mtk_vdec_job_abort(void *priv)
 {
 	struct mtk_vdec_vcp_ctx *ctx = priv;
 
+	if (ctx->input_driven == MTK_VDEC_INPUT_DRIVEN_PUT_FRM)
+		mtk_vdec_vcp_if_send_fb(ctx, NULL);
 	flush_work(&ctx->decode_work);
 }
 
@@ -581,6 +647,7 @@ static void mtk_vdec_buf_queue(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct mtk_vdec_vcp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 	struct mtk_vdec_vcp_buf *buf = vb_to_mtk_buf(vbuf);
+	struct vb2_queue *dst_vq;
 	unsigned int src_chg = 0;
 	u32 frame_sz[2];
 	int ret;
@@ -594,10 +661,12 @@ static void mtk_vdec_buf_queue(struct vb2_buffer *vb)
 		mutex_lock(&ctx->buf_lock);
 		buf->queued_in_v4l2 = true;
 		buf->ready_to_display = false;
-		if (!buf->used) {
+		if (!buf->used ||
+		    ctx->input_driven == MTK_VDEC_INPUT_DRIVEN_PUT_FRM) {
 			buf->queued_in_vb2 = true;
 			v4l2_m2m_buf_queue(ctx->m2m_ctx, vbuf);
 			mutex_unlock(&ctx->buf_lock);
+			mtk_vdec_mark_fb_avail(ctx);
 			mtk_vdec_trigger_set_frame(ctx);
 		} else {
 			buf->queued_in_vb2 = false;
@@ -629,12 +698,16 @@ static void mtk_vdec_buf_queue(struct vb2_buffer *vb)
 	ctx->bs_list[buf->bs.index + 1] = (uintptr_t)&buf->bs;
 	ctx->timestamp = vb->timestamp;
 
-	frame_sz[0] = ctx->q_data[MTK_VDEC_Q_SRC].coded_width;
-	frame_sz[1] = ctx->q_data[MTK_VDEC_Q_SRC].coded_height;
+	frame_sz[0] = 0;
+	frame_sz[1] = 0;
 	mtk_vdec_vcp_if_set_param(ctx, SET_PARAM_FRAME_SIZE, frame_sz);
 	mtk_vdec_vcp_if_set_param(ctx, SET_PARAM_DEC_PARAMS, NULL);
 
 	ret = mtk_vdec_vcp_if_decode(ctx, &buf->bs, NULL, &src_chg);
+	dev_dbg(ctx->dev->dev,
+		"[%u] hdr parse idx=%u dma=%pad sz=%zu ret=%d src_chg=0x%x\n",
+		ctx->id, vb->index, &buf->bs.dma_addr, buf->bs.size,
+		ret, src_chg);
 	if (ret || !(src_chg & MTK_VDEC_RES_CHANGE) ||
 	    (src_chg & (MTK_VDEC_HW_NOT_SUPPORT | MTK_VDEC_NEED_SEQ_HEADER))) {
 		v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
@@ -651,6 +724,20 @@ static void mtk_vdec_buf_queue(struct vb2_buffer *vb)
 	mtk_vdec_clean_free_bs(ctx, &buf->bs);
 	mtk_vdec_update_pic_info(ctx);
 	ctx->state = MTK_VDEC_STATE_HEADER;
+	v4l2_m2m_set_dst_buffered(ctx->m2m_ctx,
+				  ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN);
+	dst_vq = v4l2_m2m_get_vq(ctx->m2m_ctx,
+				 V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	if (vb2_is_streaming(dst_vq)) {
+		if (!mtk_vdec_dst_bufs_fit(ctx, dst_vq)) {
+			ctx->res_chg_pending = true;
+			if (ctx->input_driven != MTK_VDEC_NON_INPUT_DRIVEN &&
+			    ctx->inst && ctx->inst->vsi)
+				ctx->inst->vsi->ipi_blocked = 1;
+		} else {
+			mtk_vdec_trigger_set_frame(ctx);
+		}
+	}
 	mtk_vdec_queue_res_chg_event(ctx);
 }
 
@@ -679,6 +766,8 @@ static int mtk_vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 		u32 num_bufs = vb2_get_num_buffers(q);
 
 		ctx->is_flushing = false;
+		ctx->res_chg_pending = false;
+		mtk_vdec_mark_fb_avail(ctx);
 		if (ctx->inst && ctx->inst->vsi) {
 			ctx->inst->vsi->ipi_blocked = 0;
 			mtk_vdec_vcp_if_set_param(ctx, SET_PARAM_FB_NUM_PLANES,
@@ -701,12 +790,19 @@ static void mtk_vdec_stop_streaming(struct vb2_queue *q)
 
 	if (!V4L2_TYPE_IS_OUTPUT(q->type)) {
 		ctx->is_flushing = true;
+		ctx->res_chg_pending = false;
+		WRITE_ONCE(ctx->need_more_output, false);
 		flush_work(&ctx->set_frame_work);
+		if (ctx->input_driven == MTK_VDEC_INPUT_DRIVEN_PUT_FRM)
+			mtk_vdec_vcp_if_send_fb(ctx, NULL);
 	}
 
 	mutex_lock(&ctx->worker_lock);
 	if (ctx->state == MTK_VDEC_STATE_HEADER) {
-		mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_FLUSH);
+		u8 flush = V4L2_TYPE_IS_OUTPUT(q->type) ?
+			   MTK_VDEC_FLUSH_BITSTREAM : MTK_VDEC_FLUSH_FRAME;
+
+		mtk_vdec_vcp_if_reset(ctx, MTK_VDEC_FLUSH, flush);
 		ctx->state = MTK_VDEC_STATE_FLUSH;
 	}
 	mutex_unlock(&ctx->worker_lock);
@@ -758,8 +854,14 @@ int mtk_vdec_vcp_queue_init(void *priv, struct vb2_queue *src_vq,
 			    struct vb2_queue *dst_vq)
 {
 	struct mtk_vdec_vcp_ctx *ctx = priv;
+	struct device *vcp_dma_dev = mtk_vcp_get_dma_dev(ctx->dev->vcp);
 	int ret;
 
+	/*
+	 * Allocate OUTPUT bitstream buffers in VCP's VIDEO_UP_DOM1 IOMMU
+	 * aperture so the RV55 VCP CPU can parse sequence headers directly
+	 * while VDEC hardware reads them through the shared MM-IOMMU table.
+	 */
 	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	src_vq->io_modes = VB2_DMABUF | VB2_MMAP;
 	src_vq->drv_priv = ctx;
@@ -768,8 +870,7 @@ int mtk_vdec_vcp_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->mem_ops = &vb2_dma_contig_memops;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock = &ctx->dev->dev_mutex;
-	src_vq->dev = ctx->dev->dev;
-	src_vq->allow_cache_hints = 1;
+	src_vq->dev = vcp_dma_dev ? vcp_dma_dev : ctx->dev->dev;
 
 	ret = vb2_queue_init(src_vq);
 	if (ret)
@@ -784,7 +885,6 @@ int mtk_vdec_vcp_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->lock = &ctx->dev->dev_mutex;
 	dst_vq->dev = ctx->dev->dev;
-	dst_vq->allow_cache_hints = 1;
 
 	return vb2_queue_init(dst_vq);
 }
@@ -866,6 +966,7 @@ int mtk_vdec_vcp_ctx_init(struct mtk_vdec_vcp_ctx *ctx)
 	mutex_init(&ctx->ipi_use_lock);
 	mutex_init(&ctx->buf_lock);
 	mutex_init(&ctx->worker_lock);
+	atomic_set(&ctx->fb_seq, 0);
 	INIT_LIST_HEAD(&ctx->list);
 	INIT_WORK(&ctx->decode_work, mtk_vdec_decode_work);
 	INIT_WORK(&ctx->set_frame_work, mtk_vdec_set_frame_work);

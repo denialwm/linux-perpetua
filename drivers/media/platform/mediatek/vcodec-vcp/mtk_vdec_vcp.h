@@ -213,6 +213,9 @@ struct mtk_vdec_vcp_ctx {
 	u8 input_driven;
 	bool output_async;
 	bool is_flushing;
+	bool need_more_output;
+	bool res_chg_pending;
+	atomic_t fb_seq;
 	bool hw_locked[MTK_VDEC_HW_NUM];
 
 	enum v4l2_colorspace colorspace;
@@ -245,7 +248,7 @@ int mtk_vdec_vcp_if_decode(struct mtk_vdec_vcp_ctx *ctx,
 			   struct mtk_vdec_vcp_fb *fb,
 			   unsigned int *src_chg);
 int mtk_vdec_vcp_if_reset(struct mtk_vdec_vcp_ctx *ctx,
-			  enum mtk_vdec_reset_type type);
+			  enum mtk_vdec_reset_type type, u8 flush_type);
 int mtk_vdec_vcp_if_set_param(struct mtk_vdec_vcp_ctx *ctx,
 			      enum mtk_vdec_set_param_type type,
 			      const void *in);
