@@ -153,6 +153,8 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6897[] = {
 		.ctl_offs = 0xe84,
 		.pwr_sta_offs = 0xe84,
 		.pwr_sta2nd_offs = 0xe84,
+		.ext_buck_iso_offs = 0xfa4,
+		.ext_buck_iso_mask = GENMASK(22, 20),
 		.bp_cfg = {
 			BUS_PROT_WR_IGN(INFRA, MT6897_TOP_AXI_PROT_EN_MMSYS2_CAM_VCORE,
 					MT6897_TOP_AXI_PROT_EN_MMSYS2_SET,
@@ -175,7 +177,8 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6897[] = {
 					MT6897_TOP_AXI_PROT_EN_MMSYS1_CLR,
 					MT6897_TOP_AXI_PROT_EN_MMSYS1_STA),
 		},
-		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_DOMAIN_SUPPLY |
+			MTK_SCPD_EXT_BUCK_ISO_SETCLR,
 	},
 	[MT6897_POWER_DOMAIN_CAM_MAIN] = {
 		.name = "cam_main",

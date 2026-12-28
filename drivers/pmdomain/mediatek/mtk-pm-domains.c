@@ -3,6 +3,7 @@
  * Copyright (c) 2020 Collabora Ltd.
  */
 #include <linux/arm-smccc.h>
+#include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/init.h>
@@ -74,6 +75,7 @@ struct scpsys_domain {
 	int num_subsys_clks;
 	struct clk_bulk_data *subsys_clks;
 	struct regulator *supply;
+	bool powered;
 };
 
 struct scpsys {
@@ -695,6 +697,44 @@ static int scpsys_modem_sec_power_on(bool on)
 	return 0;
 }
 
+static void scpsys_ext_buck_iso_clear(struct scpsys_domain *pd)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	unsigned long mask = pd->data->ext_buck_iso_mask;
+	unsigned int bit;
+
+	if (!pd->data->ext_buck_iso_offs)
+		return;
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO_SETCLR)) {
+		for_each_set_bit(bit, &mask, 32)
+			regmap_write(scpsys->base,
+				     pd->data->ext_buck_iso_offs + 8,
+				     BIT(bit));
+	} else if (MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO)) {
+		regmap_clear_bits(scpsys->base, pd->data->ext_buck_iso_offs,
+				  pd->data->ext_buck_iso_mask);
+	}
+}
+
+static void scpsys_ext_buck_iso_set_setclr(struct scpsys_domain *pd)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	u32 mask = pd->data->ext_buck_iso_mask;
+	int bit;
+
+	if (!pd->data->ext_buck_iso_offs ||
+	    !MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO_SETCLR))
+		return;
+
+	for (bit = 31; bit >= 0; bit--) {
+		if (mask & BIT(bit))
+			regmap_write(scpsys->base,
+				     pd->data->ext_buck_iso_offs + 4,
+				     BIT(bit));
+	}
+}
+
 static int scpsys_power_on(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
@@ -709,9 +749,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	if (ret)
 		goto err_reg;
 
-	if (pd->data->ext_buck_iso_offs && MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO))
-		regmap_clear_bits(scpsys->base, pd->data->ext_buck_iso_offs,
-				  pd->data->ext_buck_iso_mask);
+	scpsys_ext_buck_iso_clear(pd);
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MODEM_SECURE_PWRSEQ))
 		ret = scpsys_modem_sec_power_on(true);
@@ -764,6 +802,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 			goto err_enable_bus_protect;
 	}
 
+	pd->powered = true;
 	return 0;
 
 err_enable_bus_protect:
@@ -778,8 +817,11 @@ err_disable_subsys_clks:
 					   pd->subsys_clks);
 err_pwr_ack:
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+	scpsys_ext_buck_iso_set_setclr(pd);
 err_reg:
 	scpsys_regulator_disable(pd->supply);
+	dev_err(scpsys->dev, "%s: failed to power on: %d\n",
+		pd->genpd.name, ret);
 	return ret;
 }
 
@@ -787,6 +829,14 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	int ret;
+
+	/*
+	 * genpd_sync_power_on() during system resume ignores power_on()
+	 * failures and still marks the domain ON; avoid double-disabling
+	 * clocks and supplies if power_on() did not succeed.
+	 */
+	if (!pd->powered)
+		return 0;
 
 	ret = scpsys_bus_protect_enable(pd, 0);
 	if (ret < 0)
@@ -831,8 +881,11 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
 
+	scpsys_ext_buck_iso_set_setclr(pd);
+
 	scpsys_regulator_disable(pd->supply);
 
+	pd->powered = false;
 	return 0;
 }
 
