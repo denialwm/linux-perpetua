@@ -85,6 +85,13 @@ properties:
       - const: pci # PCIe core reset
       - const: link_down # PCIe link down reset
 
+  qcom,drv-supported:
+    type: boolean
+    description:
+      The ADSP can hold the link while the system sleeps. The host hands it
+      the link of a device that has to wake the system, and drops its own
+      votes for the link.
+
 required:
   - power-domains
   - resets
