@@ -14,7 +14,10 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kernel.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string.h>
 
@@ -33,6 +36,38 @@
 /* Near the vendor's power-on level, and the same in either byte order. */
 #define PUDDING_P3_BRIGHTNESS_DEFAULT	0x0404
 
+/*
+ * Always-on display, set by the compositor while its lock screen shows the
+ * always-on picture. Blanking then sends the vendor's Video Hybrid Mode
+ * sticky-still command so the panel latches the incoming video frame into
+ * its internal GRAM and keeps self-refreshing it (stepping down via its
+ * init tables to 1 Hz) after the host stops the video stream and powers
+ * the DSI link down. A minute-tick unblank exits sticky-still before video
+ * resumes so the panel scans the new frame, while keeping touch followers
+ * suppressed in their screen-off state; blanking again latches the updated
+ * frame back into GRAM. Clearing ambient ends the always-on session (at
+ * once on a lit panel, or at the next wake) and wakes followers. Backlight
+ * blanking writes are ignored while entering or holding ambient mode so
+ * the faded AOD brightness stays undisturbed.
+ */
+static bool ambient;
+static int pudding_p3_set_ambient(const char *val, const struct kernel_param *kp);
+static const struct kernel_param_ops pudding_p3_ambient_ops = {
+	.set = pudding_p3_set_ambient,
+	.get = param_get_bool,
+};
+module_param_cb(ambient, &pudding_p3_ambient_ops, &ambient, 0644);
+MODULE_PARM_DESC(ambient, "Blank into self-refresh, keeping the last frame lit");
+
+/*
+ * Sticky-still takes effect at a frame boundary and copies the incoming
+ * video frame into DDIC GRAM: keep frames streaming this long before the
+ * encoder stops (150 ms covers 4+ frames even when VRR/AVR is at 30 Hz).
+ */
+static uint idle_settle_ms = 150;
+module_param(idle_settle_ms, uint, 0644);
+MODULE_PARM_DESC(idle_settle_ms, "Frames kept coming after sticky-still on, in ms");
+
 struct pudding_p3 {
 	struct drm_panel panel;
 	const struct drm_edid *drm_edid;
@@ -43,10 +78,17 @@ struct pudding_p3 {
 	struct regulator *vddio;
 	struct regulator *vddd;
 	struct regulator *vci;
+	/* Guards the state below against the ambient parameter and backlight. */
+	struct mutex lock;
+	/* Kept powered across blank; lit; AOD session; DDIC in sticky-still; shutdown. */
+	bool retained, enabled, idle, still, shutting_down;
 	/* The DCS read the debugfs "dcs" file makes. */
 	u8 dcs_reg;
 	u8 dcs_count;
 };
+
+/* The one panel, for the ambient parameter. */
+static struct pudding_p3 *pudding_p3_panel;
 
 static inline struct pudding_p3 *to_pudding_p3(struct drm_panel *panel)
 {
@@ -432,6 +474,30 @@ static const u8 pudding_p3_leave[] = {
 	2, 0xba, 0x00,
 };
 
+/*
+ * Vendor Video Hybrid Mode (VHM) sticky-still commands from
+ * qcom,mdss_dsi_p3_42_02_0a_mp_dsc_vhm_pmic_b. The 0xa9 batch writes:
+ *   - CMD1 0x18[0]:        0x01 enable GRAM self-refresh / 0x00 live video
+ *   - CMD2 P0 0xd1[6e..6f]: 0x3f 0xf0 still / 0xff 0xff live
+ *   - CMD2 P0 0xbe[02]:     0x60 still / 0x47 live
+ *   - CMD1 0x44[69]:        0x02 still / 0x00 live
+ */
+static const u8 pudding_p3_sticky_still_en[] = {
+	0xa9,
+	0x01, 0x00, 0x18, 0x00, 0x00, 0x01,
+	0x02, 0x00, 0xd1, 0x6e, 0x6f, 0x3f, 0xf0,
+	0x02, 0x00, 0xbe, 0x02, 0x02, 0x60,
+	0x01, 0x00, 0x44, 0x69, 0x69, 0x02,
+};
+
+static const u8 pudding_p3_sticky_still_disable[] = {
+	0xa9,
+	0x01, 0x00, 0x18, 0x00, 0x00, 0x00,
+	0x02, 0x00, 0xd1, 0x6e, 0x6f, 0xff, 0xff,
+	0x02, 0x00, 0xbe, 0x02, 0x02, 0x47,
+	0x01, 0x00, 0x44, 0x69, 0x69, 0x00,
+};
+
 static void pudding_p3_send(struct mipi_dsi_multi_context *dsi_ctx,
 			    const u8 *table, size_t size)
 {
@@ -439,6 +505,57 @@ static void pudding_p3_send(struct mipi_dsi_multi_context *dsi_ctx,
 
 	for (i = 0; i < size; i += 1 + table[i])
 		mipi_dsi_dcs_write_buffer_multi(dsi_ctx, &table[i + 1], table[i]);
+}
+
+static int pudding_p3_sticky_still(struct pudding_p3 *ctx, bool enable)
+{
+	const u8 *cmd = enable ? pudding_p3_sticky_still_en :
+				 pudding_p3_sticky_still_disable;
+	size_t len = enable ? sizeof(pudding_p3_sticky_still_en) :
+			      sizeof(pudding_p3_sticky_still_disable);
+	ssize_t ret;
+
+	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, cmd, len);
+	return ret < 0 ? ret : 0;
+}
+
+static int pudding_p3_set_ambient(const char *val, const struct kernel_param *kp)
+{
+	struct pudding_p3 *ctx = READ_ONCE(pudding_p3_panel);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(val, &on);
+	if (ret)
+		return ret;
+	WRITE_ONCE(ambient, on);
+	if (on || !ctx)
+		return 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->enabled && ctx->idle) {
+		if (ctx->still) {
+			ret = pudding_p3_sticky_still(ctx, false);
+			if (ret < 0)
+				dev_err(&ctx->dsi->dev, "failed to leave sticky-still: %d\n",
+					ret);
+			else
+				ctx->still = false;
+		}
+		ctx->idle = false;
+		if (!ret && ctx->panel.backlight &&
+		    !backlight_is_blank(ctx->panel.backlight)) {
+			u16 level = clamp_t(int, ctx->panel.backlight->props.brightness,
+					    0, PUDDING_P3_BRIGHTNESS_MAX);
+
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, level);
+		}
+	}
+	mutex_unlock(&ctx->lock);
+
+	/* Lit in normal mode, or dark: touch goes back to its own state. */
+	drm_panel_wake_followers(&ctx->panel);
+	return ret;
 }
 
 static int pudding_p3_power_on(struct pudding_p3 *ctx)
@@ -532,9 +649,40 @@ static int pudding_p3_prepare(struct drm_panel *panel)
 	u8 mode;
 	int ret;
 
+	mutex_lock(&ctx->lock);
+	if (ctx->retained) {
+		if (ctx->still) {
+			/*
+			 * Exit sticky-still in low-power mode before the
+			 * encoder starts video, matching the vendor's VHM
+			 * wake sequence so the very first frame is scanned
+			 * live (including single-frame AOD minute ticks).
+			 */
+			ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+			ret = pudding_p3_sticky_still(ctx, false);
+			ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+			if (ret < 0) {
+				dev_warn(dev, "retained panel did not leave still (%d); restarting\n",
+					 ret);
+				ctx->retained = false;
+				ctx->idle = false;
+				ctx->still = false;
+				pudding_p3_power_off(ctx);
+				goto cold;
+			}
+			ctx->still = false;
+		}
+		/* Only a redraw of the always-on picture: touch stays off. */
+		panel->followers_suppressed = ctx->idle && READ_ONCE(ambient);
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
+cold:
+	panel->followers_suppressed = false;
 	ret = pudding_p3_power_on(ctx);
 	if (ret)
-		return ret;
+		goto unlock;
 
 	/* The vendor sends the power-on sequence in low-power mode. */
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -564,18 +712,102 @@ static int pudding_p3_prepare(struct drm_panel *panel)
 		dev_info(dev, "power mode 0x%02x\n", mode);
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	ctx->idle = false;
+	ctx->still = false;
+	mutex_unlock(&ctx->lock);
 	return 0;
 
 err:
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	pudding_p3_power_off(ctx);
+unlock:
+	mutex_unlock(&ctx->lock);
 	return ret;
+}
+
+static int pudding_p3_enable(struct drm_panel *panel)
+{
+	struct pudding_p3 *ctx = to_pudding_p3(panel);
+
+	mutex_lock(&ctx->lock);
+	/* While ambient stays set the host only woke to redraw AOD. */
+	if (ctx->retained) {
+		ctx->retained = false;
+		if (ctx->idle && !READ_ONCE(ambient))
+			ctx->idle = false;
+	}
+	ctx->enabled = true;
+	panel->followers_suppressed = ctx->idle && READ_ONCE(ambient);
+	mutex_unlock(&ctx->lock);
+	return 0;
+}
+
+static int pudding_p3_disable(struct drm_panel *panel)
+{
+	struct pudding_p3 *ctx = to_pudding_p3(panel);
+	bool entering;
+	int ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->enabled = false;
+	/* Shutting down turns the panel off. */
+	if (!READ_ONCE(ambient) || ctx->shutting_down ||
+	    system_state > SYSTEM_RUNNING) {
+		ctx->retained = false;
+		ctx->idle = false;
+		if (ctx->still) {
+			/* Vendor pre-off: clear sticky-still and let a frame pass. */
+			ret = pudding_p3_sticky_still(ctx, false);
+			if (ret < 0)
+				dev_warn(&ctx->dsi->dev, "failed to clear still before off: %d\n",
+					 ret);
+			ctx->still = false;
+			usleep_range(8000, 9000);
+		}
+		goto unlock;
+	}
+
+	entering = !ctx->idle;
+	if (!ctx->still) {
+		/* Sent in high-speed mode while video is streaming. */
+		ret = pudding_p3_sticky_still(ctx, true);
+		if (ret < 0) {
+			dev_err(&ctx->dsi->dev, "failed to enter sticky-still: %d\n", ret);
+			ctx->retained = false;
+			ctx->idle = false;
+			goto unlock;
+		}
+		ctx->still = true;
+	}
+	ctx->idle = true;
+	ctx->retained = true;
+	/*
+	 * The encoder stops the video only after this returns; keep frames
+	 * streaming long enough for the DDIC to latch the current picture
+	 * into GRAM, both on initial entry and on each minute redraw.
+	 */
+	msleep(READ_ONCE(idle_settle_ms));
+	if (entering)
+		dev_info(&ctx->dsi->dev, "blank into self-refresh at 0x%04x\n",
+			 ctx->panel.backlight ? ctx->panel.backlight->props.brightness : 0);
+unlock:
+	mutex_unlock(&ctx->lock);
+	return 0;
 }
 
 static int pudding_p3_unprepare(struct drm_panel *panel)
 {
 	struct pudding_p3 *ctx = to_pudding_p3(panel);
 	int ret;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->retained) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+	ctx->idle = false;
+	ctx->still = false;
+	mutex_unlock(&ctx->lock);
 
 	/* The vendor sends the power-off sequence in high-speed mode. */
 	ret = pudding_p3_off(ctx);
@@ -841,6 +1073,8 @@ static void pudding_p3_debugfs_init(struct drm_panel *panel, struct dentry *root
 
 static const struct drm_panel_funcs pudding_p3_panel_funcs = {
 	.prepare = pudding_p3_prepare,
+	.enable = pudding_p3_enable,
+	.disable = pudding_p3_disable,
 	.unprepare = pudding_p3_unprepare,
 	.get_modes = pudding_p3_get_modes,
 	.set_refresh = pudding_p3_set_refresh,
@@ -853,13 +1087,27 @@ static int pudding_p3_bl_update_status(struct backlight_device *bl)
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	struct pudding_p3 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
+	int ret;
 
 	/* The link is down while the panel is off; enabling it sends this. */
 	if (!ctx->panel.prepared)
 		return 0;
 
+	/*
+	 * Keep the faded AOD brightness undisturbed while entering or holding
+	 * ambient mode; leaving ambient mode restores the backlight's level.
+	 */
+	mutex_lock(&ctx->lock);
+	if (!ctx->enabled || ctx->idle ||
+	    (READ_ONCE(ambient) && backlight_is_blank(bl))) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
 	/* Sent in high-speed mode, big-endian, as the vendor does. */
-	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	mutex_unlock(&ctx->lock);
+	return ret;
 }
 
 static const struct backlight_ops pudding_p3_bl_ops = {
@@ -913,6 +1161,10 @@ static int pudding_p3_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->pmic_reset_gpio),
 				     "failed to get pmic-reset-gpios\n");
 
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
+
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
@@ -960,13 +1212,32 @@ static int pudding_p3_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "failed to attach to DSI host\n");
 	}
 
+	WRITE_ONCE(pudding_p3_panel, ctx);
 	return 0;
+}
+
+static void pudding_p3_shutdown(struct mipi_dsi_device *dsi)
+{
+	struct pudding_p3 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	mutex_lock(&ctx->lock);
+	ctx->shutting_down = true;
+	if (ctx->retained) {
+		ctx->retained = false;
+		ctx->idle = false;
+		ctx->still = false;
+		pudding_p3_power_off(ctx);
+	}
+	mutex_unlock(&ctx->lock);
 }
 
 static void pudding_p3_remove(struct mipi_dsi_device *dsi)
 {
 	struct pudding_p3 *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
+
+	WRITE_ONCE(pudding_p3_panel, NULL);
+	pudding_p3_shutdown(dsi);
 
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
@@ -984,6 +1255,7 @@ MODULE_DEVICE_TABLE(of, pudding_p3_of_match);
 static struct mipi_dsi_driver pudding_p3_driver = {
 	.probe = pudding_p3_probe,
 	.remove = pudding_p3_remove,
+	.shutdown = pudding_p3_shutdown,
 	.driver = {
 		.name = "panel-xiaomi-pudding-p3",
 		.of_match_table = pudding_p3_of_match,
