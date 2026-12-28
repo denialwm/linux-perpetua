@@ -1279,7 +1279,7 @@
 		lens-ois = <&camera_tele_ois>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		pinctrl-0 = <&cam_mclk3_default>, <&cam_tele_reset_default>;
 		pinctrl-names = "default";
@@ -1367,7 +1367,7 @@
 		lens-focus = <&camera_wide_vcm>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		pinctrl-0 = <&cam_mclk5_default>, <&cam_wide_reset_default>;
 		pinctrl-names = "default";
@@ -1559,7 +1559,7 @@
 		dvdd-supply = <&vreg_l2m_1p0>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		pinctrl-0 = <&cam_mclk2_default>, <&cam_ultra_reset_default>;
 		pinctrl-names = "default";
@@ -1607,7 +1607,7 @@
 		lens-focus = <&camera_front_vcm>;
 
 		orientation = <0>;
-		rotation = <270>;
+		rotation = <90>;
 
 		pinctrl-0 = <&cam_mclk4_default>, <&cam_front_reset_default>;
 		pinctrl-names = "default";
