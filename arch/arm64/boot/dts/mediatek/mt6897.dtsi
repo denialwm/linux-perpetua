@@ -410,11 +410,24 @@
 			compatible = "mediatek,mt6897-mtu3", "mediatek,mtu3";
 			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
 			reg-names = "mac", "ippc";
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
 			interrupts = <GIC_SPI 160 IRQ_TYPE_LEVEL_HIGH 0>;
-			phys = <&u2port0 PHY_TYPE_USB2>;
-			/* The USB3 port needs the Type-C mux, which has no driver yet. */
-			mediatek,u3p-dis-msk = <1>;
+			phys = <&u2port0 PHY_TYPE_USB2>,
+			       <&u3port0 PHY_TYPE_USB3>;
 			status = "disabled";
+
+			xhci0: usb@11200000 {
+				compatible = "mediatek,mt6897-xhci",
+					     "mediatek,mtk-xhci";
+				reg = <0 0x11200000 0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH 0>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+				status = "disabled";
+			};
 		};
 
 		i2c6: i2c@11280000 {
@@ -508,15 +521,23 @@
 			status = "disabled";
 		};
 
-		xsphy: xs-phy@11e40000 {
+		xsphy: xs-phy@11e43000 {
 			compatible = "mediatek,mt6897-xsphy", "mediatek,xsphy";
+			reg = <0 0x11e43000 0 0x200>;
 			#address-cells = <1>;
 			#size-cells = <1>;
-			ranges = <0 0 0x11e40000 0x1000>;
+			ranges = <0 0 0x11e40000 0x4000>;
 			status = "disabled";
 
 			u2port0: usb-phy@0 {
 				reg = <0 0x400>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+
+			u3port0: usb-phy@3400 {
+				reg = <0x3400 0x500>;
 				clocks = <&clk26m>;
 				clock-names = "ref";
 				#phy-cells = <1>;

@@ -302,6 +302,14 @@
 					#address-cells = <1>;
 					#size-cells = <0>;
 
+					port@0 {
+						reg = <0>;
+
+						usb_c_hs: endpoint {
+							remote-endpoint = <&ssusb_role_sw>;
+						};
+					};
+
 					port@1 {
 						reg = <1>;
 
@@ -710,9 +718,21 @@
 };
 
 &ssusb {
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
+	dr_mode = "otg";
+	maximum-speed = "super-speed";
 	mediatek,force-vbus;
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	status = "okay";
+
+	port {
+		ssusb_role_sw: endpoint {
+			remote-endpoint = <&usb_c_hs>;
+		};
+	};
+};
+
+&xhci0 {
 	status = "okay";
 };
 
