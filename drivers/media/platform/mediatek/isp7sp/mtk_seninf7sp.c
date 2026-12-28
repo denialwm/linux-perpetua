@@ -16,6 +16,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <media/v4l2-common.h>
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-mediabus.h>
 
@@ -356,7 +357,8 @@ static void seninf_phya_init_one(void __iomem *base)
 	seninf_rmw(base, CDPHY_RX_ANA_8, RG_CSI0_RESERVE_MASK, 0x0400);
 }
 
-static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes)
+static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes,
+				   u64 data_rate)
 {
 	struct mtk_seninf_core *core = port->core;
 	void __iomem *phy_a = core->ana_rx + CSI_PHYA_OFF(port->port_id);
@@ -365,7 +367,7 @@ static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes)
 	void __iomem *mac_top = core->ana_rx + CSI_MAC_TOP_OFF(port->port_id);
 	void __iomem *mac_csi = core->ana_rx + CSI_MAC_CSI_OFF(port->port_id);
 	void __iomem *ctrl = core->base + SENINF_CTRL_OFF(port->seninf_idx);
-	u32 settle_dt, hs_trail, lane_en, lane_sel, val;
+	u32 settle_dt, settle_ck, hs_trail, lane_en, lane_sel, val;
 	unsigned int i;
 
 	/* 1. Analog PHY init (4D1C uses both phyA and phyB) */
@@ -377,6 +379,7 @@ static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes)
 		    port->settle_delay_dt :
 		    seninf_settle_formula(MTK_DPHY_SETTLE_DEF_NS,
 					  MTK_SENINF_DEFAULT_CK_HZ);
+	settle_ck = port->settle_delay_ck;
 	hs_trail = port->hs_trail_param;
 
 	for (i = 0; i < 4; i++) {
@@ -392,12 +395,14 @@ static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes)
 			   RG_LD_HS_TRAIL_EN, val);
 	}
 
+	val = ((settle_ck << RG_LC_HS_SETTLE_SHIFT) & RG_LC_HS_SETTLE_MASK) |
+	      RG_LC_HS_PREPARE_EN;
 	seninf_rmw(dphy, DPHY_RX_CLOCK_LANE0_HS_PARAM,
 		   RG_LC_HS_PREPARE_MASK | RG_LC_HS_SETTLE_MASK |
-		   RG_LC_HS_PREPARE_EN, RG_LC_HS_PREPARE_EN);
+		   RG_LC_HS_PREPARE_EN, val);
 	seninf_rmw(dphy, DPHY_RX_CLOCK_LANE1_HS_PARAM,
 		   RG_LC_HS_PREPARE_MASK | RG_LC_HS_SETTLE_MASK |
-		   RG_LC_HS_PREPARE_EN, RG_LC_HS_PREPARE_EN);
+		   RG_LC_HS_PREPARE_EN, val);
 
 	seninf_rmw(dphy, DPHY_RX_DESKEW_CTRL, RG_DPHY_RX_DESKEW_EN,
 		   RG_DPHY_RX_DESKEW_EN);
@@ -442,25 +447,54 @@ static void seninf_hw_set_csi_dphy(struct mtk_seninf_port *port, u32 lanes)
 		   RG_SENINF_CSI2_EN);
 	seninf_rmw(ctrl, SENINF_CTRL, SENINF_EN, SENINF_EN);
 
-	/* 6. PHY analog D-PHY clock/EQ mode + power on */
+	/* 6. PHY v3.0 analog AFIFO, D-PHY clock/HS mode, rate-tiered EQ */
+	seninf_rmw(phy_a, CDPHY_RX_ANA_SETTING_1,
+		   RG_AFIFO_DUMMY_VALID_EN | RG_CSI0_ASYNC_OPTION_MASK |
+		   RG_AFIFO_DUMMY_VALID_PREPARE_NUM_MASK |
+		   RG_AFIFO_DUMMY_VALID_NUM_MASK |
+		   AFIFO_DUMMY_VALID_GAP_NUM_MASK,
+		   RG_AFIFO_DUMMY_VALID_EN |
+		   (((data_rate < 4000000000ULL) ? 0x4U : 0x0U) <<
+		    RG_CSI0_ASYNC_OPTION_SHIFT) |
+		   (0x4U << RG_AFIFO_DUMMY_VALID_PREPARE_NUM_SHIFT) |
+		   (((lanes > 1) ? 0x3U : 0x5U) <<
+		    RG_AFIFO_DUMMY_VALID_NUM_SHIFT) |
+		   (0x4U << AFIFO_DUMMY_VALID_GAP_NUM_SHIFT));
+	seninf_rmw(phy_a, CDPHY_RX_ANA_SETTING_0,
+		   CSR_ASYNC_FIFO_GATING_SEL_MASK,
+		   0x2U << CSR_ASYNC_FIFO_GATING_SEL_SHIFT);
+
 	seninf_rmw(phy_a, CDPHY_RX_ANA_0,
 		   RG_CSI0_CPHY_EN | RG_CSI0_DPHY_L0_CKMODE_EN |
 		   RG_CSI0_DPHY_L1_CKMODE_EN | RG_CSI0_DPHY_L2_CKMODE_EN |
 		   RG_CSI0_DPHY_L0_CKSEL | RG_CSI0_DPHY_L1_CKSEL |
-		   RG_CSI0_DPHY_L2_CKSEL,
+		   RG_CSI0_DPHY_L2_CKSEL | RG_CSI0_CPHY_T0_HSMODE_EN |
+		   RG_CSI0_CPHY_T1_HSMODE_EN,
 		   RG_CSI0_DPHY_L0_CKSEL | RG_CSI0_DPHY_L1_CKSEL |
-		   RG_CSI0_DPHY_L2_CKSEL | RG_CSI0_DPHY_L2_CKMODE_EN);
+		   RG_CSI0_DPHY_L2_CKSEL | RG_CSI0_DPHY_L2_CKMODE_EN |
+		   RG_CSI0_CPHY_T0_HSMODE_EN | RG_CSI0_CPHY_T1_HSMODE_EN);
 	seninf_rmw(phy_b, CDPHY_RX_ANA_0,
 		   RG_CSI0_CPHY_EN | RG_CSI0_DPHY_L0_CKMODE_EN |
 		   RG_CSI0_DPHY_L1_CKMODE_EN | RG_CSI0_DPHY_L2_CKMODE_EN |
 		   RG_CSI0_DPHY_L0_CKSEL | RG_CSI0_DPHY_L1_CKSEL |
-		   RG_CSI0_DPHY_L2_CKSEL,
+		   RG_CSI0_DPHY_L2_CKSEL | RG_CSI0_CPHY_T0_HSMODE_EN |
+		   RG_CSI0_CPHY_T1_HSMODE_EN,
 		   RG_CSI0_DPHY_L0_CKSEL | RG_CSI0_DPHY_L1_CKSEL |
-		   RG_CSI0_DPHY_L2_CKSEL);
+		   RG_CSI0_DPHY_L2_CKSEL |
+		   RG_CSI0_CPHY_T0_HSMODE_EN | RG_CSI0_CPHY_T1_HSMODE_EN);
 
-	val = (0x3U << RG_CSI0_EQ_BW_SHIFT) | (0x1U << RG_CSI0_EQ_IS_SHIFT) |
-	      RG_CSI0_EQ_LATCH_EN | RG_CSI0_EQ_DG0_EN | RG_CSI0_EQ_DG1_EN |
-	      (0x1U << RG_CSI0_EQ_SR0_SHIFT);
+	if (data_rate < 2500000000ULL) {
+		val = (0x1U << RG_CSI0_EQ_IS_SHIFT) | RG_CSI0_EQ_LATCH_EN;
+	} else if (data_rate < 4500000000ULL) {
+		val = (0x1U << RG_CSI0_EQ_BW_SHIFT) |
+		      (0x1U << RG_CSI0_EQ_IS_SHIFT) |
+		      RG_CSI0_EQ_DG0_EN | RG_CSI0_EQ_LATCH_EN;
+	} else {
+		val = (0x3U << RG_CSI0_EQ_BW_SHIFT) |
+		      (0x1U << RG_CSI0_EQ_IS_SHIFT) |
+		      RG_CSI0_EQ_DG0_EN | RG_CSI0_EQ_LATCH_EN |
+		      (0x1U << RG_CSI0_EQ_SR0_SHIFT);
+	}
 	seninf_rmw(phy_a, CDPHY_RX_ANA_5,
 		   RG_CSI0_EQ_BW_MASK | RG_CSI0_EQ_IS_MASK |
 		   RG_CSI0_EQ_DG0_EN | RG_CSI0_EQ_DG1_EN | RG_CSI0_EQ_LATCH_EN |
@@ -677,6 +711,24 @@ static u32 seninf_get_lanes(struct mtk_seninf_port *port,
 	return port->num_data_lanes ? port->num_data_lanes : 4;
 }
 
+static u64 seninf_get_data_rate(struct mtk_seninf_port *port, u32 lanes)
+{
+	struct media_pad *remote;
+	s64 link_freq;
+
+	remote = media_pad_remote_pad_first(&port->pads[MTK_SENINF_PAD_SINK]);
+	if (!remote)
+		return 0;
+
+	link_freq = v4l2_get_link_freq(remote,
+				       mtk_isp7sp_mbus_to_bpp(port->fmt.code),
+				       2 * max_t(u32, lanes, 1));
+	if (link_freq <= 0)
+		return 0;
+
+	return (u64)link_freq * 2ULL;
+}
+
 static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct mtk_seninf_port *port = sd_to_port(sd);
@@ -715,15 +767,16 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 			seninf_hw_start_test_model(port, pixel_mode, dt);
 		} else {
 			u32 lanes = seninf_get_lanes(port, sensor_sd);
+			u64 data_rate = seninf_get_data_rate(port, lanes);
 
 			dev_info(port->core->dev,
-				 "port %u: starting CSI2 %u-lane %ux%u dt=0x%02x -> cammux %u (sensor %s)\n",
+				 "port %u: starting CSI2 %u-lane %ux%u dt=0x%02x rate=%llu bps -> cammux %u (sensor %s)\n",
 				 port->port_id, lanes, port->fmt.width,
-				 port->fmt.height, dt, port->cammux_id,
-				 sensor_sd->name);
+				 port->fmt.height, dt, data_rate,
+				 port->cammux_id, sensor_sd->name);
 			seninf_hw_reset(port);
 			seninf_hw_set_vc(port, 0, dt);
-			seninf_hw_set_csi_dphy(port, lanes);
+			seninf_hw_set_csi_dphy(port, lanes, data_rate);
 			seninf_hw_route_mux(port, SENINF_MUX_SRC_MIPI_SENSOR,
 					    pixel_mode, 0, dt);
 
@@ -1235,6 +1288,7 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 
 	for (i = 0; i < core->num_ports; i++) {
 		struct mtk_seninf_port *p = &core->ports[i];
+		void __iomem *dphy = core->ana_rx + CSI_DPHY_OFF(p->port_id);
 		void __iomem *mac_csi = core->ana_rx +
 					CSI_MAC_CSI_OFF(p->port_id);
 		void __iomem *pcsr = core->base +
@@ -1242,7 +1296,7 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 		void __iomem *mux = core->base + SENINF_MUX_OFF(p->mux_idx);
 
 		len += sysfs_emit_at(buf, len,
-				     "port%u: stream=%d tp=%u sensor=%s pkt=0x%08x ln_frm=0x%08x csi_irq=0x%08x mux=0x%08x pcsr=0x%08x/0x%08x\n",
+				     "port%u: stream=%d tp=%u sensor=%s pkt=0x%08x ln_frm=0x%08x csi_irq=0x%08x dphy=0x%04x/0x%08x/0x%04x mux=0x%08x pcsr=0x%08x/0x%08x\n",
 				     p->port_id, p->streaming, p->test_pattern,
 				     p->sensor_sd ? p->sensor_sd->name : "none",
 				     readl_relaxed(mac_csi +
@@ -1251,6 +1305,9 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 						   CSIRX_MAC_CSI2_LINE_FRAME_NUM),
 				     readl_relaxed(mac_csi +
 						   CSIRX_MAC_CSI2_IRQ_STATUS),
+				     readl_relaxed(dphy + DPHY_RX_CLOCK_LANE_FSM),
+				     readl_relaxed(dphy + DPHY_RX_DATA_LANE_FSM_0),
+				     readl_relaxed(dphy + DPHY_RX_DATA_LANE_FSM_1),
 				     readl_relaxed(mux + SENINF_MUX_CTRL_0),
 				     readl_relaxed(pcsr +
 						   SENINF_CAM_MUX_PCSR_CTRL),
@@ -1446,6 +1503,8 @@ static int seninf_core_probe(struct platform_device *pdev)
 
 		of_property_read_u32(child, "mediatek,dphy-settle-delay-dt",
 				     &port->settle_delay_dt);
+		of_property_read_u32(child, "mediatek,dphy-clk-settle-delay",
+				     &port->settle_delay_ck);
 		of_property_read_u32(child, "mediatek,hs-trail-parameter",
 				     &port->hs_trail_param);
 

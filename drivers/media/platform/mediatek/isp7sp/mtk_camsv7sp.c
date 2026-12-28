@@ -25,44 +25,11 @@
 #include "mtk_camsv7sp_regs.h"
 
 /*
- * Unpacked 10-bit Bayer modes are offered as V4L2_PIX_FMT_S*14 (matching
- * MediaTek ISP 6s / braun conventions) as well as V4L2_PIX_FMT_S*10 and packed
- * S*10P for direct v4l2-ctl testing.
+ * Unpacked 10-bit Bayer modes (16-bit LE, bits 9..0) default to V4L2_PIX_FMT_S*10;
+ * V4L2_PIX_FMT_S*14 (ISP 6s / braun alias) and packed S*10P are also offered.
  */
 static const struct mtk_camsv_fmt_info camsv_formats[] = {
 	{
-		.fourcc = V4L2_PIX_FMT_SGRBG14,
-		.mbus_code = MEDIA_BUS_FMT_SGRBG10_1X10,
-		.hw_fmt = SV_TG_FMT_RAW10,
-		.hw_swap = SV_TG_SW_UYVY,
-		.csi_dt = 0x2b,
-		.bpp = 16,
-		.unpack = true,
-	}, {
-		.fourcc = V4L2_PIX_FMT_SBGGR14,
-		.mbus_code = MEDIA_BUS_FMT_SBGGR10_1X10,
-		.hw_fmt = SV_TG_FMT_RAW10,
-		.hw_swap = SV_TG_SW_UYVY,
-		.csi_dt = 0x2b,
-		.bpp = 16,
-		.unpack = true,
-	}, {
-		.fourcc = V4L2_PIX_FMT_SGBRG14,
-		.mbus_code = MEDIA_BUS_FMT_SGBRG10_1X10,
-		.hw_fmt = SV_TG_FMT_RAW10,
-		.hw_swap = SV_TG_SW_UYVY,
-		.csi_dt = 0x2b,
-		.bpp = 16,
-		.unpack = true,
-	}, {
-		.fourcc = V4L2_PIX_FMT_SRGGB14,
-		.mbus_code = MEDIA_BUS_FMT_SRGGB10_1X10,
-		.hw_fmt = SV_TG_FMT_RAW10,
-		.hw_swap = SV_TG_SW_UYVY,
-		.csi_dt = 0x2b,
-		.bpp = 16,
-		.unpack = true,
-	}, {
 		.fourcc = V4L2_PIX_FMT_SGRBG10,
 		.mbus_code = MEDIA_BUS_FMT_SGRBG10_1X10,
 		.hw_fmt = SV_TG_FMT_RAW10,
@@ -88,6 +55,38 @@ static const struct mtk_camsv_fmt_info camsv_formats[] = {
 		.unpack = true,
 	}, {
 		.fourcc = V4L2_PIX_FMT_SRGGB10,
+		.mbus_code = MEDIA_BUS_FMT_SRGGB10_1X10,
+		.hw_fmt = SV_TG_FMT_RAW10,
+		.hw_swap = SV_TG_SW_UYVY,
+		.csi_dt = 0x2b,
+		.bpp = 16,
+		.unpack = true,
+	}, {
+		.fourcc = V4L2_PIX_FMT_SGRBG14,
+		.mbus_code = MEDIA_BUS_FMT_SGRBG10_1X10,
+		.hw_fmt = SV_TG_FMT_RAW10,
+		.hw_swap = SV_TG_SW_UYVY,
+		.csi_dt = 0x2b,
+		.bpp = 16,
+		.unpack = true,
+	}, {
+		.fourcc = V4L2_PIX_FMT_SBGGR14,
+		.mbus_code = MEDIA_BUS_FMT_SBGGR10_1X10,
+		.hw_fmt = SV_TG_FMT_RAW10,
+		.hw_swap = SV_TG_SW_UYVY,
+		.csi_dt = 0x2b,
+		.bpp = 16,
+		.unpack = true,
+	}, {
+		.fourcc = V4L2_PIX_FMT_SGBRG14,
+		.mbus_code = MEDIA_BUS_FMT_SGBRG10_1X10,
+		.hw_fmt = SV_TG_FMT_RAW10,
+		.hw_swap = SV_TG_SW_UYVY,
+		.csi_dt = 0x2b,
+		.bpp = 16,
+		.unpack = true,
+	}, {
+		.fourcc = V4L2_PIX_FMT_SRGGB14,
 		.mbus_code = MEDIA_BUS_FMT_SRGGB10_1X10,
 		.hw_fmt = SV_TG_FMT_RAW10,
 		.hw_swap = SV_TG_SW_UYVY,
@@ -580,17 +579,26 @@ static void camsv_hw_disable(struct mtk_camsv_dev *camsv)
  * IRQ Handlers
  */
 
-static void camsv_queue_next_locked(struct mtk_camsv_dev *camsv)
+static void camsv_stage_next_locked(struct mtk_camsv_dev *camsv)
 {
 	struct mtk_camsv_buf *next;
 
-	if (camsv->buf_next || list_empty(&camsv->buf_list))
+	if (camsv->buf_staged || list_empty(&camsv->buf_list))
 		return;
 
 	next = list_first_entry(&camsv->buf_list, struct mtk_camsv_buf, list);
 	list_del_init(&next->list);
-	camsv->buf_next = next;
-	camsv_hw_enque_buf(camsv, next, camsv->sequence + 1);
+	camsv->buf_staged = next;
+	camsv_hw_enque_buf(camsv, next, camsv->enque_seq++);
+}
+
+static void camsv_complete_buf_locked(struct mtk_camsv_dev *camsv,
+				      struct mtk_camsv_buf *buf)
+{
+	buf->vb.vb2_buf.timestamp = ktime_get_ns();
+	buf->vb.sequence = camsv->sequence++;
+	buf->vb.field = V4L2_FIELD_NONE;
+	vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 }
 
 static irqreturn_t camsv_irq_done(int irq, void *data)
@@ -607,17 +615,18 @@ static irqreturn_t camsv_irq_done(int irq, void *data)
 
 	spin_lock_irqsave(&camsv->irq_lock, flags);
 	camsv->done_count++;
-	if (camsv->buf_curr) {
-		done_buf = camsv->buf_curr;
-		camsv->buf_curr = camsv->buf_next;
-		camsv->buf_next = NULL;
-
-		done_buf->vb.vb2_buf.timestamp = ktime_get_ns();
-		done_buf->vb.sequence = camsv->sequence++;
-		done_buf->vb.field = V4L2_FIELD_NONE;
-		vb2_buffer_done(&done_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+	if (camsv->buf_completing) {
+		done_buf = camsv->buf_completing;
+		camsv->buf_completing = NULL;
+	} else if (camsv->buf_active) {
+		done_buf = camsv->buf_active;
+		camsv->buf_active = NULL;
 	}
-	camsv_queue_next_locked(camsv);
+	if (done_buf)
+		camsv_complete_buf_locked(camsv, done_buf);
+	/* Only fill the outer slot if nothing is already staged for next SOF */
+	if (!camsv->buf_staged)
+		camsv_stage_next_locked(camsv);
 	spin_unlock_irqrestore(&camsv->irq_lock, flags);
 
 	return IRQ_HANDLED;
@@ -636,13 +645,24 @@ static irqreturn_t camsv_irq_sof(int irq, void *data)
 
 	spin_lock_irqsave(&camsv->irq_lock, flags);
 	camsv->sof_count++;
-	if (!camsv->buf_curr && !list_empty(&camsv->buf_list)) {
-		camsv->buf_curr = list_first_entry(&camsv->buf_list,
-						   struct mtk_camsv_buf, list);
-		list_del_init(&camsv->buf_curr->list);
-		camsv_hw_enque_buf(camsv, camsv->buf_curr, camsv->sequence);
+	/*
+	 * Hardware just latched the outer WDMA address (buf_staged) into inner
+	 * for the frame starting now. Promote buf_staged -> buf_active and
+	 * stage the following buffer into outer while DB=1 protects inner.
+	 */
+	if (camsv->buf_completing) {
+		camsv_complete_buf_locked(camsv, camsv->buf_completing);
+		camsv->buf_completing = NULL;
 	}
-	camsv_queue_next_locked(camsv);
+	if (camsv->buf_active) {
+		camsv->buf_completing = camsv->buf_active;
+		camsv->buf_active = NULL;
+	}
+	if (camsv->buf_staged) {
+		camsv->buf_active = camsv->buf_staged;
+		camsv->buf_staged = NULL;
+	}
+	camsv_stage_next_locked(camsv);
 	spin_unlock_irqrestore(&camsv->irq_lock, flags);
 
 	return IRQ_HANDLED;
@@ -684,13 +704,17 @@ static void camsv_return_all_buffers(struct mtk_camsv_dev *camsv,
 	unsigned long flags;
 
 	spin_lock_irqsave(&camsv->irq_lock, flags);
-	if (camsv->buf_curr) {
-		vb2_buffer_done(&camsv->buf_curr->vb.vb2_buf, state);
-		camsv->buf_curr = NULL;
+	if (camsv->buf_completing) {
+		vb2_buffer_done(&camsv->buf_completing->vb.vb2_buf, state);
+		camsv->buf_completing = NULL;
 	}
-	if (camsv->buf_next) {
-		vb2_buffer_done(&camsv->buf_next->vb.vb2_buf, state);
-		camsv->buf_next = NULL;
+	if (camsv->buf_active) {
+		vb2_buffer_done(&camsv->buf_active->vb.vb2_buf, state);
+		camsv->buf_active = NULL;
+	}
+	if (camsv->buf_staged) {
+		vb2_buffer_done(&camsv->buf_staged->vb.vb2_buf, state);
+		camsv->buf_staged = NULL;
 	}
 	list_for_each_entry_safe(buf, tmp, &camsv->buf_list, list) {
 		list_del_init(&buf->list);
@@ -742,7 +766,7 @@ static void camsv_vb2_buf_queue(struct vb2_buffer *vb)
 	spin_lock_irqsave(&camsv->irq_lock, flags);
 	list_add_tail(&buf->list, &camsv->buf_list);
 	if (camsv->streaming)
-		camsv_queue_next_locked(camsv);
+		camsv_stage_next_locked(camsv);
 	spin_unlock_irqrestore(&camsv->irq_lock, flags);
 }
 
@@ -816,19 +840,20 @@ static int camsv_vb2_start_streaming(struct vb2_queue *vq, unsigned int count)
 
 	spin_lock_irqsave(&camsv->irq_lock, flags);
 	camsv->sequence = 0;
+	camsv->enque_seq = 0;
 	camsv->sof_count = 0;
 	camsv->done_count = 0;
 	camsv->err_count = 0;
-	camsv->buf_curr = NULL;
-	camsv->buf_next = NULL;
-	if (!list_empty(&camsv->buf_list)) {
-		camsv->buf_curr = list_first_entry(&camsv->buf_list,
-						   struct mtk_camsv_buf, list);
-		list_del_init(&camsv->buf_curr->list);
-		buf0_daddr = camsv->buf_curr->daddr;
-		camsv_hw_enque_buf(camsv, camsv->buf_curr, 0);
-	}
-	camsv_queue_next_locked(camsv);
+	camsv->buf_active = NULL;
+	camsv->buf_staged = NULL;
+	camsv->buf_completing = NULL;
+	/*
+	 * Stage exactly one initial buffer while DB=0 so camsv_hw_enable()
+	 * latches buf0 for the first frame without overwriting it with buf1.
+	 */
+	camsv_stage_next_locked(camsv);
+	if (camsv->buf_staged)
+		buf0_daddr = camsv->buf_staged->daddr;
 	camsv->streaming = true;
 	spin_unlock_irqrestore(&camsv->irq_lock, flags);
 

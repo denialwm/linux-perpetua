@@ -89,7 +89,11 @@
 
 #define CAMSVCENTRAL_FORMAT_TAG1		0x0554
 #define CAMSVCENTRAL_FMT_MASK			GENMASK(3, 0)
-#define CAMSVCENTRAL_UNPACK_MODE		BIT(4)
+/*
+ * ISP 7sp (MT6897) moves TAG1 unpack mode from bit 4 (ISP 7s) to bit 6:
+ * 0x01 outputs packed RAW10, 0x41 outputs 16-bit LE unpacked RAW10 (bits 9..0).
+ */
+#define CAMSVCENTRAL_UNPACK_MODE		BIT(6)
 #define CAMSVCENTRAL_DATA_SWAP_SHIFT		14
 #define CAMSVCENTRAL_DATA_SWAP_MASK		GENMASK(15, 14)
 #define CAMSVCENTRAL_UFE_EN			BIT(26)

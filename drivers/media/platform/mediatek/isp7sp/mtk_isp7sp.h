@@ -65,7 +65,8 @@ struct mtk_seninf_port {
 	u32 seninf_idx;		/* 0 = SENINF_1, 2 = SENINF_3 */
 	u32 mux_idx;		/* 0 = SENINF_MUX1, 2 = SENINF_MUX3 */
 	u32 cammux_id;		/* target CAMSV cammux (0 for camsv1, 8 for camsv2) */
-	u32 settle_delay_dt;	/* DT override in clock cycles, 0 = auto formula */
+	u32 settle_delay_dt;	/* DT data-lane settle override in clock cycles, 0 = auto */
+	u32 settle_delay_ck;	/* DT clock-lane settle override in clock cycles, 0 = auto */
 	u32 hs_trail_param;	/* DT hs-trail override, 0 = default */
 
 	struct mtk_camsv_dev *camsv;
@@ -157,12 +158,14 @@ struct mtk_camsv_dev {
 	struct mutex op_lock;
 	spinlock_t irq_lock;
 	struct list_head buf_list;
-	struct mtk_camsv_buf *buf_curr;
-	struct mtk_camsv_buf *buf_next;
+	struct mtk_camsv_buf *buf_active;
+	struct mtk_camsv_buf *buf_staged;
+	struct mtk_camsv_buf *buf_completing;
 	struct media_pipeline pipe;
 	struct v4l2_subdev *seninf_sd;
 
 	u32 sequence;
+	u32 enque_seq;
 	u32 sof_count;
 	u32 done_count;
 	u32 err_count;
