@@ -63,6 +63,14 @@ properties:
       A phandle to an OPP node describing required MMCX performance point.
     maxItems: 1
 
+  qcom,allow-mdss-gdsc-collapse:
+    type: boolean
+    description:
+      Allow software to control and collapse MDSS GDSCs (using HW_CTRL_TRIGGER
+      to clear any bootloader-left HW_CONTROL_MASK) instead of leaving them
+      under HW_CTRL_SKIP_DIS on platforms whose bootloader does not hand off
+      an active video stream.
+
 required:
   - compatible
   - clocks
