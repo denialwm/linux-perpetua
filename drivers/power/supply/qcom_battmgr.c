@@ -5105,7 +5105,11 @@ static void qcom_battmgr_oplus_check_floor(struct qcom_battmgr *battmgr, bool on
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET, BATT_VOLT_NOW, 0);
-	uv = battmgr->status.voltage_now;
+	if (battmgr->oplus.series_cells > 1)
+		uv = battmgr->oplus.gauge_valid ?
+		     battmgr->oplus.gauge[OPLUS_GAUGE_CELL_MIN_MV] * 1000 : 0;
+	else
+		uv = battmgr->status.voltage_now;
 	mutex_unlock(&battmgr->lock);
 	if (ret)
 		return;
@@ -5192,7 +5196,7 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 		power_supply_changed(battmgr->bat_psy);
 
 	/* The floor is the SM8750 stock charger's. */
-	if (!battmgr->read_only && battmgr->variant == OPLUS_BATTMGR_SM8750)
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
 		qcom_battmgr_oplus_check_floor(battmgr, online);
 
 	/* A Kaanapali boost follows a source that comes and a sink that goes. */
