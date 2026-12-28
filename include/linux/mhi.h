@@ -201,10 +201,12 @@ enum mhi_ch_ee_mask {
  * enum mhi_er_data_type - Event ring data types
  * @MHI_ER_DATA: Only client data over this ring
  * @MHI_ER_CTRL: MHI control data and client data
+ * @MHI_ER_BW_SCALE: Dedicated link bandwidth requests
  */
 enum mhi_er_data_type {
 	MHI_ER_DATA,
 	MHI_ER_CTRL,
+	MHI_ER_BW_SCALE,
 };
 
 /**
@@ -259,6 +261,7 @@ struct mhi_channel_config {
  * @irq: IRQ associated with this ring
  * @channel: Dedicated channel number. U32_MAX indicates a non-dedicated ring
  * @priority: Priority of this ring. Use 1 for now
+ * @doorbell: Response channel doorbell for MHI_ER_BW_SCALE
  * @mode: Doorbell mode
  * @data_type: Type of data this ring will process
  * @hardware_event: This ring is associated with hardware channels
@@ -271,6 +274,7 @@ struct mhi_event_config {
 	u32 irq;
 	u32 channel;
 	u32 priority;
+	u32 doorbell;
 	enum mhi_db_brst_mode mode;
 	enum mhi_er_data_type data_type;
 	bool hardware_event;
@@ -302,6 +306,22 @@ struct mhi_controller_config {
 	struct mhi_event_config *event_cfg;
 	bool use_bounce_buf;
 	bool m2_no_db;
+};
+
+/* Core-private state for the single optional BW_SCALE event ring. */
+struct mhi_bw_state {
+	struct mhi_event *event;
+	struct delayed_work work;
+	struct mutex mutex; /* serialize quiesce and resume */
+	spinlock_t lock; /* protects the fields below and work submission */
+	void __iomem *db;
+	u64 epoch;
+	u64 work_epoch;
+	u8 retries;
+	bool allow_scale;
+	u32 response;
+	bool pending;
+	bool paused;
 };
 
 /**
@@ -381,6 +401,8 @@ struct mhi_controller_config {
  * @no_m3: Device doesn't support M3 state
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
+ * @bw_scale: Sleepable link change; 0 success, -EINVAL invalid, else NACK
+ * @bw: Private bandwidth scaling state
  *
  * Fields marked as (required) need to be populated by the controller driver
  * before calling mhi_register_controller(). For the fields marked as (optional)
@@ -467,6 +489,8 @@ struct mhi_controller {
 	bool no_m3;
 	unsigned long irq_flags;
 	u32 mru;
+	int (*bw_scale)(struct mhi_controller *mhi_cntrl, u8 speed, u8 width);
+	struct mhi_bw_state bw;
 };
 
 /**
@@ -747,6 +771,15 @@ enum mhi_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl);
  * @mhi_cntrl: MHI controller
  */
 void mhi_soc_reset(struct mhi_controller *mhi_cntrl);
+
+/* Advertised in READY; requests stay queued until resume. */
+bool mhi_bw_ready(struct mhi_controller *mhi_cntrl);
+/* Sleepable; do not hold locks needed by bw_scale(). Starts paused. */
+void mhi_bw_quiesce(struct mhi_controller *mhi_cntrl);
+/* Drain with negative replies if the host cannot switch speeds. */
+bool mhi_bw_resume(struct mhi_controller *mhi_cntrl, bool allow_scale);
+/* Discard this generation and drain; only READY can prepare another. */
+void mhi_bw_stop(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_device_get_sync - Disable device low power mode. Synchronously

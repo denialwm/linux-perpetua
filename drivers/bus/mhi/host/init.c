@@ -12,6 +12,7 @@
 #include <linux/idr.h>
 #include <linux/interrupt.h>
 #include <linux/list.h>
+#include <linux/log2.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -121,6 +122,7 @@ static ssize_t soc_reset_store(struct device *dev,
 	struct mhi_device *mhi_dev = to_mhi_device(dev);
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
 
+	mhi_bw_stop(mhi_cntrl);
 	mhi_soc_reset(mhi_cntrl);
 	return count;
 }
@@ -465,9 +467,114 @@ error_alloc_chan_ctxt:
 	return ret;
 }
 
-int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
+/* Return the offset of the configuration word, not the CAP header. */
+static u32 mhi_bw_cfg_offset(struct mhi_controller *mhi_cntrl, u32 chdb, u32 erdb)
 {
-	u32 val;
+	void __iomem *base = mhi_cntrl->regs;
+	size_t len = mhi_cntrl->reg_len;
+	u32 off, header, limit, region, first;
+	int i;
+
+	if (len < DEBUGOFF + sizeof(u32) ||
+	    mhi_read_reg(mhi_cntrl, base, MHIREGLEN, &limit) ||
+	    limit <= MHI_SOC_RESET_REQ_OFFSET || limit == U32_MAX ||
+	    mhi_read_reg(mhi_cntrl, base, MISCOFF, &first) || !first)
+		return 0;
+
+	len = min_t(size_t, len, BIT(12));
+	if (first < limit) {
+		/* Inline capabilities must precede all other blocks. */
+		len = min_t(size_t, len, limit);
+		len = min_t(size_t, len, min(chdb, erdb));
+	} else {
+		/*
+		 * MHIREGLEN covers the base registers, not a separate MISC
+		 * block. Only accept the ordered layout with both doorbell
+		 * arrays before MISC and a DEBUG block bounding it above.
+		 */
+		if (limit > chdb || (u64)chdb + 8 * (MHI_DEV_WAKE_DB + 1) > erdb ||
+		    (u64)erdb + 8ULL * mhi_cntrl->total_ev_rings > first)
+			return 0;
+	}
+
+	for (i = BHIOFF; i <= DEBUGOFF; i += sizeof(u32)) {
+		if (mhi_read_reg(mhi_cntrl, base, i, &region))
+			return 0;
+		if (first >= limit) {
+			if (i != DEBUGOFF) {
+				if (region && (region < limit || region >= chdb))
+					return 0;
+				continue;
+			}
+			if (region <= first || region > mhi_cntrl->reg_len)
+				return 0;
+		}
+		if (region)
+			len = min_t(size_t, len, region);
+	}
+
+	off = first;
+	/* A 12-bit next pointer addresses at most 1024 aligned headers. */
+	for (i = 0; off && i < len / sizeof(u32); i++) {
+		if (off < first || off <= MHI_SOC_RESET_REQ_OFFSET ||
+		    !IS_ALIGNED(off, sizeof(u32)) ||
+		    (u64)off + sizeof(u32) > len ||
+		    mhi_read_reg(mhi_cntrl, base, off, &header))
+			return 0;
+
+		if (FIELD_GET(MHI_CAP_ID, header) == MHI_CAP_BW_SCALE) {
+			if (off + 2 * sizeof(u32) > len)
+				return 0;
+			return off + sizeof(u32);
+		}
+		off = FIELD_GET(MHI_CAP_NEXT, header);
+	}
+
+	return 0;
+}
+
+static void mhi_bw_configure(struct mhi_controller *mhi_cntrl, u32 chdb, u32 erdb,
+			     u64 epoch)
+{
+	struct mhi_bw_state *bw = &mhi_cntrl->bw;
+	unsigned long flags;
+	u32 cfg, val, readback;
+
+	if (!bw->event || !mhi_cntrl->bw_scale)
+		return;
+
+	if (!IS_ALIGNED(chdb, 8) || !IS_ALIGNED(erdb, 8) ||
+	    (u64)chdb + 8 * (MHI_DEV_WAKE_DB + 1) > mhi_cntrl->reg_len ||
+	    ((u64)chdb + 8 * (MHI_DEV_WAKE_DB + 1) > erdb &&
+	     (u64)erdb + 8ULL * mhi_cntrl->total_ev_rings > chdb))
+		return;
+
+	cfg = mhi_bw_cfg_offset(mhi_cntrl, chdb, erdb);
+	if (!cfg)
+		return;
+
+	/* Advertise before M0, independently of host link readiness. */
+	val = MHI_BW_CFG_ENABLE | FIELD_PREP(MHI_BW_CFG_DB, MHI_BW_DB) |
+	      FIELD_PREP(MHI_BW_CFG_ER, bw->event->er_index);
+	spin_lock_irqsave(&bw->lock, flags);
+	if (bw->epoch == epoch) {
+		mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, cfg, val);
+		if (mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, cfg, &readback) ||
+		    readback != val) {
+			mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, cfg,
+				      val & ~MHI_BW_CFG_ENABLE);
+			goto out;
+		}
+		bw->db = mhi_cntrl->regs + chdb + 8 * MHI_BW_DB;
+		bw->paused = true;
+	}
+out:
+	spin_unlock_irqrestore(&bw->lock, flags);
+}
+
+int mhi_init_mmio(struct mhi_controller *mhi_cntrl, u64 bw_epoch)
+{
+	u32 val, chdb, erdb;
 	int i, ret;
 	struct mhi_chan *mhi_chan;
 	struct mhi_event *mhi_event;
@@ -543,9 +650,9 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 	if (ret)
 		return ret;
 
-	if (val >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB)) {
-		dev_err(dev, "CHDB offset: 0x%x is out of range: 0x%zx\n",
-			val, mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB));
+	chdb = val;
+	if (!IS_ALIGNED(chdb, 8) || (u64)chdb + 8 * (MHI_DEV_WAKE_DB + 1) > mhi_cntrl->reg_len) {
+		dev_err(dev, "Invalid CHDB offset: 0x%x\n", chdb);
 		return -ERANGE;
 	}
 
@@ -565,12 +672,13 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 		return -EIO;
 	}
 
-	if (val >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings)) {
-		dev_err(dev, "ERDB offset: 0x%x is out of range: 0x%zx\n",
-			val, mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings));
+	if (!IS_ALIGNED(val, 8) || (u64)val + 8ULL * mhi_cntrl->total_ev_rings >
+	    mhi_cntrl->reg_len) {
+		dev_err(dev, "Invalid ERDB offset: 0x%x\n", val);
 		return -ERANGE;
 	}
 
+	erdb = val;
 	/* Setup event db address for each ev_ring */
 	mhi_event = mhi_cntrl->mhi_event;
 	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, val += 8, mhi_event++) {
@@ -602,6 +710,7 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 		return ret;
 	}
 
+	mhi_bw_configure(mhi_cntrl, chdb, erdb, bw_epoch);
 	return 0;
 }
 
@@ -745,6 +854,17 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 			break;
 		case MHI_ER_CTRL:
 			mhi_event->process_event = mhi_process_ctrl_ev_ring;
+			break;
+		case MHI_ER_BW_SCALE:
+			if (!i || !FIELD_FIT(MHI_BW_CFG_ER, i) || mhi_cntrl->bw.event ||
+			    event_cfg->doorbell != MHI_BW_DB || event_cfg->num_elements < 2 ||
+			    !is_power_of_2(event_cfg->num_elements) ||
+			    event_cfg->hardware_event || event_cfg->client_managed ||
+			    event_cfg->offload_channel || event_cfg->mode != MHI_DB_BRST_DISABLE ||
+			    (mhi_cntrl->max_chan > MHI_BW_DB &&
+			     mhi_cntrl->mhi_chan[MHI_BW_DB].configured))
+				goto error_ev_cfg;
+			mhi_cntrl->bw.event = mhi_event;
 			break;
 		default:
 			dev_err(dev, "Event Ring type not supported\n");
@@ -932,6 +1052,11 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 	    !mhi_cntrl->irq || !mhi_cntrl->reg_len)
 		return -EINVAL;
 
+	mhi_cntrl->bw = (struct mhi_bw_state) { .paused = true };
+	spin_lock_init(&mhi_cntrl->bw.lock);
+	mutex_init(&mhi_cntrl->bw.mutex);
+	INIT_DELAYED_WORK(&mhi_cntrl->bw.work, mhi_bw_worker);
+
 	ret = parse_config(mhi_cntrl, config);
 	if (ret)
 		return -EINVAL;
@@ -968,6 +1093,11 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 			continue;
 
 		mhi_event->mhi_cntrl = mhi_cntrl;
+		if (mhi_event->data_type == MHI_ER_BW_SCALE) {
+			/* Unlike data tasklets, BW takes its ER lock after pm_lock. */
+			spin_lock_init(&mhi_event->lock);
+			continue;
+		}
 		spin_lock_init(&mhi_event->lock);
 		if (mhi_event->data_type == MHI_ER_CTRL)
 			tasklet_init(&mhi_event->task, mhi_ctrl_ev_task,
@@ -1064,6 +1194,7 @@ void mhi_unregister_controller(struct mhi_controller *mhi_cntrl)
 	struct mhi_chan *mhi_chan = mhi_cntrl->mhi_chan;
 	unsigned int i;
 
+	mhi_bw_stop(mhi_cntrl);
 	mhi_deinit_free_irq(mhi_cntrl);
 	mhi_destroy_debugfs(mhi_cntrl);
 
@@ -1190,6 +1321,8 @@ EXPORT_SYMBOL_GPL(mhi_prepare_for_power_up);
 
 void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
 {
+	mhi_bw_stop(mhi_cntrl);
+
 	if (mhi_cntrl->fbc_image) {
 		mhi_free_bhie_table(mhi_cntrl, mhi_cntrl->fbc_image);
 		mhi_cntrl->fbc_image = NULL;

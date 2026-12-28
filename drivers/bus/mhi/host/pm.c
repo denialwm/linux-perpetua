@@ -132,6 +132,9 @@ enum mhi_pm_state __must_check mhi_tryset_pm_state(struct mhi_controller *mhi_cn
 	if (unlikely(!(dev_state_transitions[index].to_states & state)))
 		return cur_state;
 
+	if (MHI_PM_IN_ERROR_STATE(state) || state == MHI_PM_DISABLE)
+		mhi_bw_invalidate(mhi_cntrl);
+
 	trace_mhi_tryset_pm_state(mhi_cntrl, state);
 	mhi_cntrl->pm_state = state;
 	return mhi_cntrl->pm_state;
@@ -174,7 +177,14 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
 	u32 interval_us = 25000; /* poll register field every 25 milliseconds */
 	u32 timeout_ms;
+	u64 bw_epoch;
 	int ret, i;
+
+	/* A stop during READY polling must also cancel this preparation. */
+	spin_lock_irq(&mhi_cntrl->bw.lock);
+	bw_epoch = mhi_cntrl->bw.epoch + 1;
+	spin_unlock_irq(&mhi_cntrl->bw.lock);
+	mhi_bw_stop(mhi_cntrl);
 
 	/* Check if device entered error state */
 	if (MHI_PM_IN_FATAL_STATE(mhi_cntrl->pm_state)) {
@@ -221,7 +231,7 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 	}
 
 	/* Configure MMIO registers */
-	ret = mhi_init_mmio(mhi_cntrl);
+	ret = mhi_init_mmio(mhi_cntrl, bw_epoch);
 	if (ret) {
 		dev_err(dev, "Error configuring MMIO registers\n");
 		goto error_mmio;
@@ -236,6 +246,11 @@ int mhi_ready_state_transition(struct mhi_controller *mhi_cntrl)
 		if (mhi_event->offload_ev || mhi_event->hw_ring)
 			continue;
 
+		/* READY owns the context again; never replay a previous ER. */
+		if (mhi_event->data_type == MHI_ER_BW_SCALE) {
+			ring->rp = ring->base;
+			mhi_cntrl->mhi_ctxt->er_ctxt[i].rp = cpu_to_le64(ring->iommu_base);
+		}
 		ring->wp = ring->base + ring->len - ring->el_size;
 		*ring->ctxt_wp = cpu_to_le64(ring->iommu_base + ring->len - ring->el_size);
 		/* Update all cores */
@@ -325,6 +340,7 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->wake_put(mhi_cntrl, false);
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 	wake_up_all(&mhi_cntrl->state_event);
+	mhi_bw_kick(mhi_cntrl);
 
 	return 0;
 }
@@ -405,6 +421,7 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
 		ee = mhi_get_exec_env(mhi_cntrl);
 
 	if (!MHI_IN_MISSION_MODE(ee)) {
+		mhi_bw_invalidate(mhi_cntrl);
 		mhi_cntrl->pm_state = MHI_PM_LD_ERR_FATAL_DETECT;
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		wake_up_all(&mhi_cntrl->state_event);
@@ -483,6 +500,8 @@ static void mhi_pm_disable_transition(struct mhi_controller *mhi_cntrl,
 	dev_dbg(dev, "Processing disable transition with PM state: %s\n",
 		to_mhi_pm_state_str(mhi_cntrl->pm_state));
 
+	mhi_bw_stop(mhi_cntrl);
+
 	mutex_lock(&mhi_cntrl->pm_mutex);
 
 	/* Trigger MHI RESET so that the device will not access host memory */
@@ -524,7 +543,8 @@ skip_mhi_reset:
 		if (mhi_event->offload_ev)
 			continue;
 		disable_irq(mhi_cntrl->irq[mhi_event->irq]);
-		tasklet_kill(&mhi_event->task);
+		if (mhi_event->data_type != MHI_ER_BW_SCALE)
+			tasklet_kill(&mhi_event->task);
 	}
 
 	/* Release lock and wait for all pending threads to complete */
@@ -610,6 +630,8 @@ static void mhi_pm_sys_error_transition(struct mhi_controller *mhi_cntrl)
 		to_mhi_pm_state_str(mhi_cntrl->pm_state),
 		to_mhi_pm_state_str(MHI_PM_SYS_ERR_PROCESS));
 
+	mhi_bw_stop(mhi_cntrl);
+
 	/* We must notify MHI control driver so it can clean up first */
 	mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_SYS_ERROR);
 
@@ -681,7 +703,8 @@ static void mhi_pm_sys_error_transition(struct mhi_controller *mhi_cntrl)
 	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
 		if (mhi_event->offload_ev)
 			continue;
-		tasklet_kill(&mhi_event->task);
+		if (mhi_event->data_type != MHI_ER_BW_SCALE)
+			tasklet_kill(&mhi_event->task);
 	}
 
 	/* Release lock and wait for all pending threads to complete */
@@ -1278,6 +1301,8 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 
 	dev_info(dev, "Requested to power ON\n");
 
+	mhi_bw_stop(mhi_cntrl);
+
 	/* Supply default wake routines if not provided by controller driver */
 	if (!mhi_cntrl->wake_get || !mhi_cntrl->wake_put ||
 	    !mhi_cntrl->wake_toggle) {
@@ -1363,6 +1388,7 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 	enum mhi_pm_state cur_state, transition_state;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
 
+	mhi_bw_stop(mhi_cntrl);
 	mutex_lock(&mhi_cntrl->pm_mutex);
 	write_lock_irq(&mhi_cntrl->pm_lock);
 	cur_state = mhi_cntrl->pm_state;
@@ -1382,6 +1408,7 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 			to_mhi_pm_state_str(transition_state),
 			to_mhi_pm_state_str(mhi_cntrl->pm_state));
 		/* Force link down or error fatal detected state */
+		mhi_bw_invalidate(mhi_cntrl);
 		mhi_cntrl->pm_state = MHI_PM_LD_ERR_FATAL_DETECT;
 	}
 
@@ -1454,6 +1481,8 @@ int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
 	/* Check if device is already in RDDM */
 	if (mhi_cntrl->ee == MHI_EE_RDDM)
 		return 0;
+
+	mhi_bw_stop(mhi_cntrl);
 
 	dev_dbg(dev, "Triggering SYS_ERR to force RDDM state\n");
 	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_SYS_ERR);
