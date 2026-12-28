@@ -447,10 +447,18 @@ struct qcom_pcie {
 	int wake_irq;
 	bool wake_armed;
 	struct mutex reset_lock;
+	bool speed_ready;
+	bool speed_suspended;
+	bool reset_failed;
 	struct qcom_cesta *cesta;
 };
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
+static const struct qcom_pcie_cfg cfg_kaanapali;
+static int qcom_pcie_change_link_speed(struct pci_dev *port, struct pci_dev *ep,
+				       u16 target, u8 requested_width, bool use_lt,
+				       int (*change)(struct pci_dev *, u16, bool));
+static bool qcom_pcie_link_speed_ready(struct pci_dev *port);
 static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 				  struct pci_dev *pdev);
 
@@ -1917,6 +1925,12 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 	}
 
 	pp->bridge->reset_root_port = qcom_pcie_reset_root_port;
+	if (!pp->bridge->bus && pcie->cfg == &cfg_kaanapali &&
+	    of_get_pci_domain_nr(pci->dev->of_node) == 0 &&
+	    pci->max_link_speed == 2 && pci->num_lanes == 2) {
+		pp->bridge->link_speed_ready = qcom_pcie_link_speed_ready;
+		pp->bridge->change_link_speed = qcom_pcie_change_link_speed;
+	}
 
 	return 0;
 
@@ -2247,27 +2261,13 @@ static int qcom_pcie_icc_init(struct qcom_pcie *pcie)
 	return 0;
 }
 
-static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
+static int qcom_pcie_set_link_vote(struct qcom_pcie *pcie, u32 speed, u32 width)
 {
-	u32 offset, status, width, speed;
 	struct dw_pcie *pci = pcie->pci;
 	struct dev_pm_opp_key key = {};
 	unsigned long freq_kbps;
 	struct dev_pm_opp *opp;
 	int ret = 0, freq_mbps;
-
-	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
-	if (!offset)
-		return -ENODEV;
-	status = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
-
-	if (status == 0xffff)
-		return -EIO;
-	if (!(status & PCI_EXP_LNKSTA_DLLLA))
-		return -ENOLINK;
-
-	speed = FIELD_GET(PCI_EXP_LNKSTA_CLS, status);
-	width = FIELD_GET(PCI_EXP_LNKSTA_NLW, status);
 
 	if (pcie->icc_mem) {
 		ret = icc_set_bw(pcie->icc_mem, 0,
@@ -2306,6 +2306,35 @@ static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
 	}
 
 	return ret;
+}
+
+static int qcom_pcie_icc_opp_update(struct qcom_pcie *pcie)
+{
+	u32 offset, status, width, speed;
+	struct dw_pcie *pci = pcie->pci;
+
+	if (pci->pp.bridge->change_link_speed && pcie->reset_failed)
+		return -EIO;
+
+	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	if (!offset)
+		return -ENODEV;
+	status = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+
+	if (status == 0xffff)
+		return -EIO;
+	if (!(status & PCI_EXP_LNKSTA_DLLLA))
+		return -ENOLINK;
+
+	speed = FIELD_GET(PCI_EXP_LNKSTA_CLS, status);
+	width = FIELD_GET(PCI_EXP_LNKSTA_NLW, status);
+
+	/* Also applies when restoring the operating point after CESTA. */
+	if (pci->pp.bridge->change_link_speed &&
+	    ((status & PCI_EXP_LNKSTA_LT) || !speed || speed > 2 || !width || width > 2))
+		return -EAGAIN;
+
+	return qcom_pcie_set_link_vote(pcie, speed, width);
 }
 
 static int qcom_pcie_set_max_opp(struct device *dev)
@@ -2371,6 +2400,17 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 		}
 	}
 
+	/* Reset can retrain at Gen2 x2 even after a successful downshift. */
+	if (bridge->change_link_speed) {
+		if (!pcie->use_pm_opp && !pcie->icc_mem)
+			return -EOPNOTSUPP;
+		ret = qcom_pcie_set_link_vote(pcie, 2, 2);
+		if (ret)
+			return ret;
+	}
+
+	/* Do not access DBI after a failed destructive reset. */
+	pcie->reset_failed = true;
 	qcom_pcie_host_deinit(pp);
 	if (pcie->cesta && pcie->cesta->broken)
 		return -EIO;
@@ -2404,6 +2444,7 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 			return ret;
 	}
 
+	pcie->reset_failed = false;
 	dev_dbg(dev, "Root Port reset completed\n");
 
 	return 0;
@@ -2951,7 +2992,15 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		pcie->global_irq = irq;
 	}
 
-	qcom_pcie_icc_opp_update(pcie);
+	/* Enumeration precedes CESTA startup and the initial link vote. */
+	if (pp->bridge->change_link_speed) {
+		guard(mutex)(&pcie->reset_lock);
+
+		ret = qcom_pcie_icc_opp_update(pcie);
+		pcie->speed_ready = !ret;
+	} else {
+		qcom_pcie_icc_opp_update(pcie);
+	}
 
 	/*
 	 * The PARF debug counters behind this file are read without waking
@@ -3407,6 +3456,100 @@ static int qcom_cesta_confirm(struct qcom_pcie *pcie)
 	return dev_pm_genpd_check_hwmode_on(pcie->pci->dev, cesta->hwmode);
 }
 
+static int qcom_pcie_speed_status(struct pci_dev *port, u16 target, u8 requested_width,
+				  bool after)
+{
+	u32 speed, width;
+	u16 status;
+
+	if (pcie_capability_read_word(port, PCI_EXP_LNKSTA, &status) || status == 0xffff)
+		return -EIO;
+
+	speed = FIELD_GET(PCI_EXP_LNKSTA_CLS, status);
+	width = FIELD_GET(PCI_EXP_LNKSTA_NLW, status);
+	dev_dbg(&port->dev, "%s: Gen%u x%u, requested Gen%u x%u (LnkSta %#x)\n",
+		after ? "after" : "before", speed, width, target, requested_width, status);
+	if (!(status & PCI_EXP_LNKSTA_DLLLA))
+		return -ENOLINK;
+	if (status & PCI_EXP_LNKSTA_LT)
+		return -EBUSY;
+	if (!speed || speed > 2 || !width || width > 2 || width != requested_width ||
+	    (after && speed != target))
+		return -EAGAIN;
+
+	return 0;
+}
+
+/* Under reset_lock; do not touch config space or wake hardware at probe. */
+static bool qcom_pcie_speed_available(struct qcom_pcie *pcie, struct pci_dev *port)
+{
+	struct qcom_cesta *cesta = pcie->cesta;
+
+	if (!pcie->speed_ready || pcie->speed_suspended || pcie->reset_failed ||
+	    pcie->pci->suspended || pcie->drv_active || port->current_state != PCI_D0 ||
+	    (!pcie->use_pm_opp && !pcie->icc_mem))
+		return false;
+
+	return !cesta || !(cesta->broken || cesta->held || cesta->child ||
+			   cesta->start_pending || cesta->off_pending || cesta->return_pending);
+}
+
+static bool qcom_pcie_link_speed_ready(struct pci_dev *port)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(port->bus);
+	struct qcom_pcie *pcie = dev_get_drvdata(bridge->dev.parent);
+	bool ready;
+
+	if (!pcie || !mutex_trylock(&pcie->reset_lock))
+		return false;
+
+	ready = qcom_pcie_speed_available(pcie, port);
+	mutex_unlock(&pcie->reset_lock);
+	return ready;
+}
+
+/* The caller holds the PCI bus read, bandwidth and ASPM locks, in order. */
+static int qcom_pcie_change_link_speed(struct pci_dev *port, struct pci_dev *ep,
+				       u16 target, u8 requested_width, bool use_lt,
+				       int (*change)(struct pci_dev *, u16, bool))
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(port->bus);
+	struct qcom_pcie *pcie = dev_get_drvdata(bridge->dev.parent);
+	struct qcom_cesta *cesta = pcie->cesta;
+	int ret, status;
+
+	if (!ep || pci_upstream_bridge(ep) != port || !target || target > 2)
+		return -EINVAL;
+
+	guard(mutex)(&pcie->reset_lock);
+	if (!qcom_pcie_speed_available(pcie, port) || ep->current_state != PCI_D0)
+		return -EBUSY;
+
+	if (cesta && cesta->running) {
+		ret = qcom_cesta_confirm(pcie);
+		if (ret)
+			return ret;
+	}
+
+	ret = qcom_pcie_speed_status(port, target, requested_width, false);
+	if (ret)
+		return ret;
+
+	/* Cover either direction and any width negotiated during retrain. */
+	ret = qcom_pcie_set_link_vote(pcie, 2, 2);
+	if (ret)
+		return ret;
+
+	ret = change(port, target, use_lt);
+
+	/* Keep the Gen2 x2 vote unless the new operating point is certain. */
+	status = qcom_pcie_speed_status(port, target, requested_width, true);
+	if (ret || status || (target == 2 && requested_width == 2))
+		return ret ?: status;
+
+	return qcom_pcie_set_link_vote(pcie, target, requested_width);
+}
+
 /* Restore only the resources that entry attempted to release. */
 static int qcom_cesta_reclaim(struct qcom_pcie *pcie, bool abort)
 {
@@ -3677,6 +3820,12 @@ static int qcom_pcie_suspend(struct device *dev)
 {
 	struct qcom_pcie *pcie = dev_get_drvdata(dev);
 
+	/* Drain retrains before noirq handoff; never nest pci_walk_bus(). */
+	if (pcie && pcie->pci->pp.bridge->change_link_speed) {
+		guard(mutex)(&pcie->reset_lock);
+		pcie->speed_suspended = true;
+	}
+
 	if (pcie && pcie->wake_irq > 0 && qcom_pcie_wake_armed(pcie))
 		pcie->wake_armed = !enable_irq_wake(pcie->wake_irq);
 
@@ -3690,6 +3839,11 @@ static int qcom_pcie_resume(struct device *dev)
 	if (pcie && pcie->wake_armed) {
 		disable_irq_wake(pcie->wake_irq);
 		pcie->wake_armed = false;
+	}
+
+	if (pcie && pcie->pci->pp.bridge->change_link_speed) {
+		guard(mutex)(&pcie->reset_lock);
+		pcie->speed_suspended = false;
 	}
 
 	return 0;
