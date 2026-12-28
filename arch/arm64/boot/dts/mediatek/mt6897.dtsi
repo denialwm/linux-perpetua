@@ -1327,6 +1327,12 @@
 			status = "disabled";
 		};
 
+		dvfsrc: system-controller@1c00f000 {
+			compatible = "mediatek,mt6897-dvfsrc";
+			reg = <0 0x1c00f000 0 0x1000>;
+			status = "disabled";
+		};
+
 		systimer: timer@1cc10000 {
 			compatible = "mediatek,mt6897-timer",
 				     "mediatek,mt6765-timer";

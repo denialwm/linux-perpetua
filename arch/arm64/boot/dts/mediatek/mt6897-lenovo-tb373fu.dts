@@ -287,6 +287,10 @@
 	};
 };
 
+&dvfsrc {
+	status = "okay";
+};
+
 &gpu {
 	status = "okay";
 };
