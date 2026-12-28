@@ -689,6 +689,13 @@ static void venus_helper_fw_bufreq_floor(struct venus_inst *inst, u32 type,
 		req->size = max(req->size, fw->size);
 		if (type == HFI_BUFFER_INPUT)
 			req->count_min = max(req->count_min, fw->count_actual);
+		/*
+		 * The driver allocates the DPB itself, and the firmware needs
+		 * at least as many buffers as it asks for (32 for a 1080p stream
+		 * with B frames) where the host table gives 18.
+		 */
+		if (inst->dpb_fmt && type == inst->dpb_buftype)
+			req->count_min = max(req->count_min, fw->count_min);
 		if (type != HFI_BUFFER_OUTPUT && type != HFI_BUFFER_OUTPUT2)
 			req->count_actual = max(req->count_actual, fw->count_actual);
 		break;
