@@ -196,26 +196,39 @@ static inline struct bu24619 *to_bu24619(struct v4l2_subdev *sd)
 	return container_of(sd, struct bu24619, sd);
 }
 
+#define BU24619_I2C_RETRIES		3
+
+static int bu24619_i2c_send(struct i2c_client *client, const u8 *buf, int len)
+{
+	unsigned int attempt;
+	int ret;
+
+	for (attempt = 0; attempt < BU24619_I2C_RETRIES; attempt++) {
+		ret = i2c_master_send(client, buf, len);
+		if (ret == len)
+			return 0;
+		if (ret >= 0)
+			return -EIO;
+		if (ret != -ENXIO || attempt + 1 == BU24619_I2C_RETRIES)
+			return ret;
+		usleep_range(500, 1000);
+	}
+
+	return -EIO;
+}
+
 static int bu24619_write_u8(struct i2c_client *client, u16 reg, u8 val)
 {
 	u8 buf[3] = { reg >> 8, reg & 0xff, val };
-	int ret;
 
-	ret = i2c_master_send(client, buf, sizeof(buf));
-	if (ret < 0)
-		return ret;
-	return ret == sizeof(buf) ? 0 : -EIO;
+	return bu24619_i2c_send(client, buf, sizeof(buf));
 }
 
 static int bu24619_write_u16(struct i2c_client *client, u16 reg, u16 val)
 {
 	u8 buf[4] = { reg >> 8, reg & 0xff, val >> 8, val & 0xff };
-	int ret;
 
-	ret = i2c_master_send(client, buf, sizeof(buf));
-	if (ret < 0)
-		return ret;
-	return ret == sizeof(buf) ? 0 : -EIO;
+	return bu24619_i2c_send(client, buf, sizeof(buf));
 }
 
 static int bu24619_read_reg(struct i2c_client *client, u16 reg,
@@ -261,6 +274,11 @@ static int bu24619_read_u32(struct i2c_client *client, u16 reg, u32 *val)
 	return 0;
 }
 
+/*
+ * The BU24619 Cortex-M0+ briefly NACKs I2C (-ENXIO) while processing mode
+ * transitions such as 0x6020 = 0x01; keep polling across transient -ENXIO
+ * until the expected register value latches or the timeout expires.
+ */
 static int bu24619_poll_u8(struct i2c_client *client, u16 reg, u8 expected,
 			   unsigned int timeout_ms)
 {
@@ -268,17 +286,18 @@ static int bu24619_poll_u8(struct i2c_client *client, u16 reg, u8 expected,
 	u8 val = 0;
 
 	ret = read_poll_timeout(bu24619_read_u8, rret,
-				rret || val == expected,
+				(!rret && val == expected) ||
+				(rret && rret != -ENXIO),
 				BU24619_POLL_INTERVAL_US,
 				timeout_ms * USEC_PER_MSEC, false,
 				client, reg, &val);
-	if (rret)
+	if (rret && rret != -ENXIO)
 		return rret;
 	if (ret) {
 		dev_err(&client->dev,
-			"poll reg 0x%04x == 0x%02x timed out (got 0x%02x)\n",
-			reg, expected, val);
-		return ret;
+			"poll reg 0x%04x == 0x%02x timed out (last=%d val=0x%02x)\n",
+			reg, expected, rret, val);
+		return rret ? rret : ret;
 	}
 	return 0;
 }
@@ -290,17 +309,18 @@ static int bu24619_poll_u32(struct i2c_client *client, u16 reg, u32 expected,
 	u32 val = 0;
 
 	ret = read_poll_timeout(bu24619_read_u32, rret,
-				rret || val == expected,
+				(!rret && val == expected) ||
+				(rret && rret != -ENXIO),
 				BU24619_POLL_INTERVAL_US,
 				timeout_ms * USEC_PER_MSEC, false,
 				client, reg, &val);
-	if (rret)
+	if (rret && rret != -ENXIO)
 		return rret;
 	if (ret) {
 		dev_err(&client->dev,
-			"poll reg 0x%04x == 0x%08x timed out (got 0x%08x)\n",
-			reg, expected, val);
-		return ret;
+			"poll reg 0x%04x == 0x%08x timed out (last=%d val=0x%08x)\n",
+			reg, expected, rret, val);
+		return rret ? rret : ret;
 	}
 	return 0;
 }
