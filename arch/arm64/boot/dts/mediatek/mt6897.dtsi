@@ -564,6 +564,12 @@
 			compatible = "mediatek,mt6897-hwv", "syscon", "simple-mfd";
 			reg = <0 0x10320000 0 0x2000>;
 
+			hwv_vdec_clk: clock-controller {
+				compatible = "mediatek,mt6897-hwv-vdec-clk";
+				mediatek,topckgen = <&topckgen>;
+				#clock-cells = <0>;
+			};
+
 			hwv_pm: power-controller {
 				compatible = "mediatek,mt6897-hwv-power-controller";
 				#address-cells = <1>;
@@ -955,10 +961,11 @@
 			interrupts = <GIC_SPI 701 IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 704 IRQ_TYPE_LEVEL_HIGH 0>;
 			interrupt-names = "core", "lat";
-			clocks = <&vdecsys_soc CLK_VDE1_VDEC_CKEN>,
+			clocks = <&hwv_vdec_clk>,
+				 <&vdecsys_soc CLK_VDE1_VDEC_CKEN>,
 				 <&vdecsys_soc CLK_VDE1_LAT_CKEN>,
 				 <&vdecsys CLK_VDE2_VDEC_CKEN>;
-			clock-names = "soc", "lat", "core";
+			clock-names = "sel", "soc", "lat", "core";
 			iommus = <&mdp_iommu 0x80>, <&mdp_iommu 0x81>,
 				 <&mdp_iommu 0x82>, <&mdp_iommu 0x83>,
 				 <&mdp_iommu 0x84>, <&mdp_iommu 0x85>,
@@ -981,6 +988,7 @@
 		vdecsys_soc: clock-controller@1600f000 {
 			compatible = "mediatek,mt6897-vdecsys-soc", "syscon";
 			reg = <0 0x1600f000 0 0x1000>;
+			mediatek,hardware-voter = <&hwv>;
 			#clock-cells = <1>;
 		};
 
@@ -995,6 +1003,7 @@
 		vdecsys: clock-controller@1602f000 {
 			compatible = "mediatek,mt6897-vdecsys", "syscon";
 			reg = <0 0x1602f000 0 0x1000>;
+			mediatek,hardware-voter = <&hwv>;
 			#clock-cells = <1>;
 		};
 
