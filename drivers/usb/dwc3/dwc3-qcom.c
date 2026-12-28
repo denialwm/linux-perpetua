@@ -361,16 +361,29 @@ static void dwc3_qcom_enable_interrupts(struct dwc3_qcom *qcom)
 
 static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 {
+	bool check_l2;
 	u32 val;
 	int i, ret;
 
 	if (qcom->is_suspended)
 		return 0;
 
-	for (i = 0; i < qcom->num_ports; i++) {
-		val = readl(qcom->qscratch_base + pwr_evnt_irq_stat_reg[i]);
-		if (!(val & PWR_EVNT_LPM_IN_L2_MASK))
-			dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
+	/*
+	 * dwc3_suspend_common() only puts the HS-PHY into USB2 L2 in host mode
+	 * when the core stays initialized (runtime suspend, or system suspend
+	 * with wakeup or USB4 tunnel retention and no full reinit). Device
+	 * mode and full-reinit suspend call dwc3_core_exit(), which powers off
+	 * and exits the PHYs instead.
+	 */
+	check_l2 = dwc3_qcom_is_host(qcom) &&
+		   (wakeup || qcom->dwc.keep_core_for_tunnel) &&
+		   !(READ_ONCE(qcom->pm_suspended) && qcom->dwc.needs_full_reinit);
+	if (check_l2) {
+		for (i = 0; i < qcom->num_ports; i++) {
+			val = readl(qcom->qscratch_base + pwr_evnt_irq_stat_reg[i]);
+			if (!(val & PWR_EVNT_LPM_IN_L2_MASK))
+				dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
+		}
 	}
 	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
 
