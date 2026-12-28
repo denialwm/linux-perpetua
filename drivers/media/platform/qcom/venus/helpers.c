@@ -664,6 +664,37 @@ static int platform_get_bufreq(struct venus_inst *inst, u32 buftype,
 	return hfi_plat->bufreq(&params, inst->session_type, buftype, req);
 }
 
+/*
+ * The IRIS1 firmware can ask for more than the host calculation gives: a
+ * larger VP9 scratch buffer, and 16 input buffers where the host gives 6.
+ * With less it fails the session, so never give it less than it reports.
+ * Output counts stay the host's: the firmware asks for 32 there.
+ */
+static void venus_helper_fw_bufreq_floor(struct venus_inst *inst, u32 type,
+					 struct hfi_buffer_requirements *req)
+{
+	union hfi_get_property hprop;
+	struct hfi_buffer_requirements *fw;
+	unsigned int i;
+
+	if (hfi_session_get_property(inst, HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS,
+				     &hprop))
+		return;
+
+	for (i = 0; i < HFI_BUFFER_TYPE_MAX; i++) {
+		fw = &hprop.bufreq[i];
+		if (fw->type != type)
+			continue;
+
+		req->size = max(req->size, fw->size);
+		if (type == HFI_BUFFER_INPUT)
+			req->count_min = max(req->count_min, fw->count_actual);
+		if (type != HFI_BUFFER_OUTPUT && type != HFI_BUFFER_OUTPUT2)
+			req->count_actual = max(req->count_actual, fw->count_actual);
+		break;
+	}
+}
+
 int venus_helper_get_bufreq(struct venus_inst *inst, u32 type,
 			    struct hfi_buffer_requirements *req)
 {
@@ -680,6 +711,8 @@ int venus_helper_get_bufreq(struct venus_inst *inst, u32 type,
 
 	ret = platform_get_bufreq(inst, type, req);
 	if (!ret) {
+		if (IS_IRIS1(inst->core))
+			venus_helper_fw_bufreq_floor(inst, type, req);
 		if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
 			inst->fw_min_cnt = hfi_bufreq_get_count_min(req, ver);
 		return 0;
