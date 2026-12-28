@@ -661,6 +661,17 @@ struct pci_host_bridge {
 	int (*reset_root_port)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	int (*power_off_root_port_link)(struct pci_host_bridge *bridge,
 					struct pci_dev *dev);
+	/*
+	 * Optional, synchronous. With pci_bus_sem and ASPM lock held,
+	 * take the host reset lock, verify NLW == width before and after
+	 * change(port, target, use_lt), and verify final CLS == target.
+	 * Neither callback may re-enter PCI topology or ASPM APIs.
+	 */
+	int (*change_link_speed)(struct pci_dev *port, struct pci_dev *ep,
+				 u16 target, u8 width, bool use_lt,
+				 int (*change)(struct pci_dev *, u16, bool));
+	/* Advisory only; called under pci_bus_sem without waking the link. */
+	bool (*link_speed_ready)(struct pci_dev *port);
 	void		*release_data;
 	unsigned int	ignore_reset_delay:1;	/* For entire hierarchy */
 	unsigned int	no_ext_tags:1;		/* No Extended Tags */
@@ -2308,6 +2319,27 @@ static inline unsigned int pci_irq_type(struct pci_dev *pdev)
 	return 0;
 }
 #endif /* CONFIG_PCI */
+
+#ifdef CONFIG_PCIEPORTBUS
+bool pcie_bw_scale_supported(struct pci_dev *ep);
+bool pcie_bw_scale_ready(struct pci_dev *ep);
+int pcie_bw_scale(struct pci_dev *ep, u8 speed, u8 width);
+#else
+static inline bool pcie_bw_scale_supported(struct pci_dev *ep)
+{
+	return false;
+}
+
+static inline bool pcie_bw_scale_ready(struct pci_dev *ep)
+{
+	return false;
+}
+
+static inline int pcie_bw_scale(struct pci_dev *ep, u8 speed, u8 width)
+{
+	return -EOPNOTSUPP;
+}
+#endif
 
 /* Include architecture-dependent settings and functions */
 
