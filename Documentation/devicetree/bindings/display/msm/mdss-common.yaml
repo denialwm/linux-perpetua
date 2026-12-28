@@ -31,7 +31,8 @@ properties:
     const: mdss
 
   power-domains:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
 
   clocks:
     minItems: 2
@@ -84,8 +85,10 @@ properties:
           - const: cpu-cfg
 
   resets:
+    minItems: 1
     items:
       - description: MDSS_CORE reset
+      - description: MDSS_CORE_INT2 reset
 
   memory-region:
     maxItems: 1

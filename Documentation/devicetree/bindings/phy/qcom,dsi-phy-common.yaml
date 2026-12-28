@@ -31,6 +31,17 @@ properties:
       - const: iface
       - const: ref
 
+  qcom,cold-cycle-shared-vdds:
+    type: boolean
+    description:
+      Cold power-cycle the shared VDDS supply once per boot before the first
+      independent DSI PHY enable when not taking over a bootloader stream.
+      When set, the driver also stops the bootloader PLL regardless of its
+      reported status bit, programs PLL_SYSTEM_MUXES on each enable before
+      leaving the bias lock, and keeps the iface clock prepared across
+      runtime PM transitions (releasing it during system sleep) to avoid
+      re-entering CCF prepare_lock as a clock provider.
+
 required:
   - clocks
   - clock-names
