@@ -177,7 +177,10 @@ static void mtk_vdec_vcp_hw_lock(struct mtk_vdec_vcp_ctx *ctx,
 
 	ctx->hw_locked[hw_id] = true;
 	mtk_vdec_vcp_clk_on(dev, hw_id);
-	enable_irq(dev->irq[hw_id]);
+	/*
+	 * VCP owns the VDEC LAT and CORE interrupts directly through its own
+	 * INTC. Keep the AP GIC lines masked unless VCP requests WAITISR.
+	 */
 	dev_dbg(dev->dev, "[%u] HW lock hw=%d\n", ctx->id, hw_id);
 }
 
@@ -191,7 +194,6 @@ static void mtk_vdec_vcp_hw_unlock(struct mtk_vdec_vcp_ctx *ctx,
 		return;
 
 	dev_dbg(dev->dev, "[%u] HW unlock hw=%d\n", ctx->id, hw_id);
-	disable_irq(dev->irq[hw_id]);
 	mtk_vdec_vcp_clk_off(dev, hw_id);
 
 	spin_lock_irqsave(&dev->curr_ctx_lock, flags);
@@ -288,14 +290,17 @@ irqreturn_t mtk_vdec_vcp_lat_irq(int irq, void *priv)
 
 static int mtk_vdec_vcp_wait_isr(struct mtk_vdec_vcp_ctx *ctx, int hw_id)
 {
+	struct mtk_vdec_vcp_dev *dev = ctx->dev;
 	long ret;
 
 	if (hw_id < 0 || hw_id >= MTK_VDEC_HW_NUM)
 		return -1;
 
+	enable_irq(dev->irq[hw_id]);
 	ret = wait_event_interruptible_timeout(ctx->irq_wq[hw_id],
 					       ctx->irq_cond[hw_id],
 					       msecs_to_jiffies(MTK_VDEC_WAIT_ISR_TIMEOUT_MS));
+	disable_irq(dev->irq[hw_id]);
 	ctx->irq_cond[hw_id] = false;
 	if (!ret) {
 		dev_err(ctx->dev->dev, "[%u] WAITISR hw=%d timeout\n",
