@@ -1132,6 +1132,9 @@
 			interrupt-names = "done", "err", "sof";
 			mediatek,camsv-id = <0>;
 			mediatek,cammux-id = <0>;
+			iommus = <&mdp_iommu 0x1c0>,
+				 <&mdp_iommu 0x1c1>,
+				 <&mdp_iommu 0x1c2>;
 			power-domains = <&spm MT6897_POWER_DOMAIN_CAM_MAIN>;
 			clocks = <&camsys_main CLK_CAM_MAIN_CAM_CON_0>,
 				 <&camsys_main CLK_CAM_MAIN_LARB14_CON_0>,
@@ -1177,6 +1180,9 @@
 			interrupt-names = "done", "err", "sof";
 			mediatek,camsv-id = <1>;
 			mediatek,cammux-id = <8>;
+			iommus = <&mdp_iommu 0x1a0>,
+				 <&mdp_iommu 0x1a1>,
+				 <&mdp_iommu 0x1a2>;
 			power-domains = <&spm MT6897_POWER_DOMAIN_CAM_MAIN>;
 			clocks = <&camsys_main CLK_CAM_MAIN_CAM_CON_0>,
 				 <&camsys_main CLK_CAM_MAIN_LARB13_CON_0>,
