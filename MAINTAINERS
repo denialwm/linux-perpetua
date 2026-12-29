@@ -23767,6 +23767,7 @@ F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc2375h.yaml
 F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc8054.yaml
 F:	Documentation/devicetree/bindings/media/i2c/rohm,bu64253gwz.yaml
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
+F:	Documentation/devicetree/bindings/media/qcom,sc7180-camss.yaml
 
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>
