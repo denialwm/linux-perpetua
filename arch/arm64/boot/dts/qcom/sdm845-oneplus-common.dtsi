@@ -1372,7 +1372,6 @@
 		pinctrl-1 = <&front_cam_sleep &cam_mclk1_sleep>;
 
 		clocks = <&clock_camcc CAM_CC_MCLK1_CLK>;
-		clock-names = "xclk";
 		clock-frequency = <24000000>;
 
 		vana-supply = <&front_cam_vana>;
@@ -1403,8 +1402,6 @@
 		pinctrl-1 = <&main_cam_sleep &cam_mclk0_sleep>;
 
 		clocks = <&clock_camcc CAM_CC_MCLK0_CLK>;
-		clock-names = "xclk";
-		clock-frequency = <24000000>;
 		assigned-clocks = <&clock_camcc CAM_CC_MCLK0_CLK>;
 		assigned-clock-rates = <24000000>;
 
@@ -1449,7 +1446,6 @@
 		pinctrl-1 = <&sub_cam_sleep &cam_mclk2_sleep>;
 
 		clocks = <&clock_camcc CAM_CC_MCLK2_CLK>;
-		clock-names = "xclk";
 		clock-frequency = <24000000>;
 
 		vana-supply = <&sub_cam_vana>;
@@ -1483,28 +1479,28 @@
 
 &tlmm {
 	main_cam_default: main-cam-default-state {
-		rst {
+		rst-pins {
 			pins = "gpio28";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ois {
+		ois-pins {
 			pins = "gpio40";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio27";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio8";
 			function = "gpio";
 			bias-disable;
@@ -1513,28 +1509,28 @@
 	};
 
 	main_cam_sleep: main-cam-sleep-state {
-		rst {
+		rst-pins {
 			pins = "gpio28";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ois {
+		ois-pins {
 			pins = "gpio40";
 			function = "gpio";
 			bias-pull-down;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio27";
 			function = "gpio";
 			bias-pull-down;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio8";
 			function = "gpio";
 			bias-pull-down;
@@ -1543,28 +1539,28 @@
 	};
 
 	sub_cam_default: sub-cam-default-state {
-		rst {
+		rst-pins {
 			pins = "gpio23";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		vaf {
+		vaf-pins {
 			pins = "gpio77";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio78";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio79";
 			function = "gpio";
 			bias-disable;
@@ -1573,28 +1569,28 @@
 	};
 
 	sub_cam_sleep: sub-cam-sleep-state {
-		rst {
+		rst-pins {
 			pins = "gpio23";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		vaf {
+		vaf-pins {
 			pins = "gpio77";
 			function = "gpio";
 			bias-pull-down;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio78";
 			function = "gpio";
 			bias-pull-down;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio79";
 			function = "gpio";
 			bias-pull-down;
@@ -1603,21 +1599,21 @@
 	};
 
 	front_cam_default: front-cam-default-state {
-		rst {
+		rst-pins {
 			pins = "gpio9";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio104";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio117";
 			function = "gpio";
 			bias-disable;
@@ -1626,21 +1622,21 @@
 	};
 
 	front_cam_sleep: front-cam-sleep-state {
-		rst {
+		rst-pins {
 			pins = "gpio9";
 			function = "gpio";
 			bias-disable;
 			drive-strength = <2>;
 		};
 
-		ana {
+		ana-pins {
 			pins = "gpio104";
 			function = "gpio";
 			bias-pull-down;
 			drive-strength = <2>;
 		};
 
-		dig {
+		dig-pins {
 			pins = "gpio117";
 			function = "gpio";
 			bias-pull-down;
