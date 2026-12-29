@@ -18,6 +18,7 @@ properties:
     oneOf:
       - enum:
           - qcom,sc7180-adsp-pas
+          - qcom,sc7180-cdsp-pas
           - qcom,sc7180-mpss-pas
           - qcom,sc7280-adsp-pas
           - qcom,sc7280-cdsp-pas
@@ -92,6 +93,7 @@ allOf:
         compatible:
           enum:
             - qcom,sc7180-adsp-pas
+            - qcom,sc7180-cdsp-pas
     then:
       properties:
         interrupts:
@@ -161,6 +163,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - qcom,sc7180-cdsp-pas
               - qcom,sc7280-cdsp-pas
               - qcom,sc7280-wpss-pas
     then:
