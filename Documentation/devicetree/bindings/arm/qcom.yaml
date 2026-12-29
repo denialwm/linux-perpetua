@@ -1119,6 +1119,18 @@ properties:
               - sony,pdx225
           - const: qcom,sm6375
 
+      - description: Realme 6 Pro tree for its bootloader, which boots
+          only a tree for the downstream ATOLL-AB name and hands over
+          to the kernel's own
+        items:
+          - const: qcom,atoll-ab-idp
+          - const: qcom,atoll
+
+      - items:
+          - const: realme,rmx2061
+          - const: qcom,sm7125
+          - const: qcom,atoll
+
       - items:
           - enum:
               - samsung,a52q
