@@ -57,6 +57,12 @@
 
 		bootargs = "console=tty0 loglevel=7 swiotlb=2048 arm-smmu.disable_bypass=0";
 
+		fdt-handoff {
+			stock-compatible = "qcom,atoll-ab-idp", "qcom,atoll";
+			stock-bootargs = "androidboot.prjname=19721";
+			keep-initrd;
+		};
+
 		/* Early bootloader scanout; Phonewave rescue and native MDSS/DSI use this. */
 		framebuffer0: framebuffer@9c000000 {
 			compatible = "simple-framebuffer";
