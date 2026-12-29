@@ -11013,6 +11013,58 @@ int ath12k_wmi_wow_add_wakeup_event(struct ath12k *ar, u32 vdev_id,
 	return ret;
 }
 
+int ath12k_wmi_wow_set_action_wakeup(struct ath12k *ar,
+				     const struct wmi_wow_action_wakeup_arg *arg)
+{
+	struct wmi_wow_set_action_wake_up_cmd *cmd;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+	__le32 *action_per_cat;
+	void *ptr;
+	size_t array_len, len;
+	int i, ret;
+
+	array_len = WMI_WOW_MAX_ACTION_CATEGORY * sizeof(__le32);
+	len = sizeof(*cmd) + sizeof(*tlv) + array_len;
+
+	skb = ath12k_wmi_alloc_skb(ar->wmi->wmi_ab, len);
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ptr;
+	cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_WOW_SET_ACTION_WAKE_UP_CMD,
+						 sizeof(*cmd));
+	cmd->vdev_id = cpu_to_le32(arg->vdev_id);
+	cmd->operation = cpu_to_le32(arg->op);
+	for (i = 0; i < WMI_WOW_ACTION_CATEGORY_MAP_WORDS; i++)
+		cmd->action_category_map[i] =
+			cpu_to_le32(arg->action_category_map[i]);
+
+	ptr += sizeof(*cmd);
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_UINT32, array_len);
+	ptr += sizeof(*tlv);
+
+	action_per_cat = ptr;
+	for (i = 0; i < WMI_WOW_MAX_ACTION_CATEGORY; i++)
+		action_per_cat[i] = cpu_to_le32(arg->action_per_category[i]);
+
+	ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
+		   "wmi tlv wow set action wakeup vdev_id %u op %u cat0 %#x\n",
+		   arg->vdev_id, arg->op, arg->action_category_map[0]);
+
+	ret = ath12k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_SET_ACTION_WAKE_UP_CMDID);
+	if (ret) {
+		ath12k_warn(ar->ab,
+			    "failed to send WMI_WOW_SET_ACTION_WAKE_UP_CMDID: %d\n",
+			    ret);
+		dev_kfree_skb(skb);
+	}
+
+	return ret;
+}
+
 int ath12k_wmi_wow_add_pattern(struct ath12k *ar, u32 vdev_id, u32 pattern_id,
 			       const u8 *pattern, const u8 *mask,
 			       int pattern_len, int pattern_offset)
