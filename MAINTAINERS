@@ -23763,6 +23763,10 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Odd Fixes
 F:	Documentation/devicetree/bindings/display/panel/jdi,nt36672c.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/novatek,nt36xxx-spi.yaml
+F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc2375h.yaml
+F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc8054.yaml
+F:	Documentation/devicetree/bindings/media/i2c/rohm,bu64253gwz.yaml
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
 
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>
