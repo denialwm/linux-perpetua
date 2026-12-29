@@ -128,6 +128,13 @@ properties:
       Indicates if the DSI controller needs to sync the other DSI controller
       with MIPI DCS commands when qcom,dual-dsi-mode enabled.
 
+  qcom,restart-boot-stream:
+    type: boolean
+    description: |
+      Indicates that the DSI host should not take over an active bootloader
+      video stream directly, and instead should perform a clean DSI link
+      restart while preserving bootloader-calibrated PHY lane timing registers.
+
   assigned-clocks:
     minItems: 2
     maxItems: 4
