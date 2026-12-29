@@ -79,6 +79,10 @@ properties:
           - const: mediatek,mt6877
       - items:
           - enum:
+              - nothing,tetris
+          - const: mediatek,mt6878
+      - items:
+          - enum:
               - lenovo,tb373fu
           - const: mediatek,mt6897
       - items:
