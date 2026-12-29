@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+
+/dts-v1/;
+#include "mt6878.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "Nothing CMF Phone 1";
+	chassis-type = "handset";
+	compatible = "nothing,tetris", "mediatek,mt6878";
+
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * LK passes the SoC's base tree: its compatible and model name
+		 * the SoC only, and its boot arguments carry no board name.
+		 */
+		fdt-handoff {
+			stock-compatible = "mediatek,MT6878";
+			stock-model = "MT6878";
+			/* LK's pstore region, which it reserves itself. */
+			keep-bootargs = "ramoops.mem_address=", "ramoops.mem_size=",
+					"ramoops.console_size=", "ramoops.pmsg_size=";
+		};
+
+		framebuffer@fe0d0000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfe0d0000 0x0 0xa08c00>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1088 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x2 0x0>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* LK's splash buffer; kept out of the linear map for simplefb. */
+		framebuffer@fe0d0000 {
+			reg = <0x0 0xfe0d0000 0x0 0x1df0000>;
+			no-map;
+		};
+	};
+
+	gpio_keys: gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_gpio_default>;
+		pinctrl-names = "default";
+
+		voldown-key {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+
+			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&pio {
+	key_gpio_default: key-default-pins {
+		pins {
+			pinmux = <PINMUX_GPIO54__FUNC_GPIO54>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+};
+
+&ssusb {
+	/*
+	 * The MT6375 Type-C port controller that would switch roles is not
+	 * described yet; the port works as a device.
+	 */
+	dr_mode = "peripheral";
+};
+
+&u2port {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&ufshci {
+	status = "okay";
+};
+
+&ufsphy {
+	status = "okay";
+};
+
+&usbphy {
+	status = "okay";
+};
