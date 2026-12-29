@@ -266,7 +266,9 @@ void qcom_icc_bcm_get_bw(struct bcm_voter *voter,
 
 	ret = rpmh_read(voter->dev, &cmd);
 	if (ret) {
-		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
+		/* SM7150 (drv->no_read) cannot snapshot BCM votes. */
+		if (ret != -EOPNOTSUPP)
+			pr_err("Error sending AMC RPMH requests (%d)\n", ret);
 		goto out;
 	}
 

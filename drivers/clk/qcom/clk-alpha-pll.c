@@ -1359,6 +1359,25 @@ void clk_fabia_pll_configure(struct clk_alpha_pll *pll, struct regmap *regmap,
 }
 EXPORT_SYMBOL_GPL(clk_fabia_pll_configure);
 
+/*
+ * Whether a Fabia PLL runs locked with its output on, as a bootloader left
+ * it scanning out a display: reconfiguring it then stops what it clocks.
+ * The registers are read through @regmap, before the PLL is registered.
+ */
+bool clk_fabia_pll_is_running(struct clk_alpha_pll *pll, struct regmap *regmap,
+			      u32 *mode, u32 *l)
+{
+	u32 opmode;
+
+	if (regmap_read(regmap, PLL_MODE(pll), mode) ||
+	    regmap_read(regmap, PLL_OPMODE(pll), &opmode) ||
+	    regmap_read(regmap, PLL_L_VAL(pll), l))
+		return false;
+
+	return (opmode & PLL_RUN) && (*mode & PLL_OUTCTRL) && (*mode & PLL_LOCK_DET);
+}
+EXPORT_SYMBOL_GPL(clk_fabia_pll_is_running);
+
 static int alpha_pll_fabia_enable(struct clk_hw *hw)
 {
 	int ret;

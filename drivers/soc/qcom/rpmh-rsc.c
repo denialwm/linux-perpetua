@@ -155,6 +155,11 @@ static inline unsigned long xloops_to_cycles(u64 xloops)
 	return (xloops * loops_per_jiffy * HZ) >> 32;
 }
 
+static const char *const rpmh_rsc_no_read_socs[] = {
+	"qcom,sm7150",
+	NULL
+};
+
 static u32 rpmh_rsc_reg_offset_ver_2_7[] = {
 	[RSC_DRV_TCS_OFFSET]		= 672,
 	[RSC_DRV_CMD_OFFSET]		= 20,
@@ -1098,6 +1103,12 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	drv->ver.major >>= MAJOR_VER_SHIFT;
 	drv->ver.minor = rsc_id & (MINOR_VER_MASK << MINOR_VER_SHIFT);
 	drv->ver.minor >>= MINOR_VER_SHIFT;
+
+	/*
+	 * SM7150 RPMh leaves some VRM reads unanswered (a mode read never
+	 * completes; later requests then time out), so refuse reads up front.
+	 */
+	drv->no_read = of_machine_compatible_match(rpmh_rsc_no_read_socs);
 
 	if (drv->ver.major >= 3)
 		drv->regs = rpmh_rsc_reg_offset_ver_3_0;

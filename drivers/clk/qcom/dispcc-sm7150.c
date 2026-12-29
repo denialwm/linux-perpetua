@@ -175,7 +175,7 @@ static struct clk_rcg2 dispcc_mdss_ahb_clk_src = {
 		.parent_data = dispcc_parent_data_5,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_5),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -343,7 +343,7 @@ static struct clk_rcg2 dispcc_mdss_mdp_clk_src = {
 		.parent_data = dispcc_parent_data_3,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_3),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -395,7 +395,7 @@ static struct clk_rcg2 dispcc_mdss_rot_clk_src = {
 		.name = "dispcc_mdss_rot_clk_src",
 		.parent_data = dispcc_parent_data_3,
 		.num_parents = ARRAY_SIZE(dispcc_parent_data_3),
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -992,14 +992,23 @@ MODULE_DEVICE_TABLE(of, dispcc_sm7150_match_table);
 static int dispcc_sm7150_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	u32 mode = 0, l = 0;
 
 	regmap = qcom_cc_map(pdev, &dispcc_sm7150_desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
-	clk_fabia_pll_configure(&dispcc_pll0, regmap, &dispcc_pll0_config);
-	/* Enable clock gating for DSI and MDP clocks */
-	regmap_update_bits(regmap, 0x8000, 0x7f0, 0x7f0);
+	/*
+	 * The bootloader's display may still be scanned out from PLL0.
+	 * Reconfiguring a running Fabia PLL (L/alpha/TEST_CTL with the
+	 * update latch bypassed) turns the splash gray. Keep a running
+	 * PLL and its clock gating until msm takes over.
+	 */
+	if (!clk_fabia_pll_is_running(&dispcc_pll0, regmap, &mode, &l)) {
+		clk_fabia_pll_configure(&dispcc_pll0, regmap, &dispcc_pll0_config);
+		/* Enable clock gating for DSI and MDP clocks */
+		regmap_update_bits(regmap, 0x8000, 0x7f0, 0x7f0);
+	}
 
 	return qcom_cc_really_probe(&pdev->dev, &dispcc_sm7150_desc, regmap);
 }

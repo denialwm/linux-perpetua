@@ -100,6 +100,8 @@ struct rsc_ver {
  * Resource State Coordinator controller (RSC)
  *
  * @name:               Controller identifier.
+ * @no_read:            True if this SoC's RPMh firmware does not complete
+ *                      some VRM reads (SM7150: a mode read never IRQs).
  * @base:               Start address of the DRV registers in this controller.
  * @tcs_base:           Start address of the TCS registers in this controller.
  * @id:                 Instance id in the controller (Direct Resource Voter).
@@ -127,6 +129,7 @@ struct rsc_ver {
  */
 struct rsc_drv {
 	const char *name;
+	bool no_read;
 	void __iomem *base;
 	void __iomem *tcs_base;
 	int id;

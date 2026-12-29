@@ -242,6 +242,9 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 	DEFINE_RPMH_MSG_ONSTACK(dev, RPMH_ACTIVE_ONLY_STATE, &compl, rpm_msg);
 	int ret;
 
+	if (ctrlr_to_drv(get_rpmh_ctrlr(dev))->no_read)
+		return -EOPNOTSUPP;
+
 	ret = __fill_rpmh_msg(&rpm_msg, RPMH_ACTIVE_ONLY_STATE, cmd, 1, true);
 	if (ret)
 		return ret;
