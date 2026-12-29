@@ -23775,6 +23775,7 @@ F:	drivers/input/touchscreen/nt36xxx_spi.c
 F:	drivers/media/i2c/bu64253.c
 F:	drivers/media/i2c/gc2375h.c
 F:	drivers/media/i2c/gc8054.c
+F:	drivers/media/i2c/s5kgw1.c
 
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>

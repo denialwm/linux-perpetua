@@ -1154,6 +1154,16 @@ config VIDEO_S5K3M5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
 
+config VIDEO_S5KGW1
+	tristate "Samsung S5KGW1 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Samsung S5KGW1
+	  64 megapixel camera used as the main camera on the Realme 6 Pro.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s5kgw1.
+
 config VIDEO_S5K3P9
 	tristate "Samsung S5K3P9 sensor support"
 	select V4L2_CCI_I2C
