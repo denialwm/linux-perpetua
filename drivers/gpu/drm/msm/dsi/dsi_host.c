@@ -1000,8 +1000,16 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 
 	dsi_write(msm_host, REG_DSI_CTRL, data);
 
-	if (msm_host->cphy_mode)
+	if (msm_host->cphy_mode) {
 		dsi_write(msm_host, REG_DSI_CPHY_MODE_CTRL, BIT(0));
+		/*
+		 * C-PHY scrambles the HS payload (downstream DSI_SCRAMBLE_CTRL,
+		 * 0x328 raw on 6G-v3 hosts). Without it the panel descrambles
+		 * plain data and the picture breaks into shifted color columns.
+		 */
+		dsi_write(msm_host, REG_DSI_SCRAMBLE_CTRL,
+			  DSI_SCRAMBLE_CTRL_EN);
+	}
 }
 
 static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mode)

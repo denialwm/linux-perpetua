@@ -373,6 +373,10 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 		<bitfield name="MAJOR" low="24" high="31" type="uint"/>
 	</reg32>
 	<reg32 offset="0x002d4" name="CPHY_MODE_CTRL"/>
+	<!-- C-PHY payload scrambler; on 6G-v3+ hosts (io_offset 4) this is 0x328, as in downstream -->
+	<reg32 offset="0x00324" name="SCRAMBLE_CTRL">
+		<bitfield name="EN" pos="0" type="boolean"/>
+	</reg32>
 	<reg32 offset="0x0029c" name="VIDEO_COMPRESSION_MODE_CTRL">
 		<bitfield name="WC" low="16" high="31" type="uint"/>
 		<bitfield name="DATATYPE" low="8" high="13" type="uint"/>

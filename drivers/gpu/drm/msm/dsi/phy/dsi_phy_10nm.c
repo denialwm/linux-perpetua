@@ -244,7 +244,8 @@ static void dsi_pll_commit(struct dsi_pll_10nm *pll, struct dsi_pll_config *conf
 	       base + REG_DSI_10nm_PHY_PLL_FRAC_DIV_START_HIGH_1);
 	writel(64, base + REG_DSI_10nm_PHY_PLL_PLL_LOCKDET_RATE_1);
 	writel(0x06, base + REG_DSI_10nm_PHY_PLL_PLL_LOCK_DELAY);
-	writel(0x10, base + REG_DSI_10nm_PHY_PLL_CMODE);
+	writel(pll->phy->cphy_mode ? 0x00 : 0x10,
+	       base + REG_DSI_10nm_PHY_PLL_CMODE);
 	writel(config->pll_clock_inverters, base + REG_DSI_10nm_PHY_PLL_CLOCK_INVERTERS);
 }
 
@@ -547,7 +548,15 @@ static int dsi_10nm_set_usecase(struct msm_dsi_phy *phy)
 	}
 
 	/* set PLL src */
-	writel(data << 2, base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+	if (phy->cphy_mode) {
+		/* Keep the pclk mux selection (post_out_div) set at PLL init */
+		u32 val = readl(base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+
+		val &= ~(0x3 << 2);
+		writel(val | (data << 2), base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+	} else {
+		writel(data << 2, base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+	}
 
 	return 0;
 }
@@ -610,9 +619,10 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
 
 	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_byteclk", pll_10nm->phy->id);
 
-	/* DSI Byte clock = VCO_CLK / OUT_DIV / BIT_DIV / 8 */
+	/* DSI Byte clock = VCO_CLK / OUT_DIV / BIT_DIV / 8 (/ 7 for C-PHY) */
 	hw = devm_clk_hw_register_fixed_factor_parent_hw(dev, clk_name,
-			pll_bit, CLK_SET_RATE_PARENT, 1, 8);
+			pll_bit, CLK_SET_RATE_PARENT, 1,
+			pll_10nm->phy->cphy_mode ? 7 : 8);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
 		goto fail;
@@ -631,26 +641,43 @@ static int pll_10nm_register(struct dsi_pll_10nm *pll_10nm, struct clk_hw **prov
 
 	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_post_out_div_clk", pll_10nm->phy->id);
 
-	pll_post_out_div = devm_clk_hw_register_fixed_factor_parent_hw(dev,
+	if (pll_10nm->phy->cphy_mode)
+		pll_post_out_div = devm_clk_hw_register_fixed_factor_parent_hw(
+			dev, clk_name, pll_out_div, 0, 2, 7);
+	else
+		pll_post_out_div = devm_clk_hw_register_fixed_factor_parent_hw(dev,
 			clk_name, pll_out_div, 0, 1, 4);
 	if (IS_ERR(pll_post_out_div)) {
 		ret = PTR_ERR(pll_post_out_div);
 		goto fail;
 	}
 
-	snprintf(clk_name, sizeof(clk_name), "dsi%d_pclk_mux", pll_10nm->phy->id);
+	/*
+	 * In C-PHY mode the pixel clock always comes from post_out_div, so
+	 * don't register the mux; select post_out_div (3) in CLK_CFG1 instead.
+	 */
+	if (pll_10nm->phy->cphy_mode) {
+		u32 data;
 
-	pclk_mux = devm_clk_hw_register_mux_parent_hws(dev, clk_name,
-			((const struct clk_hw *[]){
-				pll_bit,
-				pll_by_2_bit,
-				pll_out_div,
-				pll_post_out_div,
-			}), 4, 0, pll_10nm->phy->base +
+		data = readl(pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+		writel(data | 3, pll_10nm->phy->base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+
+		pclk_mux = pll_post_out_div;
+	} else {
+		snprintf(clk_name, sizeof(clk_name), "dsi%d_pclk_mux", pll_10nm->phy->id);
+
+		pclk_mux = devm_clk_hw_register_mux_parent_hws(dev, clk_name,
+				((const struct clk_hw *[]){
+					pll_bit,
+					pll_by_2_bit,
+					pll_out_div,
+					pll_post_out_div,
+				}), 4, 0, pll_10nm->phy->base +
 				REG_DSI_10nm_PHY_CMN_CLK_CFG1, 0, 2, 0, NULL);
-	if (IS_ERR(pclk_mux)) {
-		ret = PTR_ERR(pclk_mux);
-		goto fail;
+		if (IS_ERR(pclk_mux)) {
+			ret = PTR_ERR(pclk_mux);
+			goto fail;
+		}
 	}
 
 	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_dsiclk", pll_10nm->phy->id);
@@ -738,6 +765,41 @@ static void dsi_phy_hw_v3_0_config_lpcdrx(struct msm_dsi_phy *phy, bool enable)
 		writel(0, lane_base + REG_DSI_10nm_PHY_LN_LPRX_CTRL(phy_lane_0));
 }
 
+/*
+ * C-PHY uses three trios on lanes 0-2 and no clock lane, but the lane 3/4
+ * drivers are still configured (the bootloader does the same): CFG3(4)=0x80
+ * and TX_DCTRL=0x02 on lanes 3 and 4.
+ */
+static void dsi_phy_hw_v3_0_cphy_lane_settings(struct msm_dsi_phy *phy)
+{
+	int i;
+	void __iomem *lane_base = phy->lane_base;
+
+	/* Strength ctrl settings */
+	for (i = 0; i < 5; i++) {
+		writel(0x55, lane_base + REG_DSI_10nm_PHY_LN_LPTX_STR_CTRL(i));
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_LPRX_CTRL(i));
+		writel(0x0, lane_base + REG_DSI_10nm_PHY_LN_PIN_SWAP(i));
+		writel(0x88, lane_base + REG_DSI_10nm_PHY_LN_HSTX_STR_CTRL(i));
+	}
+
+	dsi_phy_hw_v3_0_config_lpcdrx(phy, true);
+
+	/* other settings */
+	for (i = 0; i < 3; i++) {
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_CFG0(i));
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_CFG1(i));
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_CFG2(i));
+		writel(0x0a, lane_base + REG_DSI_10nm_PHY_LN_CFG3(i));
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_OFFSET_TOP_CTRL(i));
+		writel(0, lane_base + REG_DSI_10nm_PHY_LN_OFFSET_BOT_CTRL(i));
+	}
+
+	writel(0x80, lane_base + REG_DSI_10nm_PHY_LN_CFG3(4));
+	writel(0x02, lane_base + REG_DSI_10nm_PHY_LN_TX_DCTRL(3));
+	writel(0x02, lane_base + REG_DSI_10nm_PHY_LN_TX_DCTRL(4));
+}
+
 static void dsi_phy_hw_v3_0_lane_settings(struct msm_dsi_phy *phy)
 {
 	int i;
@@ -801,9 +863,13 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 
 	DBG("");
 
-	if (msm_dsi_dphy_timing_calc_v3(timing, clk_req)) {
+	if (phy->cphy_mode)
+		ret = msm_dsi_cphy_timing_calc_v4(timing, clk_req);
+	else
+		ret = msm_dsi_dphy_timing_calc_v3(timing, clk_req);
+	if (ret) {
 		DRM_DEV_ERROR(&phy->pdev->dev,
-			"%s: D-PHY timing calculation failed\n", __func__);
+			"%s: PHY timing calculation failed\n", __func__);
 		return -EINVAL;
 	}
 
@@ -829,15 +895,55 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 	/* turn off resync FIFO */
 	writel(0x00, base + REG_DSI_10nm_PHY_CMN_RBUF_CTRL);
 
-	/* Select MS1 byte-clk */
-	writel(0x10, base + REG_DSI_10nm_PHY_CMN_GLBL_CTRL);
+	/* Select MS1 byte-clk (D-PHY), C-PHY mode (C-PHY) */
+	writel(phy->cphy_mode ? 0x40 : 0x10,
+	       base + REG_DSI_10nm_PHY_CMN_GLBL_CTRL);
 
 	/* Enable LDO with platform specific drive level/amplitude adjustment */
 	writel(tuning_cfg->vreg_ctrl, base + REG_DSI_10nm_PHY_CMN_VREG_CTRL);
 
 	/* Configure PHY lane swap (TODO: we need to calculate this) */
 	writel(0x21, base + REG_DSI_10nm_PHY_CMN_LANE_CFG0);
-	writel(0x84, base + REG_DSI_10nm_PHY_CMN_LANE_CFG1);
+	/* C-PHY: no logical lane 3 (bootloader value for this panel) */
+	writel(phy->cphy_mode ? 0x04 : 0x84,
+	       base + REG_DSI_10nm_PHY_CMN_LANE_CFG1);
+
+	if (phy->cphy_mode) {
+		/*
+		 * Bootloader values for jdi,nt36672c ABL configuration, read
+		 * back from the splash. The pixel clock is identical for all
+		 * DFPS rates (60/90/45 Hz only change the vertical front
+		 * porch), so this table is valid for every mode.
+		 * NB: msm_dsi_cphy_timing_calc_v4() above is used only as a
+		 * rate sanity gate in C-PHY mode.
+		 */
+		static const u8 abl_timing[12] = {
+			0x00, 0x09, 0x01, 0x01, 0x26, 0x24,
+			0x09, 0x09, 0x09, 0x03, 0x02, 0x04,
+		};
+		int i;
+
+		for (i = 0; i < 12; i++)
+			writel(abl_timing[i],
+			       base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0 + 4 * i);
+
+		/* Remove power down from all blocks, power up the three trios */
+		writel(0x7f, base + REG_DSI_10nm_PHY_CMN_CTRL_0);
+		writel(0x07, base + REG_DSI_10nm_PHY_CMN_LANE_CTRL0);
+
+		ret = dsi_10nm_set_usecase(phy);
+		if (ret) {
+			DRM_DEV_ERROR(&phy->pdev->dev, "%s: set pll usecase failed, %d\n",
+				      __func__, ret);
+			return ret;
+		}
+
+		dsi_phy_hw_v3_0_cphy_lane_settings(phy);
+
+		DBG("DSI%d C-PHY enabled", phy->id);
+
+		return 0;
+	}
 
 	/* DSI PHY timings */
 	writel(timing->hs_halfbyte_en, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0);
