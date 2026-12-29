@@ -28,6 +28,9 @@
 #define INT_EN_CLR_OFFSET		0x16
 #define INT_LATCHED_STS_OFFSET		0x18
 
+#define PM8008_MISC_CHIP_ENABLE		0x0950
+#define PM8008_CHIP_ENABLE_BIT		BIT(0)
+
 enum {
 	PM8008_MISC,
 	PM8008_TEMP_ALARM,
@@ -302,7 +305,21 @@ static int pm8008_probe(struct i2c_client *client)
 	 */
 	usleep_range(1000, 2000);
 
-	if (!client->irq)
+	/*
+	 * The LDOs only regulate once the chip is enabled. Some bootloaders
+	 * leave it enabled; the Realme 6 Pro's does not.
+	 */
+	ret = regmap_update_bits(regmap, PM8008_MISC_CHIP_ENABLE,
+				 PM8008_CHIP_ENABLE_BIT, PM8008_CHIP_ENABLE_BIT);
+	if (ret)
+		return ret;
+
+	/*
+	 * Some boards (such as the Realme 6 Pro) do not route the PMIC's
+	 * interrupt to the SoC. Its regulators still work without one; the
+	 * GPIO and temperature alarm functions need the interrupt controller.
+	 */
+	if (client->irq <= 0)
 		return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
 					    reg_cells, num_reg_cells,
 					    NULL, 0, NULL);
