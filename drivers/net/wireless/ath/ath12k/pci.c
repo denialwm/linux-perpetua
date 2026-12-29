@@ -815,8 +815,66 @@ reset_msi_config:
 	return ret;
 }
 
+static irqreturn_t ath12k_pci_wake_irq_handler(int irq, void *data)
+{
+	struct ath12k_base *ab = data;
+
+	ath12k_dbg(ab, ATH12K_DBG_PCI, "wake msi\n");
+
+	if (READ_ONCE(ab->wow.wake_armed))
+		pm_wakeup_dev_event(ab->dev, 0, true);
+
+	return IRQ_HANDLED;
+}
+
+static int ath12k_pci_wake_irq_request(struct ath12k_pci *ab_pci)
+{
+	const struct ath12k_msi_config *msi_config = ab_pci->msi_config;
+	struct ath12k_base *ab = ab_pci->ab;
+	unsigned int vector;
+	int i, irq, ret;
+
+	if (!test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags))
+		return 0;
+
+	for (i = 0; i < msi_config->total_users; i++)
+		if (!strcmp(msi_config->users[i].name, "WAKE"))
+			break;
+	if (i == msi_config->total_users)
+		return 0;
+
+	vector = msi_config->users[i].base_vector;
+	irq = ath12k_pci_get_msi_irq(ab->dev, vector);
+	if (irq < 0)
+		return irq;
+
+	/*
+	 * The firmware signals a WoW wakeup with this MSI while the system is
+	 * in s2idle. MSI controllers usually cannot arm an MSI as a wakeup
+	 * interrupt, so keep it enabled through suspend and report the wakeup
+	 * from the handler.
+	 */
+	ret = request_irq(irq, ath12k_pci_wake_irq_handler, IRQF_NO_SUSPEND,
+			  "ath12k_wake", ab);
+	if (ret) {
+		ath12k_err(ab, "failed to request wake irq %d: %d\n", irq, ret);
+		return ret;
+	}
+
+	ab_pci->wake_irq = irq;
+	ab_pci->wake_vector = vector;
+
+	return 0;
+}
+
 static void ath12k_pci_msi_free(struct ath12k_pci *ab_pci)
 {
+	if (ab_pci->wake_irq) {
+		free_irq(ab_pci->wake_irq, ab_pci->ab);
+		ab_pci->wake_irq = 0;
+		ab_pci->ab->wake_msi_valid = false;
+	}
+
 	pci_free_irq_vectors(ab_pci->pdev);
 }
 
@@ -827,11 +885,14 @@ static int ath12k_pci_config_msi_data(struct ath12k_pci *ab_pci)
 	msi_desc = irq_get_msi_desc(ab_pci->pdev->irq);
 	if (!msi_desc) {
 		ath12k_err(ab_pci->ab, "msi_desc is NULL!\n");
-		pci_free_irq_vectors(ab_pci->pdev);
 		return -EINVAL;
 	}
 
 	ab_pci->msi_ep_base_data = msi_desc->msg.data;
+	if (ab_pci->wake_irq) {
+		ab_pci->ab->wake_msi = ab_pci->msi_ep_base_data + ab_pci->wake_vector;
+		ab_pci->ab->wake_msi_valid = true;
+	}
 
 	ath12k_dbg(ab_pci->ab, ATH12K_DBG_PCI, "pci after request_irq msi_ep_base_data %d\n",
 		   ab_pci->msi_ep_base_data);
@@ -1131,18 +1192,18 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
-	ath12k_mhi_suspend(ar_pci);
-
-	return 0;
+	return ath12k_mhi_suspend(ar_pci);
 }
 
 int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
-	ath12k_mhi_resume(ar_pci);
+	/* A failed host reclaim leaves config blocked. Do not ring MHI. */
+	if (ab->suspend_keeps_link_always && !pci_device_is_present(ar_pci->pdev))
+		return -ENODEV;
 
-	return 0;
+	return ath12k_mhi_resume(ar_pci);
 }
 
 void ath12k_pci_stop(struct ath12k_base *ab)
@@ -1488,6 +1549,13 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 	/* restore aspm in case firmware bootup fails */
 	ath12k_pci_aspm_restore(ab_pci);
 
+	/*
+	 * MHI cannot wake a device that crashed in suspend, and trying takes
+	 * its whole timeout. Write the wake register without it.
+	 */
+	if (test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state))
+		clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
+
 	ath12k_pci_force_wake(ab_pci->ab);
 	ath12k_pci_msi_disable(ab_pci);
 	ath12k_mhi_stop(ab_pci, is_suspend);
@@ -1539,11 +1607,24 @@ ath12k_get_device_family(const struct pci_device_id *pci_dev)
 	return ATH12K_DEVICE_FAMILY_MAX;
 }
 
+/* A root port reset may have changed the host's suspend policy. */
+static int ath12k_pci_pm_prepare(struct device *dev)
+{
+	struct ath12k_base *ab = dev_get_drvdata(dev);
+	struct pci_host_bridge *host = pci_find_host_bridge(to_pci_dev(dev)->bus);
+
+	ab->suspend_keeps_link = host->suspend_keeps_link;
+	ab->suspend_keeps_link_always = host->suspend_keeps_link_always;
+	ab->suspend_drops_link = !host->suspend_keeps_link &&
+				 dev_of_node(host->dev.parent);
+
+	return 0;
+}
+
 static int ath12k_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *pci_dev)
 {
 	enum ath12k_device_family device_id;
-	struct pci_host_bridge *host;
 	struct ath12k_pci *ab_pci;
 	struct ath12k_base *ab;
 	int ret;
@@ -1555,10 +1636,6 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	}
 
 	ab->dev = &pdev->dev;
-	host = pci_find_host_bridge(pdev->bus);
-	ab->suspend_keeps_link = host->suspend_keeps_link;
-	ab->suspend_drops_link = !host->suspend_keeps_link &&
-				 dev_of_node(host->dev.parent);
 	ab_pci = ath12k_pci_priv(ab);
 	ab_pci->dev_id = pci_dev->device;
 	ab_pci->ab = ab;
@@ -1566,6 +1643,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	ab->hif.ops = &ath12k_pci_hif_ops;
 	ab->fw_mode = ATH12K_QMI_FIRMWARE_MODE_NORMAL;
 	pci_set_drvdata(pdev, ab);
+	ath12k_pci_pm_prepare(ab->dev);
 	spin_lock_init(&ab_pci->window_lock);
 
 	ret = ath12k_pci_claim(ab_pci, pdev);
@@ -1610,6 +1688,10 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		ath12k_err(ab, "failed to alloc msi: %d\n", ret);
 		goto err_pci_free_region;
 	}
+
+	ret = ath12k_pci_wake_irq_request(ab_pci);
+	if (ret)
+		goto err_pci_msi_free;
 
 	ret = ath12k_core_pre_init(ab);
 	if (ret)
@@ -1804,8 +1886,8 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 
 	/*
 	 * Suspended into wake-on-WLAN on a host that keeps the link, the chip
-	 * stays in D0 with MHI in M3, as on the vendor stack: saving the state
-	 * keeps the PCI core from putting it and its root port into D3hot.
+	 * stays in D0, as on the vendor stack: saving the state keeps the PCI
+	 * core from putting it and its root port into D3hot.
 	 */
 	if (!ret && (ath12k_wow_d0 >= 0 ? ath12k_wow_d0 : ab->suspend_keeps_link) && /* DRV-DEBUG */
 	    ath12k_core_wow_suspended(ab))
@@ -1827,6 +1909,7 @@ static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)
 }
 
 static const struct dev_pm_ops __maybe_unused ath12k_pci_pm_ops = {
+	.prepare = ath12k_pci_pm_prepare,
 	SET_SYSTEM_SLEEP_PM_OPS(ath12k_pci_pm_suspend,
 				ath12k_pci_pm_resume)
 	SET_LATE_SYSTEM_SLEEP_PM_OPS(ath12k_pci_pm_suspend_late,

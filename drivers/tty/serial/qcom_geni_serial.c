@@ -2018,7 +2018,13 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 
 	if (port->wakeup_irq > 0) {
 		device_init_wakeup(&pdev->dev, true);
-		ret = dev_pm_set_dedicated_wake_irq(&pdev->dev,
+		/*
+		 * RX is GPIO 41 in the sleep pinctrl. Enable the dedicated
+		 * wake IRQ after runtime_suspend so the UART-to-GPIO mux
+		 * edge is not delivered while RPM is already disabled
+		 * (pm_runtime_resume → -EACCES / "wake IRQ with no resume").
+		 */
+		ret = dev_pm_set_dedicated_wake_irq_reverse(&pdev->dev,
 						port->wakeup_irq);
 		if (ret) {
 			device_init_wakeup(&pdev->dev, false);

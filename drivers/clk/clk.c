@@ -92,6 +92,7 @@ struct clk_parent_map {
  *                     `clk framework flags`.
  * @orphan:            True if this clk is currently orphaned.
  * @rpm_enabled:       True if runtime power management is enabled for this clk.
+ * @handoff_owner:     Consumer reserving this gate or its source.
  * @enable_count:      Reference count of enables.
  * @prepare_count:     Reference count of prepares.
  * @protect_count:     Protection reference count against disable.
@@ -135,6 +136,7 @@ struct clk_core {
 	unsigned long		flags;
 	bool			orphan;
 	bool			rpm_enabled;
+	struct clk		*handoff_owner;
 	unsigned int		enable_count;
 	unsigned int		prepare_count;
 	unsigned int		protect_count;
@@ -165,9 +167,13 @@ struct clk {
 	const char *con_id;
 	unsigned long min_rate;
 	unsigned long max_rate;
+	unsigned int prepare_refs;
+	unsigned int enable_refs;
 	unsigned int exclusive_count;
 	struct hlist_node clks_node;
 	bool pinning;
+	bool retry_orphans;
+	bool handoff_failed;
 };
 
 /***           runtime pm          ***/
@@ -1141,10 +1147,14 @@ static void clk_core_unprepare(struct clk_core *core)
 	clk_pm_runtime_put(core);
 }
 
-static void clk_core_unprepare_lock(struct clk_core *core)
+static void clk_core_unprepare_lock(struct clk_core *core, struct clk *clk)
 {
 	clk_prepare_lock();
-	clk_core_unprepare(core);
+	if (!WARN_ON_ONCE(core && core->handoff_owner)) {
+		if (clk && core->ops->handoff && clk->prepare_refs)
+			clk->prepare_refs--;
+		clk_core_unprepare(core);
+	}
 	clk_prepare_unlock();
 }
 
@@ -1164,11 +1174,11 @@ void clk_unprepare(struct clk *clk)
 	if (IS_ERR_OR_NULL(clk))
 		return;
 
-	clk_core_unprepare_lock(clk->core);
+	clk_core_unprepare_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_unprepare);
 
-static int clk_core_prepare(struct clk_core *core)
+static int clk_core_prepare_owner(struct clk_core *core, struct clk *owner)
 {
 	int ret = 0;
 
@@ -1176,13 +1186,15 @@ static int clk_core_prepare(struct clk_core *core)
 
 	if (!core)
 		return 0;
+	if (core->handoff_owner && core->handoff_owner != owner)
+		return -EBUSY;
 
 	if (core->prepare_count == 0) {
 		ret = clk_pm_runtime_get(core);
 		if (ret)
 			return ret;
 
-		ret = clk_core_prepare(core->parent);
+		ret = clk_core_prepare_owner(core->parent, owner);
 		if (ret)
 			goto runtime_put;
 
@@ -1217,12 +1229,19 @@ runtime_put:
 	return ret;
 }
 
-static int clk_core_prepare_lock(struct clk_core *core)
+static int clk_core_prepare(struct clk_core *core)
+{
+	return clk_core_prepare_owner(core, NULL);
+}
+
+static int clk_core_prepare_lock(struct clk_core *core, struct clk *clk)
 {
 	int ret;
 
 	clk_prepare_lock();
 	ret = clk_core_prepare(core);
+	if (!ret && clk && core->ops->handoff)
+		clk->prepare_refs++;
 	clk_prepare_unlock();
 
 	return ret;
@@ -1245,7 +1264,7 @@ int clk_prepare(struct clk *clk)
 	if (!clk)
 		return 0;
 
-	return clk_core_prepare_lock(clk->core);
+	return clk_core_prepare_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_prepare);
 
@@ -1276,12 +1295,16 @@ static void clk_core_disable(struct clk_core *core)
 	clk_core_disable(core->parent);
 }
 
-static void clk_core_disable_lock(struct clk_core *core)
+static void clk_core_disable_lock(struct clk_core *core, struct clk *clk)
 {
 	unsigned long flags;
 
 	flags = clk_enable_lock();
-	clk_core_disable(core);
+	if (!WARN_ON_ONCE(core && core->handoff_owner)) {
+		if (clk && core->ops->handoff && clk->enable_refs)
+			clk->enable_refs--;
+		clk_core_disable(core);
+	}
 	clk_enable_unlock(flags);
 }
 
@@ -1302,11 +1325,11 @@ void clk_disable(struct clk *clk)
 	if (IS_ERR_OR_NULL(clk))
 		return;
 
-	clk_core_disable_lock(clk->core);
+	clk_core_disable_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_disable);
 
-static int clk_core_enable(struct clk_core *core)
+static int clk_core_enable_owner(struct clk_core *core, struct clk *owner)
 {
 	int ret = 0;
 
@@ -1314,13 +1337,15 @@ static int clk_core_enable(struct clk_core *core)
 
 	if (!core)
 		return 0;
+	if (core->handoff_owner && core->handoff_owner != owner)
+		return -EBUSY;
 
 	if (WARN(core->prepare_count == 0,
 	    "Enabling unprepared %s\n", core->name))
 		return -ESHUTDOWN;
 
 	if (core->enable_count == 0) {
-		ret = clk_core_enable(core->parent);
+		ret = clk_core_enable_owner(core->parent, owner);
 
 		if (ret)
 			return ret;
@@ -1333,7 +1358,13 @@ static int clk_core_enable(struct clk_core *core)
 		trace_clk_enable_complete(core);
 
 		if (ret) {
-			clk_core_disable(core->parent);
+			/* A failed reclaim must not park the reserved source. */
+			if (owner && core == owner->core) {
+				core->parent->enable_count--;
+				clk_core_disable(core->parent->parent);
+			} else {
+				clk_core_disable(core->parent);
+			}
 			return ret;
 		}
 	}
@@ -1342,13 +1373,20 @@ static int clk_core_enable(struct clk_core *core)
 	return 0;
 }
 
-static int clk_core_enable_lock(struct clk_core *core)
+static int clk_core_enable(struct clk_core *core)
+{
+	return clk_core_enable_owner(core, NULL);
+}
+
+static int clk_core_enable_lock(struct clk_core *core, struct clk *clk)
 {
 	unsigned long flags;
 	int ret;
 
 	flags = clk_enable_lock();
 	ret = clk_core_enable(core);
+	if (!ret && clk && core->ops->handoff)
+		clk->enable_refs++;
 	clk_enable_unlock(flags);
 
 	return ret;
@@ -1386,7 +1424,8 @@ static int clk_core_save_context(struct clk_core *core)
 			return ret;
 	}
 
-	if (core->ops && core->ops->save_context)
+	if ((!core->handoff_owner || core->prepare_count) &&
+	    core->ops && core->ops->save_context)
 		ret = core->ops->save_context(core->hw);
 
 	return ret;
@@ -1396,7 +1435,8 @@ static void clk_core_restore_context(struct clk_core *core)
 {
 	struct clk_core *child;
 
-	if (core->ops && core->ops->restore_context)
+	if ((!core->handoff_owner || core->prepare_count) &&
+	    core->ops && core->ops->restore_context)
 		core->ops->restore_context(core->hw);
 
 	hlist_for_each_entry(child, &core->children, child_node)
@@ -1467,7 +1507,7 @@ int clk_enable(struct clk *clk)
 	if (!clk)
 		return 0;
 
-	return clk_core_enable_lock(clk->core);
+	return clk_core_enable_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_enable);
 
@@ -1496,22 +1536,201 @@ static int clk_core_prepare_enable(struct clk_core *core)
 {
 	int ret;
 
-	ret = clk_core_prepare_lock(core);
+	ret = clk_core_prepare_lock(core, NULL);
 	if (ret)
 		return ret;
 
-	ret = clk_core_enable_lock(core);
+	ret = clk_core_enable_lock(core, NULL);
 	if (ret)
-		clk_core_unprepare_lock(core);
+		clk_core_unprepare_lock(core, NULL);
 
 	return ret;
 }
 
 static void clk_core_disable_unprepare(struct clk_core *core)
 {
-	clk_core_disable_lock(core);
-	clk_core_unprepare_lock(core);
+	clk_core_disable_lock(core, NULL);
+	clk_core_unprepare_lock(core, NULL);
 }
+
+static void clk_core_reparent_orphans_nolock(void);
+
+/**
+ * clk_handoff_reserve - claim a fixed gate and its source before quiescing
+ * @clk: sole prepared and enabled consumer of the gate
+ *
+ * Serialize use of the handle and keep providers and topology alive until
+ * clk_reclaim(). No hardware state changes here.
+ * Context: May sleep.
+ * Return: 0 on success or a negative errno.
+ */
+int clk_handoff_reserve(struct clk *clk)
+{
+	struct clk_core *core, *parent;
+	unsigned long flags;
+	int ret = -EOPNOTSUPP;
+
+	if (IS_ERR_OR_NULL(clk))
+		return -EINVAL;
+
+	core = clk->core;
+	clk_prepare_lock();
+	parent = core->parent;
+	if (!core->ops->handoff || !parent || core->orphan ||
+	    !(parent->flags & CLK_HANDOFF_PARENT) ||
+	    core->num_parents != 1 || parent->num_parents > 1 ||
+	    !core->ops->enable || !parent->ops->enable ||
+	    !core->ops->disable || !parent->ops->disable ||
+	    ((core->flags | parent->flags) & CLK_IS_CRITICAL))
+		goto out;
+
+	flags = clk_enable_lock();
+	ret = -EBUSY;
+	/* Only a leaf gate with a private source can be reserved. */
+	if (!hlist_empty(&core->children) ||
+	    !hlist_is_singular_node(&core->child_node, &parent->children))
+		goto unlock;
+
+	if (core->handoff_owner || parent->handoff_owner ||
+	    clk->prepare_refs != 1 || clk->enable_refs != 1 ||
+	    core->prepare_count != 1 || core->enable_count != 1 ||
+	    parent->prepare_count != 1 || parent->enable_count != 1)
+		goto unlock;
+
+	clk_core_rate_protect(core);
+	core->handoff_owner = clk;
+	parent->handoff_owner = clk;
+	ret = 0;
+unlock:
+	clk_enable_unlock(flags);
+out:
+	clk_prepare_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(clk_handoff_reserve);
+
+/**
+ * clk_handoff - release a reserved gate without parking its source
+ * @clk: consumer that called clk_handoff_reserve()
+ *
+ * On failure references remain held, but the vote may need recovery.
+ * Reclaim before retrying a failed provider transfer. Do not disable,
+ * unprepare or put this handle before reclaiming it.
+ * Context: May sleep.
+ * Return: 0 on success or a negative errno.
+ */
+int clk_handoff(struct clk *clk)
+{
+	struct clk_core *core, *parent;
+	unsigned long flags;
+	int ret = -EPERM;
+
+	if (IS_ERR_OR_NULL(clk))
+		return -EINVAL;
+
+	core = clk->core;
+	clk_prepare_lock();
+	parent = core->parent;
+	if (core->handoff_owner != clk || !parent || parent->handoff_owner != clk)
+		goto out;
+
+	if (!core->ops->handoff || !(parent->flags & CLK_HANDOFF_PARENT)) {
+		ret = -ENODEV;
+		goto out;
+	}
+
+	flags = clk_enable_lock();
+	if (!core->enable_count) {
+		ret = -EALREADY;
+		goto unlock;
+	}
+
+	if (clk->handoff_failed) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
+	ret = core->ops->handoff(core->hw);
+	clk->handoff_failed = ret && core->ops->recover_handoff;
+	if (!ret) {
+		core->enable_count--;
+		parent->enable_count--;
+		clk_core_disable(parent->parent);
+	}
+unlock:
+	clk_enable_unlock(flags);
+	if (!ret)
+		clk_core_unprepare(core);
+out:
+	clk_prepare_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(clk_handoff);
+
+/**
+ * clk_reclaim - cancel a reservation or restore a handed-off gate
+ * @clk: consumer that called clk_handoff_reserve()
+ *
+ * The caller must first regain control of the hardware. Failure keeps the
+ * pair reserved for another attempt. Success restores the original prepare
+ * and enable references, which the caller must eventually release.
+ * Context: May sleep.
+ * Return: 0 on success or a negative errno.
+ */
+int clk_reclaim(struct clk *clk)
+{
+	struct clk_core *core, *parent;
+	unsigned long flags;
+	int ret = -EPERM;
+
+	if (IS_ERR_OR_NULL(clk))
+		return -EINVAL;
+
+	core = clk->core;
+	clk_prepare_lock();
+	parent = core->parent;
+	if (core->handoff_owner != clk || !parent || parent->handoff_owner != clk)
+		goto out;
+
+	if (!core->prepare_count) {
+		ret = clk_core_prepare_owner(core, clk);
+		if (ret)
+			goto out;
+
+		flags = clk_enable_lock();
+		ret = clk_core_enable_owner(core, clk);
+		if (ret) {
+			clk_enable_unlock(flags);
+			clk_core_unprepare(core);
+			goto out;
+		}
+	} else {
+		flags = clk_enable_lock();
+		if (clk->handoff_failed) {
+			ret = core->ops->recover_handoff ?
+				core->ops->recover_handoff(core->hw) : -ENODEV;
+			if (ret) {
+				clk_enable_unlock(flags);
+				goto out;
+			}
+			clk->handoff_failed = false;
+		}
+	}
+
+	core->handoff_owner = NULL;
+	parent->handoff_owner = NULL;
+	clk_enable_unlock(flags);
+	clk_core_rate_unprotect(core);
+	if (clk->retry_orphans) {
+		clk->retry_orphans = false;
+		clk_core_reparent_orphans_nolock();
+	}
+	ret = 0;
+out:
+	clk_prepare_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(clk_reclaim);
 
 static void __init clk_unprepare_unused_subtree(struct clk_core *core)
 {
@@ -1521,6 +1740,9 @@ static void __init clk_unprepare_unused_subtree(struct clk_core *core)
 
 	hlist_for_each_entry(child, &core->children, child_node)
 		clk_unprepare_unused_subtree(child);
+
+	if (core->handoff_owner || (core->parent && core->parent->handoff_owner))
+		return;
 
 	if (core->prepare_count)
 		return;
@@ -1547,6 +1769,9 @@ static void __init clk_disable_unused_subtree(struct clk_core *core)
 
 	hlist_for_each_entry(child, &core->children, child_node)
 		clk_disable_unused_subtree(child);
+
+	if (core->handoff_owner || (core->parent && core->parent->handoff_owner))
+		return;
 
 	if (core->flags & CLK_OPS_PARENT_ENABLE)
 		clk_core_prepare_enable(core->parent);
@@ -2198,7 +2423,7 @@ static struct clk_core *__clk_set_parent_before(struct clk_core *core,
 	/* migrate prepare count if > 0 */
 	if (core->prepare_count) {
 		clk_core_prepare_enable(parent);
-		clk_core_enable_lock(core);
+		clk_core_enable_lock(core, NULL);
 	}
 
 	/* update the clk tree topology */
@@ -2218,7 +2443,7 @@ static void __clk_set_parent_after(struct clk_core *core,
 	 * for preventing a race with clk_enable().
 	 */
 	if (core->prepare_count) {
-		clk_core_disable_lock(core);
+		clk_core_disable_lock(core, NULL);
 		clk_core_disable_unprepare(old_parent);
 	}
 
@@ -2383,6 +2608,9 @@ static struct clk_core *clk_calc_new_rates(struct clk_core *core,
 		goto out;
 	}
 
+	if (parent && parent->handoff_owner)
+		return NULL;
+
 	/* some clocks must be gated to change parent */
 	if (parent != old_parent &&
 	    (core->flags & CLK_SET_PARENT_GATE) && core->prepare_count) {
@@ -2479,7 +2707,7 @@ static void clk_change_rate(struct clk_core *core)
 
 	if (core->flags & CLK_SET_RATE_UNGATE) {
 		clk_core_prepare(core);
-		clk_core_enable_lock(core);
+		clk_core_enable_lock(core, NULL);
 	}
 
 	if (core->new_parent && core->new_parent != core->parent) {
@@ -2512,7 +2740,7 @@ static void clk_change_rate(struct clk_core *core)
 	core->rate = clk_recalc(core, best_parent_rate);
 
 	if (core->flags & CLK_SET_RATE_UNGATE) {
-		clk_core_disable_lock(core);
+		clk_core_disable_lock(core, NULL);
 		clk_core_unprepare(core);
 	}
 
@@ -2871,6 +3099,11 @@ int clk_hw_set_spread_spectrum(struct clk_hw *hw, const struct clk_spread_spectr
 
 	clk_prepare_lock();
 
+	if (core->handoff_owner) {
+		ret = -EBUSY;
+		goto fail;
+	}
+
 	ret = clk_pm_runtime_get(core);
 	if (ret)
 		goto fail;
@@ -2931,6 +3164,10 @@ void clk_hw_reparent(struct clk_hw *hw, struct clk_hw *new_parent)
 	if (!hw)
 		return;
 
+	if (WARN_ON_ONCE(hw->core->handoff_owner ||
+			 (new_parent && new_parent->core->handoff_owner)))
+		return;
+
 	clk_core_reparent(hw->core, !new_parent ? NULL : new_parent->core);
 }
 
@@ -2968,6 +3205,9 @@ static int clk_core_set_parent_nolock(struct clk_core *core,
 
 	if (core->parent == parent)
 		return 0;
+
+	if (parent && parent->handoff_owner)
+		return -EBUSY;
 
 	/* verify ops for multi-parent clks */
 	if (core->num_parents > 1 && !core->ops->set_parent)
@@ -3639,6 +3879,7 @@ static const struct {
 	ENTRY(CLK_IS_CRITICAL),
 	ENTRY(CLK_OPS_PARENT_ENABLE),
 	ENTRY(CLK_DUTY_CYCLE_PARENT),
+	ENTRY(CLK_HANDOFF_PARENT),
 #undef ENTRY
 };
 
@@ -3950,6 +4191,12 @@ static void clk_core_reparent_orphans_nolock(void)
 	hlist_for_each_entry_safe(orphan, tmp2, &clk_orphan_list, child_node) {
 		struct clk_core *parent = __clk_init_parent(orphan);
 
+		/* Migration assumes that taking the parent vote cannot fail. */
+		if (parent && parent->handoff_owner) {
+			parent->handoff_owner->retry_orphans = true;
+			continue;
+		}
+
 		/*
 		 * We need to use __clk_set_parent_before() and _after() to
 		 * properly migrate any prepare/enable count of the orphan
@@ -4074,6 +4321,12 @@ static int __clk_core_init(struct clk_core *core)
 	}
 
 	parent = core->parent = __clk_init_parent(core);
+	if (parent && parent->handoff_owner) {
+		if (core->ops->terminate)
+			core->ops->terminate(core->hw);
+		ret = -EBUSY;
+		goto out;
+	}
 
 	/*
 	 * Populate core->parent if parent has already been clk_core_init'd. If
@@ -4159,7 +4412,7 @@ static int __clk_core_init(struct clk_core *core)
 			goto out;
 		}
 
-		ret = clk_core_enable_lock(core);
+		ret = clk_core_enable_lock(core, NULL);
 		if (ret) {
 			pr_warn("%s: critical clk '%s' failed to enable\n",
 			       __func__, core->name);
@@ -4852,6 +5105,11 @@ void __clk_put(struct clk *clk)
 		return;
 
 	clk_prepare_lock();
+
+	if (WARN_ON_ONCE(clk->core->handoff_owner == clk)) {
+		clk_prepare_unlock();
+		return;
+	}
 
 	/*
 	 * Before calling clk_put, all calls to clk_rate_exclusive_get() from a

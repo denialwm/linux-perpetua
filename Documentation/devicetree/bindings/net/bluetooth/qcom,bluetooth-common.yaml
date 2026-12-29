@@ -36,6 +36,13 @@ properties:
       has slept for a while it no longer answers the host's in-band wake.
       The host clears the NVM's deep sleep enable instead of setting it.
 
+  qcom,rxd-wakeup:
+    type: boolean
+    description:
+      The controller wakes from deep sleep when its UART RX is held low for a
+      while, not on the in-band wake byte. The host holds the line low (a
+      0x00 at 38400 baud) before it sends to a sleeping controller.
+
   qcom,no-host-sleep:
     type: boolean
     description:

@@ -137,6 +137,8 @@
 #define SYNA_TCM_APP_STATUS_POLL_MS		100
 #define SYNA_TCM_APP_STATUS_TIMEOUT_MS		1000
 #define SYNA_TCM_RESUME_DELAY_MS		100
+/* Keeps the system up until a report that came while the bus slept is read */
+#define SYNA_TCM_WAKE_REPORT_MS			1000
 #define SYNA_TCM_READ_RETRY_US			5000
 #define SYNA_TCM_WRITE_DELAY_US			500
 
@@ -205,6 +207,7 @@ struct syna_tcm {
 	struct input_dev *gesture_input;
 	struct drm_panel_follower panel_follower;
 	bool has_panel, panel_off, gesture_mode, fod_contact, wake_suspend;
+	bool irq_deferred;
 	/*
 	 * Gesture report prefix detected from the firmware's touch report
 	 * config: factory (0xc6/0xc7), standard TouchComm (0x1b), or id-only.
@@ -1096,6 +1099,18 @@ static irqreturn_t syna_tcm_irq(int irq, void *data)
 	int ret;
 
 	guard(mutex)(&ts->io_lock);
+
+	if (ts->wake_suspend) {
+		/*
+		 * The report waits in the controller until the SPI bus has
+		 * resumed. The level IRQ would fire until then: keep it off,
+		 * syna_tcm_resume() turns it on again.
+		 */
+		disable_irq_nosync(irq);
+		ts->irq_deferred = true;
+		pm_wakeup_dev_event(&ts->spi->dev, SYNA_TCM_WAKE_REPORT_MS, true);
+		return IRQ_HANDLED;
+	}
 
 	ret = syna_tcm_read_message(ts);
 	if (ret < 0) {
@@ -2154,8 +2169,8 @@ static int syna_tcm_suspend(struct device *dev)
 			ts->wake_suspend = true;
 		}
 		cancel_delayed_work_sync(&ts->frame_timeout_work);
-		/* PM wakeirq masks delivery while SPI is asleep, then replays
-		 * the pending level IRQ after the bus resumes. No reset needed.
+		/* An IRQ from here on ends the suspend; its report is read
+		 * once the bus has resumed. No reset needed.
 		 */
 		return 0;
 	}
@@ -2198,6 +2213,10 @@ static int syna_tcm_resume(struct device *dev)
 		guard(mutex)(&ts->io_lock);
 		ts->suspended = false;
 		ts->wake_suspend = false;
+		if (ts->irq_deferred) {
+			ts->irq_deferred = false;
+			enable_irq(ts->spi->irq);
+		}
 		if (!ts->panel_off)
 			mod_delayed_work(system_dfl_wq, &ts->resume_work,
 				msecs_to_jiffies(SYNA_TCM_RESUME_DELAY_MS));

@@ -29,7 +29,7 @@ properties:
 
   reg:
     minItems: 5
-    maxItems: 6
+    maxItems: 7
 
   reg-names:
     minItems: 5
@@ -40,6 +40,24 @@ properties:
       - const: atu # ATU address space
       - const: config # PCIe configuration space
       - const: mhi # MHI registers
+      - const: pcie_sm # PCIe state manager (CESTA) sequencer
+
+  qcom,crm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      PCIe CESTA resource manager that takes the controller power state votes.
+
+  qcom,pcie-pdc:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      PCIe power domain controller that routes CLKREQ# to the state manager.
+
+  qcom,clkreq-tlmm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Pin controller of the CLKREQ# line, whose wakeup routing to the PCIe
+      power domain controller is enabled while the state manager holds the
+      link.
 
   clocks:
     minItems: 7
@@ -92,6 +110,32 @@ required:
 
 allOf:
   - $ref: qcom,pcie-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,kaanapali-pcie
+      required:
+        - qcom,crm
+    then:
+      properties:
+        reg:
+          minItems: 7
+        reg-names:
+          minItems: 7
+      required:
+        - qcom,pcie-pdc
+        - qcom,clkreq-tlmm
+    else:
+      properties:
+        reg:
+          maxItems: 6
+        reg-names:
+          maxItems: 6
+        qcom,crm: false
+        qcom,pcie-pdc: false
+        qcom,clkreq-tlmm: false
+
   - if:
       properties:
         compatible:

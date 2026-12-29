@@ -4052,6 +4052,14 @@ struct qmp_phy_cfg {
 	unsigned long aux_clock_rate;
 };
 
+enum qmp_pcie_cesta_state {
+	QMP_CESTA_IDLE,
+	QMP_CESTA_RESERVED,
+	QMP_CESTA_CLOCKS_OFF,
+	QMP_CESTA_ASLEEP,
+	QMP_CESTA_PIPE_PENDING,
+};
+
 struct qmp_pcie {
 	struct device *dev;
 
@@ -4076,6 +4084,10 @@ struct qmp_pcie {
 	struct clk_bulk_data *clks;
 	struct clk_bulk_data pipe_clks[2];
 	int num_pipe_clks;
+
+	/* Serialized by the PHY mutex. */
+	enum qmp_pcie_cesta_state cesta_state;
+	int cesta_vregs_on;
 
 	struct reset_control_bulk_data *resets;
 	struct reset_control *nocsr_reset;
@@ -5918,7 +5930,11 @@ static int qmp_pcie_enable(struct phy *phy)
 
 static int qmp_pcie_disable(struct phy *phy)
 {
+	struct qmp_pcie *qmp = phy_get_drvdata(phy);
 	int ret;
+
+	if (qmp->cesta_state != QMP_CESTA_IDLE)
+		return -EBUSY;
 
 	ret = qmp_pcie_power_off(phy);
 	if (ret)
@@ -5930,6 +5946,9 @@ static int qmp_pcie_disable(struct phy *phy)
 static int qmp_pcie_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 {
 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+
+	if (qmp->cesta_state != QMP_CESTA_IDLE)
+		return -EBUSY;
 
 	switch (submode) {
 	case PHY_MODE_PCIE_RC:
@@ -5976,6 +5995,93 @@ static int qmp_pcie_drv_clks_on(struct qmp_pcie *qmp)
 	return 0;
 }
 
+static int qmp_pcie_cesta_prepare(struct qmp_pcie *qmp)
+{
+	int ret;
+
+	if (qmp->cfg != &qmp_v8_gen3x2_pciephy_cfg ||
+	    qmp->mode != PHY_MODE_PCIE_RC || qmp->pipe_clks[1].clk)
+		return -EOPNOTSUPP;
+
+	if (qmp->cesta_state != QMP_CESTA_IDLE ||
+	    qmp->phy->init_count != 1 || qmp->phy->power_count != 1)
+		return -EBUSY;
+
+	ret = clk_handoff_reserve(qmp->pipe_clks[0].clk);
+	if (ret)
+		return ret;
+
+	qmp->cesta_state = QMP_CESTA_RESERVED;
+	return 0;
+}
+
+static int qmp_pcie_cesta_enter(struct qmp_pcie *qmp)
+{
+	int i, ret;
+
+	if (qmp->cesta_state != QMP_CESTA_RESERVED)
+		return -EINVAL;
+	if (qmp->phy->init_count != 1 || qmp->phy->power_count != 1)
+		return -EBUSY;
+
+	ret = clk_handoff(qmp->pipe_clks[0].clk);
+	if (ret)
+		return ret;
+
+	qmp_pcie_drv_clks_off(qmp);
+	qmp->cesta_state = QMP_CESTA_CLOCKS_OFF;
+
+	/* Track partial progress: only the RC knows when it is safe to undo. */
+	qmp->cesta_vregs_on = qmp->cfg->num_vregs;
+	while (qmp->cesta_vregs_on) {
+		i = qmp->cesta_vregs_on - 1;
+		ret = regulator_disable(qmp->vregs[i].consumer);
+		if (ret)
+			return ret;
+		qmp->cesta_vregs_on--;
+	}
+
+	device_set_wakeup_path(qmp->dev);
+	qmp->cesta_state = QMP_CESTA_ASLEEP;
+	return 0;
+}
+
+/* The RC must recover the controller before requesting EXIT or ABORT. */
+static int qmp_pcie_cesta_restore(struct qmp_pcie *qmp, bool abort)
+{
+	int i, ret;
+
+	if (qmp->cesta_state == QMP_CESTA_IDLE ||
+	    (!abort && qmp->cesta_state == QMP_CESTA_RESERVED))
+		return -EINVAL;
+
+	/* Keep successful votes across retries, including a failed reclaim. */
+	if (qmp->cesta_state == QMP_CESTA_ASLEEP ||
+	    qmp->cesta_state == QMP_CESTA_CLOCKS_OFF) {
+		qmp->cesta_state = QMP_CESTA_CLOCKS_OFF;
+		while (qmp->cesta_vregs_on < qmp->cfg->num_vregs) {
+			i = qmp->cesta_vregs_on;
+			ret = regulator_enable(qmp->vregs[i].consumer);
+			if (ret)
+				return ret;
+			qmp->cesta_vregs_on++;
+		}
+
+		ret = qmp_pcie_drv_clks_on(qmp);
+		if (ret)
+			return ret;
+		qmp->cesta_state = QMP_CESTA_PIPE_PENDING;
+	}
+
+	/* Also cancels a reservation if ENTER did not release the vote. */
+	ret = clk_reclaim(qmp->pipe_clks[0].clk);
+	if (ret)
+		return ret;
+
+	qmp->cesta_state = QMP_CESTA_IDLE;
+	return 0;
+}
+
 /*
  * PCIe DRV: the PHY keeps its registers and stays powered (its GDSC is kept
  * on through the wakeup path) while the link sits in L1.2. No register is
@@ -5988,13 +6094,25 @@ static int qmp_pcie_notify_phystate(struct phy *phy, union phy_notify state)
 	int ret;
 
 	switch (state.pcie_state) {
+	case PHY_PCIE_CESTA_PREPARE:
+		return qmp_pcie_cesta_prepare(qmp);
+	case PHY_PCIE_CESTA_ENTER:
+		return qmp_pcie_cesta_enter(qmp);
+	case PHY_PCIE_CESTA_EXIT:
+		return qmp_pcie_cesta_restore(qmp, false);
+	case PHY_PCIE_CESTA_ABORT:
+		return qmp_pcie_cesta_restore(qmp, true);
 	case PHY_PCIE_DRV_ENTER:
+		if (qmp->cesta_state != QMP_CESTA_IDLE)
+			return -EBUSY;
 		clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
 		qmp_pcie_drv_clks_off(qmp);
 		regulator_bulk_disable(cfg->num_vregs, qmp->vregs);
 		device_set_wakeup_path(qmp->dev);
 		return 0;
 	case PHY_PCIE_DRV_EXIT:
+		if (qmp->cesta_state != QMP_CESTA_IDLE)
+			return -EBUSY;
 		ret = regulator_bulk_enable(cfg->num_vregs, qmp->vregs);
 		if (ret)
 			return ret;
