@@ -17,6 +17,8 @@
 #define S5K3M5_LINK_FREQ_602P5MHZ	(602500ULL * HZ_PER_KHZ)
 #define S5K3M5_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
 #define S5K3M5_DATA_LANES		4
+/* The digital core wants 1.05 V; LDO steps make that 1.056 V */
+#define S5K3M5_VDDD_UV			1056000
 
 /* Register map is similar to MIPI CCS compliant camera sensors */
 #define S5K3M5_REG_CHIP_ID		CCI_REG16(0x0000)
@@ -93,6 +95,13 @@ static const char * const s5k3m5_supply_names[] = {
 	"vdda",		/* Analog power */
 	"vddd",		/* Digital core power */
 	"vddio",	/* Digital I/O power */
+};
+
+enum {
+	S5K3M5_AFVDD,
+	S5K3M5_VDDA,
+	S5K3M5_VDDD,
+	S5K3M5_VDDIO,
 };
 
 #define S5K3M5_NUM_SUPPLIES	ARRAY_SIZE(s5k3m5_supply_names)
@@ -913,7 +922,7 @@ static int s5k3m5_enable_streams(struct v4l2_subdev *sd,
 
 error:
 	dev_err(s5k3m5->dev, "failed to start streaming: %d\n", ret);
-	pm_runtime_put_autosuspend(s5k3m5->dev);
+	pm_runtime_put_sync(s5k3m5->dev);
 
 	return ret;
 }
@@ -929,7 +938,7 @@ static int s5k3m5_disable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		dev_err(s5k3m5->dev, "failed to stop streaming: %d\n", ret);
 
-	pm_runtime_put_autosuspend(s5k3m5->dev);
+	pm_runtime_put_sync(s5k3m5->dev);
 
 	return ret;
 }
@@ -1050,11 +1059,18 @@ static int s5k3m5_get_selection(struct v4l2_subdev *sd,
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
-	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
 		sel->r.left = 0;
 		sel->r.top = 0;
 		sel->r.width = s5k3m5->mode->width;
-		sel->r.height = s5k3m5->mode->width;
+		sel->r.height = s5k3m5->mode->height;
+		return 0;
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = s5k3m5_supported_modes[0].width;
+		sel->r.height = s5k3m5_supported_modes[0].height;
 		return 0;
 	default:
 		return -EINVAL;
@@ -1178,11 +1194,31 @@ static int s5k3m5_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	unsigned int tries;
 	int ret;
 
-	ret = regulator_bulk_enable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	/*
+	 * The digital rail is shared with sensors that run it at 1.2 V. Wait
+	 * for one that briefly holds it, e.g. while probing.
+	 */
+	for (tries = 0; tries < 50; tries++) {
+		ret = regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
+					    S5K3M5_VDDD_UV, S5K3M5_VDDD_UV);
+		if (ret != -EINVAL)
+			break;
+		msleep(20);
+	}
 	if (ret)
 		return ret;
+
+	ret = regulator_bulk_enable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	if (ret) {
+		regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
+				      0, INT_MAX);
+		return ret;
+	}
+
+	usleep_range(1000, 1500);
 
 	ret = clk_prepare_enable(s5k3m5->mclk);
 	if (ret)
@@ -1195,6 +1231,8 @@ static int s5k3m5_power_on(struct device *dev)
 
 disable_regulators:
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
+			      0, INT_MAX);
 
 	return ret;
 }
@@ -1209,6 +1247,9 @@ static int s5k3m5_power_off(struct device *dev)
 	clk_disable_unprepare(s5k3m5->mclk);
 
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	/* Let the other users of the digital rail pick their voltage */
+	regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
+			      0, INT_MAX);
 
 	return 0;
 }
@@ -1312,8 +1353,6 @@ static int s5k3m5_probe(struct i2c_client *client)
 		goto subdev_cleanup;
 	}
 
-	pm_runtime_set_autosuspend_delay(s5k3m5->dev, 1000);
-	pm_runtime_use_autosuspend(s5k3m5->dev);
 	pm_runtime_idle(s5k3m5->dev);
 
 	return 0;
