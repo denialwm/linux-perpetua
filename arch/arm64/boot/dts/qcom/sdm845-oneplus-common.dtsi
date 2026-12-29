@@ -1322,9 +1322,6 @@
 &camss {
 	vdda-phy-supply = <&vreg_l1a_0p875>;
 	vdda-pll-supply = <&vreg_l26a_1p2>;
-	vdda-csi0-supply = <&vreg_l1a_0p875>;
-	vdda-csi1-supply = <&vreg_l1a_0p875>;
-	vdda-csi2-supply = <&vreg_l1a_0p875>;
 
 	status = "okay";
 
