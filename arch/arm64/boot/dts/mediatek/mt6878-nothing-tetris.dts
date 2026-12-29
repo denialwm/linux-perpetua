@@ -30,6 +30,9 @@
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6878";
 			stock-model = "MT6878";
+			/* LK's pstore region, which it reserves itself. */
+			keep-bootargs = "ramoops.mem_address=", "ramoops.mem_size=",
+					"ramoops.console_size=", "ramoops.pmsg_size=";
 		};
 
 		framebuffer@fe0d0000 {
