@@ -24,6 +24,7 @@ enum {
 	PMIC_GLINK_CLIENT_PEN_BOOST,
 	PMIC_GLINK_CLIENT_RTC,
 	PMIC_GLINK_CLIENT_XIAOMI_MCA,
+	PMIC_GLINK_CLIENT_XIAOMI_MCA_ADSP,
 };
 
 struct pmic_glink_data {
@@ -46,6 +47,7 @@ struct pmic_glink {
 	struct auxiliary_device pen_boost_aux;
 	struct auxiliary_device rtc_aux;
 	struct auxiliary_device xiaomi_mca_aux;
+	struct auxiliary_device xiaomi_mca_adsp_aux;
 
 	/* serializing client_state and pdr_state updates */
 	struct mutex state_lock;
@@ -362,6 +364,11 @@ static int pmic_glink_probe(struct platform_device *pdev)
 		if (ret)
 			goto out_release_rtc_aux;
 	}
+	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA_ADSP)) {
+		ret = pmic_glink_add_aux_device(pg, &pg->xiaomi_mca_adsp_aux, "xiaomi-mca-chg");
+		if (ret)
+			goto out_release_xiaomi_mca_aux;
+	}
 
 	if (pg->data->charger_pdr_service_name && pg->data->charger_pdr_service_path) {
 		service = pdr_add_lookup(pg->pdr, pg->data->charger_pdr_service_name,
@@ -395,6 +402,9 @@ static int pmic_glink_probe(struct platform_device *pdev)
 	return 0;
 
 out_release_aux_devices:
+	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA_ADSP))
+		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_adsp_aux);
+out_release_xiaomi_mca_aux:
 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA))
 		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_aux);
 out_release_rtc_aux:
@@ -427,6 +437,8 @@ static void pmic_glink_remove(struct platform_device *pdev)
 
 	pdr_handle_release(pg->pdr);
 
+	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA_ADSP))
+		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_adsp_aux);
 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA))
 		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_aux);
 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_RTC))
@@ -491,6 +503,18 @@ static const struct pmic_glink_data pmic_glink_soccp_data = {
 };
 
 /*
+ * Xiaomi's SM8750 charger firmware speaks the Xiaomi MCA property protocol
+ * on PMIC_GLINK_OWNER_BATTMGR instead of standard qcom_battmgr requests.
+ */
+static const struct pmic_glink_data pmic_glink_xiaomi_sm8750_data = {
+	.client_mask = BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA_ADSP) |
+		       BIT(PMIC_GLINK_CLIENT_ALTMODE) |
+		       BIT(PMIC_GLINK_CLIENT_UCSI),
+	.charger_pdr_service_name = "tms/servreg",
+	.charger_pdr_service_path = "msm/adsp/charger_pd",
+};
+
+/*
  * Xiaomi's charger firmware replaces standard battmgr opcodes on owner 0x800a
  * with Xiaomi MCA fixed-size RPCs, handled by the xiaomi-mca auxiliary client.
  */
@@ -505,6 +529,7 @@ static const struct of_device_id pmic_glink_of_match[] = {
 	{ .compatible = "qcom,kaanapali-pmic-glink", .data = &pmic_glink_soccp_data },
 	{ .compatible = "oneplus,sm8750-pmic-glink", .data = &pmic_glink_oneplus_sm8750_data },
 	{ .compatible = "oneplus,kaanapali-pmic-glink", .data = &pmic_glink_oneplus_kaanapali_data },
+	{ .compatible = "xiaomi,sm8750-pmic-glink", .data = &pmic_glink_xiaomi_sm8750_data },
 	{ .compatible = "xiaomi,kaanapali-pmic-glink", .data = &pmic_glink_xiaomi_soccp_data },
 	{ .compatible = "qcom,pmic-glink", .data = &pmic_glink_adsp_data },
 	{}

@@ -283,6 +283,41 @@ config CHARGER_XIAOMI_MCA
 	  USB-PD 9 V and wall buck charging, enforces JEITA and thermal limits,
 	  and extends the pack fuel gauge with bypass and charge-limit controls.
 
+config CHARGER_SC7601
+	tristate "Southchip SC7601 battery load switch driver"
+	depends on I2C
+	help
+	  Say Y or M here to enable the driver for the Southchip SC7601
+	  current-limiting load switch placed on the secondary cell charging
+	  path of dual-cell foldable devices.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc7601_loadsw.
+
+config CHARGER_SC8541
+	tristate "Southchip SC8541 dual 2:1 charge pump driver"
+	depends on I2C && CHARGER_XIAOMI_MCA_ADSP
+	help
+	  Say Y or M here to enable the driver for the Southchip SC8541 2:1
+	  switched-capacitor charge pump with optional parallel slave pump
+	  support for USB PD PPS and Xiaomi 67W MiPPS direct charging.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc8541_charger.
+
+config CHARGER_SC96281
+	tristate "Southchip SC96281 reverse wireless charger (TX) driver"
+	depends on I2C && CHARGER_XIAOMI_MCA_ADSP && CHARGER_SC8541
+	help
+	  Say Y or M here to enable the driver for the Southchip SC96281
+	  wireless power transceiver in reverse wireless charging (TX) mode.
+	  It coordinates PMIC reverse boost and SC8541 OVP gate isolation
+	  through xiaomi_mca_chg and sc8541_ext_set_ovpgate() while blocking
+	  MTP/firmware writes.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sc96281_wls.
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
@@ -1354,6 +1389,18 @@ config BATTERY_QCOM_FG
 	help
 	  Say Y or M here to enable battery monitoring through the fuel gauge
 	  found in the Qualcomm PM8150B and related PMICs.
+
+config CHARGER_XIAOMI_MCA_ADSP
+	tristate "Xiaomi MCA ADSP PMIC GLINK charger driver"
+	depends on QCOM_PMIC_GLINK
+	select CRYPTO_LIB_SHA256
+	help
+	  Say Y or M here to enable main-buck charging, 9V USB PD/PPS
+	  negotiation, and Xiaomi MiPPS UVDM authentication over Qualcomm
+	  PMIC GLINK on Xiaomi SM8750 devices.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called xiaomi_mca_chg.
 
 config FUEL_GAUGE_MM8013
 	tristate "Mitsumi MM8013 fuel gauge driver"

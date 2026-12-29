@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/southchip,sc7601.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Southchip SC7601 current-limiting battery load switch
+
+maintainers:
+  - Akenari <72849881+Akenari011@users.noreply.github.com>
+
+description:
+  The Southchip SC7601 is an I2C-controlled current-limiting load switch
+  typically placed on the secondary battery cell charging path of dual-cell
+  foldable phones.
+
+properties:
+  compatible:
+    const: southchip,sc7601
+
+  reg:
+    maxItems: 1
+
+  southchip,ibat-limit-microamp:
+    description:
+      Charge current limit for the secondary cell path, in microamps. The
+      default (2.95 A) matches Xiaomi bixi's stock mca_buckchg_jeita ceiling
+      for the secondary cell load switch.
+    minimum: 50000
+    maximum: 3500000
+    multipleOf: 50000
+    default: 2950000
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        load-switch@53 {
+            compatible = "southchip,sc7601";
+            reg = <0x53>;
+            southchip,ibat-limit-microamp = <2950000>;
+        };
+    };
+...
