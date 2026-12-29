@@ -23772,6 +23772,7 @@ F:	drivers/gpu/drm/panel/panel-novatek-nt36672c-jdi.c
 F:	drivers/input/touchscreen/nt36xxx.h
 F:	drivers/input/touchscreen/nt36xxx_core.c
 F:	drivers/input/touchscreen/nt36xxx_spi.c
+F:	drivers/media/i2c/bu64253.c
 
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>

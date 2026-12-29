@@ -1357,6 +1357,15 @@ config VIDEO_AK7375
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
 
+config VIDEO_BU64253
+	tristate "ROHM BU64253GWZ lens driver support"
+	help
+	  This is a Video4Linux2 driver for the ROHM BU64253GWZ autofocus
+	  voice-coil motor used in the Realme 6 Pro camera modules.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called bu64253.
+
 config VIDEO_BU24619
 	tristate "ROHM BU24619 optical image stabilization support"
 	depends on I2C && VIDEO_DEV
