@@ -15,7 +15,9 @@ description:
 
 properties:
   compatible:
-    const: oneplus,sensor-devinfo
+    enum:
+      - oneplus,sensor-devinfo
+      - oplus,sensor-devinfo
 
   als-row-coe:
     $ref: /schemas/types.yaml#/definitions/uint32
