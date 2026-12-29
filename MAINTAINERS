@@ -23768,6 +23768,7 @@ F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc8054.yaml
 F:	Documentation/devicetree/bindings/media/i2c/rohm,bu64253gwz.yaml
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
 F:	Documentation/devicetree/bindings/media/qcom,sc7180-camss.yaml
+F:	drivers/gpu/drm/panel/panel-novatek-nt36672c-jdi.c
 
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>
