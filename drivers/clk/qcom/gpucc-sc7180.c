@@ -6,6 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,gpucc-sc7180.h>
@@ -177,9 +178,41 @@ static struct gdsc gx_gdsc = {
 	.flags = CLAMP_IO,
 };
 
+static struct gdsc sm7125_cx_gdsc = {
+	.gdscr = 0x106c,
+	.gds_hw_ctrl = 0x1540,
+	.clk_dis_wait_val = 8,
+	.pd = {
+		.name = "cx_gdsc",
+	},
+	/*
+	 * SM7125: gpucc regs become unreachable once GPU CX is collapsed via
+	 * RPMh (external abort -> panic in gdsc_toggle_logic). Keep both
+	 * GDSCs in retention state on SM7125 only.
+	 */
+	.pwrsts = PWRSTS_RET_ON,
+	.flags = VOTABLE,
+};
+
+static struct gdsc sm7125_gx_gdsc = {
+	.gdscr = 0x100c,
+	.clamp_io_ctrl = 0x1508,
+	.pd = {
+		.name = "gx_gdsc",
+		.power_on = gdsc_gx_do_nothing_enable,
+	},
+	.pwrsts = PWRSTS_RET_ON,
+	.flags = CLAMP_IO,
+};
+
 static struct gdsc *gpu_cc_sc7180_gdscs[] = {
 	[CX_GDSC] = &cx_gdsc,
 	[GX_GDSC] = &gx_gdsc,
+};
+
+static struct gdsc *gpu_cc_sm7125_gdscs[] = {
+	[CX_GDSC] = &sm7125_cx_gdsc,
+	[GX_GDSC] = &sm7125_gx_gdsc,
 };
 
 static struct clk_regmap *gpu_cc_sc7180_clocks[] = {
@@ -208,19 +241,33 @@ static const struct qcom_cc_desc gpu_cc_sc7180_desc = {
 	.num_gdscs = ARRAY_SIZE(gpu_cc_sc7180_gdscs),
 };
 
+static const struct qcom_cc_desc gpu_cc_sm7125_desc = {
+	.config = &gpu_cc_sc7180_regmap_config,
+	.clks = gpu_cc_sc7180_clocks,
+	.num_clks = ARRAY_SIZE(gpu_cc_sc7180_clocks),
+	.gdscs = gpu_cc_sm7125_gdscs,
+	.num_gdscs = ARRAY_SIZE(gpu_cc_sm7125_gdscs),
+};
+
 static const struct of_device_id gpu_cc_sc7180_match_table[] = {
-	{ .compatible = "qcom,sc7180-gpucc" },
+	{ .compatible = "qcom,sc7180-gpucc", .data = &gpu_cc_sc7180_desc },
+	{ .compatible = "qcom,sm7125-gpucc", .data = &gpu_cc_sm7125_desc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gpu_cc_sc7180_match_table);
 
 static int gpu_cc_sc7180_probe(struct platform_device *pdev)
 {
+	const struct qcom_cc_desc *desc;
 	struct regmap *regmap;
 	struct alpha_pll_config gpu_cc_pll_config = {};
 	unsigned int value, mask;
 
-	regmap = qcom_cc_map(pdev, &gpu_cc_sc7180_desc);
+	desc = device_get_match_data(&pdev->dev);
+	if (!desc)
+		return -EINVAL;
+
+	regmap = qcom_cc_map(pdev, desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
@@ -241,7 +288,7 @@ static int gpu_cc_sc7180_probe(struct platform_device *pdev)
 	value = 0xF << CX_GMU_CBCR_WAKE_SHIFT | 0xF << CX_GMU_CBCR_SLEEP_SHIFT;
 	regmap_update_bits(regmap, 0x1098, mask, value);
 
-	return qcom_cc_really_probe(&pdev->dev, &gpu_cc_sc7180_desc, regmap);
+	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
 }
 
 static struct platform_driver gpu_cc_sc7180_driver = {
