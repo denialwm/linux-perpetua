@@ -359,9 +359,14 @@ static void video_stop_streaming(struct vb2_queue *q)
 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
 
 		if (ret) {
-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
-			camss_stream_release(video->camss);
-			return;
+			/*
+			 * Continue tearing down the remaining subdevs so a
+			 * failure does not leave sensors holding shared rails
+			 * or GPIOs powered on.
+			 */
+			dev_err(video->camss->dev,
+				"Video pipeline stop failed on %s: %d, continuing\n",
+				subdev->name, ret);
 		}
 	}
 

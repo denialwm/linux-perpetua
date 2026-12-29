@@ -10,8 +10,10 @@
 #ifndef QC_MSM_CAMSS_VFE_H
 #define QC_MSM_CAMSS_VFE_H
 
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/spinlock_types.h>
+#include <linux/workqueue.h>
 #include <media/media-entity.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -97,6 +99,13 @@ struct vfe_line {
 	struct vfe_output output;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
+	/* Per-line stall watchdog state (process-context delayed work) */
+	bool need_init_rup;
+	struct delayed_work stall_work;
+	atomic64_t last_frame_ns;
+	u64 last_gap_ns;
+	u32 stall_cnt;
+	bool had_frame;
 };
 
 struct vfe_device;

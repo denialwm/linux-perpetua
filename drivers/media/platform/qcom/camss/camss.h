@@ -87,6 +87,7 @@ enum camss_version {
 	CAMSS_6150,
 	CAMSS_6225,
 	CAMSS_6350,
+	CAMSS_7180,
 	CAMSS_7250,
 	CAMSS_7280,
 	CAMSS_8x16,
