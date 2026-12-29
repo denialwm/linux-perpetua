@@ -1,0 +1,3 @@
+# The generic dtschema chosen.yaml rejects Perpetua's fdt-handoff child, which
+# every device needs. It has its own arm/fdt-handoff.yaml.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
