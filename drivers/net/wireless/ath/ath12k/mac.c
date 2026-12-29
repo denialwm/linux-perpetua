@@ -2748,7 +2748,8 @@ static void ath12k_peer_assoc_h_he(struct ath12k *ar,
 		}
 	}
 
-	if (he_cap->he_cap_elem.mac_cap_info[0] & IEEE80211_HE_MAC_CAP0_TWT_RES)
+	if (link_conf->twt_requester &&
+	    (he_cap->he_cap_elem.mac_cap_info[0] & IEEE80211_HE_MAC_CAP0_TWT_RES))
 		arg->twt_responder = true;
 	if (he_cap->he_cap_elem.mac_cap_info[0] & IEEE80211_HE_MAC_CAP0_TWT_REQ)
 		arg->twt_requester = true;
@@ -9001,8 +9002,10 @@ static void ath12k_mac_copy_he_cap(struct ath12k *ar,
 			IEEE80211_HE_PHY_CAP9_RX_1024_QAM_LESS_THAN_242_TONE_RU;
 		break;
 	case NL80211_IFTYPE_STATION:
-		he_cap_elem->mac_cap_info[0] &= ~IEEE80211_HE_MAC_CAP0_TWT_RES;
-		he_cap_elem->mac_cap_info[0] |= IEEE80211_HE_MAC_CAP0_TWT_REQ;
+		he_cap_elem->mac_cap_info[0] &= ~(IEEE80211_HE_MAC_CAP0_TWT_RES |
+						  IEEE80211_HE_MAC_CAP0_TWT_REQ);
+		he_cap_elem->mac_cap_info[2] &=
+			~IEEE80211_HE_MAC_CAP2_BCAST_TWT;
 		he_cap_elem->phy_cap_info[9] |=
 			IEEE80211_HE_PHY_CAP9_TX_1024_QAM_LESS_THAN_242_TONE_RU;
 		break;
@@ -14854,13 +14857,6 @@ static const u8 ath12k_if_types_ext_capa[] = {
 	[7] = WLAN_EXT_CAPA8_OPMODE_NOTIF,
 };
 
-static const u8 ath12k_if_types_ext_capa_sta[] = {
-	[0] = WLAN_EXT_CAPA1_EXT_CHANNEL_SWITCHING,
-	[2] = WLAN_EXT_CAPA3_MULTI_BSSID_SUPPORT,
-	[7] = WLAN_EXT_CAPA8_OPMODE_NOTIF,
-	[9] = WLAN_EXT_CAPA10_TWT_REQUESTER_SUPPORT,
-};
-
 static const u8 ath12k_if_types_ext_capa_ap[] = {
 	[0] = WLAN_EXT_CAPA1_EXT_CHANNEL_SWITCHING,
 	[2] = WLAN_EXT_CAPA3_MULTI_BSSID_SUPPORT,
@@ -14876,10 +14872,9 @@ static struct wiphy_iftype_ext_capab ath12k_iftypes_ext_capa[] = {
 		.extended_capabilities_len = sizeof(ath12k_if_types_ext_capa),
 	}, {
 		.iftype = NL80211_IFTYPE_STATION,
-		.extended_capabilities = ath12k_if_types_ext_capa_sta,
-		.extended_capabilities_mask = ath12k_if_types_ext_capa_sta,
-		.extended_capabilities_len =
-				sizeof(ath12k_if_types_ext_capa_sta),
+		.extended_capabilities = ath12k_if_types_ext_capa,
+		.extended_capabilities_mask = ath12k_if_types_ext_capa,
+		.extended_capabilities_len = sizeof(ath12k_if_types_ext_capa),
 	}, {
 		.iftype = NL80211_IFTYPE_AP,
 		.extended_capabilities = ath12k_if_types_ext_capa_ap,
