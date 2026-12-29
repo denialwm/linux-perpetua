@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/iopoll.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -112,6 +113,9 @@ struct qcom_ice {
 
 	struct clk *core_clk;
 	struct clk *iface_clk;
+	/* Protect core_rate and serialize OPP changes with key programming. */
+	struct mutex rate_lock;
+	bool needs_key_programming_vote;
 	/* Core clock rate and voltage in use, 0 without an OPP table */
 	unsigned long core_rate;
 	bool use_hwkm;
@@ -314,24 +318,12 @@ int qcom_ice_enable(struct qcom_ice *ice)
 }
 EXPORT_SYMBOL_GPL(qcom_ice_enable);
 
-/**
- * qcom_ice_scale_clk() - Follow the storage controller's clock
- * @ice: ICE driver data
- * @freq: rate of the storage controller's core clock, in Hz
- *
- * Run ICE at the lowest rate of its OPP table that is not below @freq, or at
- * the highest one, and vote for the voltage that rate needs. ICE computes
- * wrong data without an error when its voltage is too low for its clock.
- *
- * Does nothing when the devicetree gives ICE no OPP table.
- *
- * Return: 0 on success; -errno on failure, with clock and voltage still
- *	   matching.
- */
-int qcom_ice_scale_clk(struct qcom_ice *ice, unsigned long freq)
+static int qcom_ice_set_rate(struct qcom_ice *ice, unsigned long freq)
 {
 	struct dev_pm_opp *opp;
 	int err;
+
+	lockdep_assert_held(&ice->rate_lock);
 
 	if (!ice->core_rate)
 		return 0;
@@ -352,6 +344,26 @@ int qcom_ice_scale_clk(struct qcom_ice *ice, unsigned long freq)
 	ice->core_rate = freq;
 	return 0;
 }
+
+/**
+ * qcom_ice_scale_clk() - Follow the storage controller's clock
+ * @ice: ICE driver data
+ * @freq: rate of the storage controller's core clock, in Hz
+ *
+ * Run ICE at the lowest rate of its OPP table that is not below @freq, or at
+ * the highest one, and vote for the voltage that rate needs. ICE computes
+ * wrong data without an error when its voltage is too low for its clock.
+ *
+ * Does nothing when the devicetree gives ICE no OPP table.
+ *
+ * Return: 0 on success; -errno on failure, with clock and voltage still
+ *	   matching.
+ */
+int qcom_ice_scale_clk(struct qcom_ice *ice, unsigned long freq)
+{
+	guard(mutex)(&ice->rate_lock);
+	return qcom_ice_set_rate(ice, freq);
+}
 EXPORT_SYMBOL_GPL(qcom_ice_scale_clk);
 
 int qcom_ice_resume(struct qcom_ice *ice)
@@ -359,8 +371,10 @@ int qcom_ice_resume(struct qcom_ice *ice)
 	struct device *dev = ice->dev;
 	int err;
 
+	guard(mutex)(&ice->rate_lock);
+
 	/* The voltage comes back before the clock runs. */
-	err = qcom_ice_scale_clk(ice, ice->core_rate);
+	err = qcom_ice_set_rate(ice, ice->core_rate);
 	if (err) {
 		dev_err(dev, "Failed to vote for the core voltage: %d\n", err);
 		return err;
@@ -384,6 +398,8 @@ EXPORT_SYMBOL_GPL(qcom_ice_resume);
 
 int qcom_ice_suspend(struct qcom_ice *ice)
 {
+	guard(mutex)(&ice->rate_lock);
+
 	clk_disable_unprepare(ice->iface_clk);
 	clk_disable_unprepare(ice->core_clk);
 	ice->hwkm_init_complete = false;
@@ -440,6 +456,56 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 	return 0;
 }
 
+/*
+ * On SM8475, SCM can report success with an enabled slot but a zero data
+ * unit size when programming raw keys at low ICE OPPs. Use the highest OPP
+ * during programming and check the public configuration before using the
+ * slot. Once configured, the engine can process I/O at its usual rate.
+ */
+static int qcom_ice_program_raw_key(struct qcom_ice *ice, unsigned int slot,
+				    const u8 *key, u32 dus)
+{
+	union crypto_cfg cfg;
+	unsigned long rate;
+	int err, ret;
+
+	guard(mutex)(&ice->rate_lock);
+	rate = ice->core_rate;
+	if (ice->needs_key_programming_vote) {
+		err = qcom_ice_set_rate(ice, ULONG_MAX);
+		if (err)
+			return err;
+	}
+
+	err = qcom_scm_ice_set_key(slot, key, AES_256_XTS_KEY_SIZE,
+				   QCOM_SCM_ICE_CIPHER_AES_256_XTS, dus);
+	if (!err && ice->needs_key_programming_vote) {
+		cfg.regval = cpu_to_le32(qcom_ice_readl(ice, QCOM_ICE_REG_CRYPTOCFG(slot)));
+		if (!(cfg.cfge & QCOM_ICE_HWKM_CFG_ENABLE_VAL) ||
+		    cfg.dusize != dus) {
+			dev_err_ratelimited(ice->dev,
+					    "Invalid configuration for keyslot %u\n",
+					    slot);
+			ret = qcom_scm_ice_invalidate_key(slot);
+			if (ret)
+				dev_err_ratelimited(ice->dev,
+						    "Failed to invalidate keyslot %u: %d\n",
+						    slot, ret);
+			err = -EIO;
+		}
+	}
+
+	if (rate != ice->core_rate) {
+		ret = qcom_ice_set_rate(ice, rate);
+		if (ret)
+			dev_warn_ratelimited(ice->dev,
+					     "Failed to restore ICE clock rate: %d\n",
+					     ret);
+	}
+
+	return err;
+}
+
 int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
 			 const struct blk_crypto_key *blk_key)
 {
@@ -477,9 +543,8 @@ int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
 	for (i = 0; i < ARRAY_SIZE(key.words); i++)
 		__cpu_to_be32s(&key.words[i]);
 
-	err = qcom_scm_ice_set_key(slot, key.bytes, AES_256_XTS_KEY_SIZE,
-				   QCOM_SCM_ICE_CIPHER_AES_256_XTS,
-				   blk_key->crypto_cfg.data_unit_size / 512);
+	err = qcom_ice_program_raw_key(ice, slot, key.bytes,
+				       blk_key->crypto_cfg.data_unit_size / 512);
 
 	memzero_explicit(&key, sizeof(key));
 
@@ -489,6 +554,8 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
+	guard(mutex)(&ice->rate_lock);
+
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
 	return qcom_scm_ice_invalidate_key(slot);
@@ -632,8 +699,11 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 	if (!engine)
 		return ERR_PTR(-ENOMEM);
 
+	mutex_init(&engine->rate_lock);
 	engine->dev = dev;
 	engine->base = base;
+	engine->needs_key_programming_vote =
+		of_device_is_compatible(dev->of_node, "qcom,sm8475-inline-crypto-engine");
 
 	/*
 	 * Legacy DT binding uses different clk names for each consumer,
