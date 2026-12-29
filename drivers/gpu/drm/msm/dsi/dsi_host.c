@@ -196,6 +196,7 @@ struct msm_dsi_host {
 	 * before the boot framebuffer lets go of them to the first power-on.
 	 */
 	bool boot_stream;
+	bool restart_boot_stream;
 	/* The display controller that feeds it, held with it. */
 	struct device *boot_kms;
 	bool enabled;
@@ -2120,6 +2121,9 @@ static int dsi_host_parse_dt(struct msm_dsi_host *msm_host)
 		}
 	}
 
+	msm_host->restart_boot_stream =
+		of_property_present(np, "qcom,restart-boot-stream");
+
 err:
 	of_node_put(endpoint);
 
@@ -2345,6 +2349,9 @@ static bool dsi_boot_stream_fits(struct msm_dsi_host *msm_host)
 {
 	u32 ctrl = dsi_read(msm_host, REG_DSI_CTRL);
 	u32 total = dsi_read(msm_host, REG_DSI_TOTAL);
+
+	if (msm_host->restart_boot_stream)
+		return false;
 
 	return (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	       (ctrl & DSI_CTRL_ENABLE) && (ctrl & DSI_CTRL_VID_MODE_EN) &&
@@ -2715,6 +2722,7 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 				       (msm_host->cphy_mode ? 7 : 8);
 	}
 	clk_req->boot_stream = host->boot_stream;
+	clk_req->restart_boot_stream = msm_host->restart_boot_stream;
 }
 
 void msm_dsi_host_enable_irq(struct mipi_dsi_host *host)
@@ -2859,10 +2867,11 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 		/* The link clocks and the power are this power-on's from here. */
 		msm_dsi_host_drop_boot_stream(host);
 	} else {
-		if (msm_host->splash) {
+		if (msm_host->splash && !msm_host->restart_boot_stream) {
 			msm_host->splash = false;
 			dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
 		} else {
+			msm_host->splash = false;
 			dsi_sw_reset(msm_host);
 		}
 		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
