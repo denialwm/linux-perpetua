@@ -1,0 +1,7 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# chosen/fdt-handoff: Perpetua's bootloader handoff node, on every device.
+#   arm/fdt-handoff.yaml describes it; the generic chosen.yaml does not
+#   allow the child.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

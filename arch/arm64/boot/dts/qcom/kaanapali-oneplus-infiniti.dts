@@ -1416,7 +1416,7 @@
 		ranges;
 
 		/* The init_boot every phone shares carries the boot userspace. */
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
 
 		fdt-handoff {
 			stock-compatible = "qcom,canoe";

@@ -441,7 +441,7 @@ static int nci_rf_discover_ntf_packet(struct nci_dev *ndev,
 				      const struct sk_buff *skb)
 {
 	struct nci_rf_discover_ntf ntf = {};
-	const __u8 *data;
+	const __u8 *data, *params;
 	bool add_target = true;
 
 	if (skb->len < offsetofend(struct nci_rf_discover_ntf, rf_tech_specific_params_len))
@@ -464,6 +464,7 @@ static int nci_rf_discover_ntf_packet(struct nci_dev *ndev,
 			ntf.rf_tech_specific_params_len + sizeof(ntf.ntf_type))
 		return -EINVAL;
 
+	params = data;
 	if (ntf.rf_tech_specific_params_len > 0) {
 		switch (ntf.rf_tech_and_mode) {
 		case NCI_NFC_A_PASSIVE_POLL_MODE:
@@ -501,10 +502,12 @@ static int nci_rf_discover_ntf_packet(struct nci_dev *ndev,
 		default:
 			pr_err("unsupported rf_tech_and_mode 0x%x\n",
 			       ntf.rf_tech_and_mode);
-			data += ntf.rf_tech_specific_params_len;
 			add_target = false;
 		}
 	}
+
+	/* NCI 2.0 has more parameters than those read above */
+	data = params + ntf.rf_tech_specific_params_len;
 
 	ntf.ntf_type = *data++;
 	pr_debug("ntf_type %d\n", ntf.ntf_type);
@@ -711,7 +714,7 @@ static int nci_rf_intf_activated_ntf_packet(struct nci_dev *ndev,
 {
 	struct nci_conn_info *conn_info;
 	struct nci_rf_intf_activated_ntf ntf = {};
-	const __u8 *data;
+	const __u8 *data, *params;
 	int err = NCI_STATUS_OK;
 
 	if (skb->len < offsetofend(struct nci_rf_intf_activated_ntf, rf_tech_specific_params_len))
@@ -749,6 +752,7 @@ static int nci_rf_intf_activated_ntf_packet(struct nci_dev *ndev,
 	if (skb->len < (data - skb->data) + ntf.rf_tech_specific_params_len)
 		return -EINVAL;
 
+	params = data;
 	if (ntf.rf_tech_specific_params_len > 0) {
 		switch (ntf.activation_rf_tech_and_mode) {
 		case NCI_NFC_A_PASSIVE_POLL_MODE:
@@ -802,6 +806,9 @@ static int nci_rf_intf_activated_ntf_packet(struct nci_dev *ndev,
 			goto exit;
 		}
 	}
+
+	/* NCI 2.0 has more parameters than those read above */
+	data = params + ntf.rf_tech_specific_params_len;
 
 	if (skb->len < (data - skb->data) +
 			sizeof(ntf.data_exch_rf_tech_and_mode) +

@@ -196,6 +196,7 @@
 /* PARF_INT_ALL_{STATUS/CLEAR/MASK} register fields */
 #define INT_ALL_LINK_DOWN			1
 #define PARF_INT_ALL_LINK_DOWN			BIT(INT_ALL_LINK_DOWN)
+#define PARF_INT_ALL_L1SUB_TIMEOUT		BIT(9)
 #define PARF_INT_MSI_DEV_0_7			GENMASK(30, 23)
 
 /* PARF_NO_SNOOP_OVERRIDE register fields */
@@ -3147,6 +3148,27 @@ static bool qcom_pcie_wake_armed(struct qcom_pcie *pcie)
 	return armed;
 }
 
+/*
+ * The ADSP lets go of CX once the link has been in L1.2 for its timeout,
+ * which the PARF reports on the global interrupt. Some ADSP firmware leaves
+ * unmasking it to the host: masked, the ADSP holds CX for the whole sleep.
+ * The host has no use for it while it owns the link.
+ */
+static void qcom_pcie_drv_l1ss_timeout_irq(struct qcom_pcie *pcie, bool enable)
+{
+	u32 val = readl(pcie->parf + PARF_INT_ALL_MASK);
+
+	if (enable) {
+		writel(PARF_INT_ALL_L1SUB_TIMEOUT,
+		       pcie->parf + PARF_INT_ALL_CLEAR);
+		val |= PARF_INT_ALL_L1SUB_TIMEOUT;
+	} else {
+		val &= ~PARF_INT_ALL_L1SUB_TIMEOUT;
+	}
+	writel(val, pcie->parf + PARF_INT_ALL_MASK);
+	readl(pcie->parf + PARF_INT_ALL_MASK);
+}
+
 static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
 {
 	union phy_notify enter = { .pcie_state = PHY_PCIE_DRV_ENTER };
@@ -3160,9 +3182,12 @@ static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
 	    !dw_pcie_link_up(pci) || !qcom_pcie_wake_armed(pcie))
 		return -EOPNOTSUPP;
 
+	qcom_pcie_drv_l1ss_timeout_irq(pcie, true);
 	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE);
-	if (ret)
+	if (ret) {
+		qcom_pcie_drv_l1ss_timeout_irq(pcie, false);
 		return ret;
+	}
 
 	/* The ADSP owns the link: no DBI or config access from here on. */
 	clk_bulk_disable_unprepare(res->num_clks, res->clks);
@@ -3207,6 +3232,7 @@ static int qcom_pcie_drv_resume(struct qcom_pcie *pcie)
 	/* An ADSP that lost the hand-off (restarted) has nothing to return. */
 	if (!ret)
 		ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE);
+	qcom_pcie_drv_l1ss_timeout_irq(pcie, false);
 
 	qcom_pcie_icc_opp_update(pcie);
 

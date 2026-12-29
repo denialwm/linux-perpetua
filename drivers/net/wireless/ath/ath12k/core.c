@@ -315,6 +315,16 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
 
 	ath12k_hif_power_down(ab, true);
 
+	/*
+	 * No interface is up: the firmware is off, not in wake-on-WLAN, whatever
+	 * triggers are configured. Say so, or a host that keeps the link of a
+	 * device that can wake the system hands over a link with nothing on the
+	 * other end, and the chip is gone after resume.
+	 */
+	ab->suspend_wakeup = device_may_wakeup(ab->dev);
+	if (ab->suspend_wakeup)
+		device_set_wakeup_enable(ab->dev, false);
+
 	return 0;
 }
 EXPORT_SYMBOL(ath12k_core_suspend_late);
@@ -342,6 +352,11 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 
 	if (ath12k_core_keep_fw(ab))
 		return 0;
+
+	if (ab->suspend_wakeup) {
+		device_set_wakeup_enable(ab->dev, true);
+		ab->suspend_wakeup = false;
+	}
 
 	reinit_completion(&ab->restart_completed);
 	WRITE_ONCE(ab->resuming, true);

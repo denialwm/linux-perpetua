@@ -151,6 +151,8 @@ void rcu_sync_enter(struct rcu_sync *rsp)
  */
 void rcu_sync_exit(struct rcu_sync *rsp)
 {
+	bool call = false;
+
 	WARN_ON_ONCE(READ_ONCE(rsp->gp_state) == GP_IDLE);
 
 	spin_lock_irq(&rsp->rss_lock);
@@ -158,12 +160,22 @@ void rcu_sync_exit(struct rcu_sync *rsp)
 	if (!--rsp->gp_count) {
 		if (rsp->gp_state == GP_PASSED) {
 			WRITE_ONCE(rsp->gp_state, GP_EXIT);
-			rcu_sync_call(rsp);
+			call = true;
 		} else if (rsp->gp_state == GP_EXIT) {
 			WRITE_ONCE(rsp->gp_state, GP_REPLAY);
 		}
 	}
 	spin_unlock_irq(&rsp->rss_lock);
+
+	/*
+	 * Queue the callback with interrupts enabled.  call_rcu() from an
+	 * IRQ-disabled context is deferred to irq_work, and the resulting
+	 * self-IPI can stay pending when the CPU is hotplugged off/on for
+	 * system suspend.  Firmware on some platforms (e.g. GS201) then
+	 * refuses to enter SYSTEM_SUSPEND while a local interrupt is pending.
+	 */
+	if (call)
+		rcu_sync_call(rsp);
 }
 
 /**

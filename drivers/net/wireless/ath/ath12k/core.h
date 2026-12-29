@@ -961,6 +961,9 @@ struct ath12k_base {
 	/* MSI data the firmware signals a WoW wakeup with, if it has its own */
 	bool wake_msi_valid;
 	u32 wake_msi;
+
+	/* Wake-up was enabled, and is off while suspend powers the chip down */
+	bool suspend_wakeup;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;

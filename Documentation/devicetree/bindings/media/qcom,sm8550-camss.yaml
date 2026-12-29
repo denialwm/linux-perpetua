@@ -171,8 +171,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@1:
@@ -199,8 +207,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@2:
@@ -227,8 +243,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@3:
@@ -255,8 +279,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@4:
@@ -283,8 +315,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@5:
@@ -311,8 +351,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@6:
@@ -339,8 +387,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
       port@7:
@@ -367,8 +423,16 @@ properties:
                   - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
+              qcom,hs-settle-count:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                minimum: 1
+                maximum: 65535
+                description:
+                  How long the PHY waits for a lane to settle in high speed,
+                  in periods of its timer clock. For a sensor whose timing
+                  the count derived from the link frequency does not suit.
+
             required:
-              - clock-lanes
               - data-lanes
 
 required:
