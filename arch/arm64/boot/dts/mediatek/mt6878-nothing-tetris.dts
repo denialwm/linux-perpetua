@@ -17,12 +17,20 @@
 		serial0 = &uart0;
 	};
 
-	// NOTE: Will be replaced by our to-be-bootloader. Keep in for now.
 	chosen {
-		bootargs = "clk_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		/*
+		 * LK passes the SoC's base tree: its compatible and model name
+		 * the SoC only, and its boot arguments carry no board name.
+		 */
+		fdt-handoff {
+			stock-compatible = "mediatek,MT6878";
+			stock-model = "MT6878";
+		};
 
 		simplefb@fe0d0000 {
 			compatible = "simple-framebuffer";
