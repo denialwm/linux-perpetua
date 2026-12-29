@@ -1,0 +1,60 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+# Generic chosen.yaml does not allow the fdt-handoff child that this tree
+# needs; arm/fdt-handoff.yaml describes it.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+# The MT6878 SoC tree predates these bindings: its clock, I2C wrapper,
+# UFS, USB, watchdog, T-PHY and reset nodes have no MT6878 entries yet,
+# and the MT6878 pinctrl binding names other registers than its driver
+# reads. They go away with the MT6878 bindings, in the SoC's own series.
+/soc@0/syscon@10000000: failed to match any schema with compatible: ['mediatek,mt6878-topckgen', 'syscon']
+/soc@0/syscon@1000c000: failed to match any schema with compatible: ['mediatek,mt6878-apmixedsys', 'syscon']
+/soc@0/syscon@10320000: failed to match any schema with compatible: ['mediatek,mt6878-hwv', 'syscon']
+/soc@0/syscon@11036000: failed to match any schema with compatible: ['mediatek,mt6878-pericfg-ao', 'syscon']
+/soc@0/syscon@11281000: failed to match any schema with compatible: ['mediatek,mt6878-imp_iic_wrap-cs', 'syscon']
+/soc@0/syscon@112b8000/reset-controller: failed to match any schema with compatible: ['ti,syscon-reset']
+/soc@0/syscon@112b8000: failed to match any schema with compatible: ['mediatek,mt6878-ufscfg-ao', 'syscon', 'simple-mfd']
+/soc@0/syscon@112bb000/reset-controller: failed to match any schema with compatible: ['ti,syscon-reset']
+/soc@0/syscon@112bb000: failed to match any schema with compatible: ['mediatek,mt6878-ufscfg-pdn', 'syscon', 'simple-mfd']
+/soc@0/syscon@11c25000: failed to match any schema with compatible: ['mediatek,mt6878-imp_iic_wrap-es', 'syscon']
+/soc@0/syscon@11d73000: failed to match any schema with compatible: ['mediatek,mt6878-imp_iic_wrap-ess', 'syscon']
+/soc@0/syscon@11e04000: failed to match any schema with compatible: ['mediatek,mt6878-imp_iic_wrap-ws', 'syscon']
+/soc@0/t-phy@11f40000: failed to match any schema with compatible: ['mediatek,mt6785-tphy', 'mediatek,generic-tphy-v2']
+/soc@0/watchdog@1c00a000: failed to match any schema with compatible: ['mediatek,mt6878-wdt', 'mediatek,mt6589-wdt', 'syscon']
+i2c@11e02000 (mediatek,mt6878-i2c): Unevaluated properties are not allowed ('scl-gpio-id', 'sda-gpio-id' were unexpected)
+i2c@11e02000 (mediatek,mt6878-i2c): scl-gpio-id: b'\x00\x00\x00\x8b' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+i2c@11e02000 (mediatek,mt6878-i2c): sda-gpio-id: b'\x00\x00\x00\x8c' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+idle-states: 'clusteroff-b', 'clusteroff-l', 'cpuoff-b', 'cpuoff-l', 'mcusysoff-b', 'mcusysoff-l', 's2idle', 'system-vcore' do not match any of the regexes: '^(cpu|cluster)-', '^pinctrl-[0-9]+$'
+idle-states: entry-method:0: 'psci' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:0: 'base' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:1: 'bl' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:2: 'bm' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:3: 'br' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:4: 'bl1' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:5: 'br1' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:6: 'lm' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:7: 'lt' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:8: 'rm' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg-names:9: 'rt' was expected
+pinctrl (mediatek,mt6878-pinctrl): reg: [[268455936, 4096], [298909696, 4096], [299040768, 4096], [299106304, 4096], [299171840, 4096], [299237376, 4096], [300023808, 4096], [300089344, 4096], [300613632, 4096], [300679168, 4096], [298713088, 4096], [299761664, 4096], [300285952, 4096], [469884928, 4096], [298713088, 4096], [299761664, 4096], [300285952, 4096], [469884928, 4096]] is too long
+soc@0 (simple-bus): pinctrl: 'ranges' is a required property
+syscon@10000000 (mediatek,mt6878-topckgen): hw-voter-regmap: b'\x00\x00\x00\x15' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+t-phy@11f40000 (mediatek,mt6785-tphy): compatible: 'oneOf' conditional failed, one must be fixed:
+t-phy@11f40000 (mediatek,mt6785-tphy): usb-phy@0: 'port' does not match any of the regexes: '^pinctrl-[0-9]+$'
+ufshci@112b0000 (mediatek,mt8183-ufshci): 'vcc-supply' is a required property
+ufshci@112b0000 (mediatek,mt8183-ufshci): Unevaluated properties are not allowed ('reset-names', 'resets' were unexpected)
+ufshci@112b0000 (mediatek,mt8183-ufshci): clock-names: ['ufs_sel', 'ufs_fde', 'ufs_mbist', 'unipro_tx_sym', 'unipro_rx_sym0', 'unipro_rx_sym1', 'unipro_sys', 'unipro_phy_sap', 'phy_top_ahb_s_bus', 'ufshci_ufs', 'ufshci_aes', 'ufshci_ufs_ahb', 'ufshci_aes_axi'] is too long
+ufshci@112b0000 (mediatek,mt8183-ufshci): clock-names:0: 'ufs' was expected
+ufshci@112b0000 (mediatek,mt8183-ufshci): clocks: [[26, 41], [26, 40], [26, 42], [29, 0], [29, 1], [29, 2], [29, 3], [29, 4], [29, 5], [30, 0], [30, 1], [30, 2], [30, 3]] is too long
+ufsphy@112a0000 (mediatek,mt8183-ufsphy): $nodename:0: 'ufsphy@112a0000' does not match '^ufs-phy@[0-9a-f]+$'
+usb0@11201000 (mediatek,mtu3): 'phy-cells', 'xhci0@11200000' do not match any of the regexes: '^pinctrl-[0-9]+$', '^usb@[0-9a-f]+$'
+usb0@11201000 (mediatek,mtu3): clock-names:1: 'ref_ck' was expected
+usb0@11201000 (mediatek,mtu3): clock-names:2: 'mcu_ck' was expected
+usb0@11201000 (mediatek,mtu3): compatible: ['mediatek,mtu3'] is too short
+usb0@11201000 (mediatek,mtu3): compatible:0: 'mediatek,mtu3' is not one of ['mediatek,mt2712-mtu3', 'mediatek,mt6877-mtu3', 'mediatek,mt6897-mtu3', 'mediatek,mt8173-mtu3', 'mediatek,mt8183-mtu3', 'mediatek,mt8186-mtu3', 'mediatek,mt8188-mtu3', 'mediatek,mt8192-mtu3', 'mediatek,mt8195-mtu3', 'mediatek,mt8196-mtu3', 'mediatek,mt8365-mtu3']
+usb0@11201000 (mediatek,mtu3): phy-cells: b'\x00\x00\x00\x01' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+watchdog@1c00a000 (mediatek,mt6878-wdt): Unevaluated properties are not allowed ('reboot-mode' was unexpected)
+watchdog@1c00a000 (mediatek,mt6878-wdt): compatible: 'oneOf' conditional failed, one must be fixed:
+xhci0@11200000 (mediatek,mtk-xhci): $nodename:0: 'xhci0@11200000' does not match '^usb(@.*)?'
+xhci0@11200000 (mediatek,mtk-xhci): compatible: ['mediatek,mtk-xhci'] is too short
+xhci0@11200000 (mediatek,mtk-xhci): compatible:0: 'mediatek,mtk-xhci' is not one of ['mediatek,mt2701-xhci', 'mediatek,mt2712-xhci', 'mediatek,mt7622-xhci', 'mediatek,mt7623-xhci', 'mediatek,mt7629-xhci', 'mediatek,mt7986-xhci', 'mediatek,mt7988-xhci', 'mediatek,mt8173-xhci', 'mediatek,mt8183-xhci', 'mediatek,mt8186-xhci', 'mediatek,mt8188-xhci', 'mediatek,mt8189-xhci', 'mediatek,mt8192-xhci', 'mediatek,mt8195-xhci', 'mediatek,mt8365-xhci']

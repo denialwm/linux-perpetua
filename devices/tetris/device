@@ -1,0 +1,5 @@
+# Nothing CMF Phone 1
+name='Nothing CMF Phone 1'
+vendor=mediatek
+soc=mt6878
+boot=mediatek-lk
