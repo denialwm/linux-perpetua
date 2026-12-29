@@ -23770,6 +23770,7 @@ F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
 F:	Documentation/devicetree/bindings/media/qcom,sc7180-camss.yaml
 F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061-memory.dtsi
 F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061.dts
+F:	arch/arm64/configs/sm7125.config
 F:	drivers/gpu/drm/panel/panel-novatek-nt36672c-jdi.c
 F:	drivers/input/touchscreen/nt36xxx.h
 F:	drivers/input/touchscreen/nt36xxx_core.c
