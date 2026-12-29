@@ -981,6 +981,10 @@ static int qcom_pas_probe(struct platform_device *pdev)
 
 	rproc->has_iommu = of_property_present(pdev->dev.of_node, "iommus");
 	rproc->auto_boot = desc->auto_boot;
+
+	if (of_property_present(pdev->dev.of_node, "qcom,no-auto-boot"))
+		rproc->auto_boot = false;
+
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
@@ -2146,6 +2150,7 @@ static const struct of_device_id qcom_pas_of_match[] = {
 	{ .compatible = "qcom,sa8775p-gpdsp1-pas", .data = &sa8775p_gpdsp1_resource },
 	{ .compatible = "qcom,sar2130p-adsp-pas", .data = &sm8350_adsp_resource },
 	{ .compatible = "qcom,sc7180-adsp-pas", .data = &sm8250_adsp_resource },
+	{ .compatible = "qcom,sc7180-cdsp-pas", .data = &sm6350_cdsp_resource },
 	{ .compatible = "qcom,sc7180-mpss-pas", .data = &mpss_resource_init },
 	{ .compatible = "qcom,sc7280-adsp-pas", .data = &sm8350_adsp_resource },
 	{ .compatible = "qcom,sc7280-cdsp-pas", .data = &sm6350_cdsp_resource },
