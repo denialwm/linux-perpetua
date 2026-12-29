@@ -32,23 +32,17 @@
 			stock-model = "MT6878";
 		};
 
-		simplefb@fe0d0000 {
+		framebuffer@fe0d0000 {
 			compatible = "simple-framebuffer";
 			reg = <0x0 0xfe0d0000 0x0 0xa08c00>;
 			width = <1080>;
 			height = <2400>;
 			stride = <(1088 * 4)>;
 			format = "a8r8g8b8";
-			panel = <&fb_panel>;
-
-			fb_panel: fb-panel {
-				width-mm = <75>;
-				height-mm = <160>;
-			};
 		};
 	};
 
-	memory {
+	memory@40000000 {
 		device_type = "memory";
 		reg = <0x0 0x40000000 0x2 0x0>;
 	};
@@ -69,8 +63,8 @@
 };
 
 &pio {
-	key_gpio_default:key-default {
-		pins-cmd1-dat {
+	key_gpio_default: key-default-pins {
+		pins {
 			pinmux = <PINMUX_GPIO54__FUNC_GPIO54>;
 			input-enable;
 			bias-pull-up;
