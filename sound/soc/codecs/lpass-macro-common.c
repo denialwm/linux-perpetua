@@ -73,8 +73,40 @@ struct lpass_macro *lpass_macro_pds_init(struct device *dev)
 	struct lpass_macro *l_pds;
 	int ret;
 
-	if (!of_property_present(dev->of_node, "power-domains"))
-		return NULL;
+	if (!of_property_present(dev->of_node, "power-domains")) {
+		/*
+		 * Pre-SC7280 LPASS platforms describe the macro/dcodec core-hw
+		 * votes as q6afecc clocks rather than power domains; the stock
+		 * ADSP firmware requires those votes for CDC-DMA streams.
+		 */
+		l_pds = devm_kzalloc_obj(dev, *l_pds);
+		if (!l_pds)
+			return ERR_PTR(-ENOMEM);
+
+		l_pds->macro_clk = devm_clk_get_optional(dev, "macro");
+		if (IS_ERR(l_pds->macro_clk))
+			return ERR_CAST(l_pds->macro_clk);
+
+		l_pds->dcodec_clk = devm_clk_get_optional(dev, "dcodec");
+		if (IS_ERR(l_pds->dcodec_clk))
+			return ERR_CAST(l_pds->dcodec_clk);
+
+		if (!l_pds->macro_clk && !l_pds->dcodec_clk)
+			return NULL;
+
+		ret = clk_prepare_enable(l_pds->macro_clk);
+		if (ret)
+			return ERR_PTR(ret);
+
+		ret = clk_prepare_enable(l_pds->dcodec_clk);
+		if (ret) {
+			dev_warn(dev, "dcodec core-hw vote failed (%d), continuing\n",
+				 ret);
+			l_pds->dcodec_clk = NULL;
+		}
+
+		return l_pds;
+	}
 
 	l_pds = devm_kzalloc_obj(dev, *l_pds);
 	if (!l_pds)
@@ -114,12 +146,19 @@ EXPORT_SYMBOL_GPL(lpass_macro_pds_init);
 
 void lpass_macro_pds_exit(struct lpass_macro *pds)
 {
-	if (pds) {
-		pm_runtime_put(pds->macro_pd);
-		dev_pm_domain_detach(pds->macro_pd, false);
-		pm_runtime_put(pds->dcodec_pd);
-		dev_pm_domain_detach(pds->dcodec_pd, false);
+	if (!pds)
+		return;
+
+	if (pds->macro_clk || pds->dcodec_clk) {
+		clk_disable_unprepare(pds->dcodec_clk);
+		clk_disable_unprepare(pds->macro_clk);
+		return;
 	}
+
+	pm_runtime_put(pds->macro_pd);
+	dev_pm_domain_detach(pds->macro_pd, false);
+	pm_runtime_put(pds->dcodec_pd);
+	dev_pm_domain_detach(pds->dcodec_pd, false);
 }
 EXPORT_SYMBOL_GPL(lpass_macro_pds_exit);
 

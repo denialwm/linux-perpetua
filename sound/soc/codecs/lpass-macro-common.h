@@ -33,12 +33,14 @@ enum lpass_codec_version {
 	LPASS_CODEC_VERSION_4_0,
 };
 
+struct clk;
+
 struct lpass_macro {
 	struct device *macro_pd;
 	struct device *dcodec_pd;
+	struct clk *macro_clk;
+	struct clk *dcodec_clk;
 };
-
-struct clk;
 int lpass_macro_pm_clks_init(struct device *dev);
 int lpass_macro_pm_clks_set(struct device *dev, struct clk * const *clks,
 			    unsigned int count, bool enable);
