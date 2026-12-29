@@ -37,6 +37,7 @@ struct sm8250_snd_data {
 	 * samples in 32-bit slots (64fs bit clock) as on stock.
 	 */
 	bool is_hawao;
+	bool is_rmx2061;
 	/* Optional primary MI2S pin states, selected per stream */
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *mi2s_active;
@@ -217,16 +218,29 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	}
 
 	rate->min = rate->max = 48000;
-	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
+	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0) {
 		channels->min = channels->max = 1;
-	else
+	} else if (data->is_rmx2061 && cpu_dai &&
+		   cpu_dai->id == RX_CODEC_DMA_RX_0) {
+		/*
+		 * Realme 6 Pro routes mono handset/voice and stereo headphones
+		 * through RX_CODEC_DMA_RX_0: keep 1ch for mono streams (2ch
+		 * stalls the single-port handset CDC DMA) while allowing 2ch
+		 * for stereo headphones.
+		 */
+		if (channels->min < 1)
+			channels->min = 1;
+		if (channels->max > 2)
+			channels->max = 2;
+	} else {
 		channels->min = channels->max = 2;
+	}
 	/*
 	 * snd_mask_set_format() only adds to the allowed set, so the FE's
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet || data->is_hawao)
+	if (data->is_barbet || data->is_hawao || data->is_rmx2061)
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -705,7 +719,7 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 		 * hw_free, and with the default 5 s delay the WCD937x
 		 * headphone amp stays on without data and pops going off.
 		 */
-		if (data->is_hawao && link->dynamic)
+		if ((data->is_hawao || data->is_rmx2061) && link->dynamic)
 			link->ignore_pmdown_time = 1;
 	}
 }
@@ -756,6 +770,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 						"google,barbet-sndcard");
 	data->is_hawao = of_device_is_compatible(dev->of_node,
 					       "motorola,hawao-sndcard");
+	data->is_rmx2061 = of_device_is_compatible(dev->of_node,
+						   "realme,rmx2061-sndcard");
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
@@ -797,6 +813,7 @@ static const struct of_device_id snd_sm8250_dt_match[] = {
 	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },
 	{ .compatible = "qcom,sdm660-sndcard", .data = "sdm660" },
 	{ .compatible = "qcom,sm8250-sndcard", .data = "sm8250" },
+	{ .compatible = "realme,rmx2061-sndcard", .data = "sm7125" },
 	{}
 };
 
