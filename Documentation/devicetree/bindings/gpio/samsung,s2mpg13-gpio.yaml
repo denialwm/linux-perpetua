@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpio/samsung,s2mpg13-gpio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MPG13 GPIO controller
+
+description: |
+  The S2MPG13 sub-PMIC has eight GPIOs, driven through the PMIC's remote
+  control registers rather than a pin controller: each is either an input or
+  an output with its level and pull set in one register. Boards use them to
+  enable supplies that are not wired to a SoC GPIO.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+properties:
+  compatible:
+    const: samsung,s2mpg13-gpio
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+    description: |
+      The first cell is the GPIO number, the second the standard GPIO flags.
+
+required:
+  - compatible
+  - gpio-controller
+  - '#gpio-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    pmic {
+        compatible = "samsung,s2mpg13-pmic";
+
+        gpio {
+            compatible = "samsung,s2mpg13-gpio";
+            gpio-controller;
+            #gpio-cells = <2>;
+        };
+    };
+...

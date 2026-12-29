@@ -1,0 +1,1076 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * OnePlus 13 (dodge / PJZ110) device tree.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include "sm8750.dtsi"
+#include "pm8550.dtsi"
+#include "pmih0108.dtsi"
+#include "pmk8550.dtsi"
+
+/ {
+	model = "OnePlus 13";
+	compatible = "oneplus,dodge", "qcom,sm8750";
+	chassis-type = "handset";
+
+	aliases {
+		serial1 = &uart14;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
+
+		fdt-handoff {
+			stock-compatible = "qcom,sun", "qcom,sunp";
+			stock-model = "Qualcomm Technologies, Inc. Sun MTP,dodge";
+			stock-bootargs = "oplusboot.prjname=23821";
+			keep-initrd;
+		};
+
+		/* Bootloader splash, single-DSI0 (AA569_P_3_A0019_dsc_cmd) */
+		framebuffer: framebuffer@fc800000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfc800000 0x0 (1440 * 3168 * 4)>;
+			width = <1440>;
+			height = <3168>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
+				 <&dispcc DISP_CC_MDSS_ESC0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>;
+			power-domains = <&dispcc MDSS_GDSC>,
+					<&dispcc MDSS_INT2_GDSC>;
+			required-opps = <&rpmhpd_opp_nom_l1>, <&rpmhpd_opp_nom_l1>;
+			interconnects = <&mmss_noc MASTER_MDP QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+		};
+	};
+
+	clocks {
+		xo_board: xo-board {
+			compatible = "fixed-clock";
+			clock-frequency = <76800000>;
+			#clock-cells = <0>;
+		};
+
+		sleep_clk: sleep-clk {
+			compatible = "fixed-clock";
+			clock-frequency = <32000>;
+			#clock-cells = <0>;
+		};
+
+		bi_tcxo_div2: bi-tcxo-div2-clk {
+			compatible = "fixed-factor-clock";
+			#clock-cells = <0>;
+
+			clocks = <&rpmhcc RPMH_CXO_CLK>;
+			clock-mult = <1>;
+			clock-div = <2>;
+		};
+
+		bi_tcxo_ao_div2: bi-tcxo-ao-div2-clk {
+			compatible = "fixed-factor-clock";
+			#clock-cells = <0>;
+
+			clocks = <&rpmhcc RPMH_CXO_CLK_A>;
+			clock-mult = <1>;
+			clock-div = <2>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_vol_down_default>;
+		pinctrl-names = "default";
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pm8550_gpios 6 GPIO_ACTIVE_LOW>;
+			debounce-interval = <32>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	panel_vddr: regulator-panel-vddr {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddr";
+		pinctrl-0 = <&dsi_vddr_en_active>;
+		pinctrl-names = "default";
+		gpio = <&pm8550ve_f_gpios 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	touch_avdd_2v8: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch_avdd_2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pm8550vs_j_gpios 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
+	sound {
+		compatible = "qcom,sm8750-sndcard", "qcom,sm8450-sndcard";
+		model = "OnePlus-13";
+		pinctrl-0 = <&i2s1_default>;
+		pinctrl-names = "default";
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS4",
+				"AMIC4", "MIC BIAS3",
+				"AMIC5", "MIC BIAS1",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT1", "ADC2_OUTPUT",
+				"TX SWR_INPUT2", "ADC3_OUTPUT",
+				"TX SWR_INPUT3", "ADC4_OUTPUT",
+				"VA SWR_INPUT0", "ADC1_OUTPUT",
+				"VA SWR_INPUT1", "ADC2_OUTPUT",
+				"VA SWR_INPUT2", "ADC3_OUTPUT",
+				"VA SWR_INPUT3", "ADC4_OUTPUT";
+
+		speaker-playback-dai-link {
+			link-name = "Speaker Playback";
+			codec { sound-dai = <&speaker_top>, <&speaker_bottom>; };
+			cpu { sound-dai = <&q6apmbedai SECONDARY_MI2S_RX>; };
+			platform { sound-dai = <&q6apm>; };
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+			codec { sound-dai = <&wcd939x 1>, <&swr2 0>, <&lpass_txmacro 0>; };
+			cpu { sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>; };
+			platform { sound-dai = <&q6apm>; };
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+			codec { sound-dai = <&wcd939x 0>, <&swr1 0>, <&lpass_rxmacro 0>; };
+			cpu { sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>; };
+			platform { sound-dai = <&q6apm>; };
+		};
+
+		va-dai-link {
+			link-name = "VA Capture";
+			qcom,lpi-capture;
+			codec { sound-dai = <&wcd939x 1>, <&swr2 0>, <&lpass_vamacro 0>; };
+			cpu { sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>; };
+			platform { sound-dai = <&q6apm>; };
+		};
+
+		dp-dai-link {
+			link-name = "DisplayPort Playback";
+			codec { sound-dai = <&mdss_dp0>; };
+			cpu { sound-dai = <&q6apmbedai DISPLAY_PORT_RX_0>; };
+			platform { sound-dai = <&q6apm>; };
+		};
+	};
+
+	/* Owns shared gpio101 reset (wcd939x-usbss uses optional) */
+	wcd939x: audio-codec {
+		compatible = "qcom,wcd9395-codec", "qcom,wcd9390-codec";
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+		qcom,hphl-jack-type-normally-closed;
+		qcom,ground-jack-type-normally-closed;
+		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
+							  426000 426000 426000 426000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <112000>;
+		qcom,micbias1-microvolt = <2700000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <2700000>;
+		qcom,micbias4-microvolt = <2700000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+		reset-gpios = <&tlmm 101 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&vreg_l15b_1p8>;
+		vdd-rxtx-supply = <&vreg_l15b_1p8>;
+		vdd-io-supply = <&vreg_l15b_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob1>;
+		vdd-px-supply = <&vreg_l2i_1p2>;
+		#sound-dai-cells = <1>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			wcd_codec_headset_in: endpoint {
+				remote-endpoint = <&wcd_usbss_headset_out>;
+			};
+		};
+	};
+
+	/* WCN7860 PMU (vreg_l8b_2p8 unused on dodge) */
+	wcn7860-pmu {
+		compatible = "qcom,wcn7860-pmu";
+
+		pinctrl-0 = <&wlan_en>, <&bt_default>,
+			    <&wcn_sw_ctrl_state>, <&wcn_sw_state>,
+			    <&wcn_host_sol_state>;
+		pinctrl-names = "default";
+
+		wlan-enable-gpios = <&tlmm 16 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&pm8550ve_f_gpios 3 GPIO_ACTIVE_HIGH>;
+
+		vddio-supply = <&vreg_l3f_1p8>;
+		vddio1p2-supply = <&vreg_l2f_1p2>;
+		vddaon-supply = <&vreg_s4d_0p85>;
+		vdddig-supply = <&vreg_s5f_0p85>;
+		vddrfa1p2-supply = <&vreg_s7i_1p2>;
+		vddrfa1p8-supply = <&vreg_s3g_1p8>;
+
+		clocks = <&rpmhcc RPMH_RF_CLK1_A>;
+
+		/*
+		 * Stock cnss qcom,pdc_init_table: S5F (WCN AON/digital rail)
+		 * follows the WLAN RF PDC at 876 mV in both directions.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, enable: 1}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, upval: 876}",
+				       "{class: wlan_pdc, ss: rf, res: s5f.v, dwnval: 876}";
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p8: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p8";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+		};
+	};
+
+	/* Two cells in series; the stock rating (5920 mAh / 6000 mAh typ.) counts both. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <2960000>;
+	};
+
+	/* Read-only ADSP battery manager telemetry (no fuel-gauge / charger writes) */
+	pmic_glink: pmic-glink {
+		compatible = "oneplus,sm8750-pmic-glink",
+			     "qcom,sm8750-pmic-glink",
+			     "qcom,sm8550-pmic-glink",
+			     "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		orientation-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
+
+		monitored-battery = <&battery>;
+		oneplus,series-cells = <2>;
+		oneplus,read-only;
+		oneplus,allow-otg-vbus;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+
+			power-role = "dual";
+			data-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_dwc3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					pmic_glink_ss_in: endpoint {
+						remote-endpoint = <&usb_dp_qmpphy_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+						remote-endpoint = <&wcd_usbss_sbu_mux>;
+					};
+				};
+			};
+		};
+	};
+
+	project-info {
+		compatible = "oneplus,project-info";
+	};
+
+	reserved-memory {
+		rmtfs_mem: rmtfs@d7c00000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0x0 0xd7c00000 0x0 0x400000>;
+			no-map;
+
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		/* Bootloader splash region (43 MiB) */
+		cont_splash_mem: cont-splash@fc800000 {
+			reg = <0x0 0xfc800000 0x0 0x2b00000>;
+			iommu-addresses = <&mdss 0x0 0xfc800000 0x0 0x2b00000>;
+			no-map;
+		};
+
+		/* Bootloader device_info region */
+		device_info_mem@a4f00000 {
+			reg = <0x0 0xa4f00000 0x0 0x8000>;
+			no-map;
+		};
+
+		/* Gunyah hypervisor region 1 */
+		gunyah_hyp_region1@bd930000 {
+			reg = <0x0 0xbd930000 0x0 0x800000>;
+			no-map;
+		};
+
+		/* Pstore ramoops region */
+		ramoops@880000000 {
+			compatible = "ramoops";
+			reg = <0x8 0x80000000 0x0 0x240000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			no-map;
+		};
+	};
+};
+
+/* ADSP/SLPI reserved memory (+22 MiB vs sm8750.dtsi; RAM starts 0xa3e80000) */
+&adspslpi_mem {
+	reg = <0x0 0x9ee00000 0x0 0x5080000>;
+};
+
+/*
+ * Firmware's PSCI OSI system deep idle state (domain_ss3) does not wake from
+ * the PMIC RTC alarm or power key on SM8750 OnePlus boards;
+ * keep system_pd always-on and use s2idle, retaining CPU/cluster retention.
+ */
+&system_pd {
+	/delete-property/ domain-idle-states;
+};
+
+#include "sm8750-oneplus-dodge-regulators.dtsi"
+
+&dispcc {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8750/dodge/gen80000_zap.mbn";
+};
+
+&mdss {
+	memory-region = <&cont_splash_mem>;
+	power-domains = <&dispcc MDSS_GDSC>, <&dispcc MDSS_INT2_GDSC>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3g_1p2>;
+	qcom,no-boot-splash;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "oneplus,dodge-aa569-dsc";
+		reg = <0>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&disp0_reset_n_active>, <&mdp_vsync_active>;
+		pinctrl-1 = <&disp0_reset_n_suspend>, <&mdp_vsync_suspend>;
+
+		vddio-supply = <&vreg_l12b_1p8>;
+		vddr-supply = <&panel_vddr>;
+		vci-supply = <&vreg_l13b_3p0>;
+
+		reset-gpios = <&tlmm 98 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel0_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l3i_0p88>;
+	status = "okay";
+};
+
+/* Second DSI link unused on dodge */
+&mdss_dsi1_phy {
+	status = "disabled";
+};
+
+&pcie0 {
+	pinctrl-0 = <&pcie0_default_state>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l1f_0p88>;
+	vdda-pll-supply = <&vreg_l3g_1p2>;
+
+	status = "okay";
+};
+
+&pcieport0 {
+	wake-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+	reset-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
+
+	wifi@0 {
+		compatible = "pci17cb,110e";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p8>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+	};
+};
+
+/* PM8550 rear flash/torch LEDs (1.5 A flash, 500 mA torch) */
+&pm8550_flash {
+	status = "okay";
+
+	flash_rear_0: led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		function-enumerator = <0>;
+		led-sources = <1>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	flash_rear_1: led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		function-enumerator = <1>;
+		led-sources = <2>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
+&pm8550_gpios {
+	key_vol_down_default: key-vol-down-default-state {
+		pins = "gpio6";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <1>;
+	};
+};
+
+#include "sm8750-oneplus-dodge-thermals.dtsi"
+
+/* PMIH0108 LRA haptics (2400 mV, 7690 us period) */
+&pmih0108 {
+	pmih0108_haptics: haptics@f000 {
+		compatible = "qcom,pmih0108-haptics", "qcom,spmi-haptics";
+		reg = <0xf000>, <0xf100>;
+		reg-names = "cfg", "ptn";
+		interrupts = <0x7 0xf0 0x1 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "fifo-empty";
+
+		qcom,vmax-microvolt = <2400000>;
+		qcom,lra-period-us = <7690>;
+		status = "okay";
+	};
+};
+
+/* Board-specific eUSB2 repeater tuning */
+&pmih0108_eusb2_repeater {
+	qcom,tune-usb2-amplitude = /bits/ 8 <0x0e>;
+	qcom,tune-usb2-disc-thres = /bits/ 8 <0x07>;
+	qcom,tune-usb2-preem = /bits/ 8 <0x04>;
+	qcom,squelch-detector-bp = <(-2000)>;
+
+	vdd18-supply = <&vreg_l15b_1p8>;
+	vdd3-supply = <&vreg_l5b_3p1>;
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEUP>;
+
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&qupv3_1 {
+	status = "okay";
+};
+
+&qupv3_2 {
+	status = "okay";
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/sm8750/oneplus/dodge/adsp.mdt",
+			"qcom/sm8750/oneplus/dodge/adsp_dtb.mdt";
+	status = "okay";
+};
+
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8750/oneplus/dodge/cdsp.mdt",
+			"qcom/sm8750/oneplus/dodge/cdsp_dtb.mdt";
+	status = "okay";
+};
+
+&ipa {
+	firmware-name = "qcom/sm8750/oneplus/dodge/ipa_fws.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8750/oneplus/dodge/modem.mdt",
+			"qcom/sm8750/oneplus/dodge/modem_dtb.mdt";
+	status = "okay";
+};
+
+&spi4 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "syna,s3910";
+		reg = <0>;
+		spi-max-frequency = <19000000>;
+
+		interrupts-extended = <&tlmm 162 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 161 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l4b_1p8>;
+		avdd-supply = <&touch_avdd_2v8>;
+
+		panel = <&display_panel>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_default>, <&ts_reset_default>;
+	};
+};
+
+&spmi_bus {
+	pm8550ve_f: pmic@5 {
+		compatible = "qcom,pm8550ve", "qcom,spmi-pmic";
+		reg = <0x5 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm8550ve_f_gpios: gpio@8800 {
+			compatible = "qcom,pm8550ve-gpio", "qcom,spmi-gpio";
+			reg = <0x8800>;
+			gpio-controller;
+			gpio-ranges = <&pm8550ve_f_gpios 0 0 8>;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	/* PM8550VS_J GPIO bank */
+	pm8550vs_j: pmic@9 {
+		compatible = "qcom,pm8550", "qcom,spmi-pmic";
+		reg = <0x9 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm8550vs_j_gpios: gpio@8800 {
+			compatible = "qcom,pm8550vs-gpio", "qcom,spmi-gpio";
+			reg = <0x8800>;
+			gpio-controller;
+			gpio-ranges = <&pm8550vs_j_gpios 0 0 6>;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+};
+
+&pm8550ve_f_gpios {
+	bt_default: bt-default-state {
+		pins = "gpio3";
+		function = "normal";
+		input-disable;
+		output-enable;
+		output-low;
+		bias-disable;
+		power-source = <1>;
+	};
+
+	dsi_vddr_en_active: dsi-vddr-en-active-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		bias-disable;
+	};
+};
+
+&tlmm {
+	/* Reserve TrustZone-protected GPIOs 36-39 and 74 */
+	gpio-reserved-ranges = <36 4>, <74 1>;
+
+	disp0_reset_n_active: disp0-reset-n-active-state {
+		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	disp0_reset_n_suspend: disp0-reset-n-suspend-state {
+		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdp_vsync_active: mdp-vsync-active-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	mdp_vsync_suspend: mdp-vsync-suspend-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* SN220T NFC IRQ, CLKREQ, and enable pins */
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio75";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		en-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		clkreq-pins {
+			pins = "gpio35";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	/* QUP1 SE5 SPI5 MOSI-only IR blaster pin */
+	ir_spi_mosi_default: ir-spi-mosi-default-state {
+		pins = "gpio53";
+		function = "qup1_se5";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	/* S3910 touch interrupt pin */
+	ts_int_default: ts-int-default-state {
+		pins = "gpio162";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	/* S3910 touch reset pin */
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio161";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio101";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	/* WCN7860 PMU control pins */
+	wlan_en: wlan-en-state {
+		pins = "gpio16";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+
+	wcn_sw_ctrl_state: wcn-sw-ctrl-state {
+		pins = "gpio18";
+		function = "wcn_sw_ctrl";
+	};
+
+	wcn_sw_state: wcn-sw-state {
+		pins = "gpio19";
+		function = "wcn_sw";
+	};
+
+	wcn_host_sol_state: wcn-host-sol-state {
+		pins = "gpio202";
+		function = "gpio";
+		drive-strength = <4>;
+		bias-pull-down;
+	};
+
+	/* I2S1 speaker bus on gpio121-124 */
+	i2s1_default: i2s1-default-state {
+		sck-pins {
+			pins = "gpio121";
+			function = "i2s1_sck";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio122";
+			function = "i2s1_data0";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio123";
+			function = "i2s1_ws";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "i2s1_data1";
+			drive-strength = <6>;
+			bias-disable;
+		};
+	};
+};
+
+/* WCN7860 Bluetooth HCI UART (powered via wcn7860-pmu pwrseq) */
+&uart14 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn7860-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p8>;
+
+		max-speed = <3200000>;
+	};
+};
+
+/* UFS host controller */
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 215 GPIO_ACTIVE_LOW>;
+
+	vcc-supply = <&vreg_l17b_2p5>;
+	vcc-max-microamp = <1300000>;
+	vccq-supply = <&vreg_l1d_1p2>;
+	vccq-max-microamp = <1200000>;
+
+	status = "okay";
+};
+
+/* UFS PHY */
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l1j_0p91>;
+	vdda-pll-supply = <&vreg_l3g_1p2>;
+
+	status = "okay";
+};
+
+&usb {
+	maximum-speed = "super-speed";
+	role-switch-default-mode = "peripheral";
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy {
+	vdda-phy-supply = <&vreg_l2d_0p88>;
+	vdda-pll-supply = <&vreg_l3g_1p2>;
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy_out {
+	remote-endpoint = <&pmic_glink_ss_in>;
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&pmic_glink_hs_in>;
+};
+
+&usb_hsphy {
+	vdd-supply = <&vreg_l2d_0p88>;
+	vdda12-supply = <&vreg_l3g_1p2>;
+
+	phys = <&pmih0108_eusb2_repeater>;
+
+	status = "okay";
+};
+
+/*
+ * NXP SN220T NFC controller on I2C0 (0x28).
+ * nxp,sn-vbat (gpio174) is ignored by mainline nxp-nci/i2c.c and omitted
+ * matching kaanapali-oneplus-infiniti.dts.
+ */
+&i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 75 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 35 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c3 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* WCD939x USB-C SBU mux; reset-gpios owned by wcd939x codec */
+	wcd_usbss: typec-mux@e {
+		compatible = "qcom,wcd9395-usbss", "qcom,wcd9390-usbss";
+		reg = <0x0e>;
+
+		vdd-supply = <&vreg_l15b_1p8>;
+
+		mode-switch;
+		orientation-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				wcd_usbss_sbu_mux: endpoint {
+					remote-endpoint = <&pmic_glink_sbu>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				wcd_usbss_headset_out: endpoint {
+					remote-endpoint = <&wcd_codec_headset_in>;
+				};
+			};
+		};
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010e00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5 9>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010e00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 2 3 4>;
+	};
+};
+
+&mdss_dp0 {
+	status = "okay";
+};
+
+&mdss_dp0_out {
+	link-frequencies = /bits/ 64 <1620000000 2700000000
+				      5400000000 8100000000>;
+};
+
+&i2c_master_hub_0 {
+	status = "okay";
+};
+
+/* AW88461 stereo speaker amplifiers */
+&i2c_hub_4 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	speaker_top: amplifier@34 {
+		compatible = "awinic,aw88461";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "Top";
+		reset-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <0>;
+		firmware-name = "qcom/sm8750/dodge/aw88461_acf.bin";
+	};
+
+	speaker_bottom: amplifier@35 {
+		compatible = "awinic,aw88461";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "Bottom";
+		reset-gpios = <&tlmm 164 GPIO_ACTIVE_LOW>;
+		awinic,audio-channel = <1>;
+		firmware-name = "qcom/sm8750/dodge/aw88461_acf.bin";
+	};
+};
+
+/* AK09970 3-position alert slider */
+&i2c_hub_9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	hall-sensor@10 {
+		compatible = "asahi-kasei,ak09970-slider";
+		reg = <0x10>;
+		vcc-supply = <&vreg_l1b_1p8>;
+		oneplus,calibration = <6857 12169 (-1267)
+				       (-155) 17663 (-2152)
+				       (-6765) 12759 (-1388)>;
+	};
+};
+
+/* Top-edge MOSI-only IR blaster */
+&spi5 {
+	pinctrl-0 = <&ir_spi_mosi_default>;
+	status = "okay";
+
+	irled@0 {
+		compatible = "ir-spi-led";
+		reg = <0>;
+		power-supply = <&vreg_l9b_3p1>;
+		spi-max-frequency = <5000000>;
+	};
+};
+
+/* Iris VPU 3.5 hardware video codec */
+&iris {
+	firmware-name = "qcom/sm8750/dodge/vpu35_4v.mbn";
+	status = "okay";
+};
+
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	dai@12 {
+		reg = <SECONDARY_MI2S_RX>;
+		clocks = <&q6prmcc LPASS_CLK_ID_SEC_MI2S_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
+};

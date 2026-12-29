@@ -76,7 +76,6 @@
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_LID>;
 			wakeup-source;
-			wakeup-event-action = <EV_ACT_DEASSERTED>;
 		};
 	};
 
@@ -733,6 +732,10 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
+};
+
+&crypto {
+	status = "disabled";
 };
 
 &gpu {

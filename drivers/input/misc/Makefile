@@ -104,4 +104,5 @@ obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
 obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
 obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
 obj-$(CONFIG_INPUT_DRV2624)		+= drv2624.o
+obj-$(CONFIG_INPUT_AK09970_SLIDER)	+= ak09970-slider.o
 obj-$(CONFIG_INPUT_ONEPLUS_ALERT_SLIDER)	+= oneplus-alert-slider.o

@@ -17,6 +17,7 @@ Each release has its own branch, `perpetua/v<version>`: the upstream tag
 |-----------------|-----------------------------|-----------------------------|
 | `aston`         | OnePlus 12R                 | Qualcomm SM8550             |
 | `barbet`        | Google Pixel 5a             | Qualcomm SM7250             |
+| `dodge`         | OnePlus 13                  | Qualcomm SM8750             |
 | `erhai`         | OnePlus Pad 3               | Qualcomm SM8750             |
 | `gts7xllite`    | Samsung Galaxy Tab S7 FE 5G | Qualcomm SM7225             |
 | `iceland`       | OnePlus Pad 4               | Qualcomm Kaanapali (SM8850) |

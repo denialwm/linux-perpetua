@@ -989,20 +989,25 @@
 
 			power-domains = <&videocc MVSC_GDSC>,
 					<&videocc MVS0_GDSC>,
+					<&videocc MVS1_GDSC>,
 					<&rpmhpd RPMHPD_CX>;
-			power-domain-names = "venus", "vcodec0", "cx";
+			power-domain-names = "venus", "vcodec0", "vcodec1", "cx";
 			operating-points-v2 = <&venus_opp_table>;
 
 			clocks = <&videocc VIDEOCC_MVSC_CORE_CLK>,
 				 <&videocc VIDEOCC_VENUS_AHB_CLK>,
 				 <&videocc VIDEOCC_MVSC_CTL_AXI_CLK>,
 				 <&videocc VIDEOCC_MVS0_CORE_CLK>,
-				 <&videocc VIDEOCC_MVS0_AXI_CLK>;
+				 <&videocc VIDEOCC_MVS0_AXI_CLK>,
+				 <&videocc VIDEOCC_MVS1_CORE_CLK>,
+				 <&videocc VIDEOCC_MVS1_AXI_CLK>;
 			clock-names = "core",
 				      "iface",
 				      "bus",
 				      "vcodec0_core",
-				      "vcodec0_bus";
+				      "vcodec0_bus",
+				      "vcodec1_core",
+				      "vcodec1_bus";
 
 			iommus = <&apps_smmu 0x1380 0x60>,
 				 <&apps_smmu 0x1360 0x0>;
@@ -1031,6 +1036,11 @@
 					opp-hz = /bits/ 64 <365000000>;
 					required-opps = <&rpmhpd_opp_svs_l1>;
 				};
+			};
+
+			secure-non-pixel {
+				compatible = "qcom,sm7250-venus-cp-nonpixel";
+				iommus = <&apps_smmu 0x1304 0xe0>;
 			};
 		};
 

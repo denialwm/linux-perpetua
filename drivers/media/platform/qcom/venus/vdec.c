@@ -226,12 +226,19 @@ vdec_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		unsigned int stride = pixmp->width;
+		u32 align = 128;
 
 		if (pixmp->pixelformat == V4L2_PIX_FMT_P010)
 			stride *= 2;
 
+		if (pixmp->pixelformat == V4L2_PIX_FMT_NV12) {
+			align = venus_helper_get_opb_stride_align(inst);
+			szimage = venus_helper_get_nv12_framesz(inst, pixmp->width,
+								pixmp->height);
+		}
+
 		pfmt[0].sizeimage = szimage;
-		pfmt[0].bytesperline = ALIGN(stride, 128);
+		pfmt[0].bytesperline = ALIGN(stride, align);
 	} else {
 		pfmt[0].sizeimage = clamp_t(u32, pfmt[0].sizeimage, 0, SZ_8M);
 		pfmt[0].sizeimage = max(pfmt[0].sizeimage, szimage);
@@ -397,6 +404,10 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		inst->fmt_cap = fmt;
 		inst->output2_buf_size =
 			venus_helper_get_framesz(pixfmt_cap, orig_pixmp.width, orig_pixmp.height);
+		if (pixfmt_cap == V4L2_PIX_FMT_NV12)
+			inst->output2_buf_size =
+				venus_helper_get_nv12_framesz(inst, orig_pixmp.width,
+							      orig_pixmp.height);
 	}
 
 	return 0;
@@ -815,8 +826,14 @@ static int vdec_output_conf(struct venus_inst *inst)
 
 	inst->output_buf_size =
 			venus_helper_get_framesz_raw(out_fmt, width, height);
+	if (out_fmt == HFI_COLOR_FORMAT_NV12)
+		inst->output_buf_size =
+			venus_helper_get_nv12_framesz(inst, width, height);
 	inst->output2_buf_size =
 			venus_helper_get_framesz_raw(out2_fmt, width, height);
+	if (out2_fmt == HFI_COLOR_FORMAT_NV12)
+		inst->output2_buf_size =
+			venus_helper_get_nv12_framesz(inst, width, height);
 
 	if (is_ubwc_fmt(out_fmt)) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT2;
@@ -865,8 +882,15 @@ static int vdec_output_conf(struct venus_inst *inst)
 		if (ret)
 			return ret;
 
-		if (bufreq.size > inst->output_buf_size)
-			return -EINVAL;
+		/*
+		 * The driver allocates the DPB, so it can take the size the
+		 * firmware asks for; the output buffers come from user space.
+		 */
+		if (bufreq.size > inst->output_buf_size) {
+			if (inst->dpb_buftype != HFI_BUFFER_OUTPUT)
+				return -EINVAL;
+			inst->output_buf_size = bufreq.size;
+		}
 
 		if (inst->dpb_fmt) {
 			ret = venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT2,
@@ -874,8 +898,11 @@ static int vdec_output_conf(struct venus_inst *inst)
 			if (ret)
 				return ret;
 
-			if (bufreq.size > inst->output2_buf_size)
-				return -EINVAL;
+			if (bufreq.size > inst->output2_buf_size) {
+				if (inst->dpb_buftype != HFI_BUFFER_OUTPUT2)
+					return -EINVAL;
+				inst->output2_buf_size = bufreq.size;
+			}
 		}
 
 		if (inst->output2_buf_size) {
@@ -1040,6 +1067,9 @@ static int vdec_queue_setup(struct vb2_queue *q,
 		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
 						    inst->width,
 						    inst->height);
+		if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_NV12)
+			sizes[0] = venus_helper_get_nv12_framesz(inst, inst->width,
+								 inst->height);
 		inst->output_buf_size = sizes[0];
 		*num_buffers = max(*num_buffers, out_num);
 		inst->num_output_bufs = *num_buffers;

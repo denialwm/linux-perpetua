@@ -671,16 +671,33 @@ static int asus_glymur_ec_probe(struct i2c_client *client)
 
 static int asus_glymur_ec_suspend(struct device *dev)
 {
-	return asus_glymur_ec_modern_standby(dev_get_drvdata(dev),
-					     ASUS_QCOM_EC_MODERN_STANDBY_ENTER);
+	struct asus_ec *ec = dev_get_drvdata(dev);
+	int ret;
+
+	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_ENTER);
+	/* A device whose suspend failed gets no resume to enable it again. */
+	if (ret < 0)
+		return ret;
+
+	if (ec->client->irq > 0)
+		disable_irq(ec->client->irq);
+	return 0;
 }
 
 static int asus_glymur_ec_resume(struct device *dev)
 {
 	struct asus_ec *ec = dev_get_drvdata(dev);
+	unsigned int delay_ms;
 	int ret;
 
 	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
+	/* The EC may not answer yet, and giving up here leaves the fans off. */
+	for (delay_ms = 20; ret < 0 && delay_ms <= 160; delay_ms *= 2) {
+		msleep(delay_ms);
+		ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
+	}
+	if (ec->client->irq > 0)
+		enable_irq(ec->client->irq);
 	if (ret < 0)
 		return ret;
 

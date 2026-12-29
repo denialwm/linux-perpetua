@@ -150,6 +150,13 @@
 #define AOC_BULK_SIZE			SZ_16K
 /* Wideband speech, the tuning stock applies to narrowband calls too */
 #define AOC_CALL_BAND			16000
+
+/* The values of CMD_AUDIO_OUTPUT_DSP_MODE_SET */
+enum aoc_dsp_mode {
+	AOC_DSP_MODE_AMBIENT,
+	AOC_DSP_MODE_RECORD,
+	AOC_DSP_MODE_TELEPHONY,
+};
 /*
  * The call's volume: a level of the tuning's downlink volume table, which
  * stock's tuning files give seven of, as stock's call volume does.
@@ -1211,6 +1218,14 @@ static int aoc_voice_tune(struct gs101_aoc_audio *aoc)
 	u32 vol_len;
 	int ret;
 
+	/*
+	 * In Ambient mode the firmware bypasses the speech processor, so a
+	 * call routed there has no telephony parameters or volume table to
+	 * load.
+	 */
+	if (aoc->dsp_mode == AOC_DSP_MODE_AMBIENT)
+		return 0;
+
 	ring = gs101_aoc_ring_get(aoc->rpdev, "audio_bulk_tx");
 	if (IS_ERR(ring))
 		return PTR_ERR(ring);
@@ -1507,7 +1522,9 @@ static int aoc_level_put(struct snd_kcontrol *kcontrol,
 }
 
 static const char * const aoc_dsp_modes[] = {
-	"Ambient", "Record", "Telephony",
+	[AOC_DSP_MODE_AMBIENT] = "Ambient",
+	[AOC_DSP_MODE_RECORD] = "Record",
+	[AOC_DSP_MODE_TELEPHONY] = "Telephony",
 };
 
 static int aoc_dsp_mode_info(struct snd_kcontrol *kcontrol,

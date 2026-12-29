@@ -5,6 +5,7 @@
  */
 #include <linux/init.h>
 #include <linux/interconnect.h>
+#include <linux/iommu.h>
 #include <linux/io.h>
 #include <linux/ioctl.h>
 #include <linux/delay.h>
@@ -452,6 +453,76 @@ err_free_iova:
 	return ret;
 }
 
+/*
+ * The secure non-pixel stream gets a DMA domain of its own through this child
+ * driver, with page tables shared with VMID_CP_NON_PIXEL (arm-smmu-qcom).
+ */
+static int venus_cp_nonpixel_probe(struct platform_device *pdev)
+{
+	const struct venus_resources *res = of_device_get_match_data(pdev->dev.parent);
+	struct device *dev = &pdev->dev;
+	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+
+	if (!res || !res->cp_nonpixel_size)
+		return -EINVAL;
+
+	if (!domain || !iommu_is_dma_domain(domain) ||
+	    domain == iommu_get_domain_for_dev(dev->parent))
+		return dev_err_probe(dev, -EINVAL, "no DMA domain of its own\n");
+
+	return dma_set_mask_and_coherent(dev, (u64)res->cp_nonpixel_start +
+					 res->cp_nonpixel_size - 1);
+}
+
+static const struct of_device_id venus_cp_nonpixel_match[] = {
+	{ .compatible = "qcom,sm7250-venus-cp-nonpixel" },
+	{ }
+};
+
+static struct platform_driver venus_cp_nonpixel_driver = {
+	.probe = venus_cp_nonpixel_probe,
+	.driver = {
+		.name = "qcom-venus-cp-nonpixel",
+		.of_match_table = venus_cp_nonpixel_match,
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+		.suppress_bind_attrs = true,
+	},
+};
+
+/* Does nothing after of_platform_depopulate(), which removes it as well. */
+static void venus_cp_nonpixel_remove(void *data)
+{
+	of_platform_device_destroy(data, NULL);
+	put_device(data);
+}
+
+/* Created before the encoder, which needs it, probes. */
+static struct device *venus_cp_nonpixel_init(struct device *parent)
+{
+	struct device_node *np __free(device_node) =
+		of_get_compatible_child(parent->of_node,
+					venus_cp_nonpixel_match[0].compatible);
+	struct platform_device *pdev;
+
+	if (!np || !of_device_is_available(np))
+		return NULL;
+
+	pdev = of_platform_device_create(np, NULL, parent);
+	if (!pdev)
+		return NULL;
+
+	get_device(&pdev->dev);
+	if (devm_add_action_or_reset(parent, venus_cp_nonpixel_remove, &pdev->dev))
+		return NULL;
+
+	guard(device)(&pdev->dev);
+	if (!device_is_bound(&pdev->dev) ||
+	    pdev->dev.driver != &venus_cp_nonpixel_driver.driver)
+		return NULL;
+
+	return &pdev->dev;
+}
+
 static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -559,6 +630,9 @@ static int venus_probe(struct platform_device *pdev)
 	ret = venus_firmware_check(core);
 	if (ret)
 		goto err_core_deinit;
+
+	if (IS_IRIS1(core))
+		core->cp_nonpixel_dev = venus_cp_nonpixel_init(dev);
 
 	if (core->res->dec_nodename || core->res->enc_nodename) {
 		ret = venus_add_dynamic_nodes(core);
@@ -1282,19 +1356,16 @@ static const struct venus_resources sm7250_res = {
 	.clks = { "core", "iface", "bus" },
 	.clks_num = 3,
 	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	/* The CVP core (MVS1), which runs the encoder's pre-processing */
+	.vcodec1_clks = { "vcodec1_core", "vcodec1_bus" },
 	.vcodec_clks_num = 2,
-	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
-	.vcodec_pmdomains_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
+	.vcodec_pmdomains_num = 3,
 	.opp_pmdomain = (const char *[]) { "cx" },
 	.opp_pmdomain_num = 1,
 	.vcodec_num = 1,
 	.max_load = 3916800,
 	.hfi_version = HFI_VERSION_6XX,
-	/*
-	 * MPEG-2 output has every other row misplaced unless the width is a
-	 * multiple of 256, and 512x288 gives no frames at all.
-	 */
-	.dec_codec_blacklist = HFI_VIDEO_CODEC_MPEG2,
 	.vpu_version = VPU_VERSION_IRIS1,
 	.num_vpp_pipes = 2,
 	.vmem_id = VIDC_RESOURCE_NONE,
@@ -1307,10 +1378,7 @@ static const struct venus_resources sm7250_res = {
 	.cp_nonpixel_size = 0x24800000,
 	.fwname = "qcom/vpu-1.0/venus.mbn",
 	.dec_nodename = "video-decoder",
-	/*
-	 * No encoder yet: the firmware takes the first frame and never
-	 * returns it, stopping in the pre-processor's CVP stage.
-	 */
+	.enc_nodename = "video-encoder",
 };
 
 /*
@@ -1388,7 +1456,22 @@ static struct platform_driver qcom_venus_driver = {
 	},
 	.shutdown = venus_core_shutdown,
 };
-module_platform_driver(qcom_venus_driver);
+static struct platform_driver * const venus_drivers[] = {
+	&venus_cp_nonpixel_driver,
+	&qcom_venus_driver,
+};
+
+static int __init venus_init(void)
+{
+	return platform_register_drivers(venus_drivers, ARRAY_SIZE(venus_drivers));
+}
+module_init(venus_init);
+
+static void __exit venus_exit(void)
+{
+	platform_unregister_drivers(venus_drivers, ARRAY_SIZE(venus_drivers));
+}
+module_exit(venus_exit);
 
 MODULE_DESCRIPTION("Qualcomm Venus video encoder and decoder driver");
 MODULE_LICENSE("GPL v2");

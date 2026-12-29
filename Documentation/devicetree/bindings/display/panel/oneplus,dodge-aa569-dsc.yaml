@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/oneplus,dodge-aa569-dsc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OnePlus 13 AA569 P_3_A0019 AMOLED DSI panel
+
+maintainers:
+  - xmogdemaybe <233852207+xmogdemaybe@users.noreply.github.com>
+
+description:
+  1440x3168 DSI command mode AMOLED panel with Display Stream Compression,
+  found in the OnePlus 13 (dodge).
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: oneplus,dodge-aa569-dsc
+
+  reg:
+    maxItems: 1
+
+  reset-gpios: true
+
+  vddio-supply:
+    description: 1.8 V I/O supply.
+
+  vddr-supply:
+    description: Source driver supply.
+
+  vci-supply:
+    description: 3.0 V analog supply.
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vddr-supply
+  - vci-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "oneplus,dodge-aa569-dsc";
+            reg = <0>;
+
+            reset-gpios = <&tlmm 98 GPIO_ACTIVE_LOW>;
+
+            vddio-supply = <&vreg_l12b_1p8>;
+            vddr-supply = <&panel_vddr>;
+            vci-supply = <&vreg_l13b_3p0>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+...

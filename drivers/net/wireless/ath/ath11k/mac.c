@@ -5528,6 +5528,20 @@ static int ath11k_mac_op_conf_tx(struct ieee80211_hw *hw,
 	p->aifs = params->aifs;
 	p->txop = params->txop;
 
+	/*
+	 * WCN6855 WLAN.HSP.2.0 firmware (ASUS Zenfone 9) crashes in its
+	 * WMI_VDEV_SET_WMM_PARAMS handler (QuRT exception 0x7003) both right
+	 * after vdev create and after vdev start. Skip the command for that
+	 * firmware and keep its defaults; all other firmware keeps upstream
+	 * behaviour.
+	 */
+	if (strstr(ar->ab->qmi.target.fw_build_id, "WLAN.HSP.2.0")) {
+		ath11k_dbg(ar->ab, ATH11K_DBG_MAC,
+			   "skipping wmm params for vdev %d on %s\n",
+			   arvif->vdev_id, ar->ab->qmi.target.fw_build_id);
+		goto uapsd;
+	}
+
 	ret = ath11k_wmi_send_wmm_update_cmd_tlv(ar, arvif->vdev_id,
 						 &arvif->wmm_params,
 						 WMI_WMM_PARAM_TYPE_LEGACY);
@@ -5545,6 +5559,7 @@ static int ath11k_mac_op_conf_tx(struct ieee80211_hw *hw,
 		}
 	}
 
+uapsd:
 	ret = ath11k_conf_tx_uapsd(ar, vif, ac, params->uapsd);
 
 	if (ret)

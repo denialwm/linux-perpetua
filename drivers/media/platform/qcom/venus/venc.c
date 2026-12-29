@@ -291,8 +291,19 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.height = orig_pixmp.height;
 	venc_try_fmt_common(inst, &format);
 
-	inst->width = format.fmt.pix_mp.width;
-	inst->height = format.fmt.pix_mp.height;
+	/*
+	 * The source resolution sets the crop, which the stream is coded at;
+	 * only the buffers are aligned. The coded format does not widen it.
+	 */
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		inst->width = ALIGN(clamp(orig_pixmp.width, frame_width_min(inst),
+					  frame_width_max(inst)), 2);
+		inst->height = ALIGN(clamp(orig_pixmp.height, frame_height_min(inst),
+					   frame_height_max(inst)), 2);
+	} else {
+		inst->width = min(inst->width, format.fmt.pix_mp.width);
+		inst->height = min(inst->height, format.fmt.pix_mp.height);
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		inst->fmt_out = fmt;
@@ -1588,6 +1599,10 @@ static int venc_probe(struct platform_device *pdev)
 	core = dev_get_drvdata(dev->parent);
 	if (!core)
 		return -EINVAL;
+
+	/* The IRIS1 encoder's persist buffer is reached through it. */
+	if (IS_IRIS1(core) && !core->cp_nonpixel_dev)
+		return dev_err_probe(dev, -ENODEV, "no secure non-pixel context\n");
 
 	platform_set_drvdata(pdev, core);
 

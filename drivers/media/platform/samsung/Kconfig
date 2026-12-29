@@ -2,6 +2,8 @@
 
 comment "Samsung media platform drivers"
 
+source "drivers/media/platform/samsung/gs201-csis/Kconfig"
+
 source "drivers/media/platform/samsung/exynos-gsc/Kconfig"
 source "drivers/media/platform/samsung/exynos4-is/Kconfig"
 source "drivers/media/platform/samsung/s3c-camif/Kconfig"

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+obj-y += gs201-csis/
 obj-y += exynos-gsc/
 obj-y += exynos4-is/
 obj-y += s3c-camif/

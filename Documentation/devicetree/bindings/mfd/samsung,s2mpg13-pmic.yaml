@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/samsung,s2mpg13-pmic.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MPG13 Power Management IC
+
+description: |
+  The Samsung S2MPG13 is the sub-PMIC of the Tensor (gs201) phones: eight GPIOs
+  and 28 LDOs, of which only the rails a board uses get a node. Fewer of its
+  registers are reachable than on the S2MPG10/S2MPG11, so it has no interrupt
+  controller or RTC here, and its regulators and GPIOs are its only children.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+properties:
+  compatible:
+    const: samsung,s2mpg13-pmic
+
+  gpio:
+    type: object
+    $ref: /schemas/gpio/samsung,s2mpg13-gpio.yaml
+    description:
+      The PMIC's GPIO controller.
+
+  regulators:
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      "^ldo(?:[1-9]|1[0-9]|2[0-8])s$":
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+
+required:
+  - compatible
+  - regulators
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    pmic {
+        compatible = "samsung,s2mpg13-pmic";
+
+        gpio {
+            compatible = "samsung,s2mpg13-gpio";
+            gpio-controller;
+            #gpio-cells = <2>;
+        };
+
+        regulators {
+            ldo9s: ldo9s {
+                regulator-name = "vdd_gnss_core";
+                regulator-min-microvolt = <725000>;
+                regulator-max-microvolt = <1300000>;
+            };
+
+            ldo12s: ldo12s {
+                regulator-name = "vdd_io_1v8";
+                regulator-min-microvolt = <1800000>;
+                regulator-max-microvolt = <1800000>;
+            };
+        };
+    };
+...

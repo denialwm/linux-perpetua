@@ -831,6 +831,17 @@ done:
 	return hfi_session_set_property(inst, ptype, &cu);
 }
 
+/*
+ * The IRIS1 encoder's pre-processor runs on the CVP core (MVS1), described as
+ * vcodec1. Without it the encoder never returns a frame; the vendor driver
+ * keeps it under hardware control like the codec core.
+ */
+static bool needs_cvp_core(struct venus_inst *inst)
+{
+	return IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC &&
+	       inst->core->vcodec1_clks[0];
+}
+
 static int acquire_core(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
@@ -842,18 +853,17 @@ static int acquire_core(struct venus_inst *inst)
 	inst->core_acquired = true;
 
 	if (inst->clk_data.core_id & VIDC_CORE_ID_1) {
-		if (core->core0_usage_count++)
-			return 0;
-
-		coreid_mask = VIDC_CORE_ID_1;
+		if (!core->core0_usage_count++)
+			coreid_mask = VIDC_CORE_ID_1;
 	}
 
-	if (inst->clk_data.core_id & VIDC_CORE_ID_2) {
-		if (core->core1_usage_count++)
-			return 0;
-
-		coreid_mask |= VIDC_CORE_ID_2;
+	if ((inst->clk_data.core_id & VIDC_CORE_ID_2) || needs_cvp_core(inst)) {
+		if (!core->core1_usage_count++)
+			coreid_mask |= VIDC_CORE_ID_2;
 	}
+
+	if (!coreid_mask)
+		return 0;
 
 	return poweron_coreid(core, coreid_mask);
 }
@@ -868,24 +878,21 @@ static int release_core(struct venus_inst *inst)
 		return 0;
 
 	if (inst->clk_data.core_id & VIDC_CORE_ID_1) {
-		if (--core->core0_usage_count)
-			goto done;
-
-		coreid_mask = VIDC_CORE_ID_1;
+		if (!--core->core0_usage_count)
+			coreid_mask = VIDC_CORE_ID_1;
 	}
 
-	if (inst->clk_data.core_id & VIDC_CORE_ID_2) {
-		if (--core->core1_usage_count)
-			goto done;
-
-		coreid_mask |= VIDC_CORE_ID_2;
+	if ((inst->clk_data.core_id & VIDC_CORE_ID_2) || needs_cvp_core(inst)) {
+		if (!--core->core1_usage_count)
+			coreid_mask |= VIDC_CORE_ID_2;
 	}
 
-	ret = poweroff_coreid(core, coreid_mask);
-	if (ret)
-		return ret;
+	if (coreid_mask) {
+		ret = poweroff_coreid(core, coreid_mask);
+		if (ret)
+			return ret;
+	}
 
-done:
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
 	inst->core_acquired = false;
 	return 0;

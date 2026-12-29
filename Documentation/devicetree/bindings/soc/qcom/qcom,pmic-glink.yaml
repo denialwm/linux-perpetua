@@ -174,6 +174,19 @@ properties:
     description:
       The battery the charger firmware charges, for its design capacity.
 
+  oneplus,allow-otg-vbus:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      Allow OTG VBUS boost control writes while oneplus,read-only is set.
+      Permits only USB_OTG_AP_ENABLE, USB_OTG_BOOST_CURRENT, and
+      USB_OTG_VBUS_REGULATOR_ENABLE, with a live USB_ONLINE back-drive check.
+
+  oneplus,read-only:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      Do not send firmware property writes. The battery manager only reports
+      the charger and battery state, leaving charging control to firmware.
+
   oneplus,series-cells:
     $ref: /schemas/types.yaml#/definitions/uint32
     minimum: 1
@@ -245,8 +258,6 @@ allOf:
               const: oneplus,kaanapali-pmic-glink
     then:
       properties:
-        monitored-battery: false
-        oneplus,series-cells: false
         oneplus,wireless-receiver: false
         regulator-wls-boost: false
   - if:
@@ -259,6 +270,8 @@ allOf:
                 - oneplus,kaanapali-pmic-glink
     then:
       properties:
+        monitored-battery: false
+        oneplus,series-cells: false
         oneplus,input-current-limits-microamp: false
         oneplus,pd-9v-input-limit-microamp: false
         oneplus,wall-input-limit-microamp: false

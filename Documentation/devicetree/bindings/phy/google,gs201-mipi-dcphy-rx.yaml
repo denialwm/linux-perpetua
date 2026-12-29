@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/google,gs201-mipi-dcphy-rx.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Tensor MIPI D/C-PHY receiver
+
+description: |
+  The DC-PHY receives MIPI CSI-2 from the camera modules, either as four
+  D-PHY lanes or as three C-PHY trios per link. Some links pair two
+  receivers into one four-lane input (links 2 and 3, links 4 and 5). Its
+  settings come from a firmware file; without it, no link powers on.
+
+  Consumers address a link with the PHY's first argument, the link index.
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+properties:
+  compatible:
+    const: google,gs201-mipi-dcphy-rx
+
+  reg:
+    maxItems: 1
+
+  '#phy-cells':
+    const: 1
+    description: The link index within the DC-PHY.
+
+  samsung,pmu-syscon:
+    description: |
+      The PMU registers and the offset of this receiver's isolation bits.
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: Phandle to the PMU system controller.
+          - description: Offset of the isolation register.
+
+  google,reset-sysreg:
+    description: |
+      The CSIS routing registers and the offset of this receiver's link
+      reset bits. Without it the reset bits are left as found.
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: Phandle to the CSIS system registers.
+          - description: Offset of the link reset register.
+
+  firmware-name:
+    description: |
+      The settings file with the PHY's register sequences, relative to the
+      firmware search path.
+
+required:
+  - compatible
+  - reg
+  - '#phy-cells'
+  - samsung,pmu-syscon
+
+additionalProperties: false
+
+examples:
+  - |
+    phy {
+        compatible = "google,gs201-mipi-dcphy-rx";
+        reg = <0x1a4f0000 0x4000>;
+        #phy-cells = <1>;
+        samsung,pmu-syscon = <&pmu_system_controller 0x3ebc>;
+        google,reset-sysreg = <&sysreg_csis 0x500>;
+        firmware-name = "google/gs201/dcphy.bin";
+    };
+...

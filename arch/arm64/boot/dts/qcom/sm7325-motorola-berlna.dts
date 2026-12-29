@@ -49,6 +49,7 @@
 
 		fdt-handoff {
 			stock-compatible = "qcom,yupik";
+			stock-model = "Berlna";
 			stock-bootargs = "androidboot.hab.product=berlna";
 			keep-initrd;
 			/* The slot it booted, for whatever updates boot images */
