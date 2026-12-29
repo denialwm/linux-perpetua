@@ -7,11 +7,19 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/device-id/of.h>
+#include <linux/fp_illumination.h>
+#include <linux/fs.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kref.h>
 #include <linux/ktime.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -61,10 +69,19 @@ struct nt37705_desc {
 	u16 brightness;
 	u16 max_brightness;
 	enum backlight_scale brightness_scale;
+
+	/*
+	 * The panel's name in /dev/fp_illumination, for one whose optical
+	 * fingerprint sensor is lit by panel-novatek-nt37705-fp.h's commands.
+	 */
+	const char *fp_compatible;
 };
+
+struct nt37705_fp;
 
 struct nt37705_panel {
 	struct drm_panel panel;
+	struct nt37705_fp *fp;
 	struct mipi_dsi_device *dsi;
 	const struct nt37705_desc *desc;
 	struct drm_dsc_config dsc;
@@ -85,6 +102,8 @@ static inline struct nt37705_panel *to_nt37705_panel(struct drm_panel *panel)
 {
 	return container_of_const(panel, struct nt37705_panel, panel);
 }
+
+#include "panel-novatek-nt37705-fp.h"
 
 static void nt37705_boe_reset(struct nt37705_panel *ctx)
 {
@@ -538,6 +557,8 @@ static int nt37705_prepare(struct drm_panel *panel)
 	if (ctx->desc->dsc_delay_ms)
 		msleep(ctx->desc->dsc_delay_ms);
 
+	nt37705_fp_panel(ctx->fp, true);
+
 	return 0;
 }
 
@@ -546,6 +567,8 @@ static int nt37705_unprepare(struct drm_panel *panel)
 	struct nt37705_panel *ctx = to_nt37705_panel(panel);
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
+
+	nt37705_fp_panel(ctx->fp, false);
 
 	ret = ctx->desc->off(ctx);
 	if (ret < 0)
@@ -708,17 +731,25 @@ static int nt37705_bl_update_status(struct backlight_device *bl)
 	struct nt37705_panel *ctx = bl_get_data(bl);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	u16 brightness = backlight_get_brightness(bl);
-	int ret;
+	int ret = 0;
+
+	if (ctx->fp)
+		mutex_lock(&ctx->fp->lock);
+
+	/* While the fingerprint circle is lit; turning it off sends this. */
+	if (ctx->fp && ctx->fp->active)
+		goto unlock;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	ret = ctx->desc->set_brightness(dsi, brightness);
-	if (ret < 0)
-		return ret;
-
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	return 0;
+unlock:
+	if (ctx->fp)
+		mutex_unlock(&ctx->fp->lock);
+
+	return ret;
 }
 
 static const struct backlight_ops nt37705_bl_ops = {
@@ -773,6 +804,14 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = ctx->desc->mode_flags;
+
+	/* Before the backlight: its writes take the illumination lock. */
+	if (ctx->desc->fp_compatible) {
+		ret = nt37705_fp_init(ctx);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to register fingerprint illumination\n");
+	}
 
 	ctx->panel.prepare_prev_first = true;
 
@@ -833,6 +872,7 @@ static const struct nt37705_desc nt37705_csot_desc = {
 	.brightness = 0x2ee0,
 	/* qcom,mdss-dsi-bl-max-level */
 	.max_brightness = 0x3ffc,
+	.fp_compatible = "csot,nt37705-v1",
 };
 
 static const struct nt37705_desc nt37705_vili_desc = {

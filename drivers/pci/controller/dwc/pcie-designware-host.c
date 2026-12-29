@@ -1335,9 +1335,12 @@ int dw_pcie_resume_noirq(struct dw_pcie *pci)
 	if (ret)
 		goto err_deinit;
 
-	ret = dw_pcie_wait_for_link(pci);
-	if (ret == -ETIMEDOUT)
-		goto err_stop_link;
+	/*
+	 * Without a link the controller stays on all the same: the PCI core
+	 * goes on to resume the Root Port, and reading its registers with the
+	 * clocks off hangs the bus.
+	 */
+	dw_pcie_wait_for_link(pci);
 
 	if (pci->pp.ops->post_init)
 		pci->pp.ops->post_init(&pci->pp);
@@ -1345,9 +1348,6 @@ int dw_pcie_resume_noirq(struct dw_pcie *pci)
 	pci->suspended = false;
 
 	return 0;
-
-err_stop_link:
-	dw_pcie_stop_link(pci);
 
 err_deinit:
 	if (pci->pp.ops->deinit)

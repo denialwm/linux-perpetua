@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * ON Semiconductor LC898217 / LC898217XC closed-loop Hall voice coil motor
- * driver.
+ * ON Semiconductor LC898217 / LC898217XC / LC898219XI closed-loop Hall voice
+ * coil motor driver.
  */
 
 #include <linux/delay.h>
@@ -36,6 +36,7 @@ struct lc898217_chip {
 	unsigned int default_focus;
 	unsigned int power_on_delay_us;
 	bool init_sequence;
+	bool load_sequence;	/* Only the calibration load at power-up */
 	bool autosuspend;
 };
 
@@ -63,6 +64,15 @@ static const struct lc898217_chip lc898217xc_chip = {
 	.default_focus = 0,
 	.power_on_delay_us = 8000,
 	.autosuspend = true,
+};
+
+/* Power-up as Motorola's stock settings do it; 400 is their infinity end */
+static const struct lc898217_chip lc898219xi_chip = {
+	.supply_names = lc898217_supply_names,
+	.max_focus_pos = 1023,
+	.default_focus = 400,
+	.power_on_delay_us = 8000,
+	.load_sequence = true,
 };
 
 struct lc898217_device {
@@ -124,7 +134,16 @@ static int lc898217_read_reg(struct i2c_client *client, u8 reg, u8 *val)
 static int lc898217_set_position(struct lc898217_device *vcm, u16 pos)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&vcm->sd);
+	u8 buf[] = { LC898217_REG_POS_MSB, pos >> 8, pos };
 	int ret;
+
+	/* The LC898219XI takes both bytes in one transfer */
+	if (vcm->chip->load_sequence) {
+		ret = i2c_master_send(client, buf, sizeof(buf));
+		if (ret < 0)
+			return ret;
+		return ret == sizeof(buf) ? 0 : -EIO;
+	}
 
 	ret = lc898217_write_reg(client, LC898217_REG_POS_MSB, (pos >> 8) & 0x07);
 	if (ret)
@@ -269,6 +288,7 @@ static int lc898217_runtime_resume(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct lc898217_device *vcm = sd_to_lc898217(sd);
+	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	unsigned int delay = vcm->calibrated ? 12000 : vcm->chip->power_on_delay_us;
 	int ret;
 
@@ -290,6 +310,13 @@ static int lc898217_runtime_resume(struct device *dev)
 		ret = lc898217_hw_init(vcm);
 		if (ret)
 			goto disable;
+	}
+
+	if (vcm->chip->load_sequence) {
+		ret = lc898217_write_reg(client, LC898217_REG_CAL_LOAD, 1);
+		if (ret)
+			goto disable;
+		usleep_range(1000, 2000);
 	}
 
 	if (vcm->focus && !vcm->calibrated)
@@ -485,6 +512,7 @@ static void lc898217_remove(struct i2c_client *client)
 static const struct of_device_id lc898217_of_table[] = {
 	{ .compatible = "onnn,lc898217", .data = &lc898217_chip },
 	{ .compatible = "onnn,lc898217xc", .data = &lc898217xc_chip },
+	{ .compatible = "onnn,lc898219xi", .data = &lc898219xi_chip },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, lc898217_of_table);

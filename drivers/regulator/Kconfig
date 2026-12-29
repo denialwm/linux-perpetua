@@ -1928,14 +1928,15 @@ config REGULATOR_FAN53870
 	  Semiconductor FAN53870 camera power management IC.
 
 config REGULATOR_WL2866D
-	tristate "Will Semiconductor WL2866D and WL2864C camera LDOs"
+	tristate "Will Semiconductor WL2866D, WL2864C and WL2868C camera LDOs"
 	depends on I2C && OF
 	select REGMAP_I2C
 	help
 	  This driver supports the four LDOs of the Will Semiconductor
-	  WL2866D and the seven LDOs of the WL2864C, which power camera
-	  modules on phones such as the Motorola Edge 70 (WL2866D) and the
-	  Motorola Moto G42 (WL2864C).
+	  WL2866D and the seven LDOs of the WL2864C and WL2868C, which power
+	  camera modules on phones such as the Motorola Edge 70 (WL2866D),
+	  the Motorola Moto G42 (WL2864C) and the Motorola Edge 40 Pro
+	  (WL2868C, or a FAN53870 or ET5907 in its place).
 
 config REGULATOR_WM831X
 	tristate "Wolfson Microelectronics WM831x PMIC regulators"

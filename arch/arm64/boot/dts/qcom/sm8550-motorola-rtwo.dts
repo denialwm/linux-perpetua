@@ -10,11 +10,13 @@
 
 /dts-v1/;
 
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/interconnect/qcom,sm8550-rpmh.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include "sm8550.dtsi"
 #include "pm8550.dtsi"
@@ -78,7 +80,7 @@
 		 * A panic reboots, so an unattended phone comes back. bootconfig:
 		 * the bootloader's androidboot properties, the slot among them.
 		 */
-		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig";
+		bootargs = "rdinit=/init panic=10 clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle";
 
 		/*
 		 * The bootloader passes the vendor_boot ramdisk followed by the
@@ -123,6 +125,23 @@
 					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
 			clocks = <&gcc GCC_DISP_HF_AXI_CLK>;
 		};
+	};
+
+	/*
+	 * Goodix G3s under the panel. Its SPI bus belongs to QTEE, which leaves
+	 * it to Linux to keep the bus's QUP on.
+	 */
+	fingerprint {
+		compatible = "goodix,g3s";
+		clocks = <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
+		interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
+				 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l14b_3p2>;
+
+		pinctrl-0 = <&fingerprint_reset_default>, <&fingerprint_irq_default>;
+		pinctrl-names = "default";
 	};
 
 	gpio-keys {
@@ -181,6 +200,36 @@
 				};
 			};
 		};
+	};
+
+	vreg_cam_front_avdd: regulator-cam-front-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_cam_front_avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-enable-ramp-delay = <233>;
+
+		gpio = <&tlmm 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob1>;
+
+		pinctrl-0 = <&cam_front_avdd_en_default>;
+		pinctrl-names = "default";
+	};
+
+	vreg_cam_front_dvdd: regulator-cam-front-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_cam_front_dvdd";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		regulator-enable-ramp-delay = <233>;
+
+		gpio = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_s4g_1p3>;
+
+		pinctrl-0 = <&cam_front_dvdd_en_default>;
+		pinctrl-names = "default";
 	};
 
 	vph_pwr: regulator-vph-pwr {
@@ -400,6 +449,20 @@
 			reg = <0 0xff800000 0 0x600000>;
 			no-map;
 		};
+
+		/* For the audio modules the ADSP loads while it runs */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0xc00000>;
+			/*
+			 * fastrpc hands all of it to the ADSP when it probes;
+			 * a reusable pool would still lend its free pages to
+			 * Linux.
+			 */
+			no-map;
+		};
 	};
 
 	sound {
@@ -472,6 +535,25 @@
 		vddrfa1p2-supply = <&vreg_s4g_1p3>;
 		vddrfa1p8-supply = <&vreg_s6g_1p8>;
 
+		/*
+		 * Stock WCN7850 (0x1107) qcom,pdc_init_table: hand s4e, s4g,
+		 * and s6g to the WLAN RF PDC and s2g, s5g to the BB PDC.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: s4e.v, upval: 916}",
+				       "{class: wlan_pdc, ss: rf, res: s4e.v, dwnval: 612}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, upval: 1316}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, dwnval: 944}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, upval: 1864}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, dwnval: 1820}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.m, enable: 0}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.v, enable: 0}",
+				       "{class: wlan_pdc, ss: bb, res: pdc, enable: 1}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, upval: 976}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, dwnval: 800}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, upval: 940}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, dwnval: 420}";
+
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
 				regulator-name = "vreg_pmu_rfa_cmn";
@@ -536,30 +618,30 @@
 
 		vreg_bob1: bob1 {
 			regulator-name = "vreg_bob1";
-			regulator-min-microvolt = <3008000>;
+			/* As stock starts it. LDO14 makes the sensor's 3.2 V of this. */
+			regulator-min-microvolt = <3296000>;
 			regulator-max-microvolt = <3960000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-always-on;
 		};
 
 		vreg_bob2: bob2 {
 			regulator-name = "vreg_bob2";
 			regulator-min-microvolt = <2704000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1b_1p8: ldo1 {
 			regulator-name = "vreg_l1b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2b_3p0: ldo2 {
 			regulator-name = "vreg_l2b_3p0";
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4b_1p8: ldo4 {
@@ -580,23 +662,20 @@
 			regulator-name = "vreg_l6b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7b_1p8: ldo7 {
 			regulator-name = "vreg_l7b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		vreg_l8b_1p8: ldo8 {
-			regulator-name = "vreg_l8b_1p8";
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <3008000>;
+		/* The ultrawide camera's focus motor */
+		vreg_l8b_2p8: ldo8 {
+			regulator-name = "vreg_l8b_2p8";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-			regulator-always-on;
-			regulator-boot-on;
 		};
 
 		vreg_l9b_3p0: ldo9 {
@@ -654,7 +733,6 @@
 			regulator-name = "vreg_l16b_2p8";
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <2800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l17b_2p5: ldo17 {
@@ -662,6 +740,9 @@
 			regulator-min-microvolt = <2504000>;
 			regulator-max-microvolt = <2504000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -675,14 +756,12 @@
 			regulator-name = "vreg_l1c_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3c_0p91: ldo3 {
 			regulator-name = "vreg_l3c_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -697,6 +776,9 @@
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <920000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -714,14 +796,13 @@
 			regulator-name = "vreg_s4e_0p9";
 			regulator-min-microvolt = <904000>;
 			regulator-max-microvolt = <984000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5e_1p1: smps5 {
 			regulator-name = "vreg_s5e_1p1";
 			regulator-min-microvolt = <1008000>;
 			regulator-max-microvolt = <1120000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1e_0p88: ldo1 {
@@ -735,7 +816,6 @@
 			regulator-name = "vreg_l2e_0p9";
 			regulator-min-microvolt = <870000>;
 			regulator-max-microvolt = <970000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3e_1p2: ldo3 {
@@ -759,21 +839,18 @@
 			regulator-name = "vreg_s4f_0p5";
 			regulator-min-microvolt = <300000>;
 			regulator-max-microvolt = <700000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1f_0p9: ldo1 {
 			regulator-name = "vreg_l1f_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2f_0p88: ldo2 {
 			regulator-name = "vreg_l2f_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3f_0p91: ldo3 {
@@ -802,35 +879,42 @@
 			regulator-name = "vreg_s1g_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1300000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_s2g_0p8: smps2 {
 			regulator-name = "vreg_s2g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1036000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s4g_1p3: smps4 {
 			regulator-name = "vreg_s4g_1p3";
+			/*
+			 * The bootloader leaves L1G, the storage's 1.2 V, in
+			 * pass-through, and L1G regulates only once the kernel
+			 * has set its mode, which is after this supply. Raised
+			 * here, S4G trips L1G's overcurrent protection, and
+			 * the PMIC resets the phone. The camera cores, up to
+			 * 1.152 V, make do with 1.2 V.
+			 */
 			regulator-min-microvolt = <1200000>;
-			regulator-max-microvolt = <1352000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5g_0p8: smps5 {
 			regulator-name = "vreg_s5g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1004000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s6g_1p8: smps6 {
 			regulator-name = "vreg_s6g_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2000000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1g_1p2: ldo1 {
@@ -838,13 +922,15 @@
 			regulator-min-microvolt = <1144000>;
 			regulator-max-microvolt = <1256000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2g_1p2: ldo2 {
 			regulator-name = "vreg_l2g_1p2";
 			regulator-min-microvolt = <1100000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3g_1p2: ldo3 {
@@ -868,50 +954,275 @@
 			regulator-name = "vreg_l1k_0p4";
 			regulator-min-microvolt = <400000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2k_0p5: ldo2 {
 			regulator-name = "vreg_l2k_0p5";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3k_0p88: ldo3 {
 			regulator-name = "vreg_l3k_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4k_1p2: ldo4 {
 			regulator-name = "vreg_l4k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l5k_0p8: ldo5 {
 			regulator-name = "vreg_l5k_0p8";
 			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l6k_1p77: ldo6 {
 			regulator-name = "vreg_l6k_1p77";
 			regulator-min-microvolt = <1776000>;
 			regulator-max-microvolt = <1900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7k_1p2: ldo7 {
 			regulator-name = "vreg_l7k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
+	};
+};
+
+/*
+ * Four cameras, wired as stock: the main and the front ones over three C-PHY
+ * trios, the ultrawide and the telephoto over four D-PHY lanes. The settle
+ * counts are what stock's sensor libraries set for the modes used here.
+ */
+&camss {
+	vdda-phy-supply = <&vreg_l1e_0p88>;
+	vdda-pll-supply = <&vreg_l3e_1p2>;
+
+	status = "okay";
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				qcom,hs-settle-count = <34>;
+				remote-endpoint = <&cam_main_ep>;
+			};
+		};
+
+		port@1 {
+			csiphy1_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				qcom,hs-settle-count = <38>;
+				remote-endpoint = <&cam_ultrawide_ep>;
+			};
+		};
+
+		port@4 {
+			csiphy4_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				qcom,hs-settle-count = <35>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+
+		port@5 {
+			csiphy5_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				qcom,hs-settle-count = <38>;
+				remote-endpoint = <&cam_tele_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	vbus-supply = <&vreg_l4b_1p8>;
+
+	vcm_main: actuator@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_cam_main_vaf>;
+		vio-supply = <&vreg_l4b_1p8>;
+	};
+
+	/* Main, 50 MP, OV50A40 */
+	camera@10 {
+		compatible = "ovti,ov50a40";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam1_default>, <&cam_main_reset_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_cam_main_avdd>;
+		dvdd-supply = <&vreg_cam_main_dvdd>;
+		dovdd-supply = <&vreg_l4b_1p8>;
+
+		lens-focus = <&vcm_main>;
+		orientation = <1>;
+		/*
+		 * Stock's roll of 90, with stock's flips: upright turned 90
+		 * degrees clockwise. The ultrawide and the front are alike.
+		 */
+		rotation = <270>;
+
+		port {
+			cam_main_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <962000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	vbus-supply = <&vreg_l4b_1p8>;
+
+	vcm_ultrawide: actuator@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_l8b_2p8>;
+		vio-supply = <&vreg_l4b_1p8>;
+	};
+
+	/* Ultrawide and macro, 50 MP, S5KJN1 */
+	camera@56 {
+		compatible = "samsung,s5kjn1";
+		reg = <0x56>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam2_default>, <&cam_ultrawide_reset_default>;
+		pinctrl-names = "default";
+
+		vdda-supply = <&vreg_cam_ultrawide_avdd>;
+		vddd-supply = <&vreg_cam_ultrawide_tele_dvdd>;
+		vddio-supply = <&vreg_l4b_1p8>;
+
+		lens-focus = <&vcm_ultrawide>;
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			cam_ultrawide_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	pinctrl-0 = <&cci1_0_default &cci1_1_default>;
+	pinctrl-1 = <&cci1_0_sleep &cci1_1_sleep>;
+
+	status = "okay";
+
+	/* The second master, on the always-on CCI's pins */
+	i2c-bus@1 {
+		reg = <1>;
+		clock-frequency = <1000000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		vbus-supply = <&vreg_l4b_1p8>;
+
+		/* Front, 60 MP, OV60A40 */
+		camera@36 {
+			compatible = "ovti,ov60a40";
+			reg = <0x36>;
+
+			clocks = <&camcc CAM_CC_MCLK4_CLK>;
+			assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+			assigned-clock-rates = <24000000>;
+
+			reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
+			pinctrl-0 = <&cam4_default>, <&cam_front_reset_default>;
+			pinctrl-names = "default";
+
+			avdd-supply = <&vreg_cam_front_avdd>;
+			dvdd-supply = <&vreg_cam_front_dvdd>;
+			dovdd-supply = <&vreg_l4b_1p8>;
+
+			orientation = <0>;
+			rotation = <90>;
+
+			port {
+				cam_front_ep: endpoint {
+					bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+					data-lanes = <1 2 3>;
+					link-frequencies = /bits/ 64 <500000000>;
+					remote-endpoint = <&csiphy4_ep>;
+				};
+			};
+		};
+	};
+};
+
+&cci1_i2c0 {
+	vbus-supply = <&vreg_l4b_1p8>;
+
+	/* Telephoto, 12 MP, IMX663 */
+	camera@10 {
+		compatible = "sony,imx663";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 119 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam3_default>, <&cam_tele_reset_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&vreg_cam_tele_avdd>;
+		dvdd-supply = <&vreg_cam_ultrawide_tele_dvdd>;
+		dovdd-supply = <&vreg_l4b_1p8>;
+
+		lens-focus = <&vcm_tele>;
+		orientation = <1>;
+		/* As the main camera's, but the driver does not flip as stock */
+		rotation = <90>;
+
+		port {
+			cam_tele_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <624000000 470400000 249600000>;
+				remote-endpoint = <&csiphy5_ep>;
+			};
+		};
+	};
+
+	vcm_tele: actuator@72 {
+		compatible = "onnn,lc898219xi";
+		reg = <0x72>;
+
+		vdd-supply = <&vreg_cam_tele_vaf>;
+		vio-supply = <&vreg_l4b_1p8>;
 	};
 };
 
@@ -932,8 +1243,92 @@
 	firmware-name = "qcom/sm8550/motorola/rtwo/a740_zap.mbn";
 };
 
+&i2c0 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* NXP SN series (stock qcom,sn-nci) */
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 55 IRQ_TYPE_LEVEL_HIGH>,
+				      <&tlmm 31 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "irq", "clkreq";
+		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &i2c_hub_2 {
 	status = "okay";
+
+	/* The rear cameras' and their focus motors' supplies */
+	pmic@2f {
+		compatible = "willsemi,wl2868c";
+		reg = <0x2f>;
+
+		enable-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+		vin1-supply = <&vreg_s4g_1p3>;
+		vin2-supply = <&vreg_bob1>;
+
+		pinctrl-0 = <&cam_pmic_en_default>;
+		pinctrl-names = "default";
+
+		regulators {
+			vreg_cam_main_dvdd: ldo1 {
+				regulator-name = "vreg_cam_main_dvdd";
+				regulator-min-microvolt = <1152000>;
+				regulator-max-microvolt = <1152000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_ultrawide_tele_dvdd: ldo2 {
+				regulator-name = "vreg_cam_ultrawide_tele_dvdd";
+				regulator-min-microvolt = <1056000>;
+				regulator-max-microvolt = <1056000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_main_avdd: ldo3 {
+				regulator-name = "vreg_cam_main_avdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_ultrawide_avdd: ldo4 {
+				regulator-name = "vreg_cam_ultrawide_avdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_main_vaf: ldo5 {
+				regulator-name = "vreg_cam_main_vaf";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_tele_avdd: ldo6 {
+				regulator-name = "vreg_cam_tele_avdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+
+			vreg_cam_tele_vaf: ldo7 {
+				regulator-name = "vreg_cam_tele_vaf";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <500>;
+			};
+		};
+	};
 
 	/* The SuperSpeed redriver between the connector and the combo PHY. */
 	typec-mux@30 {
@@ -1076,6 +1471,8 @@
 
 &pcie0 {
 	wake-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
+	/* The ADSP holds the Wi-Fi link through suspend (stock qcom,drv-name). */
+	qcom,drv-supported;
 	perst-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
 
 	pinctrl-0 = <&pcie0_default_state>;
@@ -1202,6 +1599,14 @@
 			"qcom/sm8550/motorola/rtwo/adsp_dtb.mdt";
 
 	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+			/delete-property/ qcom,non-secure-domain;
+		};
+	};
 };
 
 &remoteproc_cdsp {
@@ -1318,6 +1723,121 @@
 		};
 	};
 
+	cam_front_avdd_en_default: cam-front-avdd-en-default-state {
+		pins = "gpio1";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cam_front_dvdd_en_default: cam-front-dvdd-en-default-state {
+		pins = "gpio0";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio120";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_main_reset_default: cam-main-reset-default-state {
+		pins = "gpio117";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_pmic_en_default: cam-pmic-en-default-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cam_tele_reset_default: cam-tele-reset-default-state {
+		pins = "gpio119";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_ultrawide_reset_default: cam-ultrawide-reset-default-state {
+		pins = "gpio118";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cci1_1_default: cci1-1-default-state {
+		pins = "gpio208", "gpio209";
+		function = "aon_cci";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_1_sleep: cci1-1-sleep-state {
+		pins = "gpio208", "gpio209";
+		function = "aon_cci";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fingerprint_irq_default: fingerprint-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fingerprint_reset_default: fingerprint-reset-default-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		en-pins {
+			pins = "gpio30";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		clkreq-pins {
+			pins = "gpio31";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	qup_uart14_sleep_rx: qup-uart14-sleep-rx-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart14_sleep_tx: qup-uart14-sleep-tx-state {
+		pins = "gpio78";
+		function = "qup2_se6";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	sde_dsi_active: sde-dsi-active-state {
 		pins = "gpio133";
 		function = "gpio";
@@ -1377,6 +1897,13 @@
 };
 
 &uart14 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 461 IRQ_TYPE_LEVEL_HIGH 0>,
+			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart14_default>, <&qup_uart14_cts_rts>;
+	pinctrl-1 = <&qup_uart14_sleep_tx>, <&qup_uart14_sleep_rx>,
+		    <&qup_uart14_cts_rts>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	bluetooth: bluetooth {
