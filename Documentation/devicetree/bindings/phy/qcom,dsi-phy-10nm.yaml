@@ -65,6 +65,11 @@ properties:
       from the default value.
     enum: [ 375, 400, 425, 450, 475, 500 ]
 
+  phy-type:
+    description: D-PHY (default) or C-PHY mode
+    enum: [ 10, 11 ]
+    default: 10
+
 required:
   - compatible
   - reg
