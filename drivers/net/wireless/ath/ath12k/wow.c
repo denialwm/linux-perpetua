@@ -615,6 +615,106 @@ static int ath12k_wow_clear_hw_filter(struct ath12k *ar)
 	return 0;
 }
 
+static void ath12k_wow_allow_action(struct wmi_wow_action_wakeup_arg *arg,
+				    u8 category, u8 action_code)
+{
+	u32 word = category / 32;
+	u32 bit = category % 32;
+
+	if (!(arg->action_category_map[word] & BIT(bit))) {
+		arg->action_category_map[word] |= BIT(bit);
+		arg->action_per_category[category] = ~0U;
+	}
+
+	arg->action_per_category[category] &= ~BIT(action_code);
+}
+
+static int ath12k_wow_set_action_wakeups(struct ath12k *ar,
+					 struct cfg80211_wowlan *wowlan)
+{
+	struct wmi_wow_action_wakeup_arg *arg;
+	struct ath12k_link_vif *arvif;
+	int ret = 0;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	arg = kzalloc_obj(*arg);
+	if (!arg)
+		return -ENOMEM;
+
+	if (wowlan->any) {
+		arg->op = WMI_WOW_ACTION_WAKEUP_OP_RESET;
+	} else {
+		arg->op = WMI_WOW_ACTION_WAKEUP_OP_SET;
+		if (wowlan->disconnect) {
+			ath12k_wow_allow_action(arg, WLAN_CATEGORY_SPECTRUM_MGMT,
+						WLAN_ACTION_SPCT_CHL_SWITCH);
+			ath12k_wow_allow_action(arg, WLAN_CATEGORY_PUBLIC,
+						WLAN_PUB_ACTION_EXT_CHANSW_ANN);
+			ath12k_wow_allow_action(arg, WLAN_CATEGORY_SA_QUERY,
+						WLAN_ACTION_SA_QUERY_REQUEST);
+			ath12k_wow_allow_action(arg,
+						WLAN_CATEGORY_PROTECTED_DUAL_OF_ACTION,
+						WLAN_PUB_ACTION_EXT_CHANSW_ANN);
+		}
+	}
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA)
+			continue;
+
+		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
+		arg->vdev_id = arvif->vdev_id;
+		ret = ath12k_wmi_wow_set_action_wakeup(ar, arg);
+		if (ret) {
+			ath12k_warn(ar->ab,
+				    "failed to set wow action wakeups on vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+			break;
+		}
+	}
+
+	kfree(arg);
+	return ret;
+}
+
+static int ath12k_wow_clear_action_wakeups(struct ath12k *ar)
+{
+	struct wmi_wow_action_wakeup_arg *arg;
+	struct ath12k_link_vif *arvif;
+	int ret, err = 0;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	arg = kzalloc_obj(*arg);
+	if (!arg)
+		return -ENOMEM;
+
+	arg->op = WMI_WOW_ACTION_WAKEUP_OP_RESET;
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_STA)
+			continue;
+
+		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
+			continue;
+
+		arg->vdev_id = arvif->vdev_id;
+		ret = ath12k_wmi_wow_set_action_wakeup(ar, arg);
+		if (ret) {
+			ath12k_warn(ar->ab,
+				    "failed to clear wow action wakeups on vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+			err = err ?: ret;
+		}
+	}
+
+	kfree(arg);
+	return err;
+}
+
 static void ath12k_wow_generate_ns_mc_addr(struct ath12k_base *ab,
 					   struct wmi_arp_ns_offload_arg *offload)
 {
@@ -901,6 +1001,13 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
+	ret = ath12k_wow_set_action_wakeups(ar, wowlan);
+	if (ret) {
+		ath12k_warn(ar->ab, "failed to set wow action wakeups: %d\n",
+			    ret);
+		goto cleanup;
+	}
+
 	ret = ath12k_wow_set_keepalive(ar,
 				       WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
 				       WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
@@ -930,6 +1037,7 @@ wakeup:
 	ath12k_wow_wakeup(ar);
 
 cleanup:
+	ath12k_wow_clear_action_wakeups(ar);
 	ath12k_wow_cleanup(ar);
 
 exit:
@@ -974,6 +1082,13 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 	ret = ath12k_wow_nlo_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to cleanup nlo: %d\n", ret);
+		goto exit;
+	}
+
+	ret = ath12k_wow_clear_action_wakeups(ar);
+	if (ret) {
+		ath12k_warn(ar->ab, "failed to clear wow action wakeups: %d\n",
+			    ret);
 		goto exit;
 	}
 
