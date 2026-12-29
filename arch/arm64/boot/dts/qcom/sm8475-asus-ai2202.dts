@@ -162,6 +162,26 @@
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+			power-role = "dual";
+			data-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_1_dwc3_hs>;
+					};
+				};
+			};
+		};
 	};
 
 	/* Touch IO supply switch, downstream "focaltech,vddio" (GPIO 105). */
@@ -1288,11 +1308,10 @@
 };
 
 &usb_1 {
-	/delete-property/ usb-role-switch;
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
-	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
+	role-switch-default-mode = "peripheral";
 	/*
 	 * The QMP USB3/DP PHY is not enabled: without its PIPE clock the
 	 * DWC3 core soft reset times out (seen on M1-0005), so clock the
@@ -1300,6 +1319,10 @@
 	 */
 	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pmic_glink_hs_in>;
 };
 
 &usb_1_hsphy {
