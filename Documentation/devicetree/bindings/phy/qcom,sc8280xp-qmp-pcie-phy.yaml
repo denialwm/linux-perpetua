@@ -121,6 +121,13 @@ properties:
   "#phy-cells":
     const: 0
 
+  qcom,rx-mode-high4-8f:
+    type: boolean
+    description:
+      Apply the 0x8F RX_MODE_01/10_HIGH4 and PCS misc 0xf8=0x1f PHY tuning
+      override for SM8750 boards that experience PCIe AER errors with the
+      default Gen3x2 RX table.
+
 required:
   - compatible
   - reg

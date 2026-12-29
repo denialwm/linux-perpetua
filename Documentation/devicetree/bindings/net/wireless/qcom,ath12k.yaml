@@ -17,6 +17,7 @@ properties:
   compatible:
     enum:
       - pci17cb,1107  # WCN7850
+      - pci17cb,110e  # WCN7860
 
   reg:
     maxItems: 1
@@ -26,6 +27,12 @@ properties:
     description:
       If present, a board or platform specific string used to lookup
       usecase-specific firmware files for the device.
+
+  qcom,disable-aspm:
+    type: boolean
+    description:
+      Disable PCIe ASPM, idle power save, and station power save on boards
+      where link power transitions trigger AER errors or firmware crashes.
 
   vddaon-supply:
     description: VDD_AON supply regulator handle

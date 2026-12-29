@@ -5828,6 +5828,24 @@ static int qmp_pcie_power_on(struct phy *phy)
 
 	qmp_pcie_init_registers(qmp, &cfg->tbls);
 	qmp_pcie_init_registers(qmp, mode_tbls);
+	if (cfg->offsets == &qmp_pcie_offsets_v7 && qmp->pcs_misc &&
+	    of_property_read_bool(qmp->dev->of_node, "qcom,rx-mode-high4-8f")) {
+		static const struct qmp_phy_init_tbl rx_override[] = {
+			QMP_PHY_INIT_CFG(QSERDES_V7_RX_RX_MODE_01_HIGH4, 0x8F),
+			QMP_PHY_INIT_CFG(QSERDES_V7_RX_RX_MODE_10_HIGH4, 0x8F),
+		};
+		static const struct qmp_phy_init_tbl pcs_misc_override[] = {
+			QMP_PHY_INIT_CFG(QPHY_PCIE_V6_PCS_PCIE_MISC_0F8, 0x1F),
+		};
+		static const struct qmp_phy_cfg_tbls override_tbls = {
+			.rx = rx_override,
+			.rx_num = ARRAY_SIZE(rx_override),
+			.pcs_misc = pcs_misc_override,
+			.pcs_misc_num = ARRAY_SIZE(pcs_misc_override),
+		};
+
+		qmp_pcie_init_registers(qmp, &override_tbls);
+	}
 
 skip_tbls_init:
 	ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);

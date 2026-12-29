@@ -1,0 +1,22 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# - chosen/fdt-handoff: Perpetua's boot handoff child, rejected by generic
+#   dtschema chosen.yaml on every device that uses it.
+# - cirrus,cs35l43: upstream only ships legacy Documentation/devicetree/
+#   bindings/sound/cs35l43.txt with no YAML schema yet.
+/soc@0/geniqup@9c0000/i2c@980000/amplifier@40: failed to match any schema with compatible: ['cirrus,cs35l43']
+/soc@0/geniqup@9c0000/i2c@980000/amplifier@41: failed to match any schema with compatible: ['cirrus,cs35l43']
+/soc@0/geniqup@9c0000/i2c@980000/amplifier@42: failed to match any schema with compatible: ['cirrus,cs35l43']
+amplifier@40 (cirrus,cs35l43): cirrus,bst-ipk-ma: b'\x00\x00\x0f\xa0' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@40 (cirrus,cs35l43): cirrus,firmware-uid: b'xiaomi-bixi\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@40 (cirrus,cs35l43): cirrus,gpio2-src-sel: b'\x00\x00\x00\x04' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@40 (cirrus,cs35l43): cirrus,vpbr-max-att: b'\x00\x00\x00\x03' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@41 (cirrus,cs35l43): cirrus,bst-ipk-ma: b'\x00\x00\x0f\xa0' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@41 (cirrus,cs35l43): cirrus,firmware-uid: b'xiaomi-bixi\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@41 (cirrus,cs35l43): cirrus,vpbr-max-att: b'\x00\x00\x00\x03' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@42 (cirrus,cs35l43): cirrus,bst-ipk-ma: b'\x00\x00\x0f\xa0' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@42 (cirrus,cs35l43): cirrus,firmware-uid: b'xiaomi-bixi\x00' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@42 (cirrus,cs35l43): cirrus,gpio2-src-sel: b'\x00\x00\x00\x04' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+amplifier@42 (cirrus,cs35l43): cirrus,vpbr-max-att: b'\x00\x00\x00\x03' is not of type 'object', 'integer', 'array', 'boolean', 'null'
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

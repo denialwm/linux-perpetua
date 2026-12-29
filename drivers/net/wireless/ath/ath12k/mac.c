@@ -4111,7 +4111,8 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 		ath12k_warn(ar->ab, "failed to set vdev %i OBSS PD parameters: %d\n",
 			    arvif->vdev_id, ret);
 
-	if (ar->ab->hw_params->supports_sta_ps &&
+	if (!ar->ab->disable_aspm_ps &&
+	    ar->ab->hw_params->supports_sta_ps &&
 	    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
 	    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE) {
 		/* In power save, wake for every beacon. The firmware's own
@@ -4590,7 +4591,7 @@ static ssize_t power_save_allowed_store(struct device *dev,
 		return ret;
 
 	WRITE_ONCE(ab->power_save_blocked, !allowed);
-	if (!ab->hw_params->supports_sta_ps)
+	if (ab->disable_aspm_ps || !ab->hw_params->supports_sta_ps)
 		return count;
 
 	for (i = 0; i < ab->num_radios; i++) {
@@ -4702,6 +4703,7 @@ void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 			arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
 			if (!arvif || !arvif->ar ||
+			    arvif->ar->ab->disable_aspm_ps ||
 			    !arvif->ar->ab->hw_params->supports_sta_ps)
 				continue;
 
@@ -10005,7 +10007,7 @@ static int ath12k_mac_start(struct ath12k *ar)
 	ath12k_wmi_pdev_lro_cfg(ar, ar->pdev->pdev_id);
 
 	/* allow device to enter IMPS */
-	if (ab->hw_params->idle_ps) {
+	if (!ab->disable_aspm_ps && ab->hw_params->idle_ps) {
 		ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_IDLE_PS_CONFIG,
 						1, pdev->pdev_id);
 		if (ret) {

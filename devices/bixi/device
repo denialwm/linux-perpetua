@@ -1,0 +1,5 @@
+# Xiaomi MIX Flip 2 (bixi)
+name='Xiaomi MIX Flip 2'
+vendor=qcom
+soc=sm8750
+boot=android-gki

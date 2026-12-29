@@ -196,6 +196,10 @@ patternProperties:
             description: Indicates the codec is the TDM bit clock master.
             $ref: /schemas/types.yaml#/definitions/flag
 
+          bitclock-inversion:
+            description: Indicates the codec DAI inverts the TDM bit clock.
+            $ref: /schemas/types.yaml#/definitions/flag
+
           frame-master:
             description: Indicates the codec is the TDM frame master.
             $ref: /schemas/types.yaml#/definitions/flag

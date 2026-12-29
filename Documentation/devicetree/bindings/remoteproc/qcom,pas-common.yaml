@@ -93,6 +93,12 @@ properties:
       and devices related to the ADSP.
     unevaluatedProperties: false
 
+  qcom,disable-recovery:
+    type: boolean
+    description:
+      Disable automatic remoteproc crash recovery when restarting the
+      subsystem triggers a full SoC reset on the platform.
+
 required:
   - clocks
   - clock-names
