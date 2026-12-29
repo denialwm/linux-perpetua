@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Realme 6 Pro (RMX2061): the device tree for Oplus ABL
+ *
+ * Oplus ABL selects the boot.img DTB by qcom,msm-id, qcom,board-id, and
+ * oppo,dtsi_no (19721 = RMX2061), then applies an overlay from dtbo that
+ * targets <&soc> via __symbols__ (built with -@). It fills /memory and
+ * /chosen before jumping to the kernel, where the built-in
+ * sm7125-realme-rmx2061.dtb takes over via /chosen/fdt-handoff.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/firmware/qcom,scm.h>
+#include "sm7125.dtsi"
+#include "sm7125-realme-rmx2061-memory.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. ATOLL-AB SoC";
+	compatible = "qcom,atoll-ab-idp", "qcom,atoll";
+	qcom,msm-id = <QCOM_ID_SM7125 0>;
+	qcom,board-id = <0 0>;
+	oppo,dtsi_no = <19721>;
+	qcom,msm-name = "ATOLL-AB";
+	qcom,pmic-name = "PM6150";
+};

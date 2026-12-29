@@ -23768,6 +23768,7 @@ F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc8054.yaml
 F:	Documentation/devicetree/bindings/media/i2c/rohm,bu64253gwz.yaml
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
 F:	Documentation/devicetree/bindings/media/qcom,sc7180-camss.yaml
+F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061-loader.dts
 F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061-memory.dtsi
 F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061.dts
 F:	arch/arm64/configs/sm7125.config
