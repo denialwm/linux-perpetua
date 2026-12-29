@@ -75,6 +75,14 @@
 	};
 };
 
+&ssusb {
+	/*
+	 * The MT6375 Type-C port controller that would switch roles is not
+	 * described yet; the port works as a device.
+	 */
+	dr_mode = "peripheral";
+};
+
 &u2port {
 	status = "okay";
 };
