@@ -50,6 +50,18 @@
 		reg = <0x0 0x40000000 0x2 0x0>;
 	};
 
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* LK's splash buffer; kept out of the linear map for simplefb. */
+		framebuffer@fe0d0000 {
+			reg = <0x0 0xfe0d0000 0x0 0x1df0000>;
+			no-map;
+		};
+	};
+
 	gpio_keys: gpio-keys {
 		compatible = "gpio-keys";
 
