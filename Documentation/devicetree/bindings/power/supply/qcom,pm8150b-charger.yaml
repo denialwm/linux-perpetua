@@ -15,7 +15,9 @@ description:
 
 properties:
   compatible:
-    const: qcom,pm8150b-charger
+    enum:
+      - qcom,pm6150-charger
+      - qcom,pm8150b-charger
 
   reg:
     maxItems: 1
@@ -49,6 +51,12 @@ properties:
   monitored-battery: true
 
   power-supplies: true
+
+  fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Optional external fuel gauge power supply extended with charge
+      behaviour (inhibit-charge bypass) and charge limit controls.
 
 required:
   - compatible
