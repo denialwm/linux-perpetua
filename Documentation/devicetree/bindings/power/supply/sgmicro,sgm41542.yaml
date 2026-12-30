@@ -39,6 +39,16 @@ properties:
   interrupts:
     maxItems: 1
 
+  io-channels:
+    items:
+      - description: temperature of the board away from what heats it
+      - description: temperature at the radio's power amplifier
+
+  io-channel-names:
+    items:
+      - const: quiet-therm
+      - const: pa-therm
+
   monitored-battery:
     description: |
         The charger uses the following battery properties
@@ -91,7 +101,34 @@ properties:
       The battery is full when the charge current fell to this, with
       motorola,mmi-temp-zones
 
+  motorola,mmi-heat-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    maxItems: 10
+    items:
+      items:
+        - description: from which heat on, in millidegrees Celsius
+        - description: until it fell to what, in millidegrees Celsius
+        - description: at most which charge current in mA, 0 for no charging
+    description:
+      How the phone's heat limits the charge current of Motorola's charging
+      policy, coolest first. The heat is an average of the io-channels and the
+      battery temperature.
+
+  motorola,mmi-heat-weights:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: What each temperature counts in the heat, 100 together
+    items:
+      - description: percentage of quiet-therm
+      - description: percentage of pa-therm
+      - description: percentage of the battery temperature
+
 dependentRequired:
+  motorola,mmi-heat-limits:
+    - io-channels
+    - io-channel-names
+    - motorola,mmi-heat-weights
+    - motorola,mmi-temp-zones
+  motorola,mmi-heat-weights: [ "motorola,mmi-heat-limits" ]
   motorola,mmi-temp-zones:
     - monitored-battery
     - motorola,max-fv-mv
@@ -142,6 +179,7 @@ examples:
     };
   - |
     #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/iio/qcom,spmi-vadc.h>
     #include <dt-bindings/interrupt-controller/irq.h>
 
     nd50: battery {
@@ -170,5 +208,12 @@ examples:
         motorola,max-fv-mv = <4450>;
         motorola,max-fcc-ma = <4000>;
         motorola,chrg-iterm-ma = <243>;
+        io-channels = <&adc ADC5_AMUX_THM2_100K_PU>,
+                      <&adc ADC5_AMUX_THM1_100K_PU>;
+        io-channel-names = "quiet-therm", "pa-therm";
+        motorola,mmi-heat-limits = <39000 38000 2000>,
+                                   <42000 41000 600>,
+                                   <50000 48000 0>;
+        motorola,mmi-heat-weights = <45 20 35>;
       };
     };
