@@ -188,6 +188,9 @@
 #define SGM4154X_POLL_RETRY_MS		2000
 #define SGM4154X_DETECT_POLL_MS		100
 #define SGM4154X_DETECT_TIMEOUT_MS	3000
+/* An unknown adapter is detected this often, with a pause in between */
+#define SGM4154X_DETECT_TRIES		4
+#define SGM4154X_DETECT_PAUSE_MS	700
 /* The chip says that it charges by then */
 #define SGM4154X_START_MS		2000
 /* This many failed readings in a row stop charging */
@@ -399,6 +402,8 @@ struct sgm4154x_device {
 	bool detecting;			/* it is running */
 	bool sdp_seen;			/* a USB host since connected */
 	unsigned long detect_timeout;
+	unsigned int detect_tries;	/* reruns for this adapter */
+	bool detect_pause;		/* before the next one */
 	int user_ichg;			/* limits from userspace */
 	int user_vreg;
 	int user_ilim;
@@ -1346,7 +1351,10 @@ static bool sgm4154x_hv_port(struct sgm4154x_device *sgm)
  * policy: a Type-C source advertising 1.5 A or 3 A wins; otherwise BC1.2:
  * SDP 500 mA, CDP 1.5 A, DCP 2 A. SDP, unknown and non-standard results get
  * one detection rerun first. Adapters that still are unknown or non-standard
- * ("float" chargers) get 500 mA: there may be a USB host behind them.
+ * ("float" chargers) get 500 mA: there may be a USB host behind them. A few
+ * more reruns follow for these, before USB starts: a wall charger that was
+ * connected again a moment ago, or whose plug is not all the way in yet, looks
+ * like that at first.
  *
  * Other than in Motorola's policy, what was an SDP once stays one until it is
  * disconnected: another result is not certain then, and a PC should not be
@@ -1371,8 +1379,11 @@ static bool sgm4154x_update_input_current(struct sgm4154x_device *sgm)
 		    !sgm->detect_done &&
 		    time_before(jiffies, sgm->detect_timeout))
 			return true;
-		if (!sgm->seen.online)
+		if (!sgm->seen.online) {
 			sgm->detect_boot = false;
+			sgm->detect_tries = 0;
+		}
+		sgm->detect_pause = false;
 		sgm->detect_rerun = false;
 		sgm->sdp_seen = false;
 		/* Until the next adapter's type is known */
@@ -1390,10 +1401,17 @@ static bool sgm4154x_update_input_current(struct sgm4154x_device *sgm)
 		break;
 	}
 
+	/* The pause before another rerun is over */
+	if (sgm->detect_pause && !time_before(jiffies, sgm->detect_timeout)) {
+		sgm->detect_pause = false;
+		sgm->detect_rerun = false;
+	}
+
 	if (rerun && !sgm->detect_rerun) {
 		sgm->detect_boot = false;
 		sgm->detect_rerun = true;
 		sgm->detect_done = false;
+		sgm->detect_tries++;
 		sgm->detect_timeout = jiffies +
 				msecs_to_jiffies(SGM4154X_DETECT_TIMEOUT_MS);
 		if (!regmap_update_bits(sgm->regmap, SGM4154X_CHRG_CTRL_7,
@@ -1439,6 +1457,26 @@ static bool sgm4154x_update_input_current(struct sgm4154x_device *sgm)
 	dev_dbg(sgm->dev, "vbus_stat 0x%02x, Type-C %d uA: input limit %d uA\n",
 		vbus_stat, typec_ua, ilim);
 	sgm4154x_set_input_curr_lim(sgm, ilim);
+
+	if ((vbus_stat != SGM4154X_UNKNOWN &&
+	     vbus_stat != SGM4154X_NON_STANDARD) ||
+	    sgm->sdp_seen || sgm->usb_started) {
+		sgm->detect_pause = false;
+		return false;
+	}
+	if (sgm->detect_pause)
+		return true;
+	if (sgm->detect_tries < SGM4154X_DETECT_TRIES) {
+		sgm->detect_pause = true;
+		sgm->detect_timeout = jiffies +
+				msecs_to_jiffies(SGM4154X_DETECT_PAUSE_MS);
+		return true;
+	}
+
+	/* Once, when the last detection ends */
+	if (sgm->detecting)
+		dev_info(sgm->dev, "unknown adapter (0x%02x): %d mA\n",
+			 vbus_stat, ilim / 1000);
 
 	return false;
 }
