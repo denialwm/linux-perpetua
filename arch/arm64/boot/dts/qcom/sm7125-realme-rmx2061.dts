@@ -20,6 +20,7 @@
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm7125.dtsi"
 #include "sm7125-realme-rmx2061-memory.dtsi"
 #include "pm6150.dtsi"
@@ -45,9 +46,9 @@
 		energy-full-design-microwatt-hours = <16293000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
-		/* Stock charges to 4.435 V / 3 A; stay below that until verified */
-		constant-charge-voltage-max-microvolt = <4350000>;
-		constant-charge-current-max-microamp = <1500000>;
+		/* Stock charges to 4.435 V / 3 A; PM6150 thermally throttles above 40 C */
+		constant-charge-voltage-max-microvolt = <4400000>;
+		constant-charge-current-max-microamp = <3000000>;
 	};
 
 	chosen {
@@ -208,10 +209,9 @@
 		compatible = "realme,rmx2061-sndcard";
 		model = "Realme-rmx2061";
 
-		/* MI2S pins for the TFA9874 speaker amp (primary + tertiary groups) */
+		/* Tertiary MI2S pins (gpio63-66) for the TFA9874 speaker amp */
 		pinctrl-names = "default";
-		pinctrl-0 = <&pri_mi2s_active>, <&pri_mi2s_mclk_active>,
-			    <&ter_mi2s_active>;
+		pinctrl-0 = <&ter_mi2s_active>;
 
 		audio-routing =
 			"IN1_HPHL", "HPHL_OUT",
@@ -220,7 +220,7 @@
 			"AMIC2", "MIC BIAS2",
 			"AMIC3", "MIC BIAS3",
 			"TX SWR_ADC0", "ADC1_OUTPUT",
-			"TX SWR_ADC1", "ADC2_OUTPUT",
+			"TX SWR_ADC2", "ADC2_OUTPUT",
 			"VA DMIC0", "VA MIC BIAS1",
 			"VA DMIC1", "VA MIC BIAS1",
 			"VA DMIC2", "VA MIC BIAS3",
@@ -239,6 +239,14 @@
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
 			};
 		};
 
@@ -619,6 +627,9 @@
 };
 
 &cci0 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&cci0_default &cci1_default>;
+	pinctrl-1 = <&cci0_sleep &cci1_sleep>;
 	status = "okay";
 };
 
@@ -780,6 +791,9 @@
 };
 
 &cci1 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&cci2_default>;
+	pinctrl-1 = <&cci2_sleep>;
 	status = "okay";
 };
 
@@ -995,12 +1009,66 @@
 		};
 	};
 
-	fuel-gauge@55 {
+	fuel_gauge: fuel-gauge@55 {
 		/* Oplus calls it bq27541, but it reports DEVICE_TYPE 0x0421 */
 		compatible = "ti,bq27421";
 		reg = <0x55>;
 		monitored-battery = <&battery>;
 	};
+};
+
+&pm6150_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <3000000>;
+	status = "okay";
+};
+
+&pm6150_typec {
+	vdd-pdphy-supply = <&vreg_l17a_3p1>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+		vbus-supply = <&pm6150_vbus>;
+
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		self-powered;
+
+		op-sink-microwatt = <18000000>;
+
+		source-pdos = <PDO_FIXED(5000, 1500,
+					 PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM |
+					 PDO_FIXED_DATA_SWAP)>;
+
+		sink-pdos = <PDO_FIXED(5000, 3000,
+				       PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_USB_COMM |
+				       PDO_FIXED_DATA_SWAP)
+			     PDO_VAR(5000, 9000, 3000)>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm6150_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+		};
+	};
+};
+
+&pm6150_charger {
+	monitored-battery = <&battery>;
+	power-supplies = <&pm6150_typec>;
+	fuel-gauge = <&fuel_gauge>;
+	status = "okay";
 };
 
 &pm6150_vib {
@@ -1117,6 +1185,14 @@
 	};
 };
 
+&adsp_fastrpc {
+	qcom,non-secure-domain;
+};
+
+&cdsp_fastrpc {
+	qcom,non-secure-domain;
+};
+
 /*
  * Do not auto-boot the ADSP at kernel init: the DSP opens the apr_audio_svc
  * glink channel immediately after handover, racing the kernel-side edge/apr
@@ -1131,6 +1207,7 @@
 
 /* Started from userspace via phone.conf remoteproc-start=8300000.remoteproc. */
 &remoteproc_cdsp {
+	memory-region = <&cdsp_mem>;
 	firmware-name = "qcom/sm7125/realme/rmx2061/cdsp.mdt";
 	qcom,no-auto-boot;
 	status = "okay";
@@ -1142,11 +1219,6 @@
 		qcom,sd-lines = <1>;
 	};
 
-	dai@0 {
-		reg = <PRIMARY_MI2S_RX>;
-		qcom,sd-lines = <0>;
-	};
-
 	dai@113 {
 		reg = <RX_CODEC_DMA_RX_0>;
 	};
@@ -1156,30 +1228,46 @@
 	};
 };
 
+/*
+ * The front ends' only directions: no route ever connects the other one,
+ * which fails to open (PipeWire's pro-audio probe tries every PCM both ways).
+ */
 &q6asmdai {
 	dai@0 {
 		reg = <0>;
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia1: speaker */
 	};
 
 	dai@1 {
 		reg = <1>;
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia2: earpiece / headphones */
+	};
+
+	dai@2 {
+		reg = <2>;
+		direction = <Q6ASM_DAI_TX>;	/* MultiMedia3: mics */
 	};
 };
 
 &rxmacro {
+	qcom,driver-clock-order;
 	status = "okay";
 };
 
 &txmacro {
+	qcom,driver-clock-order;
 	status = "okay";
 };
 
 &vamacro {
 	qcom,dmic-sample-rate = <2400000>;
+	qcom,driver-clock-order;
 	status = "okay";
 };
 
 &swr1 {
+	/* WCD9375 RX drops off the bus when resuming from clock stop mode 0 */
+	qcom,no-clock-stop;
 	status = "okay";
 
 	wcd_rx: codec@0,4 {
@@ -1191,6 +1279,7 @@
 };
 
 &swr2 {
+	qcom,no-clock-stop;
 	status = "okay";
 
 	wcd_tx: codec@0,3 {
@@ -1258,6 +1347,54 @@
 		pins = "gpio58";
 		function = "gpio";
 		drive-strength = <8>;
+	};
+
+	cci0_default: cci0-default-state {
+		/* SDA, SCL */
+		pins = "gpio17", "gpio18";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci0_sleep: cci0-sleep-state {
+		/* SDA, SCL */
+		pins = "gpio17", "gpio18";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cci1_default: cci1-default-state {
+		/* SDA, SCL */
+		pins = "gpio19", "gpio20";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_sleep: cci1-sleep-state {
+		/* SDA, SCL */
+		pins = "gpio19", "gpio20";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cci2_default: cci2-default-state {
+		/* SDA, SCL */
+		pins = "gpio27", "gpio28";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci2_sleep: cci2-sleep-state {
+		/* SDA, SCL */
+		pins = "gpio27", "gpio28";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	wcd_reset_n_sleep: wcd-reset-n-sleep-state {
@@ -1533,12 +1670,16 @@
 };
 
 &usb_1_dwc3 {
-	/* Peripheral only until Type-C role switching is described */
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
 	maximum-speed = "high-speed";
 	/* Remove USB3 phy */
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pm6150_hs_in>;
 };
 
 &usb_1_hsphy {
@@ -1556,19 +1697,4 @@
 	vdd-3.3-ch1-supply = <&vreg_l11c_3p3>;
 
 	status = "okay";
-};
-
-&pm6150_adc {
-	channel@7 {
-		reg = <ADC5_USB_IN_I>;
-		label = "usb_in_i_uv";
-		qcom,pre-scaling = <1 1>;
-	};
-
-	/* The charger driver multiplies by 16 itself */
-	channel@8 {
-		reg = <ADC5_USB_IN_V_16>;
-		label = "usb_in_v_div_16";
-		qcom,pre-scaling = <1 1>;
-	};
 };

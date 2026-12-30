@@ -35,6 +35,11 @@
 			no-map;
 		};
 
+		cdsp_mem: memory@8f300000 {
+			reg = <0x0 0x8f300000 0x0 0x1e00000>;
+			no-map;
+		};
+
 		adsp_mem: memory@91100000 {
 			reg = <0x0 0x91100000 0x0 0x2800000>;
 			no-map;
@@ -76,8 +81,9 @@
 			no-map;
 		};
 
+		/* Stock bootloader/TZ removed-dma-pool carveout (cdsp_sec_regions) */
 		cdsp_sec_mem: memory@9f400000 {
-			reg = <0x0 0x9f400000 0x0 0x1e00000>;
+			reg = <0x0 0x9f400000 0x0 0xc00000>;
 			no-map;
 		};
 
