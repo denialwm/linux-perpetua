@@ -1939,6 +1939,12 @@ static int qcom_pcie_set_max_opp(struct device *dev)
 	return ret;
 }
 
+static void qcom_pcie_enable_global_irqs(struct qcom_pcie *pcie)
+{
+	writel_relaxed(PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7,
+		       pcie->parf + PARF_INT_ALL_MASK);
+}
+
 /*
  * Qcom PCIe controllers only support one Root Port per controller instance. So
  * this function ignores the 'pci_dev' associated with the Root Port and just
@@ -1999,8 +2005,7 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
 	 * non-sticky.
 	 */
 	if (pcie->global_irq)
-		writel_relaxed(PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7,
-				pcie->parf + PARF_INT_ALL_MASK);
+		qcom_pcie_enable_global_irqs(pcie);
 
 	qcom_pcie_start_link(pci);
 
@@ -2542,8 +2547,7 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 			goto err_host_deinit;
 		}
 
-		writel_relaxed(PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7,
-				pcie->parf + PARF_INT_ALL_MASK);
+		qcom_pcie_enable_global_irqs(pcie);
 
 		pcie->global_irq = irq;
 	}
@@ -2937,6 +2941,9 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 		ret = dw_pcie_resume_noirq(pcie->pci);
 		if (ret && ret != -ENODEV && ret != -EIO)
 			goto disable_icc_mem;
+
+		if (!ret && pcie->global_irq > 0)
+			qcom_pcie_enable_global_irqs(pcie);
 	} else {
 		if (pm_suspend_target_state != PM_SUSPEND_MEM) {
 			if (pcie->use_pm_opp) {
