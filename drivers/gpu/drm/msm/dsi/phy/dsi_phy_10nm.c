@@ -904,28 +904,25 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 
 	/* Configure PHY lane swap (TODO: we need to calculate this) */
 	writel(0x21, base + REG_DSI_10nm_PHY_CMN_LANE_CFG0);
-	/* C-PHY: no logical lane 3 (bootloader value for this panel) */
+	/* C-PHY uses three trios (lanes 0-2) and no logical lane 3 */
 	writel(phy->cphy_mode ? 0x04 : 0x84,
 	       base + REG_DSI_10nm_PHY_CMN_LANE_CFG1);
 
 	if (phy->cphy_mode) {
-		/*
-		 * Bootloader values for jdi,nt36672c ABL configuration, read
-		 * back from the splash. The pixel clock is identical for all
-		 * DFPS rates (60/90/45 Hz only change the vertical front
-		 * porch), so this table is valid for every mode.
-		 * NB: msm_dsi_cphy_timing_calc_v4() above is used only as a
-		 * rate sanity gate in C-PHY mode.
-		 */
-		static const u8 abl_timing[12] = {
-			0x00, 0x09, 0x01, 0x01, 0x26, 0x24,
-			0x09, 0x09, 0x09, 0x03, 0x02, 0x04,
-		};
-		int i;
-
-		for (i = 0; i < 12; i++)
-			writel(abl_timing[i],
-			       base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0 + 4 * i);
+		writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0);
+		writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_1);
+		writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_2);
+		writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_3);
+		writel(timing->hs_exit, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_4);
+		writel(timing->shared_timings.clk_pre,
+		       base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_5);
+		writel(timing->clk_prepare, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_6);
+		writel(timing->shared_timings.clk_post,
+		       base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_7);
+		writel(timing->hs_rqst, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_8);
+		writel(0x02, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_9);
+		writel(0x04, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_10);
+		writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_11);
 
 		/* Remove power down from all blocks, power up the three trios */
 		writel(0x7f, base + REG_DSI_10nm_PHY_CMN_CTRL_0);
