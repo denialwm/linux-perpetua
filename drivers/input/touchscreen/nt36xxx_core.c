@@ -673,18 +673,17 @@ static void _nt36xxx_boot_download_firmware(struct nt36xxx_ts *ts)
 	 * pm_resume need to re-upload fw for NT36675 IC
 	 *
 	 */
+	ts->fw_entry.size = fw_entry->size;
 	ts->fw_entry.data = devm_kmemdup(ts->dev, fw_entry->data,
 					 fw_entry->size, GFP_KERNEL | GFP_DMA);
 
 	release_firmware(fw_entry);
 
 	if (!ts->fw_entry.data) {
+		ts->fw_entry.size = 0;
 		dev_err(ts->dev, "memdup fw_data fail\n");
 		goto exit;
 	}
-	ts->fw_entry.size = fw_entry->size;
-
-	WARN_ON(ts->fw_entry.data[0] != fw_entry->data[0]);
 
 	for (i = (ts->fw_entry.size / 4096); i > 0; i--) {
 		if (strncmp(&ts->fw_entry.data[i * 4096 - 3], "NVT", 3) == 0) {
