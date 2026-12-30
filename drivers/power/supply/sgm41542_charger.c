@@ -1800,7 +1800,7 @@ static int sgm4154x_set_supervised_property(struct sgm4154x_device *sgm,
 		sgm->user_disabled = !val->intval;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
-		sgm->user_ilim = val->intval;
+		sgm->user_ilim = max(val->intval, SGM4154X_IINDPM_I_MIN_UA);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		sgm->user_ichg = val->intval;
