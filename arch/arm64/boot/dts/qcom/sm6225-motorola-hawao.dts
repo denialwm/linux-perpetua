@@ -217,6 +217,15 @@
 		};
 	};
 
+	/* VBUS at the PM6125's gpio6. Stock tells the ratio only, 3 to 1. */
+	vbus_sense: vbus-sense {
+		compatible = "voltage-divider";
+		io-channels = <&pm6125_adc ADC5_GPIO3_DIV3>;
+		output-ohms = <100000>;
+		full-ohms = <300000>;
+		#io-channel-cells = <1>;
+	};
+
 	/* Motorola ND50, 5000 mAh (stock sm5602-nd50-* battery profiles) */
 	battery: battery {
 		compatible = "simple-battery";
@@ -727,14 +736,18 @@
 		 * there: here less when hotter, and none from 50 degrees C on.
 		 */
 		io-channels = <&pm6125_adc ADC5_AMUX_THM2_100K_PU>,
-			      <&pm6125_adc ADC5_AMUX_THM1_100K_PU>;
-		io-channel-names = "quiet-therm", "pa-therm";
+			      <&pm6125_adc ADC5_AMUX_THM1_100K_PU>,
+			      <&vbus_sense 0>;
+		io-channel-names = "quiet-therm", "pa-therm", "vbus";
 		motorola,mmi-heat-limits = <39000 38000 2000>,
 					   <40000 39000 1500>,
 					   <41000 40000 900>,
 					   <42000 41000 600>,
 					   <50000 48000 0>;
 		motorola,mmi-heat-weights = <45 20 35>;
+
+		/* 9 V as stock (mmi,qc3-support), without its Quick Charge 3.0 */
+		sgmicro,qc-9v-current-limit-microamp = <1500000>;
 	};
 };
 
@@ -1099,7 +1112,7 @@
 
 /* The board's temperatures, as stock */
 &pm6125_adc {
-	pinctrl-0 = <&chg_therm_default>;
+	pinctrl-0 = <&chg_therm_default>, <&vbus_sense_default>;
 	pinctrl-names = "default";
 
 	channel@4d {
@@ -1125,9 +1138,21 @@
 		qcom,ratiometric;
 		label = "chg_therm";
 	};
+
+	channel@94 {
+		reg = <ADC5_GPIO3_DIV3>;
+		qcom,pre-scaling = <1 3>;
+		label = "vbus_div";
+	};
 };
 
 &pm6125_gpios {
+	vbus_sense_default: vbus-sense-default-state {
+		pins = "gpio6";
+		function = "normal";
+		bias-high-impedance;
+	};
+
 	chg_therm_default: chg-therm-default-state {
 		pins = "gpio7";
 		function = "normal";
