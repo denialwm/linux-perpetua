@@ -66,6 +66,7 @@ properties:
     enum: [ 375, 400, 425, 450, 475, 500 ]
 
   phy-type:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: D-PHY (default) or C-PHY mode
     enum: [ 10, 11 ]
     default: 10

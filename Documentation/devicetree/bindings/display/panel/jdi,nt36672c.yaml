@@ -22,13 +22,9 @@ properties:
   vddio-supply:
     description: 1.8V I/O power supply regulator.
 
-  reset-gpios: true
-  backlight: true
-  port: true
-
 required:
   - compatible
   - reg
   - reset-gpios
 
-additionalProperties: false
+unevaluatedProperties: false
