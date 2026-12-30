@@ -188,6 +188,8 @@
 #define SGM4154X_POLL_RETRY_MS		2000
 #define SGM4154X_DETECT_POLL_MS		100
 #define SGM4154X_DETECT_TIMEOUT_MS	3000
+/* The chip says that it charges by then */
+#define SGM4154X_START_MS		2000
 /* This many failed readings in a row stop charging */
 #define SGM4154X_MAX_FAILURES		3
 #define SGM4154X_STOP_TRIES		3
@@ -376,6 +378,8 @@ struct sgm4154x_device {
 	bool quiesced;			/* no more updates */
 	bool suspended;			/* asleep: charging stays as it is */
 	bool off_verified;		/* found off after turning it off */
+	unsigned long starting_until;	/* charging was just turned on */
+	int told_status;		/* what userspace was last told */
 	unsigned int failures;		/* updates without a temperature */
 	struct iio_channel *heat_channels[HEAT_NUM_CHANNELS];
 	unsigned int heat_failures;	/* updates without the phone's heat */
@@ -1956,6 +1960,9 @@ static int sgm4154x_start_charging(struct sgm4154x_device *sgm)
 	if (ret)
 		return ret;
 
+	if (sgm->off_verified)
+		sgm->starting_until = jiffies +
+				      msecs_to_jiffies(SGM4154X_START_MS);
 	sgm->off_verified = false;
 
 	return sgm4154x_enable_charger(sgm);
@@ -2141,6 +2148,50 @@ static unsigned int sgm4154x_update_hv(struct sgm4154x_device *sgm)
 }
 
 /*
+ * Connected and on the way to charging: the adapter is being detected or asked
+ * for 9 V, or charging was turned on just now.
+ */
+static bool sgm4154x_starting(struct sgm4154x_device *sgm)
+{
+	if (!sgm->seen.online || sgm->user_disabled ||
+	    !sgm4154x_battery_known(sgm) || sgm->mmi.target_fcc <= 0)
+		return false;
+
+	return sgm->detecting || sgm4154x_hv_busy(sgm) ||
+	       sgm->seen.chrg_type == SGM4154X_NO_INPUT ||
+	       (!sgm->off_verified && time_before(jiffies, sgm->starting_until));
+}
+
+static int sgm4154x_charge_status(struct sgm4154x_device *sgm,
+				  const struct sgm4154x_state *state)
+{
+	u8 chrg_stat = state->chrg_stat;
+
+	if (state->chrg_type == SGM4154X_OTG_MODE)
+		return POWER_SUPPLY_STATUS_DISCHARGING;
+	if (sgm->supervised ? !state->online : !state->chrg_type)
+		return POWER_SUPPLY_STATUS_DISCHARGING;
+	/* Charging stops there, it is not the chip's own end */
+	if (sgm->supervised && sgm->mmi.pres_chrg_step == STEP_FULL)
+		return POWER_SUPPLY_STATUS_FULL;
+
+	/* Turned off since the state was read */
+	if (sgm->supervised && sgm->off_verified)
+		chrg_stat = SGM4154X_NOT_CHRGING;
+
+	switch (chrg_stat) {
+	case SGM4154X_NOT_CHRGING:
+		if (sgm->supervised && sgm4154x_starting(sgm))
+			return POWER_SUPPLY_STATUS_CHARGING;
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+	case SGM4154X_TERM_CHRG:
+		return POWER_SUPPLY_STATUS_FULL;
+	default:
+		return POWER_SUPPLY_STATUS_CHARGING;
+	}
+}
+
+/*
  * Read the charger and the battery, and set up charging by the policy.
  * Returns true if there is something new for userspace.
  */
@@ -2149,8 +2200,8 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 	bool was_online = sgm->seen.online;
 	struct sgm4154x_state state = {};
 	unsigned int delay_ms, hv_ms = 0;
+	int status, ret = 0;
 	bool changed;
-	int ret = 0;
 
 	lockdep_assert_held(&sgm->lock);
 
@@ -2205,6 +2256,14 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 		delay_ms = SGM4154X_POLL_ONLINE_MS;
 	else
 		delay_ms = SGM4154X_POLL_OFFLINE_MS;
+
+	/* Look again soon, in case that charging did not start */
+	if (sgm4154x_starting(sgm))
+		delay_ms = min(delay_ms, SGM4154X_START_MS);
+
+	status = sgm4154x_charge_status(sgm, &sgm->seen);
+	changed |= status != sgm->told_status;
+	sgm->told_status = status;
 
 	sgm4154x_update_alarm(sgm);
 	sgm4154x_update_wakeup(sgm, was_online);
@@ -2595,8 +2654,7 @@ static int sgm4154x_charger_get_property(struct power_supply *psy,
 {
 	struct sgm4154x_device *sgm = power_supply_get_drvdata(psy);
 	struct sgm4154x_state state;
-	bool full;
-	int ret;
+	int status, ret;
 
 	scoped_guard(mutex, &sgm->lock) {
 		ret = sgm4154x_get_state(sgm, &state);
@@ -2605,22 +2663,12 @@ static int sgm4154x_charger_get_property(struct power_supply *psy,
 			return ret;
 		}
 		sgm->state = state;
-		/* Charging stops there, it is not the chip's own end */
-		full = sgm->supervised && sgm->mmi.pres_chrg_step == STEP_FULL;
+		status = sgm4154x_charge_status(sgm, &state);
 	}
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		if (!state.chrg_type || (state.chrg_type == SGM4154X_OTG_MODE))
-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-		else if (full)
-			val->intval = POWER_SUPPLY_STATUS_FULL;
-		else if (!state.chrg_stat)
-			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-		else if (state.chrg_stat == SGM4154X_TERM_CHRG)
-			val->intval = POWER_SUPPLY_STATUS_FULL;
-		else
-			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		val->intval = status;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		switch (state.chrg_stat) {
