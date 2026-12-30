@@ -213,7 +213,7 @@ ath12k_wow_convert_8023_to_80211(struct ath12k *ar,
 	if (eth_pkt_ofs < ETH_ALEN) {
 		pkt_ofs = eth_pkt_ofs + a1_ofs;
 
-		if (size_add(eth_pkt_ofs, eth_pat_len) < ETH_ALEN) {
+		if (size_add(eth_pkt_ofs, eth_pat_len) <= ETH_ALEN) {
 			memcpy(pat, eth_pat, eth_pat_len);
 			memcpy(bytemask, eth_bytemask, eth_pat_len);
 
