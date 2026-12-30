@@ -592,6 +592,7 @@
 		compatible = "siliconmitus,sm5602";
 		reg = <0x71>;
 		monitored-battery = <&battery>;
+		power-supplies = <&charger>;
 	};
 };
 
