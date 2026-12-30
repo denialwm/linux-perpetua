@@ -686,11 +686,6 @@
 			no-map;
 		};
 
-		cdsp_mem: memory@8f300000 {
-			reg = <0x0 0x8f300000 0x0 0x1e00000>;
-			no-map;
-		};
-
 		rmtfs_mem: memory@94600000 {
 			compatible = "qcom,rmtfs-mem";
 			reg = <0x0 0x94600000 0x0 0x200000>;
@@ -2241,54 +2236,6 @@
 				pins = "gpio63", "gpio64", "gpio65", "gpio66";
 				function = "mi2s_2";
 			};
-
-			cci0_default: cci0-default-state {
-				/* SDA, SCL */
-				pins = "gpio17", "gpio18";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-up;
-			};
-
-			cci0_sleep: cci0-sleep-state {
-				/* SDA, SCL */
-				pins = "gpio17", "gpio18";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-down;
-			};
-
-			cci1_default: cci1-default-state {
-				/* SDA, SCL */
-				pins = "gpio19", "gpio20";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-up;
-			};
-
-			cci1_sleep: cci1-sleep-state {
-				/* SDA, SCL */
-				pins = "gpio19", "gpio20";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-down;
-			};
-
-			cci2_default: cci2-default-state {
-				/* SDA, SCL */
-				pins = "gpio27", "gpio28";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-up;
-			};
-
-			cci2_sleep: cci2-sleep-state {
-				/* SDA, SCL */
-				pins = "gpio27", "gpio28";
-				function = "cci_i2c";
-				drive-strength = <2>;
-				bias-pull-down;
-			};
 		};
 
 		remoteproc_mpss: remoteproc@4080000 {
@@ -3237,8 +3184,6 @@
 					<&rpmhpd SC7180_MX>;
 			power-domain-names = "cx", "mx";
 
-			memory-region = <&cdsp_mem>;
-
 			qcom,qmp = <&aoss_qmp>;
 
 			qcom,smem-states = <&cdsp_smp2p_out 0>;
@@ -3252,11 +3197,10 @@
 				qcom,remote-pid = <5>;
 				mboxes = <&apss_shared 4>;
 
-				fastrpc {
+				cdsp_fastrpc: fastrpc {
 					compatible = "qcom,fastrpc";
 					qcom,glink-channels = "fastrpcglink-apps-dsp";
 					label = "cdsp";
-					qcom,non-secure-domain;
 					#address-cells = <1>;
 					#size-cells = <0>;
 
@@ -3627,10 +3571,6 @@
 				      "cci",
 				      "cci_src";
 
-			pinctrl-0 = <&cci0_default &cci1_default>;
-			pinctrl-1 = <&cci0_sleep &cci1_sleep>;
-			pinctrl-names = "default", "sleep";
-
 			status = "disabled";
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -3668,10 +3608,6 @@
 				      "cpas_ahb",
 				      "cci",
 				      "cci_src";
-
-			pinctrl-0 = <&cci2_default>;
-			pinctrl-1 = <&cci2_sleep>;
-			pinctrl-names = "default", "sleep";
 
 			status = "disabled";
 			#address-cells = <1>;
@@ -4496,11 +4432,10 @@
 					};
 				};
 
-				fastrpc {
+				adsp_fastrpc: fastrpc {
 					compatible = "qcom,fastrpc";
 					qcom,glink-channels = "fastrpcglink-apps-dsp";
 					label = "adsp";
-					qcom,non-secure-domain;
 					#address-cells = <1>;
 					#size-cells = <0>;
 
