@@ -1637,13 +1637,16 @@ out:
 
 static int hi846_claim_core_voltage(struct hi846 *hi846)
 {
+	struct regulator *vddd = hi846->supplies[2].consumer;
 	unsigned int tries;
 	int ret;
 
-	/* Wait for a sensor briefly holding the shared rail lower, e.g. at probe */
+	if (regulator_count_voltages(vddd) <= 1)
+		return 0;
+
+	/* Wait for a sibling consumer briefly holding a shared rail lower */
 	for (tries = 0; tries < 50; tries++) {
-		ret = regulator_set_voltage(hi846->supplies[2].consumer,
-					    1200000, 1200000);
+		ret = regulator_set_voltage(vddd, 1200000, 1200000);
 		if (ret != -EINVAL)
 			break;
 		msleep(20);
@@ -1652,22 +1655,25 @@ static int hi846_claim_core_voltage(struct hi846 *hi846)
 	return ret;
 }
 
+static void hi846_release_core_voltage(struct hi846 *hi846)
+{
+	struct regulator *vddd = hi846->supplies[2].consumer;
+
+	if (regulator_count_voltages(vddd) > 1)
+		regulator_set_voltage(vddd, 0, INT_MAX);
+}
+
 static int hi846_power_on(struct hi846 *hi846)
 {
 	int ret;
 
-	/*
-	 * Ask for the core voltage: some boards share the rail with sensors
-	 * that run their core at a lower voltage.
-	 */
 	ret = hi846_claim_core_voltage(hi846);
 	if (ret)
 		return ret;
 
 	ret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);
 	if (ret < 0) {
-		/* Release the vreg_l2p voltage vote so the rail is not stranded */
-		regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
+		hi846_release_core_voltage(hi846);
 		return ret;
 	}
 
@@ -1687,7 +1693,7 @@ static int hi846_power_on(struct hi846 *hi846)
 
 err_reg:
 	regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
-	regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
+	hi846_release_core_voltage(hi846);
 
 	return ret;
 }
@@ -1702,7 +1708,7 @@ static int hi846_power_off(struct hi846 *hi846)
 
 	clk_disable_unprepare(hi846->clock);
 	regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
-	regulator_set_voltage(hi846->supplies[2].consumer, 0, INT_MAX);
+	hi846_release_core_voltage(hi846);
 
 	return 0;
 }
@@ -2133,7 +2139,13 @@ static int hi846_probe(struct i2c_client *client)
 	if (ret)
 		goto err_power_off;
 
-	hi846->cur_mode = &supported_modes[ARRAY_SIZE(supported_modes) - 1];
+	hi846->cur_mode = &supported_modes[0];
+	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
+		if (hi846_mode_supported(hi846, &supported_modes[i])) {
+			hi846->cur_mode = &supported_modes[i];
+			break;
+		}
+	}
 
 	ret = hi846_init_controls(hi846);
 	if (ret) {

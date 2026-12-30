@@ -1194,27 +1194,31 @@ static int s5k3m5_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	struct regulator *vddd = s5k3m5->supplies[S5K3M5_VDDD].consumer;
+	bool variable_vddd = regulator_count_voltages(vddd) > 1;
 	unsigned int tries;
 	int ret;
 
 	/*
-	 * The digital rail is shared with sensors that run it at 1.2 V. Wait
-	 * for one that briefly holds it, e.g. while probing.
+	 * When the digital rail is configurable and shared with sensors that
+	 * run at another voltage, wait for any transient holder to release it.
 	 */
-	for (tries = 0; tries < 50; tries++) {
-		ret = regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
-					    S5K3M5_VDDD_UV, S5K3M5_VDDD_UV);
-		if (ret != -EINVAL)
-			break;
-		msleep(20);
+	if (variable_vddd) {
+		for (tries = 0; tries < 75; tries++) {
+			ret = regulator_set_voltage(vddd, S5K3M5_VDDD_UV,
+						    S5K3M5_VDDD_UV);
+			if (ret != -EINVAL)
+				break;
+			msleep(20);
+		}
+		if (ret)
+			return ret;
 	}
-	if (ret)
-		return ret;
 
 	ret = regulator_bulk_enable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
 	if (ret) {
-		regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
-				      0, INT_MAX);
+		if (variable_vddd)
+			regulator_set_voltage(vddd, 0, INT_MAX);
 		return ret;
 	}
 
@@ -1231,8 +1235,8 @@ static int s5k3m5_power_on(struct device *dev)
 
 disable_regulators:
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
-	regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
-			      0, INT_MAX);
+	if (variable_vddd)
+		regulator_set_voltage(vddd, 0, INT_MAX);
 
 	return ret;
 }
@@ -1241,15 +1245,16 @@ static int s5k3m5_power_off(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	struct regulator *vddd = s5k3m5->supplies[S5K3M5_VDDD].consumer;
 
 	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
 
 	clk_disable_unprepare(s5k3m5->mclk);
 
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
-	/* Let the other users of the digital rail pick their voltage */
-	regulator_set_voltage(s5k3m5->supplies[S5K3M5_VDDD].consumer,
-			      0, INT_MAX);
+	/* Let other users of a shared configurable rail pick their voltage */
+	if (regulator_count_voltages(vddd) > 1)
+		regulator_set_voltage(vddd, 0, INT_MAX);
 
 	return 0;
 }
@@ -1353,6 +1358,8 @@ static int s5k3m5_probe(struct i2c_client *client)
 		goto subdev_cleanup;
 	}
 
+	pm_runtime_set_autosuspend_delay(s5k3m5->dev, 1000);
+	pm_runtime_use_autosuspend(s5k3m5->dev);
 	pm_runtime_idle(s5k3m5->dev);
 
 	return 0;
