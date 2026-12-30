@@ -40,14 +40,18 @@ properties:
     maxItems: 1
 
   io-channels:
+    minItems: 2
     items:
       - description: temperature of the board away from what heats it
       - description: temperature at the radio's power amplifier
+      - description: voltage of VBUS
 
   io-channel-names:
+    minItems: 2
     items:
       - const: quiet-therm
       - const: pa-therm
+      - const: vbus
 
   monitored-battery:
     description: |
@@ -122,7 +126,18 @@ properties:
       - description: percentage of pa-therm
       - description: percentage of the battery temperature
 
+  sgmicro,qc-9v-current-limit-microamp:
+    minimum: 100000
+    maximum: 2000000
+    description:
+      Ask Quick Charge adapters for 9 V, with this input current limit. Needs
+      the vbus io-channel, motorola,mmi-temp-zones and motorola,mmi-heat-limits.
+
 dependentRequired:
+  sgmicro,qc-9v-current-limit-microamp:
+    - io-channels
+    - motorola,mmi-heat-limits
+    - motorola,mmi-temp-zones
   motorola,mmi-heat-limits:
     - io-channels
     - io-channel-names
