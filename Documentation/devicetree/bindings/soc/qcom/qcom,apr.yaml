@@ -98,16 +98,20 @@ patternProperties:
 
     properties:
       compatible:
-        enum:
-          - qcom,q6core
-          - qcom,q6asm
-          - qcom,q6afe
-          - qcom,q6adm
-          - qcom,q6apm
-          - qcom,q6prm
-          - qcom,q6mvm
-          - qcom,q6cvs
-          - qcom,q6cvp
+        oneOf:
+          - enum:
+              - qcom,q6core
+              - qcom,q6asm
+              - qcom,q6afe
+              - qcom,q6adm
+              - qcom,q6apm
+              - qcom,q6prm
+              - qcom,q6mvm
+              - qcom,q6cvs
+              - qcom,q6cvp
+          - items:
+              - const: qcom,sm8250-q6core
+              - const: qcom,q6core
 
 required:
   - compatible

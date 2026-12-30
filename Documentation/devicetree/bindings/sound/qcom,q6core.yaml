@@ -15,8 +15,11 @@ allOf:
 
 properties:
   compatible:
-    enum:
-      - qcom,q6core
+    oneOf:
+      - const: qcom,q6core
+      - items:
+          - const: qcom,sm8250-q6core
+          - const: qcom,q6core
 
 required:
   - compatible
