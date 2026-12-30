@@ -527,17 +527,14 @@
 		clocks = <&rpmhcc RPMH_RF_CLK1>;
 
 		/*
-		 * Stock qcom,pdc_init_table (wcn786x) and qcom,pdc_mode_vote_table
-		 * (cnss-peach): hand S2J1 (WCN AON/RFA at 876 mV) and L3K1 (antenna
-		 * sharing, LPM in sleep) to the WLAN RF PDC in the AOSS.
+		 * Stock qcom,pdc_init_table (wcn786x): hand S2J1 (WCN AON/RFA at
+		 * 876 mV) to the WLAN RF PDC in the AOSS.
 		 */
 		qcom,qmp = <&aoss_qmp>;
 		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: S2J1.m, enable: 1}",
 				       "{class: wlan_pdc, ss: rf, res: S2J1.v, enable: 1}",
 				       "{class: wlan_pdc, ss: rf, res: S2J1.v, upval: 876}",
-				       "{class: wlan_pdc, ss: rf, res: S2J1.v, dwnval: 876}",
-				       "{class: wlan_pdc, ss: rf, res: L3K1.m, enable: 1}",
-				       "{class: wlan_pdc, ss: rf, res: L3K1.m, dwnval: 2}";
+				       "{class: wlan_pdc, ss: rf, res: S2J1.v, dwnval: 876}";
 
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
@@ -613,6 +610,7 @@
 			regulator-name = "vreg_l1b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -632,6 +630,7 @@
 			regulator-name = "vreg_l4b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -651,6 +650,7 @@
 			regulator-name = "vreg_l6b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -660,6 +660,7 @@
 			regulator-name = "vreg_l7b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -669,6 +670,7 @@
 			regulator-name = "vreg_l8b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -699,6 +701,7 @@
 			regulator-name = "vreg_l11b_1p0";
 			regulator-min-microvolt = <1000000>;
 			regulator-max-microvolt = <1292000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -718,6 +721,7 @@
 			regulator-name = "vreg_l13b_3p0";
 			regulator-min-microvolt = <3000000>;
 			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -800,6 +804,7 @@
 			regulator-name = "vreg_l2d_0p9";
 			regulator-min-microvolt = <912000>;
 			regulator-max-microvolt = <958000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -870,6 +875,7 @@
 			regulator-name = "vreg_l2f_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -879,6 +885,7 @@
 			regulator-name = "vreg_l3f_0p8";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <936000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -966,6 +973,7 @@
 			regulator-name = "vreg_l2i_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_AUTO>;
@@ -1036,6 +1044,7 @@
 			regulator-name = "vreg_l1k_0p8";
 			regulator-min-microvolt = <300000>;
 			regulator-max-microvolt = <1100000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
@@ -1045,19 +1054,21 @@
 			regulator-name = "vreg_l2k_0p7";
 			regulator-min-microvolt = <700000>;
 			regulator-max-microvolt = <1000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		/*
-		 * Wi-Fi/BT antenna sharing (stock vdd-wlan-ant-share). Leave
-		 * mode unvoted so wlan_pdc can drop L3K1.m to LPM in sleep.
+		 * Wi-Fi/BT antenna sharing (stock vdd-wlan-ant-share). Stock votes
+		 * HPM until the Wi-Fi firmware runs; nothing else does before then.
 		 */
 		vreg_l3k_1p2: ldo3 {
 			regulator-name = "vreg_l3k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-always-on;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
@@ -1068,6 +1079,7 @@
 			regulator-name = "vreg_l4k_1p0";
 			regulator-min-microvolt = <1000000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
@@ -1077,6 +1089,7 @@
 			regulator-name = "vreg_l5k_0p7";
 			regulator-min-microvolt = <700000>;
 			regulator-max-microvolt = <1000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
@@ -1086,6 +1099,7 @@
 			regulator-name = "vreg_l6k_1p7";
 			regulator-min-microvolt = <1700000>;
 			regulator-max-microvolt = <2000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
@@ -1095,6 +1109,7 @@
 			regulator-name = "vreg_l7k_0p7";
 			regulator-min-microvolt = <700000>;
 			regulator-max-microvolt = <848000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-allow-set-load;
 			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
 						   RPMH_REGULATOR_MODE_HPM>;
