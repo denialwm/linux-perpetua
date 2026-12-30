@@ -8,6 +8,7 @@
 
 #include <linux/types.h>
 #include <linux/dma-mapping.h>
+#include <linux/of.h>
 #include <linux/pm_domain.h>
 #include <media/v4l2-device.h>
 
@@ -50,7 +51,7 @@ struct qcom_ubwc_cfg_data;
  * @p_dev: reference to pixel device structure
  * @fw_dev: reference to firmware context bank device structure
  * @pas_ctx: PAS context for authenticated firmware load and shutdown
- * @arp_dev: isolated CP_NON_PIXEL DMA device for Iris2 encoder ARP buffers
+ * @arp_dev: isolated CP_NON_PIXEL DMA device for Iris encoder ARP buffers
  * @reg_base: IO memory base address
  * @irq: iris irq
  * @v4l2_dev: a holder for v4l2 device structure
@@ -148,6 +149,13 @@ struct iris_core {
 	struct platform_inst_fw_cap		inst_fw_caps_enc[INST_FW_CAP_MAX];
 	struct dma_iova_state			*iova_state;
 };
+
+/* SM8350 shares SM8250's gen1 capabilities but has a separate ARP SID. */
+static inline bool iris_requires_arp_domain(const struct iris_core *core)
+{
+	return core->iris_platform_data->isolated_arp ||
+	       of_device_is_compatible(core->dev->of_node, "qcom,sm8350-iris");
+}
 
 int iris_core_init(struct iris_core *core);
 void iris_core_deinit(struct iris_core *core);

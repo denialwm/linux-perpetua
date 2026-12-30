@@ -180,6 +180,7 @@ enum dpu_intr_idx {
  * @pending_kickoff_wq:		Wait queue for blocking until kickoff completes
  * @irq:			IRQ indices
  * @has_intf_te:		Interface TE configuration support
+ * @autorefresh:		Repeat the most recent command-mode frame at every TE
  * @refresh_flush:		A refresh switch waits for the next kickoff to flush
  *			the interface
  */
@@ -208,6 +209,7 @@ struct dpu_encoder_phys {
 	wait_queue_head_t pending_kickoff_wq;
 	unsigned int irq[INTR_IDX_MAX];
 	bool has_intf_te;
+	bool autorefresh;
 	bool refresh_flush;
 	struct drm_connector *connector;
 	bool avr_enabled;

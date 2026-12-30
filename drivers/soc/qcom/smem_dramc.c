@@ -44,6 +44,7 @@ enum ddr_info_version {
 	INFO_V3,
 	INFO_V3_WITH_14_FREQS,
 	INFO_V4,
+	INFO_V5_NO_REGIONS,
 	INFO_V5,
 	INFO_V5_WITH_6_REGIONS,
 	INFO_V6, /* INFO_V6 seems to only have shipped with 6 DDR regions, unlike V7 */
@@ -298,12 +299,12 @@ static void smem_dram_parse_v4_data(struct smem_dram *dram, void *data)
 	}
 }
 
-static void smem_dram_parse_v5_data(struct smem_dram *dram, void *data)
+static void smem_dram_parse_v5_data(struct smem_dram *dram, void *data, bool has_regions)
 {
 	struct ddr_details_v5 *details = data;
-	struct ddr_regions_v5 *region = &details->ddr_regions;
 
-	dram->hbb = le32_to_cpu(region[0].highest_bank_addr_bit);
+	if (has_regions)
+		dram->hbb = le32_to_cpu(details->ddr_regions.highest_bank_addr_bit);
 
 	for (int i = 0; i < MAX_DDR_FREQ_NUM_V5; i++) {
 		struct ddr_freq_table *freq_entry = &details->ddr_freq_tbl.ddr_freq[i];
@@ -364,6 +365,10 @@ static int smem_dram_infer_struct_version(size_t size)
 
 	if (size == sizeof(struct ddr_details_v4))
 		return INFO_V4;
+
+	/* Some firmware supplies only the DDR details and frequency plan. */
+	if (size == offsetof(struct ddr_details_v5, ddr_regions))
+		return INFO_V5_NO_REGIONS;
 
 	if (size == sizeof(struct ddr_details_v5) +
 		    4 * sizeof(struct ddr_region_v5))
@@ -472,10 +477,11 @@ struct dentry *smem_dram_parse(struct qcom_smem *smem, struct device *dev)
 	case INFO_V4:
 		smem_dram_parse_v4_data(dram, data);
 		break;
+	case INFO_V5_NO_REGIONS:
 	case INFO_V5:
 	case INFO_V5_WITH_6_REGIONS:
 	case INFO_V6:
-		smem_dram_parse_v5_data(dram, data);
+		smem_dram_parse_v5_data(dram, data, ver != INFO_V5_NO_REGIONS);
 		break;
 	case INFO_V7:
 	case INFO_V7_WITH_6_REGIONS:

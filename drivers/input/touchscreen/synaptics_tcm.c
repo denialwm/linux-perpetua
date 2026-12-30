@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Synaptics TouchComm touchscreen driver (SPI)
+ * Synaptics TouchComm touchscreen driver (SPI and I2C)
  *
  * Supports controllers that speak version 1 of the Synaptics TouchComm
  * protocol, such as the S3908 in the Google Pixel 7 Pro.
@@ -8,6 +8,8 @@
  * Protocol and touch report parsing follow Google's GPL Synaptics TouchComm
  * driver for Pixel devices:
  *   Copyright (C) 2017-2020 Synaptics Incorporated
+ *
+ * I2C transport based on the TouchComm driver by Vsevolod Nevorotov.
  *
  * TouchComm v1 in brief. The host writes commands as
  *
@@ -18,7 +20,7 @@
  *
  *	0xa5 | status or report code (1) | payload length (2, LE)
  *
- * which the host reads on its own. The payload is fetched with a second read
+ * which the SPI host reads on its own. The payload is fetched with a second read
  * that the device prefixes with 0xa5 0x03 ("continued read") and ends with
  * a 0x5a padding byte, optionally followed by a CRC-16. Codes below 0x10 are
  * command responses; 0x10 and up are reports (identify, touch, ...).
@@ -33,6 +35,7 @@
 #include <linux/crc-itu-t.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
@@ -45,6 +48,8 @@
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+
+#include <drm/drm_panel.h>
 
 #define TCM_MARKER			0xa5
 #define TCM_PADDING			0x5a
@@ -140,7 +145,14 @@ struct tcm_object {
 	u32 y_width;
 };
 
+struct tcm_ts;
+typedef int (*tcm_command_fn)(struct tcm_ts *ts, u8 cmd, const u8 *payload,
+			      unsigned int len, void *resp, unsigned int resp_size);
+
 struct tcm_ts {
+	struct device *dev;
+	unsigned short bustype;
+	tcm_command_fn command;
 	struct spi_device *spi;
 	struct input_dev *input;
 	struct gpio_desc *reset_gpio;
@@ -169,8 +181,11 @@ struct tcm_ts {
 	unsigned int max_objects;
 	u8 *report_cfg;
 	unsigned int report_cfg_len;
+	unsigned int report_cfg_size;
 	struct tcm_object objs[TCM_MAX_OBJECTS];
 	bool input_ready;
+	u16 default_report_mode;
+	u8 report_mode;
 
 	/* The message read before the current one, for desync reports */
 	u8 last_code;
@@ -181,16 +196,21 @@ struct tcm_ts {
 	u8 *rx;
 	u8 *tx;
 
+	/* Display blanking and system sleep can happen independently. */
+	struct drm_panel_follower panel_follower;
+	bool panel_off;
+	bool gesturing;
+
 	/*
-	 * Waking the system on a touch (power/wakeup enabled): from
-	 * tcm_suspend() to tcm_resume() the IRQ thread reads nothing, since
-	 * the SPI controller may already be suspended. An attention that
-	 * arrives then is left for tcm_resume() with the line disabled.
+	 * When armed as a system wake source the IRQ thread leaves a
+	 * pending report for resume, with the line masked. The parent
+	 * bus controller may already be asleep.
 	 */
 	bool suspended;
 	bool irq_deferred;
 };
 
+#if IS_ENABLED(CONFIG_SPI_MASTER)
 static int tcm_spi_read(struct tcm_ts *ts, u8 *buf, unsigned int len)
 {
 	struct spi_transfer xfer = {
@@ -252,7 +272,7 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 		 */
 		unsigned int left = len + 1 + extra;
 
-		dev_warn_ratelimited(&ts->spi->dev,
+		dev_warn_ratelimited(ts->dev,
 				     "dropping %u bytes of a %u byte message\n",
 				     len - TCM_MAX_PAYLOAD, len);
 		while (left) {
@@ -271,14 +291,14 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 	xfer_len = 2 + len + 1 + extra;
 	error = tcm_read_packet(ts, xfer_len);
 	if (error) {
-		dev_err_ratelimited(&ts->spi->dev,
+		dev_err_ratelimited(ts->dev,
 				    "no payload for %u byte message: %d\n",
 				    len, error);
 		return error;
 	}
 
 	if (ts->rx[1] != TCM_STATUS_CONTINUED_READ) {
-		dev_err_ratelimited(&ts->spi->dev,
+		dev_err_ratelimited(ts->dev,
 				    "bad continued read header %02x %02x\n",
 				    ts->rx[0], ts->rx[1]);
 		return -EIO;
@@ -315,6 +335,8 @@ static void tcm_handle_identify(struct tcm_ts *ts, const u8 *data,
 
 	complete(&ts->identify_done);
 }
+
+#endif /* CONFIG_SPI_MASTER */
 
 static u32 tcm_get_bits(const u8 *report, unsigned int size,
 			unsigned int offset, unsigned int bits)
@@ -410,6 +432,8 @@ static void tcm_parse_touch_report(struct tcm_ts *ts, const u8 *report,
 		if (idx >= len)
 			return;
 		bits = cfg[idx++];
+		if (offset + bits > size * 8)
+			return;
 		val = tcm_get_bits(report, size, offset, bits);
 		offset += bits;
 
@@ -495,6 +519,20 @@ static void tcm_report_touch(struct tcm_ts *ts, const u8 *report,
 	input_sync(input);
 }
 
+/* The level interrupt remains asserted until we can use the bus again. */
+static bool tcm_defer_irq(struct tcm_ts *ts, int irq)
+{
+	if (!READ_ONCE(ts->suspended))
+		return false;
+
+	disable_irq_nosync(irq);
+	WRITE_ONCE(ts->irq_deferred, true);
+	/* Also abort an in-progress suspend if the IRQ core hasn't done so. */
+	pm_wakeup_dev_event(ts->dev, 0, true);
+	return true;
+}
+
+#if IS_ENABLED(CONFIG_SPI_MASTER)
 /* Read and dispatch one message. Called from the IRQ thread. */
 static int tcm_read_message(struct tcm_ts *ts)
 {
@@ -507,7 +545,7 @@ static int tcm_read_message(struct tcm_ts *ts)
 
 	error = tcm_read_packet(ts, TCM_HEADER_SIZE);
 	if (error) {
-		dev_err_ratelimited(&ts->spi->dev,
+		dev_err_ratelimited(ts->dev,
 				    "bad message header %*ph\n",
 				    TCM_HEADER_SIZE, ts->rx);
 		goto out_unlock;
@@ -525,11 +563,11 @@ static int tcm_read_message(struct tcm_ts *ts)
 	if (code == TCM_STATUS_CONTINUED_READ) {
 		/* A touched screen does this a few times a second */
 		if (!ts->desyncs++)
-			dev_warn(&ts->spi->dev,
+			dev_warn(ts->dev,
 				 "Out-of-sync continued read after message %#04x of %u bytes (more are only counted)\n",
 				 ts->last_code, ts->last_len);
 		else
-			dev_dbg(&ts->spi->dev,
+			dev_dbg(ts->dev,
 				"Out-of-sync continued read #%u after message %#04x of %u bytes\n",
 				ts->desyncs, ts->last_code, ts->last_len);
 		goto out_unlock;
@@ -552,7 +590,7 @@ static int tcm_read_message(struct tcm_ts *ts)
 			if (READ_ONCE(ts->input_ready))
 				tcm_report_touch(ts, ts->rx + 2, len);
 		} else if (code == TCM_REPORT_IDENTIFY) {
-			dev_dbg(&ts->spi->dev, "identify report\n");
+			dev_dbg(ts->dev, "identify report\n");
 			tcm_handle_identify(ts, ts->rx + 2, len);
 			/* It is the answer to a RESET command */
 			if (ts->cmd == TCM_CMD_RESET) {
@@ -566,7 +604,7 @@ static int tcm_read_message(struct tcm_ts *ts)
 
 	/* A response to the command in flight */
 	if (!ts->cmd) {
-		dev_warn_ratelimited(&ts->spi->dev,
+		dev_warn_ratelimited(ts->dev,
 				     "unexpected status %#04x\n", code);
 		return 0;
 	}
@@ -586,20 +624,8 @@ static irqreturn_t tcm_irq(int irq, void *data)
 {
 	struct tcm_ts *ts = data;
 
-	if (READ_ONCE(ts->suspended)) {
-		/*
-		 * The attention line is level-triggered and stays asserted
-		 * until the message is read, which can't happen before
-		 * resume. Disable it (without waiting for this thread) so it
-		 * doesn't fire again, and report the wakeup: a suspend still
-		 * in progress is aborted, and in suspend-to-idle the wake has
-		 * already been counted by the IRQ core.
-		 */
-		disable_irq_nosync(irq);
-		WRITE_ONCE(ts->irq_deferred, true);
-		pm_wakeup_dev_event(&ts->spi->dev, 0, true);
+	if (tcm_defer_irq(ts, irq))
 		return IRQ_HANDLED;
-	}
 
 	tcm_read_message(ts);
 
@@ -610,7 +636,7 @@ static irqreturn_t tcm_irq(int irq, void *data)
  * Send a command and wait for its response, which the IRQ thread reads.
  * Returns the response payload length.
  */
-static int tcm_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
+static int tcm_spi_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 		       unsigned int len, void *resp, unsigned int resp_size)
 {
 	unsigned int size = 3 + len + (ts->has_crc ? 2 : 0);
@@ -642,13 +668,13 @@ static int tcm_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
 
 	if (!wait_for_completion_timeout(&ts->cmd_done,
 					 msecs_to_jiffies(TCM_CMD_TIMEOUT_MS))) {
-		dev_err(&ts->spi->dev, "command %#04x timed out\n", cmd);
+		dev_err(ts->dev, "command %#04x timed out\n", cmd);
 		error = -ETIMEDOUT;
 		goto out;
 	}
 
 	if (ts->resp_code != TCM_STATUS_OK) {
-		dev_err(&ts->spi->dev, "command %#04x failed: status %#04x\n",
+		dev_err(ts->dev, "command %#04x failed: status %#04x\n",
 			cmd, ts->resp_code);
 		error = -EIO;
 		goto out;
@@ -676,7 +702,7 @@ static int tcm_wait_identify(struct tcm_ts *ts)
 
 static int tcm_reset_and_identify(struct tcm_ts *ts)
 {
-	struct device *dev = &ts->spi->dev;
+	struct device *dev = ts->dev;
 	u8 report = TCM_REPORT_HEAT_MAP;
 	u8 id[sizeof(ts->id)];
 	int error;
@@ -706,7 +732,7 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 		 */
 		dev_warn(dev, "no identify report after reset, sending IDENTIFY\n");
 		reinit_completion(&ts->identify_done);
-		error = tcm_command(ts, TCM_CMD_IDENTIFY, NULL, 0,
+		error = ts->command(ts, TCM_CMD_IDENTIFY, NULL, 0,
 				    id, sizeof(id));
 		if (error > 0) {
 			/* The response carries the identify record */
@@ -714,7 +740,7 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 		} else if (error < 0) {
 			dev_warn(dev, "IDENTIFY failed: %d, sending RESET\n", error);
 			reinit_completion(&ts->identify_done);
-			error = tcm_command(ts, TCM_CMD_RESET, NULL, 0, NULL, 0);
+			error = ts->command(ts, TCM_CMD_RESET, NULL, 0, NULL, 0);
 			if (error < 0) {
 				dev_err(dev, "RESET failed: %d\n", error);
 				return error;
@@ -744,7 +770,7 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 		 * Ask it to stop, as Google's driver does at suspend. Touch
 		 * reports stay on.
 		 */
-		error = tcm_command(ts, TCM_CMD_DISABLE_REPORT, &report, 1,
+		error = ts->command(ts, TCM_CMD_DISABLE_REPORT, &report, 1,
 				    NULL, 0);
 		if (error < 0)
 			dev_warn(dev, "could not disable report %#04x: %d\n",
@@ -755,7 +781,7 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 		dev_info(dev, "firmware mode %#04x, starting application firmware\n",
 			 ts->id.mode);
 		reinit_completion(&ts->identify_done);
-		error = tcm_command(ts, TCM_CMD_RUN_APP_FW, NULL, 0, NULL, 0);
+		error = ts->command(ts, TCM_CMD_RUN_APP_FW, NULL, 0, NULL, 0);
 		if (error < 0)
 			return error;
 		error = tcm_wait_identify(ts);
@@ -771,13 +797,36 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 	return 0;
 }
 
+#endif /* CONFIG_SPI_MASTER */
+
+static int tcm_read_config(struct tcm_ts *ts)
+{
+	int ret;
+
+	ret = ts->command(ts, TCM_CMD_GET_TOUCH_REPORT_CONFIG, NULL, 0,
+			  ts->report_cfg, ts->report_cfg_size);
+	if (ret < 0)
+		return ret;
+	if (!ret) {
+		dev_err(ts->dev, "empty touch report configuration\n");
+		return -EIO;
+	}
+	if (ret > ts->report_cfg_size)
+		return -EMSGSIZE;
+	ts->report_cfg_len = ret;
+	dev_dbg(ts->dev, "touch report config: %*ph\n",
+		ts->report_cfg_len, ts->report_cfg);
+
+	return 0;
+}
+
 static int tcm_get_info(struct tcm_ts *ts)
 {
-	struct device *dev = &ts->spi->dev;
+	struct device *dev = ts->dev;
 	unsigned int cfg_size;
 	int ret;
 
-	ret = tcm_command(ts, TCM_CMD_GET_APP_INFO, NULL, 0,
+	ret = ts->command(ts, TCM_CMD_GET_APP_INFO, NULL, 0,
 			  &ts->app, sizeof(ts->app));
 	if (ret < 0)
 		return ret;
@@ -807,26 +856,16 @@ static int tcm_get_info(struct tcm_ts *ts)
 	if (!ts->report_cfg)
 		return -ENOMEM;
 
-	ret = tcm_command(ts, TCM_CMD_GET_TOUCH_REPORT_CONFIG, NULL, 0,
-			  ts->report_cfg, cfg_size);
-	if (ret < 0)
-		return ret;
-	if (!ret) {
-		dev_err(dev, "empty touch report configuration\n");
-		return -EIO;
-	}
-	ts->report_cfg_len = min_t(unsigned int, ret, cfg_size);
-	dev_dbg(dev, "touch report config: %*ph\n",
-		ts->report_cfg_len, ts->report_cfg);
-
-	return 0;
+	ts->report_cfg_size = cfg_size;
+	return tcm_read_config(ts);
 }
 
 static int tcm_input_init(struct tcm_ts *ts)
 {
-	struct device *dev = &ts->spi->dev;
+	struct device *dev = ts->dev;
 	struct input_dev *input;
 	u32 x_mm, y_mm;
+	int width_max = ts->bustype == BUS_I2C ? 4095 : 255;
 	int error;
 
 	input = devm_input_allocate_device(dev);
@@ -835,16 +874,19 @@ static int tcm_input_init(struct tcm_ts *ts)
 
 	input->name = "Synaptics TouchComm Touchscreen";
 	input->phys = "input/ts";
-	input->id.bustype = BUS_SPI;
+	input->id.bustype = ts->bustype;
 	input->id.vendor = 0x06cb;
 	input->id.version = le32_to_cpu(ts->id.build_id) & 0xffff;
 
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
 	input_set_abs_params(input, ABS_MT_PRESSURE, 0, 255, 0, 0);
-	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
-	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, width_max, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, width_max, 0, 0);
 	input_set_abs_params(input, ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
+
+	if (ts->bustype == BUS_I2C && device_property_read_bool(dev, "wakeup-source"))
+		input_set_capability(input, EV_KEY, KEY_WAKEUP);
 
 	touchscreen_parse_properties(input, true, &ts->prop);
 
@@ -872,47 +914,69 @@ static int tcm_input_init(struct tcm_ts *ts)
 	return 0;
 }
 
-static int tcm_probe(struct spi_device *spi)
+static struct tcm_ts *tcm_alloc(struct device *dev, unsigned short bustype,
+				tcm_command_fn command)
 {
-	struct device *dev = &spi->dev;
 	struct tcm_ts *ts;
 	int error;
 
 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 	if (!ts)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 
-	ts->spi = spi;
-	mutex_init(&ts->io_lock);
-	mutex_init(&ts->cmd_lock);
-	init_completion(&ts->cmd_done);
-	init_completion(&ts->identify_done);
-	spi_set_drvdata(spi, ts);
+	ts->dev = dev;
+	ts->bustype = bustype;
+	ts->command = command;
+	dev_set_drvdata(dev, ts);
 
 	ts->rx = devm_kzalloc(dev, TCM_XFER_SIZE, GFP_KERNEL);
 	ts->tx = devm_kmalloc(dev, TCM_XFER_SIZE, GFP_KERNEL);
 	if (!ts->rx || !ts->tx)
-		return -ENOMEM;
-	memset(ts->tx, 0xff, TCM_XFER_SIZE);
+		return ERR_PTR(-ENOMEM);
+
+	ts->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(ts->reset_gpio))
+		return dev_err_cast_probe(dev, ts->reset_gpio, "failed to get reset GPIO\n");
+
+	/* Keep the analog rail ahead of the digital rail, as at cold startup. */
+	error = devm_regulator_get_enable(dev, "avdd");
+	if (error)
+		return dev_err_ptr_probe(dev, error, "failed to enable analog supply\n");
+	error = devm_regulator_get_enable(dev, "vdd");
+	if (error)
+		return dev_err_ptr_probe(dev, error, "failed to enable digital supply\n");
+
+	return ts;
+}
+
+static const struct of_device_id tcm_of_match[] = {
+	{ .compatible = "syna,s3908" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, tcm_of_match);
+
+#if IS_ENABLED(CONFIG_SPI_MASTER)
+static int tcm_spi_probe(struct spi_device *spi)
+{
+	struct device *dev = &spi->dev;
+	struct tcm_ts *ts;
+	int error;
 
 	spi->bits_per_word = 8;
 	error = spi_setup(spi);
 	if (error)
 		return error;
 
-	/* Held in reset until the interrupt handler is ready */
-	ts->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
-	if (IS_ERR(ts->reset_gpio))
-		return dev_err_probe(dev, PTR_ERR(ts->reset_gpio),
-				     "failed to get reset GPIO\n");
+	ts = tcm_alloc(dev, BUS_SPI, tcm_spi_command);
+	if (IS_ERR(ts))
+		return PTR_ERR(ts);
 
-	/* Keep the analog rail ahead of the digital rail, as at cold startup. */
-	error = devm_regulator_get_enable(dev, "avdd");
-	if (error)
-		return dev_err_probe(dev, error, "failed to enable analog supply\n");
-	error = devm_regulator_get_enable(dev, "vdd");
-	if (error)
-		return dev_err_probe(dev, error, "failed to enable digital supply\n");
+	ts->spi = spi;
+	mutex_init(&ts->io_lock);
+	mutex_init(&ts->cmd_lock);
+	init_completion(&ts->cmd_done);
+	init_completion(&ts->identify_done);
+	memset(ts->tx, 0xff, TCM_XFER_SIZE);
 	msleep(200);
 
 	error = devm_request_threaded_irq(dev, spi->irq, NULL, tcm_irq,
@@ -1007,12 +1071,6 @@ static int tcm_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(tcm_pm_ops, tcm_suspend, tcm_resume);
 
-static const struct of_device_id tcm_of_match[] = {
-	{ .compatible = "syna,s3908" },
-	{ }
-};
-MODULE_DEVICE_TABLE(of, tcm_of_match);
-
 static const struct spi_device_id tcm_spi_ids[] = {
 	{ "s3908" },
 	{ }
@@ -1026,9 +1084,641 @@ static struct spi_driver tcm_driver = {
 		.pm = pm_sleep_ptr(&tcm_pm_ops),
 	},
 	.id_table = tcm_spi_ids,
-	.probe = tcm_probe,
+	.probe = tcm_spi_probe,
 };
-module_spi_driver(tcm_driver);
+#endif /* CONFIG_SPI_MASTER */
+
+#if IS_ENABLED(CONFIG_I2C)
+/*
+ * I2C firmware boots from flash. Unlike SPI, it sends the first 60
+ * payload bytes with the header and expects command responses to be
+ * polled with ATTN masked. Each transfer is at most 64 bytes.
+ */
+#define TCM_I2C_CHUNK			64
+#define TCM_CMD_ENABLE_REPORT		0x05
+#define TCM_CMD_GET_DYNAMIC_CONFIG	0x23
+#define TCM_CMD_SET_DYNAMIC_CONFIG	0x24
+#define TCM_CMD_SET_TOUCH_REPORT_CONFIG	0x26
+#define TCM_CMD_ENTER_DEEP_SLEEP	0x2c
+#define TCM_CMD_EXIT_DEEP_SLEEP		0x2d
+#define TCM_STATUS_BUSY			0x02
+#define TCM_DC_WAKEUP_GESTURE_MODE	0x09
+#define TCM_DC_REPORT_RATE		0xe6
+#define TCM_DC_GESTURE_MASK		0xfe
+#define TCM_TR_GESTURE_DOUBLE_TAP	0x10
+#define TCM_TR_GESTURE_INFO		0xc6
+#define TCM_TR_GESTURE_COORDINATE	0xc7
+
+static const u8 tcm_default_config[] = {
+	TCM_TR_FOREACH_ACTIVE_OBJECT,
+	TCM_TR_OBJECT_N_INDEX, 4,
+	TCM_TR_OBJECT_N_CLASSIFICATION, 4,
+	TCM_TR_OBJECT_N_X_POSITION, 16,
+	TCM_TR_OBJECT_N_Y_POSITION, 16,
+	TCM_TR_OBJECT_N_Z, 8,
+	TCM_TR_OBJECT_N_X_WIDTH, 12,
+	TCM_TR_OBJECT_N_Y_WIDTH, 12,
+	TCM_TR_FOREACH_END, TCM_TR_END,
+};
+
+static const u8 tcm_gesture_config[] = {
+	TCM_TR_GESTURE_DOUBLE_TAP, 8,
+	TCM_TR_GESTURE_INFO, 48,
+	TCM_TR_GESTURE_COORDINATE, 192,
+	TCM_TR_FOREACH_ACTIVE_OBJECT,
+	TCM_TR_OBJECT_N_INDEX, 4,
+	TCM_TR_OBJECT_N_CLASSIFICATION, 4,
+	TCM_TR_OBJECT_N_X_POSITION, 16,
+	TCM_TR_OBJECT_N_Y_POSITION, 16,
+	TCM_TR_FOREACH_END, TCM_TR_END,
+};
+
+/* Return the payload length, or a negative errno. */
+static int tcm_i2c_read(struct tcm_ts *ts, u8 *code)
+{
+	struct i2c_client *client = to_i2c_client(ts->dev);
+	u8 buf[TCM_I2C_CHUNK];
+	unsigned int size, copied, chunk;
+	int ret;
+
+	ret = i2c_master_recv(client, buf, sizeof(buf));
+	if (ret != sizeof(buf))
+		return ret < 0 ? ret : -EIO;
+	if (buf[0] != TCM_MARKER)
+		return -EPROTO;
+
+	*code = buf[1];
+	if (*code == TCM_STATUS_IDLE || *code == TCM_STATUS_BUSY ||
+	    *code == TCM_STATUS_CONTINUED_READ)
+		return 0;
+
+	size = get_unaligned_le16(buf + 2);
+	if (size > TCM_MAX_PAYLOAD)
+		return -EMSGSIZE;
+
+	copied = min_t(unsigned int, size, sizeof(buf) - TCM_HEADER_SIZE);
+	memcpy(ts->rx, buf + TCM_HEADER_SIZE, copied);
+	if (size < sizeof(buf) - TCM_HEADER_SIZE && buf[TCM_HEADER_SIZE + size] != TCM_PADDING)
+		return -EPROTO;
+
+	/* No continued read is needed for a lone padding byte. */
+	while (copied < size) {
+		bool last = size - copied <= sizeof(buf) - 3;
+		unsigned int len;
+
+		chunk = min_t(unsigned int, size - copied, sizeof(buf) - 3);
+		len = 2 + chunk + last;
+		ret = i2c_master_recv(client, buf, len);
+		if (ret != len)
+			return ret < 0 ? ret : -EIO;
+		if (buf[0] != TCM_MARKER || buf[1] != TCM_STATUS_CONTINUED_READ ||
+		    (last && buf[len - 1] != TCM_PADDING))
+			return -EPROTO;
+
+		memcpy(ts->rx + copied, buf + 2, chunk);
+		copied += chunk;
+	}
+
+	return size;
+}
+
+static void tcm_i2c_gesture_report(struct tcm_ts *ts, unsigned int len)
+{
+	/* 8-bit ID, 48-bit information and 192-bit coordinates precede contacts. */
+	if (len < 1 + 6 + 24 || ts->rx[0] != BIT(0) || !device_may_wakeup(ts->dev))
+		return;
+
+	input_report_key(ts->input, KEY_WAKEUP, 1);
+	input_sync(ts->input);
+	input_report_key(ts->input, KEY_WAKEUP, 0);
+	input_sync(ts->input);
+	pm_wakeup_event(ts->dev, 0);
+}
+
+/* Called only before requesting the IRQ or with the IRQ disabled. */
+static int tcm_i2c_command(struct tcm_ts *ts, u8 cmd, const u8 *payload,
+			   unsigned int len, void *resp, unsigned int resp_size)
+{
+	unsigned long deadline;
+	u8 code;
+	int ret;
+
+	if (len > TCM_MAX_PAYLOAD)
+		return -E2BIG;
+
+	ts->tx[0] = cmd;
+	put_unaligned_le16(len, ts->tx + 1);
+	if (len)
+		memcpy(ts->tx + 3, payload, len);
+	ret = i2c_master_send(to_i2c_client(ts->dev), ts->tx, len + 3);
+	if (ret != len + 3)
+		return ret < 0 ? ret : -EIO;
+
+	deadline = jiffies + msecs_to_jiffies(TCM_CMD_TIMEOUT_MS);
+	do {
+		usleep_range(15000, 20000);
+		ret = tcm_i2c_read(ts, &code);
+		if (ret == -EPROTO)
+			continue;
+		if (ret < 0)
+			return ret;
+		/* The panel may turn on with a gesture already in flight. */
+		if (code == TCM_REPORT_TOUCH && ts->gesturing) {
+			tcm_i2c_gesture_report(ts, ret);
+			continue;
+		}
+		/* A live rate change can interleave a contact or lift report. */
+		if (code == TCM_REPORT_TOUCH && len && payload[0] == TCM_DC_REPORT_RATE &&
+		    (cmd == TCM_CMD_GET_DYNAMIC_CONFIG || cmd == TCM_CMD_SET_DYNAMIC_CONFIG)) {
+			tcm_report_touch(ts, ts->rx, ret);
+			continue;
+		}
+		if (code == TCM_STATUS_OK ||
+		    (cmd == TCM_CMD_IDENTIFY && code == TCM_REPORT_IDENTIFY)) {
+			if (resp)
+				memcpy(resp, ts->rx, min_t(unsigned int, ret, resp_size));
+			return ret;
+		}
+		if (code < TCM_REPORT_IDENTIFY && code != TCM_STATUS_IDLE &&
+		    code != TCM_STATUS_BUSY && code != TCM_STATUS_CONTINUED_READ)
+			return -EIO;
+	} while (time_before(jiffies, deadline));
+
+	return -ETIMEDOUT;
+}
+
+static bool tcm_has_coordinates(const u8 *cfg, unsigned int len)
+{
+	bool x = false, y = false;
+
+	for (unsigned int i = 0; i < len && cfg[i] != TCM_TR_END; i++) {
+		if (cfg[i] <= TCM_TR_PAD_TO_NEXT_BYTE)
+			continue;
+		if (cfg[i] == TCM_TR_OBJECT_N_X_POSITION)
+			x = true;
+		if (cfg[i] == TCM_TR_OBJECT_N_Y_POSITION)
+			y = true;
+		i++; /* bit count */
+	}
+	return x && y;
+}
+
+static int tcm_i2c_identify(struct tcm_ts *ts)
+{
+	int ret;
+
+	gpiod_set_value_cansleep(ts->reset_gpio, 1);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ts->reset_gpio, 0);
+	msleep(1000);
+
+	ret = tcm_i2c_command(ts, TCM_CMD_IDENTIFY, NULL, 0, &ts->id, sizeof(ts->id));
+	if (ret < 0)
+		return ret;
+	if (ret < offsetofend(struct tcm_identify, part_number) || ts->id.mode != TCM_MODE_APP_FW)
+		return -ENODEV;
+	return 0;
+}
+
+/* Keep the cached normal layout intact while switching to gesture reports. */
+static int tcm_i2c_set_config(struct tcm_ts *ts, const u8 *cfg, unsigned int len)
+{
+	int ret;
+
+	ret = tcm_i2c_command(ts, TCM_CMD_SET_TOUCH_REPORT_CONFIG, cfg, len, NULL, 0);
+	if (ret < 0)
+		return ret;
+
+	ret = tcm_i2c_command(ts, TCM_CMD_GET_TOUCH_REPORT_CONFIG, NULL, 0, NULL, 0);
+	if (ret < 0)
+		return ret;
+	if (ret < len || memcmp(ts->rx, cfg, len))
+		return -EPROTO;
+
+	return 0;
+}
+
+static int tcm_i2c_enable_touch(struct tcm_ts *ts)
+{
+	u8 report = TCM_REPORT_TOUCH;
+	int ret;
+
+	ret = tcm_i2c_command(ts, TCM_CMD_ENABLE_REPORT, &report, 1, NULL, 0);
+	return ret < 0 ? ret : 0;
+}
+
+static void tcm_i2c_report(struct tcm_ts *ts)
+{
+	u8 code;
+	int len;
+
+	len = tcm_i2c_read(ts, &code);
+	if (len < 0 || code != TCM_REPORT_TOUCH || !ts->input_ready)
+		return;
+
+	if (ts->gesturing)
+		tcm_i2c_gesture_report(ts, len);
+	else
+		tcm_report_touch(ts, ts->rx, len);
+}
+
+static irqreturn_t tcm_i2c_irq(int irq, void *data)
+{
+	struct tcm_ts *ts = data;
+
+	if (!tcm_defer_irq(ts, irq))
+		tcm_i2c_report(ts);
+
+	return IRQ_HANDLED;
+}
+
+static int tcm_i2c_set_dynamic(struct tcm_ts *ts, u8 id, u16 value)
+{
+	u8 payload[] = { id, value & 0xff, value >> 8 };
+
+	return tcm_i2c_command(ts, TCM_CMD_SET_DYNAMIC_CONFIG, payload, sizeof(payload),
+			       NULL, 0);
+}
+
+static const struct drm_panel_follower_funcs tcm_i2c_panel_funcs;
+
+static int tcm_i2c_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct tcm_ts *ts;
+	bool gesture_layout;
+	int error;
+
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
+		return -EOPNOTSUPP;
+
+	ts = tcm_alloc(dev, BUS_I2C, tcm_i2c_command);
+	if (IS_ERR(ts))
+		return PTR_ERR(ts);
+
+	mutex_init(&ts->cmd_lock);
+	error = tcm_i2c_identify(ts);
+	if (error)
+		return dev_err_probe(dev, error, "device did not identify\n");
+
+	error = tcm_get_info(ts);
+	if (error)
+		return dev_err_probe(dev, error, "failed to read sensor info\n");
+
+	/* Our gesture layout also contains X/Y, but only after a wake ID. */
+	gesture_layout = ts->report_cfg_len >= sizeof(tcm_gesture_config) &&
+			 !memcmp(ts->report_cfg, tcm_gesture_config, sizeof(tcm_gesture_config));
+	if (gesture_layout) {
+		error = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		if (error < 0)
+			return error;
+	}
+
+	if (gesture_layout || !tcm_has_coordinates(ts->report_cfg, ts->report_cfg_len)) {
+		error = tcm_i2c_command(ts, TCM_CMD_SET_TOUCH_REPORT_CONFIG,
+				      tcm_default_config, sizeof(tcm_default_config), NULL, 0);
+		if (error < 0)
+			return error;
+		error = tcm_read_config(ts);
+		if (error)
+			return error;
+		if (ts->report_cfg_len < sizeof(tcm_default_config) ||
+		    memcmp(ts->report_cfg, tcm_default_config, sizeof(tcm_default_config)))
+			return dev_err_probe(dev, -ENODEV, "unexpected touch layout\n");
+	}
+
+	error = tcm_i2c_enable_touch(ts);
+	if (error)
+		return error;
+
+	error = tcm_input_init(ts);
+	if (error)
+		return error;
+
+	error = devm_request_threaded_irq(dev, client->irq, NULL, tcm_i2c_irq,
+					  IRQF_ONESHOT, dev_name(dev), ts);
+	if (error)
+		return error;
+
+	if (!device_property_read_bool(dev, "wakeup-source"))
+		return 0;
+
+	error = devm_device_init_wakeup(dev);
+	if (error || !drm_is_panel_follower(dev))
+		return error;
+
+	/* Keep screen-off gesture scanning opt-in via power/wakeup. */
+	device_wakeup_disable(dev);
+	ts->panel_follower.funcs = &tcm_i2c_panel_funcs;
+	error = devm_drm_panel_add_follower(dev, &ts->panel_follower);
+	if (error)
+		return dev_err_probe(dev, error, "failed to follow display panel\n");
+
+	return 0;
+}
+
+/*
+ * The S3908 firmware uses selectors, not a linear frequency. Remember
+ * the initial selector so a temporary override can be undone without
+ * resetting the controller. Leave it alone until explicitly requested.
+ */
+static ssize_t report_rate_mode_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ts->report_mode));
+}
+
+static ssize_t report_rate_mode_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+	int irq = to_i2c_client(dev)->irq;
+	u8 id = TCM_DC_REPORT_RATE;
+	__le16 initial;
+	u8 mode;
+	int ret;
+
+	ret = kstrtou8(buf, 10, &mode);
+	if (ret)
+		return ret;
+	if (mode > 3)
+		return -EINVAL;
+
+	guard(mutex)(&ts->cmd_lock);
+	if (ts->suspended || ts->gesturing)
+		return -EBUSY;
+	if (!ts->input_ready)
+		return -EIO;
+	if (ts->report_mode == mode)
+		return count;
+
+	disable_irq(irq);
+	if (!ts->report_mode) {
+		ret = tcm_i2c_command(ts, TCM_CMD_GET_DYNAMIC_CONFIG, &id, 1,
+				      &initial, sizeof(initial));
+		if (ret < 0)
+			goto out;
+		if (ret != sizeof(initial)) {
+			ret = -EPROTO;
+			goto out;
+		}
+		ts->default_report_mode = le16_to_cpu(initial);
+		if (ts->default_report_mode > 3) {
+			ret = -EOPNOTSUPP;
+			goto out;
+		}
+	}
+	ret = tcm_i2c_set_dynamic(ts, id, mode ?: ts->default_report_mode);
+	if (ret >= 0)
+		WRITE_ONCE(ts->report_mode, mode);
+out:
+	enable_irq(irq);
+	return ret < 0 ? ret : count;
+}
+static DEVICE_ATTR_RW(report_rate_mode);
+
+static struct attribute *tcm_i2c_attrs[] = {
+	&dev_attr_report_rate_mode.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(tcm_i2c);
+
+/* All layout changes hold cmd_lock with the IRQ thread stopped. */
+static int tcm_i2c_restore(struct tcm_ts *ts)
+{
+	int ret;
+
+	if (ts->gesturing) {
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		ts->gesturing = false;
+		if (ret >= 0)
+			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
+	} else if (ts->input_ready) {
+		ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
+	} else {
+		/* Retry a failed recovery when the panel next comes back. */
+		ret = -EIO;
+	}
+
+	if (ret < 0) {
+		ret = tcm_i2c_identify(ts);
+		/* A reset can leave the wake scanner armed independently of the layout. */
+		if (!ret && device_can_wakeup(ts->dev))
+			ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 0);
+		if (ret >= 0)
+			ret = tcm_i2c_set_config(ts, ts->report_cfg, ts->report_cfg_len);
+		if (!ret)
+			ret = tcm_i2c_enable_touch(ts);
+	}
+	/* Never decode a gesture-only layout as ordinary contacts. */
+	ts->input_ready = ret >= 0;
+	if (ret >= 0 && ts->report_mode &&
+	    tcm_i2c_set_dynamic(ts, TCM_DC_REPORT_RATE, ts->report_mode) < 0)
+		dev_warn(ts->dev, "could not restore touch report mode\n");
+
+	return ret < 0 ? ret : 0;
+}
+
+static void tcm_i2c_release_contacts(struct tcm_ts *ts)
+{
+	/* The low-power layouts don't report lifts. */
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
+static int tcm_i2c_gestures(struct tcm_ts *ts)
+{
+	int ret;
+
+	tcm_i2c_release_contacts(ts);
+
+	/* Leave any previous low-power state before selecting the wake layout. */
+	ret = tcm_i2c_command(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0);
+	if (ret < 0)
+		return ret;
+
+	ret = tcm_i2c_set_config(ts, tcm_gesture_config, sizeof(tcm_gesture_config));
+	if (!ret)
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_WAKEUP_GESTURE_MODE, 1);
+	if (ret >= 0)
+		ret = tcm_i2c_set_dynamic(ts, TCM_DC_GESTURE_MASK, BIT(0));
+	/* An incomplete transition also needs the normal layout restored. */
+	ts->gesturing = true;
+	if (ret >= 0)
+		return 0;
+
+	if (tcm_i2c_restore(ts))
+		dev_err(ts->dev, "could not restore touch after gesture setup failure\n");
+
+	return ret;
+}
+
+static int tcm_i2c_panel(struct drm_panel_follower *follower, bool off)
+{
+	struct tcm_ts *ts = container_of(follower, struct tcm_ts, panel_follower);
+	int irq = to_i2c_client(ts->dev)->irq;
+	int ret;
+
+	guard(mutex)(&ts->cmd_lock);
+	ts->panel_off = off;
+	if (ts->suspended)
+		return 0;
+	if (off) {
+		if (ts->gesturing || !ts->input_ready || !device_may_wakeup(ts->dev))
+			return 0;
+	} else if (!ts->gesturing && ts->input_ready) {
+		return 0;
+	}
+
+	disable_irq(irq);
+	ret = off ? tcm_i2c_gestures(ts) : tcm_i2c_restore(ts);
+	enable_irq(irq);
+	return ret;
+}
+
+static int tcm_i2c_panel_disabling(struct drm_panel_follower *follower)
+{
+	return tcm_i2c_panel(follower, true);
+}
+
+static int tcm_i2c_panel_enabled(struct drm_panel_follower *follower)
+{
+	return tcm_i2c_panel(follower, false);
+}
+
+static const struct drm_panel_follower_funcs tcm_i2c_panel_funcs = {
+	.panel_disabling = tcm_i2c_panel_disabling,
+	.panel_enabled = tcm_i2c_panel_enabled,
+};
+
+static void tcm_i2c_remove(struct i2c_client *client)
+{
+	struct tcm_ts *ts = i2c_get_clientdata(client);
+
+	/* Removing a follower from a lit panel also calls panel_disabling. */
+	if (!ts->panel_follower.funcs)
+		return;
+
+	device_wakeup_disable(&client->dev);
+	tcm_i2c_panel_enabled(&ts->panel_follower);
+}
+
+static int tcm_i2c_suspend(struct device *dev)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+	int irq = to_i2c_client(dev)->irq;
+	int ret;
+
+	guard(mutex)(&ts->cmd_lock);
+	disable_irq(irq);
+	if (!device_may_wakeup(dev) || !ts->input_ready) {
+		if (ts->gesturing) {
+			ret = tcm_i2c_restore(ts);
+			if (ret)
+				goto out;
+		}
+		tcm_i2c_release_contacts(ts);
+		ret = tcm_i2c_command(ts, TCM_CMD_ENTER_DEEP_SLEEP, NULL, 0, NULL, 0);
+		if (ret < 0)
+			goto out;
+		ts->suspended = true;
+		return 0;
+	}
+
+	/* The display can already be off before system sleep starts. */
+	if (!ts->gesturing) {
+		ret = tcm_i2c_gestures(ts);
+		if (ret)
+			goto out;
+	}
+	ret = enable_irq_wake(irq);
+	if (!ret)
+		WRITE_ONCE(ts->suspended, true);
+	else if (!ts->panel_off)
+		tcm_i2c_restore(ts);
+out:
+	enable_irq(irq);
+	return ret;
+}
+
+static int tcm_i2c_resume(struct device *dev)
+{
+	struct tcm_ts *ts = dev_get_drvdata(dev);
+	int irq = to_i2c_client(dev)->irq;
+	int ret = 0;
+
+	guard(mutex)(&ts->cmd_lock);
+	if (ts->gesturing) {
+		disable_irq_wake(irq);
+		disable_irq(irq);
+		if (READ_ONCE(ts->irq_deferred)) {
+			WRITE_ONCE(ts->irq_deferred, false);
+			/* Read the held report before changing its layout. */
+			tcm_i2c_report(ts);
+			enable_irq(irq);
+		}
+	}
+	WRITE_ONCE(ts->suspended, false);
+	if (!ts->gesturing || !ts->panel_off || !device_may_wakeup(dev))
+		ret = tcm_i2c_restore(ts);
+	enable_irq(irq);
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(tcm_i2c_pm_ops, tcm_i2c_suspend, tcm_i2c_resume);
+
+static const struct i2c_device_id tcm_i2c_ids[] = {
+	{ "s3908" },
+	{ }
+};
+MODULE_DEVICE_TABLE(i2c, tcm_i2c_ids);
+
+static struct i2c_driver tcm_i2c_driver = {
+	.driver = {
+		.name = "synaptics-tcm-i2c",
+		.of_match_table = tcm_of_match,
+		.dev_groups = tcm_i2c_groups,
+		.pm = pm_sleep_ptr(&tcm_i2c_pm_ops),
+	},
+	.id_table = tcm_i2c_ids,
+	.probe = tcm_i2c_probe,
+	.remove = tcm_i2c_remove,
+};
+#endif /* CONFIG_I2C */
+
+static int __init tcm_init(void)
+{
+	int ret;
+
+#if IS_ENABLED(CONFIG_I2C)
+	ret = i2c_add_driver(&tcm_i2c_driver);
+	if (ret)
+		return ret;
+#endif
+#if IS_ENABLED(CONFIG_SPI_MASTER)
+	ret = spi_register_driver(&tcm_driver);
+#if IS_ENABLED(CONFIG_I2C)
+	if (ret)
+		i2c_del_driver(&tcm_i2c_driver);
+#endif
+#endif
+	return ret;
+}
+module_init(tcm_init);
+
+static void __exit tcm_exit(void)
+{
+#if IS_ENABLED(CONFIG_SPI_MASTER)
+	spi_unregister_driver(&tcm_driver);
+#endif
+#if IS_ENABLED(CONFIG_I2C)
+	i2c_del_driver(&tcm_i2c_driver);
+#endif
+}
+module_exit(tcm_exit);
 
 MODULE_DESCRIPTION("Synaptics TouchComm touchscreen driver");
 MODULE_LICENSE("GPL");

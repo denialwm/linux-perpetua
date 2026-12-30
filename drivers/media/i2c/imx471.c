@@ -118,6 +118,7 @@
 
 #define to_imx471(_sd) container_of_const(_sd, struct imx471, sd)
 
+/* The order here is the power-up order. */
 static const char * const imx471_supply_name[] = {
 	"vana",
 	"vdig",
@@ -611,16 +612,25 @@ static int imx471_identify_module(struct imx471 *sensor)
 			     IMX471_CHIP_ID, val, alt_id);
 }
 
+static void imx471_disable_supplies(struct imx471 *sensor, unsigned int count)
+{
+	while (count) {
+		regulator_disable(sensor->supplies[--count].consumer);
+		usleep_range(1000, 2000);
+	}
+}
+
 static int imx471_power_off(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx471 *sensor = to_imx471(sd);
 
-	clk_disable_unprepare(sensor->img_clk);
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
+	usleep_range(1000, 2000);
+	clk_disable_unprepare(sensor->img_clk);
+	usleep_range(1000, 2000);
 
-	regulator_bulk_disable(ARRAY_SIZE(imx471_supply_name),
-			       sensor->supplies);
+	imx471_disable_supplies(sensor, ARRAY_SIZE(sensor->supplies));
 
 	return 0;
 }
@@ -629,28 +639,36 @@ static int imx471_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx471 *sensor = to_imx471(sd);
+	unsigned int i;
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(imx471_supply_name),
-				    sensor->supplies);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable regulators: %d\n", ret);
-		return ret;
+	/* Allow each rail to settle before enabling the next one. */
+	for (i = 0; i < ARRAY_SIZE(sensor->supplies); i++) {
+		ret = regulator_enable(sensor->supplies[i].consumer);
+		if (ret) {
+			dev_err(dev, "failed to enable %s: %d\n",
+				sensor->supplies[i].supply, ret);
+			goto disable_supplies;
+		}
+		usleep_range(1000, 2000);
 	}
 
 	ret = clk_prepare_enable(sensor->img_clk);
-	if (ret < 0) {
-		regulator_bulk_disable(ARRAY_SIZE(imx471_supply_name),
-				       sensor->supplies);
+	if (ret) {
 		dev_err(dev, "failed to enable imaging clock: %d\n", ret);
-		return ret;
+		goto disable_supplies;
 	}
 
+	usleep_range(1000, 2000);
 	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
 
 	usleep_range(10000, 15000);
 
 	return 0;
+
+disable_supplies:
+	imx471_disable_supplies(sensor, i);
+	return ret;
 }
 
 static int imx471_enable_stream(struct v4l2_subdev *sd,

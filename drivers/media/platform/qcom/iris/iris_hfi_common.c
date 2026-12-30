@@ -87,7 +87,11 @@ int iris_hfi_core_init(struct iris_core *core)
 	if (ret)
 		return ret;
 
-	return hfi_ops->sys_interframe_powercollapse(core);
+	ret = hfi_ops->sys_interframe_powercollapse(core);
+	if (ret)
+		return ret;
+
+	return hfi_ops->sys_debug_config ? hfi_ops->sys_debug_config(core) : 0;
 }
 
 irqreturn_t iris_hfi_isr(int irq, void *data)
@@ -178,6 +182,12 @@ int iris_hfi_pm_resume(struct iris_core *core)
 	ret = ops->sys_interframe_powercollapse(core);
 	if (ret)
 		goto err_suspend_hw;
+
+	if (ops->sys_debug_config) {
+		ret = ops->sys_debug_config(core);
+		if (ret)
+			goto err_suspend_hw;
+	}
 
 	return 0;
 

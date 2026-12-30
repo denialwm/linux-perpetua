@@ -5,6 +5,7 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/delay.h>
+#include <linux/iopoll.h>
 #include <linux/string_choices.h>
 #include "dpu_encoder_phys.h"
 #include "dpu_hw_interrupts.h"
@@ -39,7 +40,7 @@
 #define DEFAULT_TEARCHECK_SYNC_THRESH_START	4
 #define DEFAULT_TEARCHECK_SYNC_THRESH_CONTINUE	4
 
-static void dpu_encoder_phys_cmd_enable_te(struct dpu_encoder_phys *phys_enc);
+static void dpu_encoder_phys_cmd_disable_autorefresh(struct dpu_encoder_phys *phys_enc);
 
 static bool dpu_encoder_phys_cmd_is_master(struct dpu_encoder_phys *phys_enc)
 {
@@ -84,9 +85,17 @@ static void _dpu_encoder_phys_cmd_update_intf_cfg(
 		phys_enc->hw_intf->ops.program_intf_cmd_cfg(phys_enc->hw_intf, &cmd_mode_cfg);
 }
 
+static bool dpu_encoder_phys_cmd_refresh_active(struct dpu_encoder_phys *phys_enc)
+{
+	struct dpu_hw_intf *intf = phys_enc->hw_intf;
+
+	return phys_enc->autorefresh && intf->ops.get_autorefresh(intf, NULL);
+}
+
 static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
+	struct dpu_hw_intf *intf = phys_enc->hw_intf;
 	unsigned long lock_flags;
 	int new_cnt;
 	u32 event = DPU_ENCODER_FRAME_EVENT_DONE;
@@ -94,11 +103,29 @@ static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg)
 	if (!phys_enc->hw_pp)
 		return;
 
+	/* An automatic repeat can finish before the next flush is latched. */
+	if (phys_enc->autorefresh) {
+		struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
+		bool done;
+
+		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+		done = atomic_read(&phys_enc->pending_kickoff_cnt) &&
+		       (!dpu_encoder_phys_cmd_refresh_active(phys_enc) ||
+			!ctl->ops.get_flush_register(ctl));
+		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+		if (!done)
+			return;
+	}
+
 	DPU_ATRACE_BEGIN("pp_done_irq");
 	/* notify all synchronous clients first, then asynchronous clients */
 	dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc, event);
 
 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+	/* Arm only after the first complete transfer, before waking waiters. */
+	if (phys_enc->autorefresh && atomic_read(&phys_enc->pending_kickoff_cnt) &&
+	    !dpu_encoder_phys_cmd_refresh_active(phys_enc))
+		intf->ops.setup_autorefresh(intf, 1, true);
 	new_cnt = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 
@@ -555,6 +582,9 @@ static void dpu_encoder_phys_cmd_disable(struct dpu_encoder_phys *phys_enc)
 			      phys_enc->hw_intf->idx - INTF_0,
 			      phys_enc->enable_state);
 
+		if (phys_enc->autorefresh)
+			dpu_encoder_phys_cmd_disable_autorefresh(phys_enc);
+
 		if (phys_enc->hw_intf->ops.disable_tearcheck)
 			phys_enc->hw_intf->ops.disable_tearcheck(phys_enc->hw_intf);
 	} else {
@@ -609,14 +639,25 @@ static void dpu_encoder_phys_cmd_prepare_for_kickoff(
 			  phys_enc->hw_pp->idx - PINGPONG_0);
 	}
 
-	dpu_encoder_phys_cmd_enable_te(phys_enc);
+	if (!ret && dpu_encoder_phys_cmd_refresh_active(phys_enc)) {
+		struct dpu_hw_intf *intf = phys_enc->hw_intf;
+
+		/* Leave repeats running, but flush between transfers. */
+		ret = intf->ops.wait_for_refresh(intf, phys_enc->cached_mode.vdisplay);
+		if (ret) {
+			DRM_ERROR_RATELIMITED("intf%d refresh timeout\n", intf->idx - INTF_0);
+			dpu_encoder_phys_cmd_disable_autorefresh(phys_enc);
+		}
+	} else {
+		dpu_encoder_phys_cmd_disable_autorefresh(phys_enc);
+	}
 
 	DPU_DEBUG_CMDENC(cmd_enc, "pp:%d pending_cnt %d\n",
 			phys_enc->hw_pp->idx - PINGPONG_0,
 			atomic_read(&phys_enc->pending_kickoff_cnt));
 }
 
-static void dpu_encoder_phys_cmd_enable_te(struct dpu_encoder_phys *phys_enc)
+static void dpu_encoder_phys_cmd_disable_autorefresh(struct dpu_encoder_phys *phys_enc)
 {
 	if (!phys_enc)
 		return;
@@ -690,6 +731,20 @@ static int dpu_encoder_phys_cmd_wait_for_commit_done(
 	if (!dpu_encoder_phys_cmd_is_master(phys_enc))
 		return 0;
 
+	/* Do not release the previous framebuffer until the flip has latched. */
+	if (dpu_encoder_phys_cmd_refresh_active(phys_enc)) {
+		struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
+		u32 flush;
+		int ret;
+
+		ret = read_poll_timeout(ctl->ops.get_flush_register, flush, !flush, 100,
+					KICKOFF_TIMEOUT_MS * USEC_PER_MSEC, false, ctl);
+		if (ret)
+			DRM_ERROR_RATELIMITED("ctl%d flush still pending: %#x\n",
+					      ctl->idx - CTL_0, flush);
+		return ret;
+	}
+
 	if (phys_enc->irq[INTR_IDX_CTL_START] &&
 	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl))
 		return _dpu_encoder_phys_cmd_wait_for_ctl_start(phys_enc);
@@ -710,6 +765,12 @@ static void dpu_encoder_phys_cmd_handle_post_kickoff(
 static void dpu_encoder_phys_cmd_trigger_start(
 		struct dpu_encoder_phys *phys_enc)
 {
+	/* TE starts the transfer. A second start here can underrun the FIFO. */
+	if (dpu_encoder_phys_cmd_refresh_active(phys_enc)) {
+		atomic_add_unless(&phys_enc->pending_ctlstart_cnt, -1, 0);
+		return;
+	}
+
 	dpu_encoder_helper_trigger_start(phys_enc);
 }
 

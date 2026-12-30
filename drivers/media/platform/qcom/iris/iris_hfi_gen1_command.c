@@ -79,6 +79,33 @@ static int iris_hfi_gen1_sys_interframe_powercollapse(struct iris_core *core)
 	return ret;
 }
 
+static int iris_hfi_gen1_sys_debug_config(struct iris_core *core)
+{
+	struct hfi_sys_set_property_pkt *pkt;
+	struct hfi_debug_config *hfi;
+	u32 packet_size;
+	int ret;
+
+	packet_size = struct_size(pkt, data, 1) + sizeof(*hfi);
+	pkt = kzalloc(packet_size, GFP_KERNEL);
+	if (!pkt)
+		return -ENOMEM;
+
+	hfi = (struct hfi_debug_config *)&pkt->data[1];
+
+	pkt->hdr.size = packet_size;
+	pkt->hdr.pkt_type = HFI_CMD_SYS_SET_PROPERTY;
+	pkt->num_properties = 1;
+	pkt->data[0] = HFI_PROPERTY_SYS_DEBUG_CONFIG;
+	hfi->config = HFI_DEBUG_MSG_ERROR | HFI_DEBUG_MSG_FATAL;
+	hfi->mode = HFI_DEBUG_MODE_QUEUE;
+
+	ret = iris_hfi_queue_cmd_write_locked(core, pkt, pkt->hdr.size);
+	kfree(pkt);
+
+	return ret;
+}
+
 static int iris_hfi_gen1_sys_pc_prep(struct iris_core *core)
 {
 	struct hfi_sys_pc_prep_pkt pkt;
@@ -271,10 +298,42 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
 	return iris_hfi_queue_cmd_write(inst->core, &packet, packet.shdr.hdr.size);
 }
 
+/*
+ * The firmware takes timestamps in microseconds, and its rate control
+ * budgets each frame from the time since the previous one. vb2 timestamps
+ * are in nanoseconds, and some clients don't put times in them at all
+ * (GStreamer's V4L2 encoders send the frame number in seconds), so passed
+ * on as they are, frames look seconds apart and rate control stops
+ * limiting the bitrate. In constant frame rate mode, send
+ * timestamps spaced by the configured frame rate; otherwise send the
+ * client's timestamp in microseconds. The client's own timestamp is put
+ * back on the output buffer (iris_hfi_gen1_enc_client_ts()).
+ */
+static u64 iris_hfi_gen1_enc_fw_ts(struct iris_inst *inst, u64 timestamp)
+{
+	u32 slot = inst->enc_ts_count++ % ARRAY_SIZE(inst->enc_ts);
+	u64 fw_ts;
+
+	if (inst->hfi_rc_type == HFI_RATE_CONTROL_VBR_CFR ||
+	    inst->hfi_rc_type == HFI_RATE_CONTROL_CBR_CFR) {
+		fw_ts = inst->enc_ts_next;
+		inst->enc_ts_next += DIV_ROUND_CLOSEST(USEC_PER_SEC,
+						       max_t(u32, inst->frame_rate, 1));
+	} else {
+		fw_ts = div_u64(timestamp, NSEC_PER_USEC);
+	}
+
+	inst->enc_ts[slot].fw = fw_ts;
+	inst->enc_ts[slot].client = timestamp;
+
+	return fw_ts;
+}
+
 static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_buffer *buf)
 {
 	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt;
 	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt;
+	u64 fw_ts;
 
 	if (inst->domain == DECODER) {
 		com_ip_pkt.shdr.hdr.size = sizeof(struct hfi_session_empty_buffer_compressed_pkt);
@@ -297,8 +356,9 @@ static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_
 			sizeof(struct hfi_session_empty_buffer_uncompressed_pkt);
 		uncom_ip_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_EMPTY_BUFFER;
 		uncom_ip_pkt.shdr.session_id = inst->session_id;
-		uncom_ip_pkt.time_stamp_hi = upper_32_bits(buf->timestamp);
-		uncom_ip_pkt.time_stamp_lo = lower_32_bits(buf->timestamp);
+		fw_ts = iris_hfi_gen1_enc_fw_ts(inst, buf->timestamp);
+		uncom_ip_pkt.time_stamp_hi = upper_32_bits(fw_ts);
+		uncom_ip_pkt.time_stamp_lo = lower_32_bits(fw_ts);
 		uncom_ip_pkt.view_id = 0;
 		uncom_ip_pkt.flags = buf->flags;
 		uncom_ip_pkt.mark_target = 0;
@@ -492,6 +552,7 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	packet->data[0] = ptype;
 
 	switch (ptype) {
+	case HFI_PROPERTY_CONFIG_VENC_BLUR_FRAME_SIZE:
 	case HFI_PROPERTY_PARAM_FRAME_SIZE: {
 		struct hfi_framesize *in = pdata, *fsize = prop_data;
 
@@ -520,19 +581,7 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	case HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO: {
 		struct hfi_uncompressed_plane_actual_constraints_info *info = prop_data;
 
-		info->buffer_type = HFI_BUFFER_OUTPUT2;
-		info->num_planes = 2;
-		info->plane_format[0].stride_multiples = 128;
-		info->plane_format[0].max_stride = 8192;
-		info->plane_format[0].min_plane_buffer_height_multiple = 32;
-		info->plane_format[0].buffer_alignment = 256;
-		if (info->num_planes > 1) {
-			info->plane_format[1].stride_multiples = 128;
-			info->plane_format[1].max_stride = 8192;
-			info->plane_format[1].min_plane_buffer_height_multiple = 16;
-			info->plane_format[1].buffer_alignment = 256;
-		}
-
+		memcpy(info, pdata, sizeof(*info));
 		packet->shdr.hdr.size += sizeof(*info);
 		break;
 	}
@@ -632,11 +681,8 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	}
 	case HFI_PROPERTY_PARAM_VENC_H264_ENTROPY_CONTROL: {
 		struct hfi_h264_entropy_control *entropy = prop_data;
-		u32 *in = pdata;
 
-		entropy->entropy_mode = *in;
-		if (entropy->entropy_mode == HFI_H264_ENTROPY_CABAC)
-			entropy->cabac_model = HFI_H264_CABAC_MODEL_0;
+		memcpy(entropy, pdata, sizeof(*entropy));
 		packet->shdr.hdr.size += sizeof(*entropy);
 		break;
 	}
@@ -786,11 +832,58 @@ static int iris_hfi_gen1_session_set_property(struct iris_inst *inst, u32 packet
 	return hfi_gen1_set_property(inst, packet_type, payload, payload_size);
 }
 
+/*
+ * The encoder is given the visible picture size for both ports, as the
+ * venus driver does; the padded input buffer layout is described by
+ * HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_INFO. Given the padded
+ * size instead, the HEVC encoder codes the padding (1920x1088 with no
+ * conformance window). The output size must not exceed the input size:
+ * the firmware can't upscale and raises a system error.
+ */
+static int iris_hfi_gen1_set_enc_resolution(struct iris_inst *inst)
+{
+	u32 ptype = HFI_PROPERTY_PARAM_FRAME_SIZE;
+	struct hfi_framesize fs;
+	u32 width, height;
+	int ret;
+
+	width = min(inst->crop.width, inst->enc_raw_width);
+	height = min(inst->crop.height, inst->enc_raw_height);
+
+	fs.buffer_type = HFI_BUFFER_INPUT;
+	fs.width = width;
+	fs.height = height;
+	ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+	if (ret)
+		return ret;
+
+	/*
+	 * A blur size equal to the input size turns blurring off, including
+	 * the firmware's own adaptive blur: that one switches on when the
+	 * bitrate is low for the frame size (1 Mbit/s at 1080p) and then
+	 * raises a system error (0xdeadbead). The downstream driver turns it
+	 * off the same way whenever it can't use it.
+	 */
+	ret = hfi_gen1_set_property(inst, HFI_PROPERTY_CONFIG_VENC_BLUR_FRAME_SIZE,
+				    &fs, sizeof(fs));
+	if (ret)
+		return ret;
+
+	fs.buffer_type = HFI_BUFFER_OUTPUT;
+	fs.width = min(inst->enc_scale_width, width);
+	fs.height = min(inst->enc_scale_height, height);
+
+	return hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+}
+
 static int iris_hfi_gen1_set_resolution(struct iris_inst *inst, u32 plane)
 {
 	u32 ptype = HFI_PROPERTY_PARAM_FRAME_SIZE;
 	struct hfi_framesize fs;
 	int ret;
+
+	if (inst->domain == ENCODER)
+		return iris_hfi_gen1_set_enc_resolution(inst);
 
 	if (!iris_drc_pending(inst) && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
 		fs.buffer_type = HFI_BUFFER_INPUT;
@@ -822,6 +915,21 @@ static int iris_hfi_gen1_decide_core(struct iris_inst *inst, u32 plane)
 	return hfi_gen1_set_property(inst, ptype, &cu, sizeof(cu));
 }
 
+static u32 iris_hfi_gen1_color_format(u32 pixelformat)
+{
+	switch (pixelformat) {
+	case V4L2_PIX_FMT_NV12:
+		return HFI_COLOR_FORMAT_NV12;
+	case V4L2_PIX_FMT_P010:
+		return HFI_COLOR_FORMAT_P010;
+	case V4L2_PIX_FMT_QC10C:
+		return HFI_COLOR_FORMAT_YUV420_TP10_UBWC;
+	case V4L2_PIX_FMT_QC08C:
+	default:
+		return HFI_COLOR_FORMAT_NV12_UBWC;
+	}
+}
+
 static int iris_hfi_gen1_set_raw_format(struct iris_inst *inst, u32 plane)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SELECT;
@@ -832,22 +940,22 @@ static int iris_hfi_gen1_set_raw_format(struct iris_inst *inst, u32 plane)
 	if (inst->domain == DECODER) {
 		pixelformat = inst->fmt_dst->fmt.pix_mp.pixelformat;
 		if (iris_split_mode_enabled(inst)) {
+			/* References are always UBWC, 10-bit ones TP10 */
 			fmt.buffer_type = HFI_BUFFER_OUTPUT;
-			fmt.format = HFI_COLOR_FORMAT_NV12_UBWC;
+			fmt.format = iris_fmt_is_10bit(pixelformat) ?
+				HFI_COLOR_FORMAT_YUV420_TP10_UBWC : HFI_COLOR_FORMAT_NV12_UBWC;
 
 			ret = hfi_gen1_set_property(inst, ptype, &fmt, sizeof(fmt));
 			if (ret)
 				return ret;
 
 			fmt.buffer_type = HFI_BUFFER_OUTPUT2;
-			fmt.format = pixelformat == V4L2_PIX_FMT_NV12 ?
-				HFI_COLOR_FORMAT_NV12 : HFI_COLOR_FORMAT_NV12_UBWC;
+			fmt.format = iris_hfi_gen1_color_format(pixelformat);
 
 			ret = hfi_gen1_set_property(inst, ptype, &fmt, sizeof(fmt));
 		} else {
 			fmt.buffer_type = HFI_BUFFER_OUTPUT;
-			fmt.format = pixelformat == V4L2_PIX_FMT_NV12 ?
-				HFI_COLOR_FORMAT_NV12 : HFI_COLOR_FORMAT_NV12_UBWC;
+			fmt.format = iris_hfi_gen1_color_format(pixelformat);
 
 			ret = hfi_gen1_set_property(inst, ptype, &fmt, sizeof(fmt));
 		}
@@ -866,18 +974,21 @@ static int iris_hfi_gen1_set_format_constraints(struct iris_inst *inst, u32 plan
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
 	struct hfi_uncompressed_plane_actual_constraints_info pconstraint;
+	u32 pixelformat = inst->fmt_dst->fmt.pix_mp.pixelformat;
+	/* P010 lines are 2 bytes a sample, padded to 256 like its bytesperline */
+	u32 stride = pixelformat == V4L2_PIX_FMT_P010 ? 256 : 128;
 
-	if (inst->fmt_dst->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC08C)
+	if (pixelformat == V4L2_PIX_FMT_QC08C || pixelformat == V4L2_PIX_FMT_QC10C)
 		return 0;
 
 	pconstraint.buffer_type = HFI_BUFFER_OUTPUT2;
 	pconstraint.num_planes = 2;
-	pconstraint.plane_format[0].stride_multiples = 128;
+	pconstraint.plane_format[0].stride_multiples = stride;
 	pconstraint.plane_format[0].max_stride = 8192;
 	pconstraint.plane_format[0].min_plane_buffer_height_multiple = 32;
 	pconstraint.plane_format[0].buffer_alignment = 256;
 
-	pconstraint.plane_format[1].stride_multiples = 128;
+	pconstraint.plane_format[1].stride_multiples = stride;
 	pconstraint.plane_format[1].max_stride = 8192;
 	pconstraint.plane_format[1].min_plane_buffer_height_multiple = 16;
 	pconstraint.plane_format[1].buffer_alignment = 256;
@@ -1180,6 +1291,7 @@ static const struct iris_hfi_sys_ops iris_hfi_gen1_sys_ops = {
 	.sys_init = iris_hfi_gen1_sys_init,
 	.sys_image_version = iris_hfi_gen1_sys_image_version,
 	.sys_interframe_powercollapse = iris_hfi_gen1_sys_interframe_powercollapse,
+	.sys_debug_config = iris_hfi_gen1_sys_debug_config,
 	.sys_pc_prep = iris_hfi_gen1_sys_pc_prep,
 
 	.sys_hfi_response_handler = iris_hfi_gen1_response_handler,

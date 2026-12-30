@@ -40,7 +40,7 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8250_enc[] = {
 		.step_or_mask = 1,
 		.value = STAGE_2,
 		.hfi_id = HFI_PROPERTY_PARAM_WORK_MODE,
-		.set = iris_set_stage,
+		.set = iris_set_stage_enc_gen1,
 	},
 	{
 		.cap_id = PROFILE_H264,

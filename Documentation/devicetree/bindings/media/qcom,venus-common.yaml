@@ -109,6 +109,7 @@ properties:
       compatible:
         enum:
           - qcom,sm7250-venus-cp-nonpixel
+          - qcom,sm8350-iris-cp-nonpixel
           - qcom,sm8450-iris-cp-nonpixel
       iommus:
         maxItems: 1

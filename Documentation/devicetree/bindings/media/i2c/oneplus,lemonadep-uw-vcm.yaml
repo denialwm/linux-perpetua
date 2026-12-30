@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/oneplus,lemonadep-uw-vcm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OnePlus 9 Pro ultrawide camera focus assembly
+
+maintainers:
+  - Linux Media <linux-media@vger.kernel.org>
+
+description: |
+  The Sunny IMX766 module has a single 10-bit focus actuator. Its
+  identification EEPROM distinguishes two electrically interchangeable
+  module revisions with different actuators and bus addresses. Only the
+  address selected by the pair of identification bytes is populated.
+
+properties:
+  compatible:
+    const: oneplus,lemonadep-uw-vcm
+
+  reg:
+    items:
+      - description: Module identification EEPROM at 0x51
+      - description: LC898229 address (0x72)
+      - description: AK7375C address (0x74)
+
+  reg-names:
+    items:
+      - const: module
+      - const: lc898229
+      - const: ak7375c
+
+  vdd-supply:
+    description: Switched actuator supply (CAM_VAF1).
+
+  vio-supply:
+    description: 1.8 V module I/O supply.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - vdd-supply
+  - vio-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-lens@51 {
+            compatible = "oneplus,lemonadep-uw-vcm";
+            reg = <0x51>, <0x72>, <0x74>;
+            reg-names = "module", "lc898229", "ak7375c";
+            vdd-supply = <&cam_vaf_uw>;
+            vio-supply = <&vreg_l5i>;
+        };
+    };

@@ -1,0 +1,3 @@
+# dtschema 2026.12 rejects the common handoff child in its closed
+# chosen.yaml. The kernel binding is arm/fdt-handoff.yaml.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
