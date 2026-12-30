@@ -457,6 +457,24 @@
 				regulator-max-microvolt = <1950000>;
 			};
 
+			ldo9s: ldo9s {
+				regulator-name = "vdd_gnss_core";
+				regulator-min-microvolt = <725000>;
+				regulator-max-microvolt = <1300000>;
+			};
+
+			ldo10s: ldo10s {
+				regulator-name = "vdd_gnss_rf";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo11s: ldo11s {
+				regulator-name = "vdd_gnss_aux";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
 			/*
 			 * L12S_CAMIO: the 1.8 V I/O supply of every camera
 			 * sensor, EEPROM, actuator and the laser AF. Stock
@@ -1486,5 +1504,39 @@
 		samsung,pin-function = <GS101_PIN_FUNC_2>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+/*
+ * GNSS: Broadcom BCM47765 on USI5 SPI, with its supplies from the
+ * sub-PMIC, host-request interrupt and enable/standby lines.
+ */
+&usi5 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi_5 {
+	cs-gpios = <&gpp10 3 GPIO_ACTIVE_LOW>;
+	num-cs = <1>;
+	status = "okay";
+
+	gnss@0 {
+		compatible = "brcm,bcm47765";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		spi-cpol;
+		spi-cpha;
+		interrupts-extended = <&gpa6 4 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&gnss_host_req>, <&gnss_mcu_req>,
+			    <&gnss_mcu_resp>, <&gnss_nstandby>;
+		pinctrl-names = "default";
+		enable-gpios = <&gph2 3 GPIO_ACTIVE_HIGH>;
+		host-req-gpios = <&gpa6 4 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpp4 3 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gph2 2 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&ldo9s>;
+		vdd-rf-supply = <&ldo10s>;
+		vdd-aux-supply = <&ldo11s>;
 	};
 };
