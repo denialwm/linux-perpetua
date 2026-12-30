@@ -59,6 +59,7 @@
 			stock-compatible = "google,barbet-sm7250";
 			stock-model = "Google Inc. MSM sm7250 v2 Barbet MP";
 			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
 
 			/*
 			 * The bootloader passes the phone's own addresses as
