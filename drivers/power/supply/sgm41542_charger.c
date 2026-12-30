@@ -1854,8 +1854,24 @@ static void sgm4154x_update_alarm(struct sgm4154x_device *sgm)
 }
 
 /*
- * The wakeup source is held while the adapter is detected, and from the
- * heartbeat alarm to the update. Charging itself does not hold it.
+ * Not into sleep while the adapter is detected, nor after a failed reading that
+ * does not count yet: in sleep the next would be a minute away. That ends after
+ * SGM4154X_MAX_FAILURES of them.
+ */
+static bool sgm4154x_must_stay_awake(struct sgm4154x_device *sgm)
+{
+	if (sgm->detecting)
+		return true;
+
+	return sgm->seen.online && sgm4154x_battery_known(sgm) &&
+	       (sgm->failures ||
+		(sgm->heat_failures &&
+		 sgm->heat_failures < SGM4154X_MAX_FAILURES));
+}
+
+/*
+ * The wakeup source is held for these, and from the heartbeat alarm to the
+ * update. Charging itself does not hold it.
  */
 static void sgm4154x_update_wakeup(struct sgm4154x_device *sgm,
 				   bool was_online)
@@ -1864,7 +1880,7 @@ static void sgm4154x_update_wakeup(struct sgm4154x_device *sgm,
 	if (sgm->seen.online && !was_online)
 		pm_wakeup_hard_event(sgm->dev);
 
-	if (sgm->detecting)
+	if (sgm4154x_must_stay_awake(sgm))
 		pm_stay_awake(sgm->dev);
 	else
 		pm_relax(sgm->dev);
@@ -1914,7 +1930,8 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 
 	if (sgm->detecting)
 		delay_ms = SGM4154X_DETECT_POLL_MS;
-	else if (ret || (state.online && sgm->failures))
+	else if (ret || sgm4154x_must_stay_awake(sgm) ||
+		 (state.online && sgm->failures))
 		delay_ms = SGM4154X_POLL_RETRY_MS;
 	else if (state.online && sgm->mmi.pres_chrg_step != STEP_FULL)
 		delay_ms = SGM4154X_POLL_ONLINE_MS;
@@ -2017,8 +2034,8 @@ static int sgm4154x_check_asleep(struct sgm4154x_device *sgm)
 
 	ret = sgm4154x_get_state(sgm, &state);
 	if (!ret && state.online) {
-		if (sgm->detecting) {
-			dev_dbg(sgm->dev, "detecting the adapter, not going to sleep\n");
+		if (sgm4154x_must_stay_awake(sgm)) {
+			dev_dbg(sgm->dev, "not done with the adapter or a reading, not going to sleep\n");
 			return -EBUSY;
 		}
 		if (!alarmtimer_get_rtcdev()) {
