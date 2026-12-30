@@ -718,6 +718,23 @@
 		motorola,max-fv-mv = <4450>;
 		motorola,max-fcc-ma = <4000>;
 		motorola,chrg-iterm-ma = <243>;
+
+		/*
+		 * Stock's temperatures with the screen on, the lower ones
+		 * (thermal-engine-hawao.conf: CHG-EXT-THERM_LCD_ON, by its
+		 * BACK_TEMP), and currents from its mmi,thermal-mitigation.
+		 * Which of those goes with which temperature is not certain
+		 * there: here less when hotter, and none from 50 degrees C on.
+		 */
+		io-channels = <&pm6125_adc ADC5_AMUX_THM2_100K_PU>,
+			      <&pm6125_adc ADC5_AMUX_THM1_100K_PU>;
+		io-channel-names = "quiet-therm", "pa-therm";
+		motorola,mmi-heat-limits = <39000 38000 2000>,
+					   <40000 39000 1500>,
+					   <41000 40000 900>,
+					   <42000 41000 600>,
+					   <50000 48000 0>;
+		motorola,mmi-heat-weights = <45 20 35>;
 	};
 };
 
@@ -1080,7 +1097,43 @@
 	};
 };
 
+/* The board's temperatures, as stock */
+&pm6125_adc {
+	pinctrl-0 = <&chg_therm_default>;
+	pinctrl-names = "default";
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pa_therm0";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "quiet_therm";
+	};
+
+	channel@55 {
+		reg = <ADC5_GPIO4_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "chg_therm";
+	};
+};
+
 &pm6125_gpios {
+	chg_therm_default: chg-therm-default-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-high-impedance;
+	};
+
 	vol_up_n: vol-up-n-state {
 		pins = "gpio5";
 		function = "normal";
