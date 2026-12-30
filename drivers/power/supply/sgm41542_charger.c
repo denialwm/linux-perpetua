@@ -14,6 +14,7 @@
 #include <linux/extcon-provider.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
@@ -182,6 +183,17 @@
 #define TAPER_DROP_MA			100
 #define MMI_TEMP_ZONE_CELLS		4
 
+/*
+ * Motorola has its thermal daemon lower the charge current by how hot the
+ * phone is, a weighted average of two board sensors and the battery. Without
+ * those sensors not more than NO_HEAT_FCC_MA. A disconnected one reads as
+ * -40 degC, a shorted one as very hot, which stops charging by itself.
+ */
+#define MAX_NUM_HEAT_LIMIT		10
+#define MMI_HEAT_LIMIT_CELLS		3
+#define NO_HEAT_FCC_MA			1000
+#define MIN_HEAT_MC			(-30 * 1000)
+
 #define MAX_NUM_TEMP_ZONE		10
 enum mmi_temp_zones {
 	ZONE_FIRST = 0,
@@ -199,6 +211,20 @@ struct mmi_temp_zone {
 	int fcc_norm_ma;
 };
 
+struct mmi_heat_limit {
+	int trip_mc;
+	int clear_mc;
+	int fcc_ma;
+};
+
+enum mmi_heat_sensor {
+	HEAT_QUIET,
+	HEAT_PA,
+	HEAT_NUM_CHANNELS,
+	HEAT_BATTERY = HEAT_NUM_CHANNELS,
+	HEAT_NUM_SENSORS,
+};
+
 enum mmi_chrg_step {
 	STEP_MAX,
 	STEP_NORM,
@@ -213,6 +239,10 @@ enum mmi_chrg_step {
  * @temp_zones: up to which temperature, up to which voltage (0: the maximum)
  *	with which current, and with which current above that voltage
  * @num_temp_zones: number of those
+ * @heat_limits: from which heat on, and until it fell to what, with at most
+ *	which current; 0 turns charging off
+ * @num_heat_limits: number of those, 0 if the phone's heat does not matter
+ * @heat_weights: percentage of each sensor in the heat
  * @max_fv_mv: maximum charge voltage
  * @max_fcc_ma: maximum charge current
  * @chrg_iterm: the battery is full when the current tapered to this
@@ -220,6 +250,8 @@ enum mmi_chrg_step {
  * @batt_ma: battery current, negative while charging
  * @batt_soc: battery charge in percent
  * @batt_temp: battery temperature in degrees C
+ * @heat_mc: how hot the phone is, in millidegrees C
+ * @heat_level: number of @heat_limits reached
  * @pres_temp_zone: index of the temperature zone, or an enum mmi_temp_zones
  * @temp_zone: that temperature zone
  * @pres_chrg_step: enum mmi_chrg_step
@@ -234,6 +266,9 @@ enum mmi_chrg_step {
 struct mmi_charger {
 	struct mmi_temp_zone temp_zones[MAX_NUM_TEMP_ZONE];
 	int num_temp_zones;
+	struct mmi_heat_limit heat_limits[MAX_NUM_HEAT_LIMIT];
+	int num_heat_limits;
+	u32 heat_weights[HEAT_NUM_SENSORS];
 	int max_fv_mv;
 	int max_fcc_ma;
 	int chrg_iterm;
@@ -242,7 +277,9 @@ struct mmi_charger {
 	int batt_ma;
 	int batt_soc;
 	int batt_temp;
+	int heat_mc;
 
+	int heat_level;
 	int pres_temp_zone;
 	struct mmi_temp_zone *temp_zone;
 	enum mmi_chrg_step pres_chrg_step;
@@ -307,6 +344,8 @@ struct sgm4154x_device {
 	bool suspended;			/* asleep: charging stays as it is */
 	bool off_verified;		/* found off after turning it off */
 	unsigned int failures;		/* updates without a temperature */
+	struct iio_channel *heat_channels[HEAT_NUM_CHANNELS];
+	unsigned int heat_failures;	/* updates without the phone's heat */
 	bool detect_boot;		/* connected before: detect again */
 	bool detect_rerun;		/* the second adapter detection */
 	bool detect_done;		/* it ended, or took too long */
@@ -1499,6 +1538,131 @@ static bool sgm4154x_update_battery(struct sgm4154x_device *sgm)
 	return true;
 }
 
+static const char * const sgm4154x_heat_channel[HEAT_NUM_CHANNELS] = {
+	[HEAT_QUIET]	= "quiet-therm",
+	[HEAT_PA]	= "pa-therm",
+};
+
+static void sgm4154x_put_heat_channel(struct sgm4154x_device *sgm, int i)
+{
+	if (sgm->heat_channels[i])
+		iio_channel_release(sgm->heat_channels[i]);
+	sgm->heat_channels[i] = NULL;
+}
+
+/*
+ * The ADC may be probed long after the charger, which USB waits for, or go
+ * away: get its channels when they are needed, and again after an error.
+ */
+static int sgm4154x_read_heat_channel(struct sgm4154x_device *sgm, int i,
+				      int *temp_mc)
+{
+	struct iio_channel *chan = sgm->heat_channels[i];
+	int ret;
+
+	if (!chan) {
+		chan = iio_channel_get(sgm->dev, sgm4154x_heat_channel[i]);
+		if (IS_ERR(chan))
+			return PTR_ERR(chan);
+		sgm->heat_channels[i] = chan;
+	}
+
+	ret = iio_read_channel_processed(chan, temp_mc);
+	if (ret < 0) {
+		sgm4154x_put_heat_channel(sgm, i);
+		return ret;
+	}
+
+	return *temp_mc < MIN_HEAT_MC ? -ERANGE : 0;
+}
+
+static int sgm4154x_read_heat(struct sgm4154x_device *sgm)
+{
+	struct mmi_charger *mmi = &sgm->mmi;
+	int i, ret, sum;
+
+	sum = mmi->batt_temp * 1000 * (int)mmi->heat_weights[HEAT_BATTERY];
+	for (i = 0; i < HEAT_NUM_CHANNELS; i++) {
+		int temp_mc = INT_MIN;
+
+		ret = sgm4154x_read_heat_channel(sgm, i, &temp_mc);
+		if (ret)
+			return ret;
+		sum += temp_mc * (int)mmi->heat_weights[i];
+	}
+	mmi->heat_mc = sum / 100;
+
+	return 0;
+}
+
+static void mmi_update_heat_level(struct mmi_charger *mmi)
+{
+	const struct mmi_heat_limit *limits = mmi->heat_limits;
+
+	while (mmi->heat_level < mmi->num_heat_limits &&
+	       mmi->heat_mc >= limits[mmi->heat_level].trip_mc)
+		mmi->heat_level++;
+	while (mmi->heat_level > 0 &&
+	       mmi->heat_mc <= limits[mmi->heat_level - 1].clear_mc)
+		mmi->heat_level--;
+}
+
+/*
+ * The most the phone's heat allows. Without a reading the last level stays,
+ * and after some of them in a row it is NO_HEAT_FCC_MA at most.
+ */
+static int sgm4154x_heat_fcc_ma(struct sgm4154x_device *sgm)
+{
+	struct mmi_charger *mmi = &sgm->mmi;
+	int fcc_ma = mmi->max_fcc_ma;
+
+	if (mmi->heat_level)
+		fcc_ma = min(fcc_ma, mmi->heat_limits[mmi->heat_level - 1].fcc_ma);
+	if (sgm->heat_failures >= SGM4154X_MAX_FAILURES)
+		fcc_ma = min(fcc_ma, NO_HEAT_FCC_MA);
+
+	return fcc_ma;
+}
+
+/* Lower the charge current by how hot the phone is, or turn charging off */
+static void sgm4154x_limit_heat(struct sgm4154x_device *sgm)
+{
+	struct mmi_charger *mmi = &sgm->mmi;
+	int old_level = mmi->heat_level;
+	int fcc_ma, ret;
+
+	if (!mmi->num_heat_limits)
+		return;
+
+	ret = sgm4154x_read_heat(sgm);
+	if (!ret) {
+		if (sgm->heat_failures >= SGM4154X_MAX_FAILURES)
+			dev_info_ratelimited(sgm->dev, "phone at %d mdegC\n",
+					     mmi->heat_mc);
+		sgm->heat_failures = 0;
+		mmi_update_heat_level(mmi);
+	} else if (sgm->heat_failures < SGM4154X_MAX_FAILURES) {
+		if (++sgm->heat_failures == SGM4154X_MAX_FAILURES)
+			dev_warn_ratelimited(sgm->dev,
+					     "no phone temperature (%d): charging with %d mA at most\n",
+					     ret, sgm4154x_heat_fcc_ma(sgm));
+	}
+
+	fcc_ma = sgm4154x_heat_fcc_ma(sgm);
+	if (mmi->heat_level != old_level)
+		dev_info_ratelimited(sgm->dev,
+				     "phone at %d mdegC: charging with %d mA at most\n",
+				     mmi->heat_mc, fcc_ma);
+
+	if (fcc_ma > 0) {
+		mmi->target_fcc = min(mmi->target_fcc, fcc_ma);
+	} else {
+		mmi->target_fcc = -EINVAL;
+		/* No current because of this is no full battery */
+		mmi->chrg_taper_cnt = 0;
+	}
+}
+
 /*
  * As Motorola's mmi_charger_heartbeat_work(). Returns true if there is
  * something new for userspace.
@@ -1520,6 +1684,8 @@ static bool sgm4154x_update_policy(struct sgm4154x_device *sgm)
 	if (mmi->batt_temp < MIN_TEMP_C ||
 	    mmi->batt_temp >= mmi->temp_zones[mmi->num_temp_zones - 1].temp_c)
 		mmi->target_fcc = -EINVAL;
+
+	sgm4154x_limit_heat(sgm);
 
 	if (mmi->pres_chrg_step == old_step && mmi->pres_temp_zone == old_zone)
 		return false;
@@ -1893,6 +2059,70 @@ static void sgm4154x_put_battery(void *data)
 	fwnode_handle_put(data);
 }
 
+static void sgm4154x_put_heat_channels(void *data)
+{
+	int i;
+
+	for (i = 0; i < HEAT_NUM_CHANNELS; i++)
+		sgm4154x_put_heat_channel(data, i);
+}
+
+/* Each limit hotter than the one before, and with less current */
+static bool mmi_heat_limits_valid(const struct mmi_charger *mmi)
+{
+	const struct mmi_heat_limit *limit = mmi->heat_limits;
+	int i;
+
+	for (i = 0; i < mmi->num_heat_limits; i++, limit++) {
+		if (limit->clear_mc >= limit->trip_mc || limit->fcc_ma < 0)
+			return false;
+		if (i && (limit->trip_mc <= limit[-1].trip_mc ||
+			  limit->clear_mc <= limit[-1].clear_mc ||
+			  limit->fcc_ma >= limit[-1].fcc_ma))
+			return false;
+	}
+
+	return mmi->heat_weights[HEAT_QUIET] <= 100 &&
+	       mmi->heat_weights[HEAT_PA] <= 100 &&
+	       mmi->heat_weights[HEAT_BATTERY] <= 100 &&
+	       mmi->heat_weights[HEAT_QUIET] + mmi->heat_weights[HEAT_PA] +
+	       mmi->heat_weights[HEAT_BATTERY] == 100;
+}
+
+static int mmi_get_heat_limits(struct sgm4154x_device *sgm)
+{
+	struct mmi_charger *mmi = &sgm->mmi;
+	struct device *dev = sgm->dev;
+	int cells, ret;
+
+	if (!device_property_present(dev, "motorola,mmi-heat-limits"))
+		return 0;
+
+	cells = device_property_count_u32(dev, "motorola,mmi-heat-limits");
+	if (cells <= 0 || cells % MMI_HEAT_LIMIT_CELLS ||
+	    cells > MMI_HEAT_LIMIT_CELLS * MAX_NUM_HEAT_LIMIT)
+		return -EINVAL;
+
+	ret = device_property_read_u32_array(dev, "motorola,mmi-heat-limits",
+					     (u32 *)mmi->heat_limits, cells);
+	if (ret)
+		return ret;
+	mmi->num_heat_limits = cells / MMI_HEAT_LIMIT_CELLS;
+
+	ret = device_property_read_u32_array(dev, "motorola,mmi-heat-weights",
+					     mmi->heat_weights,
+					     HEAT_NUM_SENSORS);
+	if (ret)
+		return ret;
+	if (!mmi_heat_limits_valid(mmi))
+		return -EINVAL;
+
+	/* Not known yet */
+	sgm->heat_failures = SGM4154X_MAX_FAILURES;
+
+	return devm_add_action_or_reset(dev, sgm4154x_put_heat_channels, sgm);
+}
+
 /* The properties are named after those of Motorola's charger drivers */
 static int mmi_get_charger_profile(struct sgm4154x_device *sgm)
 {
@@ -1973,6 +2203,10 @@ static int sgm4154x_init_supervision(struct sgm4154x_device *sgm)
 	ret = mmi_get_charger_profile(sgm);
 	if (ret)
 		return dev_err_probe(dev, ret, "no valid charging profile\n");
+
+	ret = mmi_get_heat_limits(sgm);
+	if (ret)
+		return dev_err_probe(dev, ret, "no valid heat limits\n");
 
 	if (!IS_ENABLED(CONFIG_EXTCON))
 		return 0;
