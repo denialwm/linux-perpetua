@@ -303,9 +303,22 @@ static int sm5602_get_temp(struct sm5602_fg *fg, int *decidegc)
 	return 0;
 }
 
-static int sm5602_get_status(struct sm5602_fg *fg, int *status)
+/*
+ * The current follows a charger that comes or goes by seconds. The charger
+ * itself, if the device tree names it, knows at once.
+ */
+static int sm5602_get_status(struct sm5602_fg *fg, struct power_supply *psy,
+			     int *status)
 {
+	union power_supply_propval charger;
 	int ua, permille, ret;
+
+	if (!power_supply_get_property_from_supplier(psy,
+						     POWER_SUPPLY_PROP_STATUS,
+						     &charger)) {
+		*status = charger.intval;
+		return 0;
+	}
 
 	ret = sm5602_get_current_ua(fg, &ua);
 	if (ret)
@@ -337,7 +350,7 @@ static int sm5602_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		ret = sm5602_get_status(fg, &val->intval);
+		ret = sm5602_get_status(fg, psy, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		ret = sm5602_is_present(fg);
@@ -408,12 +421,19 @@ static const enum power_supply_property sm5602_properties[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 };
 
+/* The charger has something new, and the status here is its status */
+static void sm5602_external_power_changed(struct power_supply *psy)
+{
+	power_supply_changed(psy);
+}
+
 static const struct power_supply_desc sm5602_desc = {
 	.name = "sm5602-battery",
 	.type = POWER_SUPPLY_TYPE_BATTERY,
 	.properties = sm5602_properties,
 	.num_properties = ARRAY_SIZE(sm5602_properties),
 	.get_property = sm5602_get_property,
+	.external_power_changed = sm5602_external_power_changed,
 };
 
 static const struct regmap_config sm5602_regmap_config = {
