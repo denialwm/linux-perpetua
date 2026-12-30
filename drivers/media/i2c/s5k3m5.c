@@ -1358,8 +1358,14 @@ static int s5k3m5_probe(struct i2c_client *client)
 		goto subdev_cleanup;
 	}
 
-	pm_runtime_set_autosuspend_delay(s5k3m5->dev, 1000);
-	pm_runtime_use_autosuspend(s5k3m5->dev);
+	/*
+	 * On shared configurable rails, suspend synchronously on stream off so
+	 * sibling sensors can immediately re-vote their core voltage.
+	 */
+	if (regulator_count_voltages(s5k3m5->supplies[S5K3M5_VDDD].consumer) <= 1) {
+		pm_runtime_set_autosuspend_delay(s5k3m5->dev, 1000);
+		pm_runtime_use_autosuspend(s5k3m5->dev);
+	}
 	pm_runtime_idle(s5k3m5->dev);
 
 	return 0;

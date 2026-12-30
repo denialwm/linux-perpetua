@@ -2140,9 +2140,9 @@ static int hi846_probe(struct i2c_client *client)
 		goto err_power_off;
 
 	hi846->cur_mode = &supported_modes[0];
-	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
-		if (hi846_mode_supported(hi846, &supported_modes[i])) {
-			hi846->cur_mode = &supported_modes[i];
+	for (i = ARRAY_SIZE(supported_modes); i > 0; i--) {
+		if (hi846_mode_supported(hi846, &supported_modes[i - 1])) {
+			hi846->cur_mode = &supported_modes[i - 1];
 			break;
 		}
 	}
