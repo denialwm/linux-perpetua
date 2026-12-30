@@ -456,6 +456,10 @@
 
 	glink-edge {
 		apr {
+			service@3 {
+				compatible = "qcom,sm8250-q6core", "qcom,q6core";
+			};
+
 			service@9 {
 				compatible = "qcom,q6mvm";
 				reg = <APR_SVC_ADSP_MVM>;
