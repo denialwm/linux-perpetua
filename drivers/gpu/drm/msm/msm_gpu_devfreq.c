@@ -463,6 +463,12 @@ void msm_devfreq_suspend(struct msm_gpu *gpu)
 
 	cancel_idle_work(df);
 	cancel_boost_work(df);
+	/*
+	 * Cancelling boost_work drops the timer that would have cleared
+	 * boost_freq. Clear the QoS floor here so a quick runtime suspend
+	 * does not leave the GPU pinned at a stale boost clock across idle.
+	 */
+	dev_pm_qos_update_request(&df->boost_freq, 0);
 }
 
 static void msm_devfreq_boost_work(struct kthread_work *work)
