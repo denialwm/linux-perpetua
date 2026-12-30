@@ -136,6 +136,12 @@
 #define SGM4154X_CHRG_CTRL_C		0x0c
 
 #define SGM4154X_CHRG_CTRL_D		0x0d
+#define SGM4154X_DP_VSEL_MASK		GENMASK(4, 3)
+#define SGM4154X_DM_VSEL_MASK		GENMASK(2, 1)
+#define SGM4154X_VSEL_HIZ		0
+#define SGM4154X_VSEL_0V		1
+#define SGM4154X_VSEL_0V6		2
+#define SGM4154X_VSEL_3V3		3
 #define SGM4154X_JEITA_EN		BIT(0)
 
 #define SGM4154X_INPUT_DET		0x0e
@@ -155,6 +161,24 @@
 #define SGM4154X_CDP_CURRENT_UA		1500000
 #define SGM4154X_DCP_CURRENT_UA		2000000
 #define SGM4154X_TYPEC_MEDIUM_UA	1500000
+#define SGM4154X_TYPEC_HIGH_UA		3000000
+
+/*
+ * Quick Charge 2.0: how long each request on D+ and D- stays, and how long the
+ * adapter has to raise VBUS after the last one
+ */
+#define SGM4154X_HV_HELLO_MS		1300
+#define SGM4154X_HV_RELEASE_MS		500
+#define SGM4154X_HV_RAISE_MS		500
+#define SGM4154X_HV_VINDPM_UV		8000000
+/* VBUS with 5 V, with 9 V when it was just raised, and later on */
+#define SGM4154X_VBUS_5V_MIN_UV		4200000
+#define SGM4154X_VBUS_5V_MAX_UV		5800000
+#define SGM4154X_VBUS_9V_RAISED_UV	8000000
+#define SGM4154X_VBUS_9V_MIN_UV		7000000
+#define SGM4154X_VBUS_9V_MAX_UV		10000000
+/* Asking for 9 V, this often for each adapter */
+#define SGM4154X_HV_TRIES		3
 
 /* Motorola's charger heartbeat: 5 s while charging, 100 s otherwise */
 #define SGM4154X_POLL_ONLINE_MS		5000
@@ -294,6 +318,15 @@ struct mmi_charger {
 	bool full_charged;
 };
 
+enum sgm4154x_hv_step {
+	HV_OFF,		/* 5 V */
+	HV_HELLO,	/* D+ and D- at 0.6 V: is there Quick Charge? */
+	HV_RELEASE,	/* D- at 0 V */
+	HV_RAISE,	/* D+ at 3.3 V, D- at 0.6 V: 9 V, please */
+	HV_ON,		/* 9 V */
+	HV_NONE,	/* 5 V, and no more asking until unplugged */
+};
+
 struct sgm4154x_init_data {
 	int ilim;	/* input current limit */
 	int vlim;	/* minimum system voltage limit */
@@ -346,6 +379,16 @@ struct sgm4154x_device {
 	unsigned int failures;		/* updates without a temperature */
 	struct iio_channel *heat_channels[HEAT_NUM_CHANNELS];
 	unsigned int heat_failures;	/* updates without the phone's heat */
+
+	/* 9 V from Quick Charge adapters */
+	int hv_ilim;			/* input current limit with it, or 0 */
+	enum sgm4154x_hv_step hv_step;
+	unsigned long hv_timeout;	/* end of this step */
+	unsigned int hv_tries;
+	bool hv_unreleased;		/* D+ and D- may still ask for 9 V */
+	unsigned int hv_failures;	/* readings in a row without VBUS */
+	struct iio_channel *vbus_channel;
+	int typec_ua;			/* what the Type-C source offers */
 	bool detect_boot;		/* connected before: detect again */
 	bool detect_rerun;		/* the second adapter detection */
 	bool detect_done;		/* it ended, or took too long */
@@ -808,6 +851,12 @@ static int sgm4154x_get_state(struct sgm4154x_device *sgm,
 	return ret;
 }
 
+static int sgm4154x_vindpm(struct sgm4154x_device *sgm)
+{
+	return sgm->hv_step == HV_ON ? SGM4154X_HV_VINDPM_UV :
+				       sgm->init_data.vlim;
+}
+
 /* What hw_init() programs, with these charge limits, but the input current */
 static int sgm4154x_set_up(struct sgm4154x_device *sgm, int ichg, int vreg)
 {
@@ -833,7 +882,7 @@ static int sgm4154x_set_up(struct sgm4154x_device *sgm, int ichg, int vreg)
 	if (ret)
 		return ret;
 
-	ret = sgm4154x_set_input_volt_lim(sgm, sgm->init_data.vlim);
+	ret = sgm4154x_set_input_volt_lim(sgm, sgm4154x_vindpm(sgm));
 	if (ret)
 		return ret;
 
@@ -1272,6 +1321,22 @@ static void sgm4154x_kick(struct sgm4154x_device *sgm)
 				 &sgm->update_work, 0);
 }
 
+static bool sgm4154x_hv_busy(struct sgm4154x_device *sgm)
+{
+	return sgm->hv_step == HV_HELLO || sgm->hv_step == HV_RELEASE ||
+	       sgm->hv_step == HV_RAISE;
+}
+
+/*
+ * 9 V is for dedicated charging ports only. What was a USB host once stays one
+ * until it is disconnected, and D+ belongs to USB when that has started.
+ */
+static bool sgm4154x_hv_port(struct sgm4154x_device *sgm)
+{
+	return sgm->seen.online && sgm->seen.chrg_type == SGM4154X_USB_DCP &&
+	       !sgm->sdp_seen && !sgm->usb_started;
+}
+
 /*
  * Pick the input current limit from the adapter type, like Motorola's charger
  * policy: a Type-C source advertising 1.5 A or 3 A wins; otherwise BC1.2:
@@ -1349,6 +1414,7 @@ static bool sgm4154x_update_input_current(struct sgm4154x_device *sgm)
 						     POWER_SUPPLY_PROP_CURRENT_MAX,
 						     &val))
 		typec_ua = val.intval;
+	sgm->typec_ua = typec_ua;
 
 	if (typec_ua >= SGM4154X_TYPEC_MEDIUM_UA)
 		ilim = typec_ua;
@@ -1360,6 +1426,10 @@ static bool sgm4154x_update_input_current(struct sgm4154x_device *sgm)
 		ilim = SGM4154X_DCP_CURRENT_UA;
 	else
 		ilim = SGM4154X_SDP_CURRENT_UA;
+	if (sgm->hv_step == HV_ON && sgm4154x_hv_port(sgm))
+		ilim = sgm->hv_ilim;
+	else if (sgm4154x_hv_busy(sgm) || sgm->hv_unreleased)
+		ilim = min(ilim, SGM4154X_SDP_CURRENT_UA);
 	ilim = min(ilim, sgm->user_ilim);
 
 	dev_dbg(sgm->dev, "vbus_stat 0x%02x, Type-C %d uA: input limit %d uA\n",
@@ -1408,6 +1478,115 @@ static void sgm4154x_update_usb(struct sgm4154x_device *sgm, bool detecting)
 
 	if (!extcon_set_state_sync(sgm->edev, EXTCON_USB, usb))
 		sgm->usb_started = usb;
+}
+
+static int sgm4154x_set_dpdm(struct sgm4154x_device *sgm, unsigned int dp,
+			     unsigned int dm)
+{
+	return regmap_update_bits(sgm->regmap, SGM4154X_CHRG_CTRL_D,
+				  SGM4154X_DP_VSEL_MASK | SGM4154X_DM_VSEL_MASK,
+				  FIELD_PREP(SGM4154X_DP_VSEL_MASK, dp) |
+				  FIELD_PREP(SGM4154X_DM_VSEL_MASK, dm));
+}
+
+static void sgm4154x_put_vbus_channel(struct sgm4154x_device *sgm)
+{
+	if (sgm->vbus_channel)
+		iio_channel_release(sgm->vbus_channel);
+	sgm->vbus_channel = NULL;
+}
+
+/*
+ * In microvolts, as Qualcomm's ADCs tell voltages. The ADC may be probed later
+ * than the charger, or go away: get the channel when it is needed.
+ */
+static int sgm4154x_read_vbus(struct sgm4154x_device *sgm, int *uv)
+{
+	struct iio_channel *chan = sgm->vbus_channel;
+	int ret;
+
+	if (!chan) {
+		chan = iio_channel_get(sgm->dev, "vbus");
+		if (IS_ERR(chan))
+			return PTR_ERR(chan);
+		sgm->vbus_channel = chan;
+	}
+
+	ret = iio_read_channel_processed(chan, uv);
+	if (ret < 0) {
+		sgm4154x_put_vbus_channel(sgm);
+		return ret;
+	}
+
+	return 0;
+}
+
+/*
+ * Without a request on D+ the adapter goes back to 5 V. Until this worked, each
+ * update tries it again.
+ */
+static void sgm4154x_hv_release(struct sgm4154x_device *sgm)
+{
+	int i, ret;
+
+	for (i = 0; i < SGM4154X_STOP_TRIES; i++) {
+		ret = sgm4154x_set_dpdm(sgm, SGM4154X_VSEL_HIZ,
+					SGM4154X_VSEL_HIZ);
+		if (!ret)
+			break;
+	}
+	sgm->hv_unreleased = ret;
+	if (ret)
+		dev_err_ratelimited(sgm->dev, "failed to leave 9 V: %d\n", ret);
+}
+
+static void sgm4154x_hv_end(struct sgm4154x_device *sgm,
+			    enum sgm4154x_hv_step step)
+{
+	if (sgm->hv_step != HV_OFF && sgm->hv_step != HV_NONE) {
+		sgm4154x_hv_release(sgm);
+		sgm->hv_step = step;
+		sgm4154x_set_input_volt_lim(sgm, sgm4154x_vindpm(sgm));
+	}
+	sgm->hv_step = step;
+}
+
+/* The adapter gets some time for each step. Returns that, 0 if it failed. */
+static unsigned int sgm4154x_hv_request(struct sgm4154x_device *sgm,
+					enum sgm4154x_hv_step step,
+					unsigned int dp, unsigned int dm,
+					unsigned int ms)
+{
+	sgm->hv_step = step;
+	if (sgm4154x_set_dpdm(sgm, dp, dm)) {
+		sgm4154x_hv_end(sgm, HV_NONE);
+		return 0;
+	}
+	sgm->hv_timeout = jiffies + msecs_to_jiffies(ms);
+
+	return ms;
+}
+
+/* Still 9 V? Otherwise go on with 5 V, and perhaps ask again. */
+static void sgm4154x_hv_check(struct sgm4154x_device *sgm)
+{
+	int ret, uv = 0;
+
+	ret = sgm4154x_read_vbus(sgm, &uv);
+	if (ret) {
+		if (++sgm->hv_failures < SGM4154X_MAX_FAILURES)
+			return;
+	} else {
+		sgm->hv_failures = 0;
+		if (uv >= SGM4154X_VBUS_9V_MIN_UV &&
+		    uv <= SGM4154X_VBUS_9V_MAX_UV)
+			return;
+	}
+
+	dev_warn_ratelimited(sgm->dev, "VBUS at %d mV (%d): back to 5 V\n",
+			     uv / 1000, ret);
+	sgm4154x_hv_end(sgm, ret || uv > SGM4154X_VBUS_9V_MAX_UV ||
+			sgm->hv_tries >= SGM4154X_HV_TRIES ? HV_NONE : HV_OFF);
 }
 
 struct sgm4154x_battery_info {
@@ -1788,7 +1967,7 @@ static int sgm4154x_supervise(struct sgm4154x_device *sgm)
 	struct mmi_charger *mmi = &sgm->mmi;
 	int ret;
 
-	if (sgm->seen.online && !sgm->user_disabled &&
+	if (sgm->seen.online && !sgm->user_disabled && !sgm4154x_hv_busy(sgm) &&
 	    sgm4154x_battery_known(sgm) && mmi->target_fcc > 0) {
 		if (mmi->charging_reset && mmi->fcc_ma) {
 			sgm4154x_stop_charging(sgm);
@@ -1854,13 +2033,13 @@ static void sgm4154x_update_alarm(struct sgm4154x_device *sgm)
 }
 
 /*
- * Not into sleep while the adapter is detected, nor after a failed reading that
- * does not count yet: in sleep the next would be a minute away. That ends after
- * SGM4154X_MAX_FAILURES of them.
+ * Not into sleep while the adapter is detected or asked for 9 V, nor after a
+ * failed reading that does not count yet: in sleep the next would be a minute
+ * away. That ends after SGM4154X_MAX_FAILURES of them.
  */
 static bool sgm4154x_must_stay_awake(struct sgm4154x_device *sgm)
 {
-	if (sgm->detecting)
+	if (sgm->detecting || sgm4154x_hv_busy(sgm) || sgm->hv_unreleased)
 		return true;
 
 	return sgm->seen.online && sgm4154x_battery_known(sgm) &&
@@ -1887,6 +2066,81 @@ static void sgm4154x_update_wakeup(struct sgm4154x_device *sgm,
 }
 
 /*
+ * Ask a dedicated charging port for 9 V as Motorola's driver does, by Quick
+ * Charge 2.0. Charging is off meanwhile, with little input current. Without
+ * knowing VBUS nothing is asked for. Returns after how many milliseconds to go
+ * on, 0 if there is nothing to wait for.
+ */
+static unsigned int sgm4154x_update_hv(struct sgm4154x_device *sgm)
+{
+	unsigned long now = jiffies;
+	int ret, uv = 0;
+
+	if (!sgm4154x_hv_port(sgm))
+		return 0;
+
+	if (sgm4154x_hv_busy(sgm) && time_before(now, sgm->hv_timeout))
+		return jiffies_to_msecs(sgm->hv_timeout - now) + 1;
+
+	switch (sgm->hv_step) {
+	case HV_OFF:
+		/* 3 A at 5 V are as good */
+		if (!sgm->hv_ilim || sgm->detecting || sgm->hv_unreleased ||
+		    sgm->user_disabled ||
+		    sgm->typec_ua >= SGM4154X_TYPEC_HIGH_UA ||
+		    !sgm4154x_battery_known(sgm) || sgm->mmi.target_fcc <= 0)
+			return 0;
+		if (sgm4154x_read_vbus(sgm, &uv))
+			return 0;
+		sgm->hv_tries++;
+		if (uv < SGM4154X_VBUS_5V_MIN_UV || uv > SGM4154X_VBUS_5V_MAX_UV) {
+			dev_warn_ratelimited(sgm->dev, "VBUS at %d mV, not 5 V\n",
+					     uv / 1000);
+			if (sgm->hv_tries >= SGM4154X_HV_TRIES)
+				sgm->hv_step = HV_NONE;
+			return 0;
+		}
+		sgm4154x_stop_charging(sgm);
+		sgm4154x_set_input_curr_lim(sgm, min(SGM4154X_SDP_CURRENT_UA,
+						     sgm->user_ilim));
+		return sgm4154x_hv_request(sgm, HV_HELLO, SGM4154X_VSEL_0V6,
+					   SGM4154X_VSEL_0V6,
+					   SGM4154X_HV_HELLO_MS);
+	case HV_HELLO:
+		return sgm4154x_hv_request(sgm, HV_RELEASE, SGM4154X_VSEL_0V6,
+					   SGM4154X_VSEL_0V,
+					   SGM4154X_HV_RELEASE_MS);
+	case HV_RELEASE:
+		return sgm4154x_hv_request(sgm, HV_RAISE, SGM4154X_VSEL_3V3,
+					   SGM4154X_VSEL_0V6,
+					   SGM4154X_HV_RAISE_MS);
+	case HV_RAISE:
+		ret = sgm4154x_read_vbus(sgm, &uv);
+		if (ret || uv < SGM4154X_VBUS_9V_RAISED_UV ||
+		    uv > SGM4154X_VBUS_9V_MAX_UV) {
+			dev_info(sgm->dev, "VBUS at %d mV (%d): no 9 V from this adapter\n",
+				 uv / 1000, ret);
+			sgm4154x_hv_end(sgm, HV_NONE);
+			return 0;
+		}
+		dev_info(sgm->dev, "VBUS at %d mV: charging with 9 V\n",
+			 uv / 1000);
+		sgm->hv_failures = 0;
+		sgm->hv_step = HV_ON;
+		sgm4154x_set_input_volt_lim(sgm, sgm4154x_vindpm(sgm));
+		sgm4154x_set_input_curr_lim(sgm, min(sgm->hv_ilim,
+						     sgm->user_ilim));
+		return 0;
+	case HV_ON:
+		sgm4154x_hv_check(sgm);
+		return 0;
+	case HV_NONE:
+	default:
+		return 0;
+	}
+}
+
+/*
  * Read the charger and the battery, and set up charging by the policy.
  * Returns true if there is something new for userspace.
  */
@@ -1894,7 +2148,7 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 {
 	bool was_online = sgm->seen.online;
 	struct sgm4154x_state state = {};
-	unsigned int delay_ms;
+	unsigned int delay_ms, hv_ms = 0;
 	bool changed;
 	int ret = 0;
 
@@ -1912,16 +2166,28 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 	changed = memcmp(&sgm->seen, &state, sizeof(state)) != 0;
 	sgm->seen = state;
 
-	/* Each plugging-in starts with a fresh temperature reading */
-	if (state.online != was_online)
+	/* Each plugging-in starts with a fresh temperature reading, and 5 V */
+	if (state.online != was_online) {
 		sgm4154x_forget_temp(sgm);
+		sgm4154x_hv_end(sgm, HV_OFF);
+		sgm->hv_tries = 0;
+	}
+
+	if (sgm->hv_unreleased)
+		sgm4154x_hv_release(sgm);
 
 	sgm->detecting = sgm4154x_update_input_current(sgm);
 
+	/* Another port in between, perhaps during sleep */
+	if (!sgm4154x_hv_port(sgm))
+		sgm4154x_hv_end(sgm, HV_OFF);
+
 	if (!sgm->suspended) {
 		changed |= sgm4154x_update_battery(sgm);
-		if (sgm4154x_battery_known(sgm))
+		/* No current while asking for 9 V is no full battery */
+		if (sgm4154x_battery_known(sgm) && !sgm4154x_hv_busy(sgm))
 			changed |= sgm4154x_update_policy(sgm);
+		hv_ms = sgm4154x_update_hv(sgm);
 		ret = sgm4154x_supervise(sgm);
 	} else if (!sgm4154x_battery_known(sgm)) {
 		/* Plugged in or out during sleep: off until we are up */
@@ -1930,6 +2196,8 @@ static bool sgm4154x_update(struct sgm4154x_device *sgm)
 
 	if (sgm->detecting)
 		delay_ms = SGM4154X_DETECT_POLL_MS;
+	else if (hv_ms)
+		delay_ms = hv_ms;
 	else if (ret || sgm4154x_must_stay_awake(sgm) ||
 		 (state.online && sgm->failures))
 		delay_ms = SGM4154X_POLL_RETRY_MS;
@@ -2015,6 +2283,7 @@ static void sgm4154x_quiesce(void *data)
 
 	guard(mutex)(&sgm->lock);
 	sgm4154x_stop_charging(sgm);
+	sgm4154x_hv_end(sgm, HV_NONE);
 	pm_relax(sgm->dev);
 }
 
@@ -2082,6 +2351,33 @@ static void sgm4154x_put_heat_channels(void *data)
 
 	for (i = 0; i < HEAT_NUM_CHANNELS; i++)
 		sgm4154x_put_heat_channel(data, i);
+}
+
+static void sgm4154x_release_vbus_channel(void *data)
+{
+	sgm4154x_put_vbus_channel(data);
+}
+
+static int sgm4154x_init_hv(struct sgm4154x_device *sgm)
+{
+	u32 ilim;
+
+	/* The last system may have left it at 9 V */
+	sgm4154x_hv_release(sgm);
+	if (sgm->hv_unreleased)
+		return -EIO;
+
+	if (device_property_read_u32(sgm->dev, "sgmicro,qc-9v-current-limit-microamp",
+				     &ilim))
+		return 0;
+	/* Not without the limits for the phone's heat */
+	if (ilim < SGM4154X_IINDPM_I_MIN_UA || ilim > SGM4154X_DCP_CURRENT_UA ||
+	    !sgm->mmi.num_heat_limits)
+		return -EINVAL;
+	sgm->hv_ilim = ilim;
+
+	return devm_add_action_or_reset(sgm->dev, sgm4154x_release_vbus_channel,
+					sgm);
 }
 
 /* Each limit hotter than the one before, and with less current */
@@ -2225,6 +2521,10 @@ static int sgm4154x_init_supervision(struct sgm4154x_device *sgm)
 	if (ret)
 		return dev_err_probe(dev, ret, "no valid heat limits\n");
 
+	ret = sgm4154x_init_hv(sgm);
+	if (ret)
+		return dev_err_probe(dev, ret, "no valid 9 V setup\n");
+
 	if (!IS_ENABLED(CONFIG_EXTCON))
 		return 0;
 
@@ -2365,7 +2665,7 @@ static int sgm4154x_charger_get_property(struct power_supply *psy,
 			return -EINVAL;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
-		val->intval = sgm->init_data.vlim;
+		val->intval = sgm4154x_vindpm(sgm);
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		val->intval = sgm4154x_get_input_curr_lim(sgm);
