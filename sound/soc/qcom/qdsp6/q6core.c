@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/jiffies.h>
+#include <linux/pm.h>
 #include <linux/soc/qcom/apr.h>
 #include "q6core.h"
 #include "q6dsp-errno.h"
@@ -352,6 +353,29 @@ static void q6core_exit(struct apr_device *adev)
 	kfree(core);
 }
 
+static int q6core_resume(struct device *dev)
+{
+	struct q6core *core = dev_get_drvdata(dev);
+
+	if (!of_device_is_compatible(dev->of_node, "qcom,sm8250-q6core"))
+		return 0;
+
+	/*
+	 * The ADSP can stay asleep across APSS resume on SM8250. If it
+	 * does, its sleep state can prevent the next system-wide collapse.
+	 * Query it once so it goes through its sleep entry again.
+	 */
+	mutex_lock(&core->lock);
+	__q6core_is_adsp_ready(core);
+	mutex_unlock(&core->lock);
+
+	return 0;
+}
+
+static const struct dev_pm_ops q6core_pm_ops = {
+	.resume = q6core_resume,
+};
+
 #ifdef CONFIG_OF
 static const struct of_device_id q6core_device_id[]  = {
 	{ .compatible = "qcom,q6core" },
@@ -367,6 +391,7 @@ static struct apr_driver qcom_q6core_driver = {
 	.driver = {
 		.name = "qcom-q6core",
 		.of_match_table = of_match_ptr(q6core_device_id),
+		.pm = pm_sleep_ptr(&q6core_pm_ops),
 	},
 };
 
