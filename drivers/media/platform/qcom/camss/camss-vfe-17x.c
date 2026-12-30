@@ -99,6 +99,8 @@
 #define VFE_BUS_IRQ_MASK(n)		(0x2044 + (n) * 4)
 #define VFE_BUS_IRQ_CLEAR(n)		(0x2050 + (n) * 4)
 #define VFE_BUS_IRQ_STATUS(n)		(0x205c + (n) * 4)
+/* Status/clear registers exist for indices 0..2 only. */
+#define VFE_BUS_IRQ_NUM			3
 #define		STATUS0_COMP_RESET_DONE		BIT(0)
 #define		STATUS0_COMP_REG_UPDATE0_DONE	BIT(1)
 #define		STATUS0_COMP_REG_UPDATE1_DONE	BIT(2)
@@ -396,11 +398,12 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	writel_relaxed(status1, vfe->base + VFE_IRQ_CLEAR_1);
 
 	/*
-	 * Clamp the bus IRQ loop to 3: line_num can be 4, but index 3
-	 * would read VFE_BUS_IRQ_CLEAR_GLOBAL (0x2068) as status and
+	 * Clamp the bus IRQ loop to VFE_BUS_IRQ_NUM: line_num can be 4, but
+	 * index 3 would read VFE_BUS_IRQ_CLEAR_GLOBAL (0x2068) as status and
 	 * write it back to VFE_BUS_IRQ_CLEAR(3) (0x205c).
 	 */
-	for (i = VFE_LINE_RDI0; i < min_t(int, vfe->res->line_num, 3); i++) {
+	for (i = VFE_LINE_RDI0;
+	     i < min_t(int, vfe->res->line_num, VFE_BUS_IRQ_NUM); i++) {
 		vfe_bus_status[i] = readl_relaxed(vfe->base + VFE_BUS_IRQ_STATUS(i));
 		writel_relaxed(vfe_bus_status[i], vfe->base + VFE_BUS_IRQ_CLEAR(i));
 	}
@@ -510,7 +513,7 @@ static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 	struct vfe_output *output = &line->output;
 	unsigned long flags;
 
-	if (vfe->camss->res->version != CAMSS_7180)
+	if (!vfe->vfe_stall_recovery)
 		return;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
@@ -576,7 +579,7 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	}
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
 
-	if (vfe->camss->res->version == CAMSS_7180) {
+	if (vfe->vfe_stall_recovery) {
 		last_ns = atomic64_read(&line->last_frame_ns);
 		gap_ns = last_ns ? ts - last_ns : 0;
 		atomic64_set(&line->last_frame_ns, ts);
@@ -619,7 +622,7 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	else
 		output->gen2.active_num--;
 
-	if (vfe->camss->res->version == CAMSS_7180 &&
+	if (vfe->vfe_stall_recovery &&
 	    output->state == VFE_OUTPUT_ON) {
 		u64 delay_ms = clamp_t(u64, div_u64(3 * gap_ns, NSEC_PER_MSEC),
 				       400, 1500);

@@ -628,7 +628,7 @@ int vfe_enable_output_v2(struct vfe_line *line)
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-	if (vfe->camss->res->version == CAMSS_7180)
+	if (vfe->vfe_stall_recovery)
 		schedule_delayed_work(&line->stall_work, msecs_to_jiffies(1500));
 
 	return 0;
@@ -939,7 +939,7 @@ int vfe_disable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 	int ret = 0;
 
-	if (vfe->camss->res->version == CAMSS_7180)
+	if (vfe->vfe_stall_recovery)
 		cancel_delayed_work_sync(&line->stall_work);
 
 	vfe_disable_output(line);
@@ -2035,6 +2035,7 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		return -EINVAL;
 
 	vfe->res = &res->vfe;
+	vfe->vfe_stall_recovery = res->vfe.vfe_stall_recovery;
 	vfe->res->hw_ops->subdev_init(dev, vfe);
 
 	/* Power domain */

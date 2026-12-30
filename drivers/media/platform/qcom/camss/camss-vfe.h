@@ -149,6 +149,8 @@ struct vfe_isr_ops {
 struct vfe_subdev_resources {
 	bool is_lite;
 	u8 line_num;
+	/* Some VFE revisions need the per-line stall watchdog and recovery. */
+	bool vfe_stall_recovery;
 	bool has_pd;
 	char *pd_name;
 	bool has_vbif;
@@ -186,6 +188,7 @@ struct vfe_device {
 	u32 reg_update;
 	u8 was_streaming;
 	const struct vfe_subdev_resources *res;
+	bool vfe_stall_recovery;
 	const struct vfe_hw_ops_gen1 *ops_gen1;
 	struct vfe_isr_ops isr_ops;
 	struct camss_video_ops video_ops;
