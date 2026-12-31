@@ -589,14 +589,46 @@ int of_irq_parse_and_map_pci(const struct pci_dev *dev, u8 slot, u8 pin)
 }
 EXPORT_SYMBOL_GPL(of_irq_parse_and_map_pci);
 
-static void pci_configure_wake_irq(struct pci_dev *pdev, struct gpio_desc *wake)
+static bool pci_of_forwards_wake(struct pci_dev *bridge)
 {
+	if (!pci_is_bridge(bridge))
+		return false;
+
+	for_each_available_child_of_node_scoped(bridge->dev.of_node, child) {
+		if (of_pci_get_devfn(child) >= 0 && of_property_read_bool(child, "wakeup-source"))
+			return true;
+	}
+
+	return false;
+}
+
+static int pci_of_wake_enabled(struct device *dev, void *data)
+{
+	return dev_is_pci(dev) && dev->driver && device_may_wakeup(dev) &&
+	       !pci_dev_is_disconnected(to_pci_dev(dev));
+}
+
+void pci_of_prepare_wake_irq(struct pci_dev *bridge)
+{
+	/*
+	 * A powered-off endpoint can hold WAKE# low throughout s2idle.
+	 * Only arm a forwarding port's IRQ for a live wake source.
+	 */
+	if (pci_of_forwards_wake(bridge) &&
+	    !device_for_each_child(&bridge->dev, NULL, pci_of_wake_enabled))
+		dev_pm_skip_wake_irq(&bridge->dev, true);
+}
+
+static bool pci_configure_wake_irq(struct pci_dev *pdev, struct gpio_desc *wake,
+				   bool forward)
+{
+	bool active_low = gpiod_is_active_low(wake);
 	int ret, wake_irq, irq_type;
 
 	wake_irq = gpiod_to_irq(wake);
 	if (wake_irq < 0) {
 		pci_err(pdev, "Failed to get wake IRQ: %d\n", wake_irq);
-		return;
+		return false;
 	}
 
 	/*
@@ -616,34 +648,40 @@ static void pci_configure_wake_irq(struct pci_dev *pdev, struct gpio_desc *wake)
 	ret = dev_pm_set_dedicated_wake_irq(&pdev->dev, wake_irq);
 	if (ret < 0) {
 		pci_err(pdev, "Failed to set WAKE# IRQ: %d\n", ret);
-		return;
+		return false;
 	}
 
-	irq_type = gpiod_is_active_low(wake) ? IRQ_TYPE_LEVEL_LOW :
-						IRQ_TYPE_LEVEL_HIGH;
+	/*
+	 * A forwarding port cannot deassert a downstream device's WAKE#.
+	 * If the endpoint fails to resume, a level IRQ retriggers each
+	 * time the wake IRQ thread returns. Report each assertion once.
+	 */
+	if (forward)
+		irq_type = active_low ? IRQ_TYPE_EDGE_FALLING : IRQ_TYPE_EDGE_RISING;
+	else
+		irq_type = active_low ? IRQ_TYPE_LEVEL_LOW : IRQ_TYPE_LEVEL_HIGH;
+
 	ret = irq_set_irq_type(wake_irq, irq_type);
 	if (ret < 0) {
 		dev_pm_clear_wake_irq(&pdev->dev);
 		pci_err(pdev, "Failed to set irq_type: %d\n", ret);
-		return;
+		return false;
 	}
 
-	/*
-	 * Mark wakeup-capable without enabling wakeup by default (matching
-	 * pci_pm_init()): otherwise a Root Port arms its level-triggered WAKE#
-	 * IRQ even when its endpoint is powered off in D3cold and pulls WAKE#
-	 * low, causing an interrupt storm during s2idle.
-	 */
 	device_set_wakeup_capable(&pdev->dev, true);
+	return true;
 }
 
 void pci_configure_of_wake_gpio(struct pci_dev *dev)
 {
 	struct device_node *dn = pci_device_to_OF_node(dev);
 	struct gpio_desc *gpio;
+	bool forward;
+	int ret;
 
-	if (!dn && !dev->wake)
+	if (!dn || dev->wake || !IS_ENABLED(CONFIG_PM))
 		return;
+
 	/*
 	 * fwnode_gpiod_get() may fail with -EBUSY (e.g. shared WAKE#), but
 	 * the actual WAKE# trigger from the device would still work and
@@ -653,9 +691,21 @@ void pci_configure_of_wake_gpio(struct pci_dev *dev)
 	 * has no retry mechanism.
 	 */
 	gpio = fwnode_gpiod_get(of_fwnode_handle(dn), "wake", GPIOD_IN, NULL);
-	if (!IS_ERR(gpio)) {
-		dev->wake = gpio;
-		pci_configure_wake_irq(dev, gpio);
+	if (IS_ERR(gpio))
+		return;
+
+	forward = pci_of_forwards_wake(dev);
+	if (!pci_configure_wake_irq(dev, gpio, forward)) {
+		gpiod_put(gpio);
+		return;
+	}
+	dev->wake = gpio;
+
+	/* Endpoint drivers manage their own wakeup policy. */
+	if (forward) {
+		ret = device_wakeup_enable(&dev->dev);
+		if (ret && ret != -EEXIST)
+			pci_err(dev, "Failed to enable wakeup: %d\n", ret);
 	}
 }
 
@@ -667,6 +717,9 @@ void pci_remove_of_wake_gpio(struct pci_dev *dev)
 		return;
 
 	device_init_wakeup(&dev->dev, false);
+	if (!dev->wake)
+		return;
+
 	dev_pm_clear_wake_irq(&dev->dev);
 	gpiod_put(dev->wake);
 	dev->wake = NULL;

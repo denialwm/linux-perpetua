@@ -1242,6 +1242,12 @@ struct pci_eq_presets {
 	u8 eq_presets_Ngts[EQ_PRESET_TYPE_MAX - 1][MAX_NR_LANES];
 };
 
+#ifdef CONFIG_OF_IRQ
+void pci_of_prepare_wake_irq(struct pci_dev *dev);
+#else
+static inline void pci_of_prepare_wake_irq(struct pci_dev *dev) { }
+#endif
+
 #ifdef CONFIG_OF
 int of_get_pci_domain_nr(struct device_node *node);
 int of_pci_get_max_link_speed(struct device_node *node);

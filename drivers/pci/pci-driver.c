@@ -15,6 +15,7 @@
 #include <linux/sched/isolation.h>
 #include <linux/cpu.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/suspend.h>
 #include <linux/kexec.h>
 #include <linux/of_device.h>
@@ -789,6 +790,9 @@ static void pci_pm_complete(struct device *dev)
 {
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 
+	if (pci_dev->wake && pci_is_bridge(pci_dev))
+		dev_pm_skip_wake_irq(dev, false);
+
 	pci_dev_complete_resume(pci_dev);
 	pm_generic_complete(dev);
 
@@ -941,10 +945,15 @@ static int pci_pm_suspend(struct device *dev)
 
 static int pci_pm_suspend_late(struct device *dev)
 {
+	struct pci_dev *pdev = to_pci_dev(dev);
+
+	if (pdev->wake && pci_is_bridge(pdev))
+		pci_of_prepare_wake_irq(pdev);
+
 	if (dev_pm_skip_suspend(dev))
 		return 0;
 
-	pci_fixup_device(pci_fixup_suspend, to_pci_dev(dev));
+	pci_fixup_device(pci_fixup_suspend, pdev);
 
 	return pm_generic_suspend_late(dev);
 }
@@ -1249,10 +1258,15 @@ static int pci_pm_poweroff(struct device *dev)
 
 static int pci_pm_poweroff_late(struct device *dev)
 {
+	struct pci_dev *pdev = to_pci_dev(dev);
+
+	if (pdev->wake && pci_is_bridge(pdev))
+		pci_of_prepare_wake_irq(pdev);
+
 	if (dev_pm_skip_suspend(dev))
 		return 0;
 
-	pci_fixup_device(pci_fixup_suspend, to_pci_dev(dev));
+	pci_fixup_device(pci_fixup_suspend, pdev);
 
 	return pm_generic_poweroff_late(dev);
 }
