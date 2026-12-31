@@ -105,7 +105,7 @@
 /* We always configure 4 bytes per FIFO word */
 #define BYTES_PER_FIFO_WORD		4U
 
-#define DMA_RX_BUF_SIZE		2048
+#define DMA_RX_BUF_SIZE		8192
 
 /* How long the vendor driver waits for the byte that follows a wakeup */
 #define WAKEUP_RX_HOLD_MS	2000
@@ -1055,6 +1055,12 @@ static void qcom_geni_serial_handle_rx_dma(struct uart_port *uport, bool drop)
 				DMA_RX_BUF_SIZE, DMA_FROM_DEVICE);
 
 	rx_in = readl(uport->membase + SE_DMA_RX_LEN_IN);
+	if (rx_in > DMA_RX_BUF_SIZE) {
+		dev_warn_ratelimited(uport->dev,
+				     "RX DMA length %u exceeds buffer %u\n",
+				     rx_in, DMA_RX_BUF_SIZE);
+		rx_in = DMA_RX_BUF_SIZE;
+	}
 	if (!rx_in)
 		dev_warn_ratelimited(uport->dev, "serial engine reports 0 RX bytes in!\n");
 	else if (!drop) {
