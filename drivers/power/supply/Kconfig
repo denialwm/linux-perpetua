@@ -537,7 +537,7 @@ config CHARGER_SM5440
 	  SM5714 charges from all other sources.
 
 	  To compile this driver as a module, choose M here: the module will
-	  be called sm5440_charger.
+	  be called sm5440.
 
 config BATTERY_MAX17040
 	tristate "Maxim MAX17040/17041/17043 family Fuel Gauge"
