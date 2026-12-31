@@ -170,17 +170,60 @@ static int sm5440_psy_set(struct power_supply *psy,
 	return power_supply_set_property(psy, prop, &val);
 }
 
-static int sm5440_send_request(struct sm5440 *sm, int mv, int ma)
+/* What TCPM's least power of 15 W needs at this voltage, in steps of 50 mA */
+static int sm5440_floor_ma(int mv)
 {
-	int ret;
+	return DIV_ROUND_UP(DIV_ROUND_UP(15000000, mv), 50) * 50;
+}
+
+/*
+ * Fit a Request into what the source offers, in the steps of the message. A
+ * source that ends below min_mv would lose the headroom of the pump, and one
+ * that cannot give 15 W at every voltage of the bus would be refused as soon
+ * as the battery sags. The switching charger does as well on those.
+ */
+static int sm5440_fit_request(int max_mv, int max_ma, int min_mv, int *mv,
+			      int *ma)
+{
+	if (max_mv < min_mv || max_ma < sm5440_floor_ma(SM5440_MIN_BUS_MV))
+		return -ERANGE;
+
+	*mv = rounddown(min(*mv, max_mv), 20);
+	*ma = rounddown(min(SM5440_REQUEST_MA, max_ma), 50);
+
+	return 0;
+}
+
+/*
+ * TCPM knows the limits of the source only while PPS is active, and may move
+ * to another profile later, so read them for every Request.
+ */
+static int sm5440_send_request(struct sm5440 *sm, int min_mv)
+{
+	int max_ua, max_uv, online, ret;
+
+	online = sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_ONLINE);
+	if (online != TCPM_ONLINE_PPS)
+		return online < 0 ? online : -ENOLINK;
+	max_uv = sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_VOLTAGE_MAX);
+	if (max_uv < 0)
+		return max_uv;
+	max_ua = sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_CURRENT_MAX);
+	if (max_ua < 0)
+		return max_ua;
+
+	ret = sm5440_fit_request(max_uv / 1000, max_ua / 1000, min_mv,
+				 &sm->target_mv, &sm->target_ma);
+	if (ret)
+		return ret;
 
 	ret = sm5440_psy_set(sm->tcpm, POWER_SUPPLY_PROP_CURRENT_NOW,
-			     ma * 1000);
+			     sm->target_ma * 1000);
 	if (ret)
 		return ret;
 
 	return sm5440_psy_set(sm->tcpm, POWER_SUPPLY_PROP_VOLTAGE_NOW,
-			      mv * 1000);
+			      sm->target_mv * 1000);
 }
 
 static void sm5440_restore(struct sm5440 *sm)
@@ -297,7 +340,7 @@ static int sm5440_start_pump(struct sm5440 *sm)
 			     TCPM_ONLINE_PPS);
 	if (ret)
 		return ret;
-	ret = sm5440_send_request(sm, sm->target_mv, sm->target_ma);
+	ret = sm5440_send_request(sm, sm->target_mv);
 	if (ret)
 		return ret;
 	ret = sm5440_wait_for_bus(sm);
@@ -331,7 +374,6 @@ static int sm5440_start(struct sm5440 *sm)
 		return battery_uv;
 
 	sm->target_mv = sm5440_floor_mv(battery_uv / 1000);
-	sm->target_ma = SM5440_REQUEST_MA;
 	sm->ticks = 0;
 
 	/* The switching path opens while the bus is still at its fixed 9 V. */
@@ -378,7 +420,8 @@ static bool sm5440_eligible(struct sm5440 *sm)
  */
 static int sm5440_refresh(struct sm5440 *sm)
 {
-	int battery_uv, floor_mv, ceil_mv, ibus;
+	int battery_uv, ceil_mv, ibus;
+	int floor_mv = sm->target_mv;
 
 	battery_uv = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW);
 	if (battery_uv > 0) {
@@ -395,7 +438,7 @@ static int sm5440_refresh(struct sm5440 *sm)
 		sm->target_mv = clamp(sm->target_mv, floor_mv, ceil_mv);
 	}
 
-	return sm5440_send_request(sm, sm->target_mv, sm->target_ma);
+	return sm5440_send_request(sm, floor_mv);
 }
 
 /* One second of charging. Returns why it has to end, or NULL. */
