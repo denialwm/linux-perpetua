@@ -27,6 +27,9 @@ properties:
     description: Secondary bootloader loaded by the MHI host.
     maxItems: 1
 
+  wakeup-source:
+    description: The modem signals a host wakeup while in system suspend.
+
 required:
   - compatible
   - reg
