@@ -56,6 +56,12 @@
 #define SM5440_RETRY_MS			30000
 #define SM5440_FIRST_START_MS		10000
 
+/*
+ * How many refreshes in a row may meet a busy port. One goes out every other
+ * second and a source waits about ten seconds for it.
+ */
+#define SM5440_MAX_MISSES		3
+
 #define SM5440_FREQUENCY_KHZ		450
 #define SM5440_VBATREG_MV		4400
 #define SM5440_IBUS_LIMIT_MA		3000
@@ -92,6 +98,7 @@ struct sm5440 {
 	int target_mv;
 	int target_ma;
 	unsigned int ticks;
+	unsigned int misses;
 	bool start_failed;
 	bool active;
 };
@@ -375,6 +382,7 @@ static int sm5440_start(struct sm5440 *sm)
 
 	sm->target_mv = sm5440_floor_mv(battery_uv / 1000);
 	sm->ticks = 0;
+	sm->misses = 0;
 
 	/* The switching path opens while the bus is still at its fixed 9 V. */
 	ret = sm5714_battery_set_direct_charge(true);
@@ -422,6 +430,8 @@ static int sm5440_refresh(struct sm5440 *sm)
 {
 	int battery_uv, ceil_mv, ibus;
 	int floor_mv = sm->target_mv;
+	int last_mv = sm->target_mv;
+	int ret;
 
 	battery_uv = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW);
 	if (battery_uv > 0) {
@@ -438,7 +448,17 @@ static int sm5440_refresh(struct sm5440 *sm)
 		sm->target_mv = clamp(sm->target_mv, floor_mv, ceil_mv);
 	}
 
-	return sm5440_send_request(sm, floor_mv);
+	ret = sm5440_send_request(sm, floor_mv);
+	if (!ret) {
+		sm->misses = 0;
+	} else if (ret == -EAGAIN && sm->misses < SM5440_MAX_MISSES) {
+		/* The contract goes on, at the voltage the source still has. */
+		sm->misses++;
+		sm->target_mv = last_mv;
+		ret = 0;
+	}
+
+	return ret;
 }
 
 /* One second of charging. Returns why it has to end, or NULL. */
