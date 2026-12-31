@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/qcom,wcn-btfm-slim.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm WCN6856 Bluetooth SLIMbus audio
+
+maintainers:
+  - Srinivas Kandagatla <srini@kernel.org>
+
+description:
+  The QCA6490 Bluetooth controller in the WCN6856 carries SCO audio to the
+  audio DSP over SLIMbus. This node describes its ported generic device
+  (PGD), which provides one SCO playback and one SCO capture DAI.
+
+properties:
+  compatible:
+    const: slim217,221
+
+  reg:
+    maxItems: 1
+
+  "#sound-dai-cells":
+    const: 1
+    description: 0 for SCO playback, 1 for SCO capture.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    slim {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        bt-slim@1,0 {
+            compatible = "slim217,221";
+            reg = <1 0>;
+            #sound-dai-cells = <1>;
+        };
+    };

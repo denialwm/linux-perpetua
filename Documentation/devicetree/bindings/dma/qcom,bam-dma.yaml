@@ -12,6 +12,16 @@ maintainers:
 
 allOf:
   - $ref: dma-controller.yaml#
+  - if:
+      properties:
+        reg:
+          minItems: 2
+    then:
+      required:
+        - reg-names
+    else:
+      properties:
+        reg-names: false
 
 properties:
   compatible:
@@ -82,7 +92,15 @@ properties:
       initialized by the local processor.
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: BAM controller registers
+      - description: Remote memory for pipe descriptor FIFOs
+
+  reg-names:
+    items:
+      - const: bam
+      - const: bam_remote_mem
 
 required:
   - compatible

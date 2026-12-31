@@ -201,6 +201,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_PCM6240
 	imply SND_SOC_PEB2466
 	imply SND_SOC_PM4125_SDW
+	imply SND_SOC_QCOM_BTFM_SLIM
 	imply SND_SOC_RK3308
 	imply SND_SOC_RK3328
 	imply SND_SOC_RK817
@@ -1732,6 +1733,15 @@ config SND_SOC_PM4125_SDW
 	  The PMIC PM4125 has an in-built audio codec IC used with SoCs
 	  like QCM2290, and it is connected via soundwire and SPMI.
 	  To compile this codec driver say Y or m.
+
+config SND_SOC_QCOM_BTFM_SLIM
+	tristate "Qualcomm QCA6490 Bluetooth SCO over SLIMbus"
+	depends on SLIMBUS
+	help
+	  Enable the SLIMbus codec for Bluetooth SCO audio on the QCA6490
+	  controller in the Qualcomm WCN6856. This provides mono playback
+	  and capture DAIs for the hardware path between the Bluetooth
+	  controller and the audio DSP.
 
 config SND_SOC_RK3308
 	tristate "Rockchip RK3308 audio CODEC"
