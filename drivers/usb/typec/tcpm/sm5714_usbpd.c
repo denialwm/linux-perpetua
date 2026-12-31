@@ -54,6 +54,7 @@
 #define SM5714_REG_PD_CNTL1		0x38
 #define SM5714_REG_PD_CNTL2		0x39
 #define SM5714_REG_PD_CNTL4		0x3b
+#define  SM5714_PD_RESET_DONE		BIT(0)
 #define  SM5714_PD_HARD_RESET		BIT(2)
 #define SM5714_REG_RX_SRC		0x41
 #define SM5714_REG_RX_HEADER		0x42
@@ -64,6 +65,7 @@
 #define SM5714_REG_TX_PAYLOAD		0x62
 #define SM5714_REG_TX_REQ		0x7e
 #define SM5714_REG_PD_STATE3		0xd8
+#define  SM5714_PD_RESET_WAIT		GENMASK(2, 1)
 
 /* How often the attach watchdog samples CC while the port is idle. */
 #define SM5714_CC_WATCH_MS		4000
@@ -179,10 +181,27 @@ static void sm5714_usbpd_otg_det_work(struct work_struct *work)
 	gpiod_set_value_cansleep(sm->otg_det_gpio, 0);
 }
 
+/*
+ * After a hard reset, sent or received, the chip's protocol layer waits until
+ * the policy engine says that its part is done. Until then it receives
+ * nothing, and each transmission ends without a GoodCRC.
+ */
+static int sm5714_usbpd_finish_reset(struct sm5714_usbpd *sm)
+{
+	unsigned int state3;
+	int ret;
+
+	ret = regmap_read(sm->regmap, SM5714_REG_PD_STATE3, &state3);
+	if (ret || !(state3 & SM5714_PD_RESET_WAIT))
+		return ret;
+
+	return regmap_write(sm->regmap, SM5714_REG_PD_CNTL4,
+			    SM5714_PD_RESET_DONE);
+}
+
 static int sm5714_usbpd_init(struct tcpc_dev *tcpc)
 {
 	struct sm5714_usbpd *sm = tcpc_to_sm5714(tcpc);
-	unsigned int state3;
 	u8 pending[5];
 	static const u8 masks[5] = {
 		0xe6, /* VBUS valid, attach and detach */
@@ -202,9 +221,6 @@ static int sm5714_usbpd_init(struct tcpc_dev *tcpc)
 	ret = regmap_write(sm->regmap, SM5714_REG_CORR_CNTL4, 0x00);
 	if (ret)
 		goto out;
-	ret = regmap_read(sm->regmap, SM5714_REG_PD_STATE3, &state3);
-	if (ret)
-		goto out;
 	/*
 	 * The controller and a powered partner can both keep PD state across a
 	 * reboot. Flush what is left in the RX window before the reset of the
@@ -213,11 +229,9 @@ static int sm5714_usbpd_init(struct tcpc_dev *tcpc)
 	ret = regmap_write(sm->regmap, SM5714_REG_RX_BUF_ST, 0x10);
 	if (ret)
 		goto out;
-	if (state3 & 0x06) {
-		ret = regmap_write(sm->regmap, SM5714_REG_PD_CNTL4, 0x01);
-		if (ret)
-			goto out;
-	}
+	ret = sm5714_usbpd_finish_reset(sm);
+	if (ret)
+		goto out;
 
 	/* Reading the interrupt block clears stale edge latches. */
 	ret = regmap_bulk_read(sm->regmap, SM5714_REG_INT1,
@@ -443,6 +457,23 @@ static int sm5714_usbpd_set_cc(struct tcpc_dev *tcpc,
 	return ret;
 }
 
+/*
+ * A port reset does not open CC while a source holds it, so the chip keeps
+ * that attachment and raises no interrupt for it again. Let the watchdog show
+ * the source to TCPM, which has just forgotten it.
+ */
+static void sm5714_usbpd_expect_source(struct sm5714_usbpd *sm)
+{
+	unsigned int cc;
+
+	if (regmap_read(sm->regmap, SM5714_REG_CC_STATUS, &cc) ||
+	    (cc & SM5714_CC_ATTACH_MASK) != SM5714_CC_ATTACH_SOURCE)
+		return;
+
+	sm->irq_saw_attach = false;
+	sm->watch_saw_attach = false;
+}
+
 static int sm5714_usbpd_start_toggling(struct tcpc_dev *tcpc,
 				       enum typec_port_type port_type,
 				       enum typec_cc_status cc)
@@ -460,8 +491,11 @@ static int sm5714_usbpd_start_toggling(struct tcpc_dev *tcpc,
 	 */
 	if (port_type == TYPEC_PORT_SRC)
 		return sm5714_usbpd_set_cc(tcpc, cc);
-	if (port_type == TYPEC_PORT_SNK)
-		return sm5714_usbpd_set_cc(tcpc, TYPEC_CC_RD);
+	if (port_type == TYPEC_PORT_SNK) {
+		ret = sm5714_usbpd_set_cc(tcpc, TYPEC_CC_RD);
+		sm5714_usbpd_expect_source(sm);
+		return ret;
+	}
 
 	/*
 	 * Use the same default Rp while the autonomous DRP engine toggles.
@@ -483,6 +517,7 @@ static int sm5714_usbpd_start_toggling(struct tcpc_dev *tcpc,
 	if (!ret)
 		ret = regmap_write(sm->regmap, SM5714_REG_CC_CNTL3, 0x80);
 	mutex_unlock(&sm->lock);
+	sm5714_usbpd_expect_source(sm);
 
 	return ret;
 }
@@ -574,6 +609,14 @@ static int sm5714_usbpd_set_current_limit(struct tcpc_dev *tcpc,
 static int sm5714_usbpd_set_pd_rx(struct tcpc_dev *tcpc, bool on)
 {
 	struct sm5714_usbpd *sm = tcpc_to_sm5714(tcpc);
+	int ret;
+
+	/* TCPM stops reception for a hard reset and starts it after that. */
+	if (on) {
+		ret = sm5714_usbpd_finish_reset(sm);
+		if (ret)
+			return ret;
+	}
 
 	return regmap_write(sm->regmap, SM5714_REG_PD_CNTL1,
 			    on ? 0x08 : 0x00);
