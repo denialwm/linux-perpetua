@@ -1022,7 +1022,16 @@
 };
 
 &cci1_i2c0 {
-	/* actuator (For Ultra Wide sensor) @ 0xc */
+	/* Dongwoon DW9800W, which has the DW9800K's registers */
+	camu_lens: lens@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_camu_vaf_1p8>;
+		vio-supply = <&vreg_cam_vio_1p8>;
+
+		dongwoon,sac-mode = <1>;
+		dongwoon,vcm-prescale = <0x7a>;
+	};
 
 	/*
 	 * Ultra-wide camera: CSIPHY 2, MCLK2 (GPIO 66), reset GPIO 77. Stock
@@ -1044,6 +1053,11 @@
 
 		pinctrl-0 = <&cam_mclk2_default>;
 		pinctrl-names = "default";
+
+		/* The lens may power the sensor while camss is off */
+		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+
+		lens-focus = <&camu_lens>;
 
 		orientation = <1>; /* Rear facing */
 		rotation = <90>;
