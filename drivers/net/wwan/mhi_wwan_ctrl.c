@@ -245,14 +245,18 @@ static int mhi_wwan_ctrl_start(struct wwan_port *port)
 	return 0;
 }
 
+static void mhi_wwan_stop_rx_refill(struct mhi_wwan_dev *mhiwwan)
+{
+	spin_lock_bh(&mhiwwan->rx_lock);
+	clear_bit(MHI_WWAN_RX_REFILL, &mhiwwan->flags);
+	spin_unlock_bh(&mhiwwan->rx_lock);
+}
+
 static void mhi_wwan_ctrl_stop(struct wwan_port *port)
 {
 	struct mhi_wwan_dev *mhiwwan = wwan_port_get_drvdata(port);
 
-	spin_lock_bh(&mhiwwan->rx_lock);
-	clear_bit(MHI_WWAN_RX_REFILL, &mhiwwan->flags);
-	spin_unlock_bh(&mhiwwan->rx_lock);
-
+	mhi_wwan_stop_rx_refill(mhiwwan);
 	cancel_work_sync(&mhiwwan->rx_refill);
 
 	/* Send any pending DTR/RTS state before the channel stops */
@@ -321,6 +325,11 @@ static void mhi_dl_xfer_cb(struct mhi_device *mhi_dev,
 
 	if (mhi_result->transaction_status &&
 	    mhi_result->transaction_status != -EOVERFLOW) {
+		/* MHI returns pending buffers before removing the port.
+		 * Don't let the skb destructor refill a resetting channel.
+		 */
+		if (mhi_result->transaction_status == -ENOTCONN)
+			mhi_wwan_stop_rx_refill(mhiwwan);
 		kfree_skb(skb);
 		return;
 	}
