@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,s6e3hc3.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S6E3HC3 1440x3216 120Hz DSC MIPI-DSI Panel
+
+maintainers:
+  - Tesget <55989593+Tesget512@users.noreply.github.com>
+
+description:
+  The Samsung S6E3HC3 is a DSI panel controller for 1440x3216 AMOLED panels.
+  It is driven in command mode with DSC 1.2 compression at up to 120 Hz.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,s6e3hc3
+
+  reg:
+    maxItems: 1
+
+  reset-gpios: true
+
+  vddio-supply:
+    description: 1.8V I/O and logic supply
+
+  vci-supply:
+    description: 3.0V analog supply
+
+  avdd-supply:
+    description: 5.5V OLED panel power supply
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vci-supply
+  - avdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,s6e3hc3";
+            reg = <0>;
+
+            reset-gpios = <&tlmm 3 GPIO_ACTIVE_LOW>;
+
+            vddio-supply = <&vreg_l12c>;
+            vci-supply = <&vreg_l13c>;
+            avdd-supply = <&display_panel_avdd>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...

@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/string.h>
 
@@ -28,21 +29,29 @@
 #define REG_NUM			10
 #define PARAMETER_NUM		25
 #define FEATURE_NUM		10
-#define SOURCE_NUM		3
 #define ALGO_PARAMETER_NUM	15
 #define ALGO_FEATURE_NUM	5
 #define DEFAULT_CONFIG		0xff
 #define SAR_MAX_CH_NUM		5
 #define CLOSE_PD		1
 
-enum {
-	OPLUS_ACCEL, OPLUS_GYRO, OPLUS_MAG, OPLUS_LIGHT, OPLUS_PROXIMITY,
-	OPLUS_SAR, OPLUS_CCT, OPLUS_CCT_REAR, OPLUS_BAROMETER, OPLUS_SARS,
-	OPLUS_LIGHT_REAR,
-	SENSORS_NUM
+struct oplus_sensor_layout {
+	unsigned int sensors_num;
+	unsigned int source_num;
+	unsigned int algo_num;
 };
 
-#define SENSOR_ALGO_NUM		8
+static const struct oplus_sensor_layout oplus_sensor_sm8350 = {
+	.sensors_num = 11,
+	.source_num = 3,
+	.algo_num = 8,
+};
+
+static const struct oplus_sensor_layout oplus_sensor_sm8450 = {
+	.sensors_num = 12,
+	.source_num = 2,
+	.algo_num = 9,
+};
 
 /* shared with the SLPI firmware: keep the downstream layout */
 struct sensor_feature {
@@ -59,24 +68,14 @@ struct sensor_hw {
 	struct sensor_feature feature;
 };
 
-struct sensor_vector {
-	s32 sensor_id;
-	struct sensor_hw hw[SOURCE_NUM];
-};
-
 struct sensor_algorithm {
 	s32 sensor_id;
 	s32 parameter[ALGO_PARAMETER_NUM];
 	s32 feature[ALGO_FEATURE_NUM];
 };
 
-struct sensor_info {
-	s32 magic_num;
-	struct sensor_vector s_vector[SENSORS_NUM];
-	struct sensor_algorithm a_vector[SENSOR_ALGO_NUM];
-};
-
-static_assert(sizeof(struct sensor_info) == 6792);
+static_assert(sizeof(struct sensor_hw) == 184);
+static_assert(sizeof(struct sensor_algorithm) == 84);
 
 static void read_u32_into(struct device_node *np, const char *prop, s32 *out)
 {
@@ -274,60 +273,77 @@ static void parse_virtual(struct sensor_algorithm *algo, struct device_node *np)
 
 static int oplus_sensor_devinfo_probe(struct platform_device *pdev)
 {
+	const struct oplus_sensor_layout *layout;
 	struct device *dev = &pdev->dev;
-	struct sensor_info *info;
 	struct device_node *np;
+	size_t vec_size, algo_off, total_size;
 	int physical = 0, algos = 0;
 	size_t size = 0;
+	u8 *buf;
 	int ret;
 
-	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, sizeof(*info));
+	layout = device_get_match_data(dev);
+	if (!layout)
+		return -EINVAL;
+
+	vec_size = sizeof(s32) + layout->source_num * sizeof(struct sensor_hw);
+	algo_off = sizeof(s32) + layout->sensors_num * vec_size;
+	total_size = algo_off + layout->algo_num * sizeof(struct sensor_algorithm);
+
+	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, total_size);
 	if (ret == -EPROBE_DEFER)
 		return ret;
 	if (ret && ret != -EEXIST)
 		return dev_err_probe(dev, ret, "failed to allocate SMEM item %d\n",
 				     SMEM_SENSOR);
 
-	info = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, &size);
-	if (IS_ERR(info))
-		return dev_err_probe(dev, PTR_ERR(info), "failed to get SMEM item\n");
-	if (size < sizeof(*info))
+	buf = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, &size);
+	if (IS_ERR(buf))
+		return dev_err_probe(dev, PTR_ERR(buf), "failed to get SMEM item\n");
+	if (size < total_size)
 		return dev_err_probe(dev, -EINVAL, "SMEM item is %zu bytes, need %zu\n",
-				     size, sizeof(*info));
+				     size, total_size);
 
-	memset(info, 0, sizeof(*info));
+	memset(buf, 0, total_size);
 
 	for_each_child_of_node(dev->of_node, np) {
 		bool virt = of_property_read_bool(np, "is-virtual-sensor");
+		struct sensor_algorithm *algo;
+		struct sensor_hw *hw;
 		u32 type, index;
+		u8 *vec;
 
 		if (of_property_read_u32(np, "sensor-type", &type) ||
-		    type >= (virt ? SENSOR_ALGO_NUM : SENSORS_NUM))
+		    type >= (virt ? layout->algo_num : layout->sensors_num))
 			continue;
 
 		if (virt) {
-			info->a_vector[type].sensor_id = type;
-			parse_virtual(&info->a_vector[type], np);
+			algo = (struct sensor_algorithm *)(buf + algo_off) + type;
+			algo->sensor_id = type;
+			parse_virtual(algo, np);
 			algos++;
 			continue;
 		}
 
-		info->s_vector[type].sensor_id = type;
+		vec = buf + sizeof(s32) + type * vec_size;
+		*(s32 *)vec = type;
 		if (of_property_read_u32(np, "sensor-index", &index) ||
-		    index >= SOURCE_NUM)
+		    index >= layout->source_num)
 			continue;
-		parse_physical(&info->s_vector[type].hw[index], np);
+		hw = (struct sensor_hw *)(vec + sizeof(s32)) + index;
+		parse_physical(hw, np);
 		physical++;
 	}
 
-	dev_info(dev, "described %d sensors and %d algorithms to the SLPI\n",
-		 physical, algos);
+	dev_info(dev, "described %d sensors and %d algorithms to the SLPI (%zu bytes)\n",
+		 physical, algos, total_size);
 
 	return 0;
 }
 
 static const struct of_device_id oplus_sensor_devinfo_of_match[] = {
-	{ .compatible = "oneplus,sensor-devinfo" },
+	{ .compatible = "oneplus,sensor-devinfo", .data = &oplus_sensor_sm8350 },
+	{ .compatible = "oneplus,sm8450-sensor-devinfo", .data = &oplus_sensor_sm8450 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, oplus_sensor_devinfo_of_match);

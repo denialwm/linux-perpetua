@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/galaxycore,gc02m1.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: GalaxyCore GC02M1 2MP CMOS Image Sensor
+
+maintainers:
+  - Tesget <55989593+Tesget512@users.noreply.github.com>
+
+description:
+  The GalaxyCore GC02M1 is a 2-megapixel (1600x1200) CMOS image sensor
+  controlled over I2C with a 1-lane MIPI CSI-2 D-PHY output interface.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: galaxycore,gc02m1
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+    description: Reference clock (24 MHz).
+
+  assigned-clocks: true
+  assigned-clock-rates: true
+
+  power-domains:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog voltage supply (2.8 V).
+
+  dovdd-supply:
+    description: Digital I/O voltage supply (1.8 V).
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            items:
+              - const: 1
+
+          link-frequencies: true
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+    required:
+      - endpoint
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - avdd-supply
+  - dovdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@37 {
+            compatible = "galaxycore,gc02m1";
+            reg = <0x37>;
+            clocks = <&camera_mclk 3>;
+            assigned-clocks = <&camera_mclk 3>;
+            assigned-clock-rates = <24000000>;
+            reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+            avdd-supply = <&vreg_2p8>;
+            dovdd-supply = <&vreg_1p8>;
+
+            port {
+                endpoint {
+                    data-lanes = <1>;
+                    link-frequencies = /bits/ 64 <336000000>;
+                    remote-endpoint = <&csiphy5_ep>;
+                };
+            };
+        };
+    };
+...
