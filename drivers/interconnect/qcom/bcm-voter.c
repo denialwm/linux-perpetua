@@ -390,6 +390,48 @@ out:
 }
 EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
 
+/* ALC has a latency target independent of bandwidth aggregation. */
+int qcom_icc_bcm_set_alc(struct bcm_voter *voter, u32 vote)
+{
+	struct tcs_cmd saved = { .addr = cmd_db_read_addr("ALC") };
+	struct device *dev = voter->dev;
+	struct tcs_cmd cmd;
+	int ret, err;
+
+	if (!saved.addr)
+		return 0;
+	if (cmd_db_read_slave_id("ALC") != CMD_DB_HW_BCM)
+		return -EINVAL;
+
+	guard(mutex)(&voter->lock);
+	ret = rpmh_read(dev, &saved);
+	if (ret)
+		return ret;
+
+	/* An active write also updates the wake cache, even on send failure. */
+	tcs_cmd_gen(&cmd, vote, 0, saved.addr, true, true);
+	ret = rpmh_write(dev, RPMH_ACTIVE_ONLY_STATE, &cmd, 1);
+	/* Rollback can wait forever if this address is still in flight. */
+	if (ret == -ETIMEDOUT)
+		return ret;
+
+	if (!ret) {
+		tcs_cmd_gen(&cmd, 0, 0, saved.addr, true, false);
+		ret = rpmh_write(dev, RPMH_SLEEP_STATE, &cmd, 1);
+		if (!ret)
+			return 0;
+	}
+
+	/* Readback contains the vote without the write-side commit bit. */
+	saved.data |= BCM_TCS_CMD_COMMIT_MASK;
+	err = rpmh_write(dev, RPMH_ACTIVE_ONLY_STATE, &saved, 1);
+	if (err)
+		dev_err(dev, "Failed to restore ALC vote: %d\n", err);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_icc_bcm_set_alc);
+
 static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
