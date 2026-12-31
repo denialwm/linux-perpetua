@@ -128,6 +128,7 @@ struct sm5714_battery {
 	unsigned int typec_mv;
 	unsigned int typec_ma;
 	enum sm5714_charge_thermal_state thermal_state;
+	bool direct_charging;
 	bool otg_active;
 };
 
@@ -316,6 +317,11 @@ static int sm5714_configure_charging(struct sm5714_battery *sm)
 		ret = -EBUSY;
 		goto out_unlock;
 	}
+	/* The switch to the battery must stay open while the pump runs. */
+	if (READ_ONCE(sm->direct_charging)) {
+		ret = 0;
+		goto out_unlock;
+	}
 
 	typec_mv = sm->typec_mv;
 	typec_ma = sm->typec_ma;
@@ -443,6 +449,55 @@ out:
 EXPORT_SYMBOL_GPL(sm5714_battery_set_pd_contract);
 
 /*
+ * Hand the battery to a direct charger, or take it back. While the direct
+ * charger has it, nothing in this driver may close Q4 behind it: not a new
+ * contract, not a change of the temperature and not the poll.
+ */
+int sm5714_battery_set_direct_charge(bool active)
+{
+	struct sm5714_battery *sm;
+	int temp;
+	int ret = 0;
+
+	mutex_lock(&sm5714_global_lock);
+	sm = sm5714_primary;
+	if (!sm) {
+		ret = -EPROBE_DEFER;
+		goto out;
+	}
+
+	if (active) {
+		ret = sm5714_get_temp(sm, &temp);
+		if (ret)
+			goto out;
+		if (temp < 100 || temp >= 420) {
+			ret = -ERANGE;
+			goto out;
+		}
+	}
+
+	mutex_lock(&sm->chg_lock);
+	if (active && READ_ONCE(sm->otg_active))
+		ret = -EBUSY;
+	else if (active)
+		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CNTL1,
+					     SM5714_CHG_CNTL1_ENQ4FET, 0);
+	if (!ret)
+		WRITE_ONCE(sm->direct_charging, active);
+	mutex_unlock(&sm->chg_lock);
+
+	if (!active && sm5714_get_online(sm) > 0)
+		ret = sm5714_configure_charging(sm);
+
+	power_supply_changed(sm->psy_usb);
+	power_supply_changed(sm->psy_bat);
+out:
+	mutex_unlock(&sm5714_global_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sm5714_battery_set_direct_charge);
+
+/*
  * Feed VBUS while TCPM owns the source role. Q4 must stay open while the boost
  * drives the connector. Do not enable the boost while an external source is
  * there, and go back to charging before a source can attach.
@@ -465,6 +520,11 @@ int sm5714_battery_set_otg(bool active)
 		goto out_notify;
 
 	if (active) {
+		if (READ_ONCE(sm->direct_charging)) {
+			ret = -EBUSY;
+			goto out_global;
+		}
+
 		online = sm5714_get_online_raw(sm);
 		if (online < 0) {
 			ret = online;
@@ -618,6 +678,20 @@ static int sm5714_get_capacity(struct sm5714_battery *sm, int *val)
 	return 0;
 }
 
+/* The gauge's own percentage, before it is scaled to what the user sees. */
+int sm5714_battery_get_raw_capacity(void)
+{
+	int raw = -ENODEV;
+
+	mutex_lock(&sm5714_global_lock);
+	if (sm5714_primary)
+		raw = sm5714_fg_read_sram(sm5714_primary, SM5714_FG_SRAM_SOC);
+	mutex_unlock(&sm5714_global_lock);
+
+	return raw < 0 ? raw : clamp(raw >> 8, 0, 100);
+}
+EXPORT_SYMBOL_GPL(sm5714_battery_get_raw_capacity);
+
 /* Battery voltage is offset from 2700 mV in units of 10/109 mV. */
 static int sm5714_get_voltage(struct sm5714_battery *sm, u8 sram_addr, int *val)
 {
@@ -723,10 +797,12 @@ static int sm5714_get_online(struct sm5714_battery *sm)
 	return sm5714_get_online_raw(sm);
 }
 
-static int sm5714_status_from_regs(int st1, int st2, bool otg)
+static int sm5714_status_from_regs(int st1, int st2, bool direct, bool otg)
 {
 	if (otg || !(st1 & SM5714_CHG_STATUS1_VBUS_POK))
 		return POWER_SUPPLY_STATUS_DISCHARGING;
+	if (direct)
+		return POWER_SUPPLY_STATUS_CHARGING;
 	if (st2 & SM5714_CHG_STATUS2_TOPOFF)
 		return POWER_SUPPLY_STATUS_FULL;
 	if (st2 & SM5714_CHG_STATUS2_CHG_ON)
@@ -748,7 +824,9 @@ static int sm5714_get_status(struct sm5714_battery *sm)
 	if (st2 < 0)
 		return st2;
 
-	return sm5714_status_from_regs(st1, st2, READ_ONCE(sm->otg_active));
+	return sm5714_status_from_regs(st1, st2,
+				       READ_ONCE(sm->direct_charging),
+				       READ_ONCE(sm->otg_active));
 }
 
 static int sm5714_bat_get_property(struct power_supply *psy,
