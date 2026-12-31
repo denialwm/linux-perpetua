@@ -73,6 +73,8 @@ int q6apm_voice_backend_open(struct snd_soc_component *component,
 			     struct snd_pcm_substream **stream)
 {
 	const char *name = graph ? Q6APM_VOICE_TX_LINK : Q6APM_VOICE_RX_LINK;
+	unsigned int port = graph ? board->tx_port : board->rx_port;
+	char *port_name __free(kfree) = kasprintf(GFP_KERNEL, "%s %u", name, port);
 	struct snd_soc_pcm_runtime *rtd, *selected = NULL;
 	struct snd_soc_dai *dai;
 	unsigned int tx_num, rx_num, tx[8], rx[8];
@@ -83,11 +85,14 @@ int q6apm_voice_backend_open(struct snd_soc_component *component,
 	struct snd_pcm_hw_params *params __free(kfree) = kzalloc_obj(*params);
 	if (!params)
 		return -ENOMEM;
-	for_each_card_rtds(component->card, rtd)
-		if (!strcmp(rtd->dai_link->name, name)) {
+	for_each_card_rtds(component->card, rtd) {
+		if (port_name && !strcmp(rtd->dai_link->name, port_name)) {
 			selected = rtd;
 			break;
 		}
+		if (!strcmp(rtd->dai_link->name, name))
+			selected = rtd;
+	}
 	if (!selected || !selected->pcm)
 		return -ENODEV;
 	/* ALSA attach reads f_flags; a kernel PCM open still needs a valid file. */
@@ -101,6 +106,8 @@ int q6apm_voice_backend_open(struct snd_soc_component *component,
 	if (ret)
 		return ret;
 	if (graph) {
+		bool checked = false;
+
 		for_each_rtd_codec_dais(selected, i, dai) {
 			tx_num = 0;
 			rx_num = 0;
@@ -111,11 +118,12 @@ int q6apm_voice_backend_open(struct snd_soc_component *component,
 				continue;
 			if (ret)
 				goto out;
+			checked = true;
 			/* The codec DMA endpoint reads these decimators. */
 			if (tx_num && (tx[0] & board->tx_decimators) == board->tx_decimators)
 				matched = true;
 		}
-		if (!matched) {
+		if (checked && !matched) {
 			dev_err(component->dev, "voice backend TX requires DEC mask %#x\n",
 				board->tx_decimators);
 			ret = -EINVAL;
@@ -131,8 +139,10 @@ int q6apm_voice_backend_open(struct snd_soc_component *component,
 			    graph ? SNDRV_PCM_FORMAT_S16_LE : board->rx_format);
 	snd_mask_none(hw_param_mask(params, SNDRV_PCM_HW_PARAM_SUBFORMAT));
 	snd_mask_set(hw_param_mask(params, SNDRV_PCM_HW_PARAM_SUBFORMAT), SNDRV_PCM_SUBFORMAT_STD);
-	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_RATE, graph ? 48000 : board->rx_rate);
-	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
+	unsigned int rate = (graph && board->rx_rate >= 48000) ? 48000 : board->rx_rate;
+	unsigned int chans = (board->rx_rate < 48000) ? 1 : 2;
+	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_RATE, rate);
+	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS, chans);
 	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, 256);
 	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_PERIODS, 2);
 	q6apm_voice_interval(params, SNDRV_PCM_HW_PARAM_BUFFER_SIZE, 512);

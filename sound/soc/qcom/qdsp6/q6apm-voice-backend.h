@@ -18,8 +18,20 @@
  * qcom/<driver>/<card>-voice.bin, named as the card's topology. The profile's
  * header says what the board's voice links need.
  */
-#define Q6APM_VOICE_PROFILE "qcom/%s/%s-voice.bin"
+#define Q6APM_VOICE_PROFILE "qcom/%s/%s-voice%s.bin"
 #define Q6APM_VOICE_PROFILE_MAGIC 0x4153564d /* MVSA */
+#define Q6APM_VOICE_MAX_ROUTES 3
+
+struct q6apm_voice_route_spec {
+	const char *name;
+	const char *suffix;
+};
+
+static const struct q6apm_voice_route_spec q6apm_voice_route_specs[Q6APM_VOICE_MAX_ROUTES] = {
+	{ "Default", "" },
+	{ "Headphones", "-headphones" },
+	{ "Bluetooth", "-bluetooth" },
+};
 #define Q6APM_VOICE_PROFILE_VERSION 2
 #define Q6APM_VOICE_PROFILE_HEADER 40
 
@@ -71,12 +83,13 @@ static inline int q6apm_voice_board_read(const struct firmware *profile,
 	return 0;
 }
 
-/* The card's voice board; -ENOENT when no profile is installed. */
-static inline int q6apm_voice_board_load(struct snd_soc_card *card,
-					 struct q6apm_voice_board *board)
+/* One route's voice board; -ENOENT when no profile is installed. */
+static inline int q6apm_voice_board_load_route(struct snd_soc_card *card,
+					       const char *suffix,
+					       struct q6apm_voice_board *board)
 {
 	char *name __free(kfree) = kasprintf(GFP_KERNEL, Q6APM_VOICE_PROFILE,
-					     card->driver_name, card->name);
+					     card->driver_name, card->name, suffix);
 	const struct firmware *profile __free(firmware) = NULL;
 
 	if (!name)
@@ -86,11 +99,20 @@ static inline int q6apm_voice_board_load(struct snd_soc_card *card,
 	return q6apm_voice_board_read(profile, board);
 }
 
+/* The card's default voice board; -ENOENT when no profile is installed. */
+static inline int q6apm_voice_board_load(struct snd_soc_card *card,
+					 struct q6apm_voice_board *board)
+{
+	return q6apm_voice_board_load_route(card, "", board);
+}
+
 static inline bool q6apm_voice_backend_link(const struct snd_soc_pcm_runtime *rtd)
 {
-	return !strcmp(rtd->dai_link->name, Q6APM_VOICE_RX_LINK) ||
-		!strcmp(rtd->dai_link->name, Q6APM_VOICE_TX_LINK) ||
-		!strcmp(rtd->dai_link->name, Q6APM_LPI_VA_LINK);
+	const char *name = rtd->dai_link->name;
+
+	return !strncmp(name, Q6APM_VOICE_RX_LINK, strlen(Q6APM_VOICE_RX_LINK)) ||
+		!strncmp(name, Q6APM_VOICE_TX_LINK, strlen(Q6APM_VOICE_TX_LINK)) ||
+		!strcmp(name, Q6APM_LPI_VA_LINK);
 }
 
 int q6apm_voice_backend_open(struct snd_soc_component *component,
