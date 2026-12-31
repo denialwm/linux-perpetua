@@ -3127,6 +3127,7 @@ static const struct of_device_id ufs_qcom_of_match[] __maybe_unused = {
 	{ .compatible = "qcom,sm6225-ufshc", .data = &ufs_qcom_sm6225_drvdata },
 	{ .compatible = "qcom,sm7250-ufshc", .data = &ufs_qcom_sm7250_drvdata },
 	{ .compatible = "qcom,sm8350-ufshc", .data = &ufs_qcom_eliza_drvdata },
+	{ .compatible = "qcom,sm8450-ufshc", .data = &ufs_qcom_eliza_drvdata },
 	{ .compatible = "qcom,sm8550-ufshc", .data = &ufs_qcom_sm8550_drvdata },
 	{ .compatible = "qcom,sm8650-ufshc", .data = &ufs_qcom_sm8550_drvdata },
 	{ .compatible = "qcom,sm8750-ufshc", .data = &ufs_qcom_eliza_drvdata },
