@@ -70,6 +70,8 @@ struct imx789_mode {
 struct imx789_chip {
 	const char *name;
 	u16 id;
+	/* Register steps per control step, as a shift */
+	u8 ana_gain_shift;
 	const struct cci_reg_sequence *init_regs;
 	unsigned int num_init_regs;
 	const struct imx789_mode *modes;
@@ -1232,6 +1234,8 @@ static const struct imx789_mode imx766_modes[] = {
 
 static const struct imx789_chip imx766_chip = {
 	.name = "imx766",
+	/* gain = 16384 / (16384 - register) */
+	.ana_gain_shift = 4,
 	.id = 0x0766,
 	.init_regs = imx766_init_regs,
 	.num_init_regs = ARRAY_SIZE(imx766_init_regs),
@@ -1292,7 +1296,8 @@ static int imx789_set_ctrl(struct v4l2_ctrl *ctrl)
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
 		ret = cci_write(sensor->regmap, IMX789_REG_ANALOG_GAIN,
-				ctrl->val, NULL);
+				ctrl->val << sensor->chip->ana_gain_shift,
+				NULL);
 		break;
 	case V4L2_CID_DIGITAL_GAIN:
 		ret = cci_write(sensor->regmap, IMX789_REG_DIG_GAIN_GLOBAL,
