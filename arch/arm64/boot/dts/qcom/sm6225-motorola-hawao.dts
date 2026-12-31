@@ -217,6 +217,15 @@
 		};
 	};
 
+	/* VBUS at the PM6125's gpio6. Stock tells the ratio only, 3 to 1. */
+	vbus_sense: vbus-sense {
+		compatible = "voltage-divider";
+		io-channels = <&pm6125_adc ADC5_GPIO3_DIV3>;
+		output-ohms = <100000>;
+		full-ohms = <300000>;
+		#io-channel-cells = <1>;
+	};
+
 	/* Motorola ND50, 5000 mAh (stock sm5602-nd50-* battery profiles) */
 	battery: battery {
 		compatible = "simple-battery";
@@ -224,12 +233,12 @@
 		voltage-max-design-microvolt = <4450000>;
 		voltage-min-design-microvolt = <3400000>;
 		/*
-		 * Stock charges with up to 4 A, and has its thermal daemon
-		 * lower that by the phone's temperature: not more than 1 A
-		 * without one.
+		 * Stock asks for up to 4 A, the charger gives 3.78 A at most.
+		 * Its driver lowers that by the phone's temperature, see
+		 * below.
 		 */
 		constant-charge-voltage-max-microvolt = <4450000>;
-		constant-charge-current-max-microamp = <1000000>;
+		constant-charge-current-max-microamp = <3780000>;
 		/* For the charger. 243 mA are full for the policy, see below */
 		charge-term-current-microamp = <120000>;
 		precharge-current-microamp = <180000>;
@@ -583,6 +592,7 @@
 		compatible = "siliconmitus,sm5602";
 		reg = <0x71>;
 		monitored-battery = <&battery>;
+		power-supplies = <&charger>;
 	};
 };
 
@@ -718,6 +728,27 @@
 		motorola,max-fv-mv = <4450>;
 		motorola,max-fcc-ma = <4000>;
 		motorola,chrg-iterm-ma = <243>;
+
+		/*
+		 * Stock's temperatures with the screen on, the lower ones
+		 * (thermal-engine-hawao.conf: CHG-EXT-THERM_LCD_ON, by its
+		 * BACK_TEMP), and currents from its mmi,thermal-mitigation.
+		 * Which of those goes with which temperature is not certain
+		 * there: here less when hotter, and none from 50 degrees C on.
+		 */
+		io-channels = <&pm6125_adc ADC5_AMUX_THM2_100K_PU>,
+			      <&pm6125_adc ADC5_AMUX_THM1_100K_PU>,
+			      <&vbus_sense 0>;
+		io-channel-names = "quiet-therm", "pa-therm", "vbus";
+		motorola,mmi-heat-limits = <39000 38000 2000>,
+					   <40000 39000 1500>,
+					   <41000 40000 900>,
+					   <42000 41000 600>,
+					   <50000 48000 0>;
+		motorola,mmi-heat-weights = <45 20 35>;
+
+		/* 9 V as stock (mmi,qc3-support), without its Quick Charge 3.0 */
+		sgmicro,qc-9v-current-limit-microamp = <1500000>;
 	};
 };
 
@@ -1080,7 +1111,55 @@
 	};
 };
 
+/* The board's temperatures, as stock */
+&pm6125_adc {
+	pinctrl-0 = <&chg_therm_default>, <&vbus_sense_default>;
+	pinctrl-names = "default";
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "pa_therm0";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "quiet_therm";
+	};
+
+	channel@55 {
+		reg = <ADC5_GPIO4_100K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,ratiometric;
+		label = "chg_therm";
+	};
+
+	channel@94 {
+		reg = <ADC5_GPIO3_DIV3>;
+		qcom,pre-scaling = <1 3>;
+		label = "vbus_div";
+	};
+};
+
 &pm6125_gpios {
+	vbus_sense_default: vbus-sense-default-state {
+		pins = "gpio6";
+		function = "normal";
+		bias-high-impedance;
+	};
+
+	chg_therm_default: chg-therm-default-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-high-impedance;
+	};
+
 	vol_up_n: vol-up-n-state {
 		pins = "gpio5";
 		function = "normal";
