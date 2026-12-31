@@ -116,13 +116,39 @@ enum fdt_handoff_identity {
 	FDT_HANDOFF_COMPATIBLE,
 	FDT_HANDOFF_MODEL,
 	FDT_HANDOFF_BOOTARGS,
+	FDT_HANDOFF_DEVICE,
 };
 
 static const char *const fdt_handoff_identities[] __initconst = {
 	[FDT_HANDOFF_COMPATIBLE] = "stock-compatible",
 	[FDT_HANDOFF_MODEL] = "stock-model",
 	[FDT_HANDOFF_BOOTARGS] = "stock-bootargs",
+	[FDT_HANDOFF_DEVICE] = "stock-device-compatible",
 };
+
+static bool __init fdt_handoff_enabled(const void *fdt, int node)
+{
+	int size;
+	const char *status = fdt_getprop(fdt, node, "status", &size);
+
+	return !status || (size == 5 && !memcmp(status, "okay", 5)) ||
+	       (size == 3 && !memcmp(status, "ok", 3));
+}
+
+/*
+ * An overlay can mark the board's peripheral as present while leaving
+ * alternatives disabled in the vendor SoC tree. Start after the root.
+ */
+static bool __init fdt_handoff_has_device(const void *stock, const char *compatible)
+{
+	int node = 0;
+
+	while ((node = fdt_node_offset_by_compatible(stock, node, compatible)) >= 0)
+		if (fdt_handoff_enabled(stock, node))
+			return true;
+
+	return false;
+}
 
 static bool __init fdt_handoff_holds(const void *stock, const char *bootargs,
 				     enum fdt_handoff_identity identity,
@@ -136,6 +162,8 @@ static bool __init fdt_handoff_holds(const void *stock, const char *bootargs,
 	case FDT_HANDOFF_MODEL:
 		model = fdt_handoff_string(stock, 0, "model");
 		return model && !strcmp(model, value);
+	case FDT_HANDOFF_DEVICE:
+		return fdt_handoff_has_device(stock, value);
 	default:
 		return bootargs && fdt_handoff_has_word(bootargs, value);
 	}
@@ -219,15 +247,6 @@ static int __init fdt_handoff_ranges(const void *fdt, int node,
 			return ret;
 	}
 	return 0;
-}
-
-static bool __init fdt_handoff_enabled(const void *fdt, int node)
-{
-	int size;
-	const char *status = fdt_getprop(fdt, node, "status", &size);
-
-	return !status || (size == 5 && !memcmp(status, "okay", 5)) ||
-	       (size == 3 && !memcmp(status, "ok", 3));
 }
 
 static bool __init fdt_handoff_is_memory(const void *fdt, int node)
