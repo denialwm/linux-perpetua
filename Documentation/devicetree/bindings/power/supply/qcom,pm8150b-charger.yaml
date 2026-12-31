@@ -46,6 +46,10 @@ properties:
       - const: chg_temp
       - const: mid_chg
 
+  fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Fuel gauge reporting the battery charged by this charger.
+
   monitored-battery: true
 
   power-supplies: true
