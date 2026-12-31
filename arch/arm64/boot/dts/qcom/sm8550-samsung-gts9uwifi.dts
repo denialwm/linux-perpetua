@@ -914,6 +914,19 @@
 	};
 };
 
+&i2c_hub_3 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	charger@63 {
+		compatible = "siliconmitus,sm5440";
+		reg = <0x63>;
+
+		power-supplies = <&typec>;
+	};
+};
+
 &i2c_hub_6 {
 	clock-frequency = <400000>;
 
@@ -1044,7 +1057,7 @@
 
 	status = "okay";
 
-	usb-typec@33 {
+	typec: usb-typec@33 {
 		compatible = "siliconmitus,sm5714-usbpd";
 		reg = <0x33>;
 
