@@ -339,6 +339,7 @@ static const struct smb5_thermal_step smb5_thermal_table[] = {
  * @chg_temp_chan:	PM8150B charger thermistor ADC channel
  * @chg_tz:		Fallback thermal zone ("pm8150b-thermal")
  * @chg_psy:		Charger power supply instance
+ * @gauge:		Optional battery power supply extended by this charger
  * @has_typec_supply:	True when Type-C/PD is managed via DT power-supplies
  * @charge_inhibited:	True when userspace selected inhibit-charge bypass mode
  * @plugin_jiffies:	Timestamp of latest USB plug-in edge
@@ -367,6 +368,7 @@ struct smb5_chip {
 	struct thermal_zone_device *chg_tz;
 
 	struct power_supply *chg_psy;
+	struct power_supply *gauge;
 
 	bool has_typec_supply;
 	bool charge_inhibited;
@@ -1031,6 +1033,8 @@ static int smb5_set_charge_behaviour(struct smb5_chip *chip, int val)
 	}
 
 	power_supply_changed(chip->chg_psy);
+	if (chip->gauge)
+		power_supply_changed(chip->gauge);
 	return 0;
 }
 
@@ -1231,11 +1235,63 @@ static irqreturn_t smb5_handle_wdog_bark(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+#define SMB5_CHARGE_BEHAVIOURS (BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) | \
+				BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE))
+
+static const enum power_supply_property smb5_battery_properties[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+};
+
+static int smb5_battery_get_property(struct power_supply *psy,
+				     const struct power_supply_ext *ext, void *data,
+				     enum power_supply_property psp,
+				     union power_supply_propval *val)
+{
+	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return -EINVAL;
+
+	return smb5_get_charge_behaviour(data, &val->intval);
+}
+
+static int smb5_battery_set_property(struct power_supply *psy,
+				     const struct power_supply_ext *ext, void *data,
+				     enum power_supply_property psp,
+				     const union power_supply_propval *val)
+{
+	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return -EINVAL;
+
+	return smb5_set_charge_behaviour(data, val->intval);
+}
+
+static int smb5_battery_property_is_writeable(struct power_supply *psy,
+					      const struct power_supply_ext *ext,
+					      void *data, enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+}
+
+static const struct power_supply_ext smb5_battery_ext = {
+	.name = "pm8150b-charger",
+	.charge_behaviours = SMB5_CHARGE_BEHAVIOURS,
+	.properties = smb5_battery_properties,
+	.num_properties = ARRAY_SIZE(smb5_battery_properties),
+	.get_property = smb5_battery_get_property,
+	.set_property = smb5_battery_set_property,
+	.property_is_writeable = smb5_battery_property_is_writeable,
+};
+
+static void smb5_unregister_battery_ext(void *data)
+{
+	struct smb5_chip *chip = data;
+
+	power_supply_unregister_extension(chip->gauge, &smb5_battery_ext);
+}
+
 static const struct power_supply_desc smb5_psy_desc = {
 	.name = "pm8150b_charger",
 	.type = POWER_SUPPLY_TYPE_USB,
-	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
-			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.charge_behaviours = SMB5_CHARGE_BEHAVIOURS,
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
@@ -1409,6 +1465,21 @@ static int smb5_probe(struct platform_device *pdev)
 						     "power-supplies");
 	chip->plugin_jiffies = jiffies;
 
+	if (device_property_present(chip->dev, "fuel-gauge")) {
+		chip->gauge = devm_power_supply_get_by_reference(chip->dev, "fuel-gauge");
+		if (IS_ERR_OR_NULL(chip->gauge)) {
+			rc = chip->gauge ? PTR_ERR(chip->gauge) : -EPROBE_DEFER;
+			return dev_err_probe(chip->dev, rc, "Cannot get fuel gauge\n");
+		}
+		if (chip->gauge->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+			return dev_err_probe(chip->dev, -EINVAL, "Expected a battery supply\n");
+
+		/* Unregister the extension before the gauge driver unbinds. */
+		if (!device_link_add(chip->dev, chip->gauge->dev.parent,
+				     DL_FLAG_AUTOREMOVE_CONSUMER))
+			return dev_err_probe(chip->dev, -EINVAL, "Cannot link fuel gauge\n");
+	}
+
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!chip->regmap)
 		return dev_err_probe(chip->dev, -ENODEV,
@@ -1540,6 +1611,17 @@ static int smb5_probe(struct platform_device *pdev)
 	rc = smb5_init_irq(chip, &irq, "wdog-bark", smb5_handle_wdog_bark);
 	if (rc < 0)
 		return rc;
+
+	if (chip->gauge) {
+		rc = power_supply_register_extension(chip->gauge, &smb5_battery_ext,
+						     chip->dev, chip);
+		if (rc)
+			return dev_err_probe(chip->dev, rc, "Cannot extend battery supply\n");
+
+		rc = devm_add_action_or_reset(chip->dev, smb5_unregister_battery_ext, chip);
+		if (rc)
+			return rc;
+	}
 
 	rc = dev_pm_set_wake_irq(chip->dev, chip->cable_irq);
 	if (rc < 0)
