@@ -34,6 +34,7 @@ properties:
               - qcom,sm8550-sndcard
               - qcom,sm8650-sndcard
               - qcom,sm8750-sndcard
+              - samsung,gts9uwifi-sndcard
           - const: qcom,sm8450-sndcard
       - items:
           - const: motorola,hawao-sndcard
