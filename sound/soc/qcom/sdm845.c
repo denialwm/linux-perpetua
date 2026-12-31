@@ -393,11 +393,18 @@ static int sdm845_snd_startup(struct snd_pcm_substream *substream)
 		codec_dai_fmt |= SND_SOC_DAIFMT_IB_NF | SND_SOC_DAIFMT_DSP_A;
 
 		for_each_rtd_codec_dais(rtd, j, codec_dai) {
+			unsigned int dai_fmt = codec_dai_fmt;
+
+			if (!strcmp(codec_dai->name, "cs35l36-pcm"))
+				dai_fmt = SND_SOC_DAIFMT_CBC_CFC |
+					  SND_SOC_DAIFMT_CONT |
+					  SND_SOC_DAIFMT_DSP_A |
+					  SND_SOC_DAIFMT_NB_NF;
 
 			if (!strcmp(codec_dai->component->name_prefix,
 				    "Left")) {
 				ret = snd_soc_dai_set_fmt(
-						codec_dai, codec_dai_fmt);
+						codec_dai, dai_fmt);
 				if (ret < 0) {
 					dev_err(rtd->dev,
 						"Left TDM fmt err:%d\n", ret);
@@ -408,7 +415,7 @@ static int sdm845_snd_startup(struct snd_pcm_substream *substream)
 			if (!strcmp(codec_dai->component->name_prefix,
 				    "Right")) {
 				ret = snd_soc_dai_set_fmt(
-						codec_dai, codec_dai_fmt);
+						codec_dai, dai_fmt);
 				if (ret < 0) {
 					dev_err(rtd->dev,
 						"Right TDM slot err:%d\n", ret);
