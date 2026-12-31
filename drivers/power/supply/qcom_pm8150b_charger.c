@@ -268,8 +268,10 @@
 #define CURRENT_MAX_UA			3300000
 #define SMB5_DEFAULT_FCC_UA		1500000
 #define SMB5_MAX_FCC_UA			3500000
+#define PM6150_MAX_FCC_UA		3000000
 #define SMB5_JEITA_SOFT_FCC_UA		1500000
 #define SMB5_SUSPEND_CURRENT_UA		25000
+#define SMB5_CHG_LIMIT_AUTO_HYST	5
 
 /* PM8150B FV register: 3.60 V base, 10 mV steps */
 #define PM8150B_FV_MIN_UV		3600000
@@ -297,6 +299,12 @@ enum charger_status {
 	TERMINATE_CHARGE,
 	PAUSE_CHARGE,
 	DISABLE_CHARGE,
+};
+
+struct smb5_chip_data {
+	const char *name;
+	const char *thermal_zone;
+	u32 max_fcc_ua;
 };
 
 struct smb5_register {
@@ -349,6 +357,7 @@ static const struct smb5_thermal_step smb5_thermal_table[] = {
 struct smb5_chip {
 	struct device *dev;
 	const char *name;
+	const struct smb5_chip_data *chip_data;
 	unsigned int base;
 	struct regmap *regmap;
 	struct mutex lock;
@@ -367,9 +376,14 @@ struct smb5_chip {
 	struct thermal_zone_device *chg_tz;
 
 	struct power_supply *chg_psy;
+	struct power_supply *gauge;
+	char *gauge_supplicant[1];
 
 	bool has_typec_supply;
 	bool charge_inhibited;
+	bool limit_hold;
+	u8 start_thr;
+	u8 end_thr;
 	unsigned long plugin_jiffies;
 	u32 user_fcc_ua;
 	u32 max_fcc_ua;
@@ -420,10 +434,10 @@ static int smb5_get_charger_temp_mc(struct smb5_chip *chip, int *temp_mc)
 			return 0;
 	}
 
-	if (!chip->chg_tz) {
+	if (!chip->chg_tz && chip->chip_data->thermal_zone) {
 		struct thermal_zone_device *tz;
 
-		tz = thermal_zone_get_zone_by_name("pm8150b-thermal");
+		tz = thermal_zone_get_zone_by_name(chip->chip_data->thermal_zone);
 		if (!IS_ERR(tz))
 			chip->chg_tz = tz;
 	}
@@ -674,12 +688,51 @@ static int smb5_set_hvdcp_enable(struct smb5_chip *chip, bool enable)
 				  mask, enable ? mask : 0);
 }
 
+static int smb5_start_thr(const struct smb5_chip *chip)
+{
+	if (chip->start_thr)
+		return chip->start_thr;
+
+	return max_t(int, chip->end_thr - SMB5_CHG_LIMIT_AUTO_HYST, 0);
+}
+
+static void smb5_limit_eval_locked(struct smb5_chip *chip)
+{
+	union power_supply_propval cap;
+	bool hold = chip->limit_hold;
+
+	if (chip->end_thr >= 100 || !chip->gauge ||
+	    power_supply_get_property(chip->gauge, POWER_SUPPLY_PROP_CAPACITY,
+				      &cap) ||
+	    cap.intval < 0 || cap.intval > 100) {
+		hold = false;
+	} else if (cap.intval >= chip->end_thr) {
+		hold = true;
+	} else if (cap.intval <= smb5_start_thr(chip)) {
+		hold = false;
+	}
+
+	if (hold != chip->limit_hold) {
+		chip->limit_hold = hold;
+		dev_info(chip->dev, "charge limit %s\n",
+			 hold ? "reached, charging stopped" : "released");
+	}
+}
+
+static bool smb5_inhibited_locked(const struct smb5_chip *chip)
+{
+	return chip->charge_inhibited || chip->limit_hold;
+}
+
 static int smb5_apply_fcc_locked(struct smb5_chip *chip)
 {
 	unsigned int stat7 = 0;
 	int usb_online = 0, temp_mc, lvl, rc;
+	bool inhibit;
 	u32 target_ua;
 	u8 fcc_raw;
+
+	smb5_limit_eval_locked(chip);
 
 	if (!smb5_get_prop_usb_online(chip, &usb_online) && usb_online &&
 	    !smb5_get_charger_temp_mc(chip, &temp_mc) &&
@@ -693,7 +746,8 @@ static int smb5_apply_fcc_locked(struct smb5_chip *chip)
 			lvl--;
 		if (lvl != chip->thermal_level) {
 			dev_info(chip->dev,
-				 "PM8150B chg_temp %d.%dC: thermal level %d -> %d (FCC cap %u uA)\n",
+				 "%s chg_temp %d.%dC: thermal level %d -> %d (FCC cap %u uA)\n",
+				 chip->chip_data->name,
 				 temp_mc / 1000, abs(temp_mc % 1000) / 100,
 				 chip->thermal_level, lvl,
 				 smb5_thermal_table[lvl].fcc_ua);
@@ -715,9 +769,17 @@ static int smb5_apply_fcc_locked(struct smb5_chip *chip)
 	if (rc < 0)
 		return rc;
 
-	return regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
-				  CHARGING_ENABLE_CMD_BIT,
-				  chip->charge_inhibited ? 0 : CHARGING_ENABLE_CMD_BIT);
+	inhibit = smb5_inhibited_locked(chip);
+	rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
+				CHARGING_ENABLE_CMD_BIT,
+				inhibit ? 0 : CHARGING_ENABLE_CMD_BIT);
+	if (!rc && inhibit) {
+		/* Bypass mode keeps USBIN active to supply VPH_PWR directly */
+		rc = regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+					USBIN_SUSPEND_BIT, 0);
+	}
+
+	return rc;
 }
 
 static void smb5_status_change_work(struct work_struct *work)
@@ -824,7 +886,7 @@ static void smb5_status_change_work(struct work_struct *work)
 
 	smb5_set_current_limit(chip, current_ua);
 	smb5_apply_fcc_locked(chip);
-	poll_thermal = !chip->charge_inhibited;
+	poll_thermal = !smb5_inhibited_locked(chip) || chip->end_thr < 100;
 	mutex_unlock(&chip->lock);
 
 	if (poll_thermal)
@@ -841,22 +903,23 @@ static void smb5_thermal_work(struct work_struct *work)
 	struct smb5_chip *chip =
 		container_of(work, struct smb5_chip, thermal_work.work);
 	int usb_online = 0, prev_lvl;
-	bool keep_polling;
+	bool prev_hold, keep_polling;
 
 	if (smb5_get_prop_usb_online(chip, &usb_online) < 0 || !usb_online)
 		return;
 
 	mutex_lock(&chip->lock);
-	if (chip->charge_inhibited) {
+	if (chip->charge_inhibited && chip->end_thr >= 100) {
 		mutex_unlock(&chip->lock);
 		return;
 	}
 	prev_lvl = chip->thermal_level;
+	prev_hold = chip->limit_hold;
 	smb5_apply_fcc_locked(chip);
-	keep_polling = !chip->charge_inhibited;
+	keep_polling = !smb5_inhibited_locked(chip) || chip->end_thr < 100;
 	mutex_unlock(&chip->lock);
 
-	if (chip->thermal_level != prev_lvl)
+	if (chip->thermal_level != prev_lvl || chip->limit_hold != prev_hold)
 		power_supply_changed(chip->chg_psy);
 
 	if (keep_polling)
@@ -981,6 +1044,11 @@ static int smb5_get_prop_health(struct smb5_chip *chip, int *val)
 
 static int smb5_get_charge_behaviour(struct smb5_chip *chip, int *val)
 {
+	if (chip->limit_hold && !chip->charge_inhibited) {
+		*val = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		return 0;
+	}
+
 	unsigned int chg_en;
 	int rc;
 
@@ -996,7 +1064,7 @@ static int smb5_get_charge_behaviour(struct smb5_chip *chip, int *val)
 
 static int smb5_set_charge_behaviour(struct smb5_chip *chip, int val)
 {
-	bool inhibit;
+	bool inhibit, keep_polling;
 	int usb_online = 0;
 	int rc;
 
@@ -1014,16 +1082,12 @@ static int smb5_set_charge_behaviour(struct smb5_chip *chip, int val)
 	mutex_lock(&chip->lock);
 	chip->charge_inhibited = inhibit;
 	rc = smb5_apply_fcc_locked(chip);
-	if (!rc && inhibit) {
-		/* Bypass mode keeps USBIN active to supply VPH_PWR directly */
-		rc = regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
-					USBIN_SUSPEND_BIT, 0);
-	}
+	keep_polling = !smb5_inhibited_locked(chip) || chip->end_thr < 100;
 	mutex_unlock(&chip->lock);
 	if (rc < 0)
 		return rc;
 
-	if (inhibit) {
+	if (!keep_polling) {
 		cancel_delayed_work_sync(&chip->thermal_work);
 	} else if (!smb5_get_prop_usb_online(chip, &usb_online) && usb_online) {
 		mod_delayed_work(system_percpu_wq, &chip->thermal_work,
@@ -1390,6 +1454,131 @@ static int smb5_init_irq(struct smb5_chip *chip, int *irq, const char *name,
 	return 0;
 }
 
+static const enum power_supply_property smb5_gauge_ext_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int smb5_gauge_ext_get(struct power_supply *psy,
+			      const struct power_supply_ext *ext, void *data,
+			      enum power_supply_property psp,
+			      union power_supply_propval *val)
+{
+	struct smb5_chip *chip = data;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return smb5_get_charge_behaviour(chip, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		mutex_lock(&chip->lock);
+		val->intval = smb5_start_thr(chip);
+		mutex_unlock(&chip->lock);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		mutex_lock(&chip->lock);
+		val->intval = chip->end_thr;
+		mutex_unlock(&chip->lock);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int smb5_gauge_ext_set(struct power_supply *psy,
+			      const struct power_supply_ext *ext, void *data,
+			      enum power_supply_property psp,
+			      const union power_supply_propval *val)
+{
+	struct smb5_chip *chip = data;
+	bool keep_polling = false;
+	int usb_online = 0;
+	int rc = 0;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		rc = smb5_set_charge_behaviour(chip, val->intval);
+		if (!rc)
+			power_supply_changed(psy);
+		return rc;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		mutex_lock(&chip->lock);
+		if (val->intval < 1 || val->intval > 100 ||
+		    (chip->start_thr && val->intval <= chip->start_thr)) {
+			rc = -EINVAL;
+		} else {
+			chip->end_thr = val->intval;
+			rc = smb5_apply_fcc_locked(chip);
+			keep_polling = !smb5_inhibited_locked(chip) ||
+				       chip->end_thr < 100;
+		}
+		mutex_unlock(&chip->lock);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		mutex_lock(&chip->lock);
+		if (val->intval < 0 || val->intval >= chip->end_thr) {
+			rc = -EINVAL;
+		} else {
+			chip->start_thr = val->intval;
+			rc = smb5_apply_fcc_locked(chip);
+			keep_polling = !smb5_inhibited_locked(chip) ||
+				       chip->end_thr < 100;
+		}
+		mutex_unlock(&chip->lock);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (!rc) {
+		if (!keep_polling)
+			cancel_delayed_work_sync(&chip->thermal_work);
+		else if (!smb5_get_prop_usb_online(chip, &usb_online) && usb_online)
+			mod_delayed_work(system_percpu_wq, &chip->thermal_work,
+					 msecs_to_jiffies(SMB5_THERMAL_POLL_MS));
+		power_supply_changed(chip->chg_psy);
+		power_supply_changed(psy);
+	}
+
+	return rc;
+}
+
+static int smb5_gauge_ext_is_writeable(struct power_supply *psy,
+				       const struct power_supply_ext *ext,
+				       void *data,
+				       enum power_supply_property psp)
+{
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static const struct power_supply_ext smb5_gauge_ext = {
+	.name = "qcom-smb5",
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.properties = smb5_gauge_ext_props,
+	.num_properties = ARRAY_SIZE(smb5_gauge_ext_props),
+	.get_property = smb5_gauge_ext_get,
+	.set_property = smb5_gauge_ext_set,
+	.property_is_writeable = smb5_gauge_ext_is_writeable,
+};
+
+static void smb5_put_gauge(void *data)
+{
+	power_supply_put(data);
+}
+
+static void smb5_unregister_gauge_ext(void *data)
+{
+	power_supply_unregister_extension(data, &smb5_gauge_ext);
+}
+
 static int smb5_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -1404,10 +1593,34 @@ static int smb5_probe(struct platform_device *pdev)
 
 	chip->dev = &pdev->dev;
 	chip->name = pdev->name;
+	chip->chip_data = device_get_match_data(chip->dev);
+	if (!chip->chip_data)
+		return -EINVAL;
+	chip->end_thr = 100;
 	mutex_init(&chip->lock);
 	chip->has_typec_supply = of_property_present(chip->dev->of_node,
 						     "power-supplies");
 	chip->plugin_jiffies = jiffies;
+
+	if (of_property_present(chip->dev->of_node, "fuel-gauge")) {
+		struct power_supply *gauge;
+
+		gauge = power_supply_get_by_reference(dev_fwnode(chip->dev),
+						      "fuel-gauge");
+		if (IS_ERR_OR_NULL(gauge))
+			return dev_err_probe(chip->dev,
+					     gauge ? PTR_ERR(gauge) : -EPROBE_DEFER,
+					     "cannot get fuel gauge\n");
+
+		rc = devm_add_action_or_reset(chip->dev, smb5_put_gauge, gauge);
+		if (rc)
+			return rc;
+
+		chip->gauge = gauge;
+		chip->gauge_supplicant[0] = (char *)gauge->desc->name;
+		supply_config.supplied_to = chip->gauge_supplicant;
+		supply_config.num_supplicants = 1;
+	}
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!chip->regmap)
@@ -1466,7 +1679,7 @@ static int smb5_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	memcpy(desc, &smb5_psy_desc, sizeof(smb5_psy_desc));
 	desc->name = devm_kasprintf(chip->dev, GFP_KERNEL, "%s-charger",
-				    (const char *)device_get_match_data(chip->dev));
+				    chip->chip_data->name);
 	if (!desc->name)
 		return -ENOMEM;
 
@@ -1482,9 +1695,10 @@ static int smb5_probe(struct platform_device *pdev)
 	if (chip->batt_info->constant_charge_current_max_ua > 0)
 		chip->max_fcc_ua = clamp_t(u32,
 					   chip->batt_info->constant_charge_current_max_ua,
-					   SDP_CURRENT_UA, SMB5_MAX_FCC_UA);
+					   SDP_CURRENT_UA,
+					   chip->chip_data->max_fcc_ua);
 	else
-		chip->max_fcc_ua = 3000000;
+		chip->max_fcc_ua = min_t(u32, 3000000, chip->chip_data->max_fcc_ua);
 	chip->user_fcc_ua = chip->max_fcc_ua;
 
 	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
@@ -1513,6 +1727,19 @@ static int smb5_probe(struct platform_device *pdev)
 	mutex_unlock(&chip->lock);
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc, "Couldn't set initial FCC\n");
+
+	if (chip->gauge) {
+		rc = power_supply_register_extension(chip->gauge, &smb5_gauge_ext,
+						     chip->dev, chip);
+		if (rc)
+			return dev_err_probe(chip->dev, rc,
+					     "failed to extend fuel gauge\n");
+
+		rc = devm_add_action_or_reset(chip->dev, smb5_unregister_gauge_ext,
+					      chip->gauge);
+		if (rc)
+			return rc;
+	}
 
 	chip->psy_nb.notifier_call = smb5_psy_notifier;
 	rc = power_supply_reg_notifier(&chip->psy_nb);
@@ -1553,8 +1780,21 @@ static int smb5_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct smb5_chip_data pm6150_chip_data = {
+	.name = "pm6150",
+	.thermal_zone = "pm6150-thermal",
+	.max_fcc_ua = PM6150_MAX_FCC_UA,
+};
+
+static const struct smb5_chip_data pm8150b_chip_data = {
+	.name = "pm8150b",
+	.thermal_zone = "pm8150b-thermal",
+	.max_fcc_ua = SMB5_MAX_FCC_UA,
+};
+
 static const struct of_device_id smb5_match_id_table[] = {
-	{ .compatible = "qcom,pm8150b-charger", .data = "pm8150b" },
+	{ .compatible = "qcom,pm6150-charger", .data = &pm6150_chip_data },
+	{ .compatible = "qcom,pm8150b-charger", .data = &pm8150b_chip_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, smb5_match_id_table);

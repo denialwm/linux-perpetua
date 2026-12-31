@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/rohm,bu64253gwz.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ROHM BU64253GWZ voice coil lens actuator
+
+maintainers:
+  - Denial OS <dev@denialwm.org>
+
+properties:
+  compatible:
+    const: rohm,bu64253gwz
+
+  reg:
+    maxItems: 1
+
+  vio-supply:
+    description: I/O interface power supply.
+
+  vdd-supply:
+    description: Actuator driver power supply.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false

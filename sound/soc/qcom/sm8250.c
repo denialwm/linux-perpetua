@@ -22,7 +22,15 @@
 
 #define MI2S_BCLK_RATE		1536000
 
+struct sm8250_card_data {
+	const char *driver_name;
+	bool rx_codec_dma_mono_ok;
+	bool force_be_format;
+	bool ignore_pmdown_time;
+};
+
 struct sm8250_snd_data {
+	const struct sm8250_card_data *card_data;
 	bool is_barbet;
 	/*
 	 * Barbet's ADSP clocks: the LPASS core votes and the TDM bit clock
@@ -217,16 +225,28 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	}
 
 	rate->min = rate->max = 48000;
-	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0)
+	if (data->is_barbet && cpu_dai && cpu_dai->id == PRIMARY_TDM_TX_0) {
 		channels->min = channels->max = 1;
-	else
+	} else if (data->card_data->rx_codec_dma_mono_ok && cpu_dai &&
+		   cpu_dai->id == RX_CODEC_DMA_RX_0) {
+		/*
+		 * Keep 1ch for mono handset/voice streams (2ch stalls the
+		 * single-port handset CDC DMA) while allowing 2ch for stereo
+		 * headphones on the shared RX_CODEC_DMA_RX_0 backend.
+		 */
+		if (channels->min < 1)
+			channels->min = 1;
+		if (channels->max > 2)
+			channels->max = 2;
+	} else {
 		channels->min = channels->max = 2;
+	}
 	/*
 	 * snd_mask_set_format() only adds to the allowed set, so the FE's
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet || data->is_hawao)
+	if (data->is_barbet || data->is_hawao || data->card_data->force_be_format)
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -705,7 +725,8 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 		 * hw_free, and with the default 5 s delay the WCD937x
 		 * headphone amp stays on without data and pops going off.
 		 */
-		if (data->is_hawao && link->dynamic)
+		if ((data->is_hawao || data->card_data->ignore_pmdown_time) &&
+		    link->dynamic)
 			link->ignore_pmdown_time = 1;
 	}
 }
@@ -752,6 +773,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	if (!data)
 		return -ENOMEM;
 
+	data->card_data = of_device_get_match_data(dev);
 	data->is_barbet = of_device_is_compatible(dev->of_node,
 						"google,barbet-sndcard");
 	data->is_hawao = of_device_is_compatible(dev->of_node,
@@ -780,23 +802,63 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 			data->mi2s_active = data->mi2s_sleep = NULL;
 	}
 
-	card->driver_name = of_device_get_match_data(dev);
+	card->driver_name = data->card_data->driver_name;
 	sm8250_add_be_ops(card);
 	return devm_snd_soc_register_card(dev, card);
 }
 
+static const struct sm8250_card_data sm7250_card_data = {
+	.driver_name = "sm7250",
+};
+
+static const struct sm8250_card_data sm7325_card_data = {
+	.driver_name = "sm7325",
+};
+
+static const struct sm8250_card_data sm7225_card_data = {
+	.driver_name = "sm7225",
+};
+
+static const struct sm8250_card_data qcm6490_card_data = {
+	.driver_name = "qcm6490",
+};
+
+static const struct sm8250_card_data qcm2290_card_data = {
+	.driver_name = "qcm2290",
+};
+
+static const struct sm8250_card_data sm4250_card_data = {
+	.driver_name = "sm4250",
+};
+
+static const struct sm8250_card_data sm8250_card_data = {
+	.driver_name = "sm8250",
+};
+
+static const struct sm8250_card_data sdm660_card_data = {
+	.driver_name = "sdm660",
+};
+
+static const struct sm8250_card_data rmx2061_card_data = {
+	.driver_name = "sm7125",
+	.rx_codec_dma_mono_ok = true,
+	.force_be_format = true,
+	.ignore_pmdown_time = true,
+};
+
 static const struct of_device_id snd_sm8250_dt_match[] = {
-	{ .compatible = "google,barbet-sndcard", .data = "sm7250" },
-	{ .compatible = "motorola,berlna-sndcard", .data = "sm7325" },
-	{ .compatible = "fairphone,fp4-sndcard", .data = "sm7225" },
-	{ .compatible = "fairphone,fp5-sndcard", .data = "qcm6490" },
-	{ .compatible = "motorola,dubai-sndcard", .data = "sm7325" },
-	{ .compatible = "nothing,spacewar-sndcard", .data = "sm7325" },
-	{ .compatible = "qcom,qrb2210-sndcard", .data = "qcm2290" },
-	{ .compatible = "qcom,qrb4210-rb2-sndcard", .data = "sm4250" },
-	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },
-	{ .compatible = "qcom,sdm660-sndcard", .data = "sdm660" },
-	{ .compatible = "qcom,sm8250-sndcard", .data = "sm8250" },
+	{ .compatible = "google,barbet-sndcard", .data = &sm7250_card_data },
+	{ .compatible = "motorola,berlna-sndcard", .data = &sm7325_card_data },
+	{ .compatible = "fairphone,fp4-sndcard", .data = &sm7225_card_data },
+	{ .compatible = "fairphone,fp5-sndcard", .data = &qcm6490_card_data },
+	{ .compatible = "motorola,dubai-sndcard", .data = &sm7325_card_data },
+	{ .compatible = "nothing,spacewar-sndcard", .data = &sm7325_card_data },
+	{ .compatible = "qcom,qrb2210-sndcard", .data = &qcm2290_card_data },
+	{ .compatible = "qcom,qrb4210-rb2-sndcard", .data = &sm4250_card_data },
+	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = &sm8250_card_data },
+	{ .compatible = "qcom,sdm660-sndcard", .data = &sdm660_card_data },
+	{ .compatible = "qcom,sm8250-sndcard", .data = &sm8250_card_data },
+	{ .compatible = "realme,rmx2061-sndcard", .data = &rmx2061_card_data },
 	{}
 };
 

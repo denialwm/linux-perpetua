@@ -106,10 +106,9 @@ static int pm8xxx_vib_set(struct pm8xxx_vib *vib, bool on)
 	if (regs->drv_in_step)
 		vib->level /= VIB_PER_STEP_mV(vib);
 
+	val &= ~regs->drv_mask;
 	if (on)
 		val |= (vib->level << regs->drv_shift) & regs->drv_mask;
-	else
-		val &= ~regs->drv_mask;
 
 	rc = regmap_write(vib->regmap, vib->drv_addr, val);
 	if (rc < 0)
@@ -118,7 +117,7 @@ static int pm8xxx_vib_set(struct pm8xxx_vib *vib, bool on)
 	vib->reg_vib_drv = val;
 
 	if (regs->drv2_mask) {
-		val = vib->level << regs->drv2_shift;
+		val = vib->level >> regs->drv2_shift;
 		rc = regmap_write_bits(vib->regmap, vib->drv2_addr,
 				regs->drv2_mask, on ? val : 0);
 		if (rc < 0)
@@ -158,6 +157,15 @@ static void pm8xxx_work_handler(struct work_struct *work)
 		vib->active = false;
 		vib->level = VIB_MIN_LEVEL_mV(vib);
 	}
+
+	/*
+	 * VIB_MAX_LEVELS() adds one extra step so that speed 0xff lands at the
+	 * top of the scale, but the PMIC only accepts up to VIB_MAX_LEVEL_mV.
+	 * pmi632 (drv2 path) asked for max + step (3552 mV > 3544 mV) does not
+	 * drive its output at all, so full-speed effects are silent. Clamp.
+	 */
+	if (vib->level > VIB_MAX_LEVEL_mV(vib))
+		vib->level = VIB_MAX_LEVEL_mV(vib);
 
 	pm8xxx_vib_set(vib, vib->active);
 }

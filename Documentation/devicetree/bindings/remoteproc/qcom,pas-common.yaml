@@ -43,6 +43,11 @@ properties:
     minItems: 1
     maxItems: 3
 
+  qcom,no-auto-boot:
+    type: boolean
+    description:
+      Defer starting the remote processor until userspace starts it via sysfs.
+
   qcom,smem-states:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     description: States used by the AP to signal the Hexagon core

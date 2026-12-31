@@ -717,6 +717,18 @@ config TOUCHSCREEN_MTOUCH
 	  To compile this driver as a module, choose M here: the
 	  module will be called mtouch.
 
+config TOUCHSCREEN_NT36XXX_SPI
+	tristate "Novatek NT36XXX In-Cell SPI touchscreen controller"
+	depends on SPI_MASTER
+	select REGMAP
+	help
+	  Say Y here if you have a Novatek NT36xxx series in-cell
+	  touchscreen connected to your system over SPI. The driver supports
+	  firmware download and acts as a follower of the matching DRM panel.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called nt36xxx_spi. If unsure, say N.
+
 config TOUCHSCREEN_NOVATEK_NVT_TS
 	tristate "Novatek NT11205 touchscreen support"
 	depends on I2C

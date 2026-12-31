@@ -382,6 +382,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_6150:
 	case CAMSS_6225:
 	case CAMSS_6350:
+	case CAMSS_7180:
 	case CAMSS_7280:
 	case CAMSS_8x96:
 	case CAMSS_8250:
@@ -614,7 +615,21 @@ int vfe_enable_output_v2(struct vfe_line *line)
 			ops->reg_update(vfe, line->id);
 	}
 
+	/*
+	 * Arm the per-line stall watchdog and mark that the pre-stream
+	 * reg_update above may be dropped while CSID/CSIPHY/sensor are still
+	 * off. vfe_isr_sof() re-issues a clean reg_update on the first SOF.
+	 */
+	line->need_init_rup = true;
+	line->had_frame = false;
+	line->stall_cnt = 0;
+	atomic64_set(&line->last_frame_ns, ktime_get_ns());
+	line->last_gap_ns = 0;
+
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	if (vfe->vfe_stall_recovery)
+		schedule_delayed_work(&line->stall_work, msecs_to_jiffies(1500));
 
 	return 0;
 }
@@ -923,6 +938,9 @@ int vfe_disable(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
 	int ret = 0;
+
+	if (vfe->vfe_stall_recovery)
+		cancel_delayed_work_sync(&line->stall_work);
 
 	vfe_disable_output(line);
 
@@ -2017,6 +2035,7 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 		return -EINVAL;
 
 	vfe->res = &res->vfe;
+	vfe->vfe_stall_recovery = res->vfe.vfe_stall_recovery;
 	vfe->res->hw_ops->subdev_init(dev, vfe);
 
 	/* Power domain */
@@ -2074,7 +2093,7 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
 	snprintf(vfe->irq_name, sizeof(vfe->irq_name), "%s_%s%d",
 		 dev_name(dev), MSM_VFE_NAME, id);
 	ret = devm_request_irq(dev, vfe->irq, vfe->res->hw_ops->isr,
-			       IRQF_TRIGGER_RISING, vfe->irq_name, vfe);
+			       0, vfe->irq_name, vfe);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed: %d\n", ret);
 		return ret;
@@ -2250,6 +2269,7 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	switch (vfe->camss->res->version) {
 	case CAMSS_6150:
 	case CAMSS_6350:
+	case CAMSS_7180:
 	case CAMSS_7280:
 	case CAMSS_8250:
 	case CAMSS_8280XP:

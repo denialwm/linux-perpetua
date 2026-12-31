@@ -1,0 +1,5 @@
+# Realme 6 Pro (RMX2061)
+name='Realme 6 Pro'
+vendor=qcom
+soc=sm7125
+boot=android-v2

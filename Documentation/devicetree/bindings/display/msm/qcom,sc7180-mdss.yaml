@@ -36,14 +36,26 @@ properties:
     maxItems: 1
 
   interconnects:
-    items:
-      - description: Interconnect path from mdp0 port to the data bus
-      - description: Interconnect path from CPU to the reg bus
+    oneOf:
+      - items:
+          - description: Interconnect path from mdp0 port to the data bus
+          - description: Interconnect path from CPU to the reg bus
+
+      - items:
+          - description: Interconnect path from mdp0 port to the data bus
+          - description: Second interconnect path from mdp0 port to the LLCC
+          - description: Interconnect path from CPU to the reg bus
 
   interconnect-names:
-    items:
-      - const: mdp0-mem
-      - const: cpu-cfg
+    oneOf:
+      - items:
+          - const: mdp0-mem
+          - const: cpu-cfg
+
+      - items:
+          - const: mdp0-mem
+          - const: mdp1-mem
+          - const: cpu-cfg
 
 patternProperties:
   "^display-controller@[0-9a-f]+$":

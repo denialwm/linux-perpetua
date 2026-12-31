@@ -2471,7 +2471,9 @@ static bool qcom_scm_has_qseecom_heap(struct device *dev)
 static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
 					struct qcom_tzmem_pool **pool)
 {
-	size_t size = PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
+	size_t size = qcom_scm_has_qseecom_heap(__scm->dev)
+		? ALIGN(img_len, SZ_4M)
+		: PAGE_ALIGN(img_len + mdt_len) + PAGE_SIZE;
 	struct qcom_tzmem_pool_config cfg = {
 		.policy		= QCOM_TZMEM_POLICY_STATIC,
 		.initial_size	= size,
@@ -2479,17 +2481,23 @@ static void *qcom_scm_qseecom_img_alloc(size_t mdt_len, size_t img_len,
 	void *buf;
 
 	*pool = NULL;
-	if (qcom_scm_has_qseecom_heap(__scm->dev))
-		return qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M),
-					GFP_KERNEL);
+	if (qcom_scm_has_qseecom_heap(__scm->dev)) {
+		buf = qcom_tzmem_alloc(__scm->mempool, size, GFP_KERNEL);
+		if (buf)
+			return buf;
+	}
 
 	*pool = qcom_tzmem_pool_new(&cfg);
-	if (IS_ERR(*pool))
+	if (IS_ERR(*pool)) {
+		*pool = NULL;
 		return NULL;
+	}
 
 	buf = qcom_tzmem_alloc(*pool, size, GFP_KERNEL);
-	if (!buf)
+	if (!buf) {
 		qcom_tzmem_pool_free(*pool);
+		*pool = NULL;
+	}
 
 	return buf;
 }
@@ -2531,7 +2539,8 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 		return -ENOMEM;
 	memcpy(buf, img, img_len);
 	phys = qcom_tzmem_to_phys(buf);
-	if (!pool && (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
+	if (qcom_scm_has_qseecom_heap(__scm->dev) &&
+	    (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M))) {
 		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
 		qcom_scm_qseecom_img_free(buf, pool);
 		return -ENOMEM;

@@ -556,11 +556,20 @@ static int csid_set_clock_rates(struct csid_device *csid)
 	for (i = 0; i < csid->nclocks; i++) {
 		struct camss_clock *clock = &csid->clock[i];
 
+		/*
+		 * The link frequency undercounts C-PHY data (16 bits per 7
+		 * symbols); run the receive path at its highest rate instead.
+		 */
+		if (cphy && strstr(clock->name, "cphy_rx") && clock->nfreqs) {
+			clk_set_rate(clock->clk, clock->freq[clock->nfreqs - 1]);
+			continue;
+		}
+
 		if (!strcmp(clock->name, "csi0") ||
 		    !strcmp(clock->name, "csi1") ||
 		    !strcmp(clock->name, "csi2") ||
 		    !strcmp(clock->name, "csi3")) {
-			u64 min_rate = link_freq / 4;
+			u64 min_rate = cphy ? 0 : link_freq / 4;
 			long rate;
 
 			camss_add_clock_margin(&min_rate);
@@ -759,6 +768,50 @@ static int csid_set_power(struct v4l2_subdev *sd, int on)
  *
  * Return 0 on success or a negative error code otherwise
  */
+static u32 csid_get_lane_assign(struct csiphy_lanes_cfg *lane_cfg, int num_lanes);
+
+/*
+ * csid_refresh_phy_cfg - Refresh CSID phy config from the linked CSIPHY
+ * @csid: CSID device
+ *
+ * Several sensors can share one CSIPHY, and the sensor linked to the CSIPHY
+ * may change between streams while the CSIPHY->CSID link stays enabled.
+ * Re-read the lane configuration from the CSIPHY's currently resolved
+ * cfg.csi2 so the CSID never keeps a stale lane count / phy selection.
+ */
+static void csid_refresh_phy_cfg(struct csid_device *csid)
+{
+	struct media_pad *pad;
+	struct v4l2_subdev *sd;
+	struct csiphy_device *csiphy;
+	struct csiphy_lanes_cfg *lane_cfg;
+
+	if (csid->tpg_linked)
+		return;
+
+	pad = media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]);
+	if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+		return;
+
+	sd = media_entity_to_v4l2_subdev(pad->entity);
+	if (sd->grp_id == TPG_GRP_ID)
+		return;
+
+	csiphy = v4l2_get_subdevdata(sd);
+	if (!csiphy->cfg.csi2)
+		return;
+
+	csid->phy.csiphy_id = csiphy->id;
+	lane_cfg = &csiphy->cfg.csi2->lane_cfg;
+	csid->phy.lane_cnt = lane_cfg->num_data;
+	if (lane_cfg->phy_cfg == V4L2_MBUS_CSI2_CPHY)
+		csid->phy.phy_sel = CSID_PHY_SEL_CPHY;
+	else
+		csid->phy.phy_sel = CSID_PHY_SEL_DPHY;
+	csid->phy.lane_assign = csid_get_lane_assign(lane_cfg,
+						     lane_cfg->num_data);
+}
+
 static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct csid_device *csid = v4l2_get_subdevdata(sd);
@@ -777,10 +830,16 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!csid->testgen.enabled &&
 		    !media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]))
 			return -ENOLINK;
+
+		csid_refresh_phy_cfg(csid);
 	}
 
-	/* SM8475 keeps CSID powered across sessions; always configure on start/stop. */
+	/*
+	 * SM8475 keeps CSID powered across sessions, and SC7180 can switch
+	 * sensors behind a shared CSIPHY; always configure on start/stop.
+	 */
 	if (csid->camss->res->version == CAMSS_SM8475 ||
+	    csid->camss->res->version == CAMSS_7180 ||
 	    csid->phy.need_vc_update) {
 		csid->res->hw_ops->configure_stream(csid, enable);
 		csid->phy.need_vc_update = false;
@@ -1148,7 +1207,7 @@ int msm_csid_subdev_init(struct camss *camss, struct csid_device *csid,
 	snprintf(csid->irq_name, sizeof(csid->irq_name), "%s_%s%d",
 		 dev_name(dev), MSM_CSID_NAME, csid->id);
 	ret = devm_request_irq(dev, csid->irq, csid->res->hw_ops->isr,
-			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
+			       IRQF_NO_AUTOEN,
 			       csid->irq_name, csid);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed: %d\n", ret);

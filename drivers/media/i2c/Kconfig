@@ -142,6 +142,27 @@ config VIDEO_GC2375
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc2375.
 
+config VIDEO_GC2375H
+	tristate "GalaxyCore GC2375H sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore GC2375H
+	  2 megapixel camera used as the macro camera on the Realme 6 Pro.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called gc2375h.
+
+config VIDEO_GC8054
+	tristate "GalaxyCore GC8054 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore GC8054
+	  8 megapixel camera used as the front ultrawide camera on the
+	  Realme 6 Pro.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called gc8054.
+
 config VIDEO_HI556
 	tristate "Hynix Hi-556 sensor support"
 	help
@@ -1166,6 +1187,16 @@ config VIDEO_S5K3M5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
 
+config VIDEO_S5KGW1
+	tristate "Samsung S5KGW1 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Samsung S5KGW1
+	  64 megapixel camera used as the main camera on the Realme 6 Pro.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s5kgw1.
+
 config VIDEO_S5K3P9
 	tristate "Samsung S5K3P9 sensor support"
 	select V4L2_CCI_I2C
@@ -1389,6 +1420,15 @@ config VIDEO_AK7375
 	  AK7375 is a 12 bit DAC with 120mA output current sink
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
+
+config VIDEO_BU64253
+	tristate "ROHM BU64253GWZ lens driver support"
+	help
+	  This is a Video4Linux2 driver for the ROHM BU64253GWZ autofocus
+	  voice-coil motor used in the Realme 6 Pro camera modules.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called bu64253.
 
 config VIDEO_BU24619
 	tristate "ROHM BU24619 optical image stabilization support"

@@ -127,3 +127,6 @@ obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
 obj-$(CONFIG_TOUCHSCREEN_NT36536_SPI)	+= nt36536/
 obj-$(CONFIG_TOUCHSCREEN_STFTS_SPI) += stfts-spi.o
 obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_FT3680) += focaltech-ft3680.o
+
+nt36xxx_spi_ts-y := nt36xxx_spi.o nt36xxx_core.o
+obj-$(CONFIG_TOUCHSCREEN_NT36XXX_SPI) += nt36xxx_spi_ts.o

@@ -23759,6 +23759,33 @@ S:	Supported
 F:	Documentation/core-api/real-time/
 K:	PREEMPT_RT
 
+REALME 6 PRO (RMX2061) PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/display/panel/jdi,nt36672c.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/novatek,nt36xxx-spi.yaml
+F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc2375h.yaml
+F:	Documentation/devicetree/bindings/media/i2c/galaxycore,gc8054.yaml
+F:	Documentation/devicetree/bindings/media/i2c/rohm,bu64253gwz.yaml
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kgw1.yaml
+F:	Documentation/devicetree/bindings/media/qcom,sc7180-camss.yaml
+F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061-loader.dts
+F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061-memory.dtsi
+F:	arch/arm64/boot/dts/qcom/sm7125-realme-rmx2061.dts
+F:	arch/arm64/configs/sm7125.config
+F:	devices/rmx2061/device
+F:	devices/rmx2061/dt-schema.known
+F:	devices/rmx2061/kernel.config
+F:	drivers/gpu/drm/panel/panel-novatek-nt36672c-jdi.c
+F:	drivers/input/touchscreen/nt36xxx.h
+F:	drivers/input/touchscreen/nt36xxx_core.c
+F:	drivers/input/touchscreen/nt36xxx_spi.c
+F:	drivers/media/i2c/bu64253.c
+F:	drivers/media/i2c/gc2375h.c
+F:	drivers/media/i2c/gc8054.c
+F:	drivers/media/i2c/s5kgw1.c
+
 REALTEK AUDIO CODECS
 M:	Oder Chiou <oder_chiou@realtek.com>
 S:	Maintained

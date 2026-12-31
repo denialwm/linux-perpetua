@@ -10,8 +10,10 @@
 #ifndef QC_MSM_CAMSS_VFE_H
 #define QC_MSM_CAMSS_VFE_H
 
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/spinlock_types.h>
+#include <linux/workqueue.h>
 #include <media/media-entity.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -97,6 +99,13 @@ struct vfe_line {
 	struct vfe_output output;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
+	/* Per-line stall watchdog state (process-context delayed work) */
+	bool need_init_rup;
+	struct delayed_work stall_work;
+	atomic64_t last_frame_ns;
+	u64 last_gap_ns;
+	u32 stall_cnt;
+	bool had_frame;
 };
 
 struct vfe_device;
@@ -140,6 +149,8 @@ struct vfe_isr_ops {
 struct vfe_subdev_resources {
 	bool is_lite;
 	u8 line_num;
+	/* Some VFE revisions need the per-line stall watchdog and recovery. */
+	bool vfe_stall_recovery;
 	bool has_pd;
 	char *pd_name;
 	bool has_vbif;
@@ -177,6 +188,7 @@ struct vfe_device {
 	u32 reg_update;
 	u8 was_streaming;
 	const struct vfe_subdev_resources *res;
+	bool vfe_stall_recovery;
 	const struct vfe_hw_ops_gen1 *ops_gen1;
 	struct vfe_isr_ops isr_ops;
 	struct camss_video_ops video_ops;
