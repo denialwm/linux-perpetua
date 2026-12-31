@@ -638,28 +638,77 @@ static void sc8280xp_put_voice_node(void *node)
  * physical backends its graphs use. The voice driver opens them to power
  * codecs, clocks and SoundWire while the DSP moves the call audio.
  */
+static struct snd_soc_dai_link *sc8280xp_find_be_link(struct snd_soc_card *card,
+						      unsigned int port)
+{
+	int i;
+
+	for (i = 0; i < card->num_links; i++) {
+		struct snd_soc_dai_link *link = &card->dai_link[i];
+
+		if (link->no_pcm && link->id == port)
+			return link;
+	}
+	return NULL;
+}
+
 static int sc8280xp_add_voice_links(struct snd_soc_card *card)
 {
-	struct snd_soc_dai_link *links, *rx = NULL, *tx = NULL;
+	struct {
+		struct snd_soc_dai_link *be;
+		const char *name;
+		bool tx;
+		int id;
+	} added[Q6APM_VOICE_MAX_ROUTES * 2];
+	struct snd_soc_dai_link *links, *rx, *tx;
 	struct snd_soc_dai_link_component *platform;
 	struct q6apm_voice_board board;
 	struct device_node *dais;
-	int i, ret, count = card->num_links;
+	int i, j, r, ret, n = 0, extra_id = 12, count = card->num_links;
 
 	if (q6apm_voice_board_load(card, &board))
 		return 0;
-	for (i = 0; i < count; i++) {
-		struct snd_soc_dai_link *link = &card->dai_link[i];
-
-		if (link->no_pcm && link->id == board.rx_port)
-			rx = link;
-		else if (link->no_pcm && link->id == board.tx_port)
-			tx = link;
-	}
+	rx = sc8280xp_find_be_link(card, board.rx_port);
+	tx = sc8280xp_find_be_link(card, board.tx_port);
 	if (!rx || !tx)
 		return -EINVAL;
-	links = devm_kcalloc(card->dev, count + 2, sizeof(*links), GFP_KERNEL);
-	platform = devm_kcalloc(card->dev, 2, sizeof(*platform), GFP_KERNEL);
+	added[n++] = (typeof(added[0])){ rx, Q6APM_VOICE_RX_LINK, false, 14 };
+	added[n++] = (typeof(added[0])){ tx, Q6APM_VOICE_TX_LINK, true, 15 };
+
+	for (r = 1; r < Q6APM_VOICE_MAX_ROUTES; r++) {
+		unsigned int ports[2];
+
+		if (q6apm_voice_board_load_route(card, q6apm_voice_route_specs[r].suffix, &board))
+			continue;
+		ports[0] = board.rx_port;
+		ports[1] = board.tx_port;
+		for (i = 0; i < 2; i++) {
+			struct snd_soc_dai_link *be = sc8280xp_find_be_link(card, ports[i]);
+			bool seen = false;
+
+			if (!be || extra_id < 8)
+				continue;
+			for (j = 0; j < n; j++)
+				if (added[j].be == be && added[j].tx == (bool)i) {
+					seen = true;
+					break;
+				}
+			if (seen)
+				continue;
+			added[n].be = be;
+			added[n].tx = i;
+			added[n].id = extra_id--;
+			added[n].name = devm_kasprintf(card->dev, GFP_KERNEL, "%s %u",
+						       i ? Q6APM_VOICE_TX_LINK : Q6APM_VOICE_RX_LINK,
+						       ports[i]);
+			if (!added[n].name)
+				return -ENOMEM;
+			n++;
+		}
+	}
+
+	links = devm_kcalloc(card->dev, count + n, sizeof(*links), GFP_KERNEL);
+	platform = devm_kcalloc(card->dev, n, sizeof(*platform), GFP_KERNEL);
 	if (!links || !platform)
 		return -ENOMEM;
 	/* Frontends are loaded from topology, so no FE exists in the DT link array. */
@@ -670,25 +719,26 @@ static int sc8280xp_add_voice_links(struct snd_soc_card *card)
 	if (ret)
 		return ret;
 	memcpy(links, card->dai_link, count * sizeof(*links));
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < n; i++) {
 		struct snd_soc_dai_link *link = &links[count + i];
 
-		*link = i ? *tx : *rx;
+		*link = *added[i].be;
 		platform[i].of_node = dais;
 		link->platforms = &platform[i];
 		link->num_platforms = 1;
-		link->name = i ? Q6APM_VOICE_TX_LINK : Q6APM_VOICE_RX_LINK;
+		link->name = added[i].name;
 		link->stream_name = link->name;
-		/* Leave topology PCM IDs 0..2 and BE base 16 untouched. */
-		link->id = 14 + i;
+		/* Leave topology PCM IDs 0..7, Voice Policy/LPI 13, and BE base 16 untouched. */
+		link->id = added[i].id;
 		link->no_pcm = 0;
 		link->dynamic = 0;
-		link->playback_only = !i;
-		link->capture_only = i;
+		link->playback_only = !added[i].tx;
+		link->capture_only = added[i].tx;
 		link->be_hw_params_fixup = NULL;
+		link->nonatomic = 1;
 	}
 	card->dai_link = links;
-	card->num_links = count + 2;
+	card->num_links = count + n;
 	return 0;
 }
 
@@ -757,8 +807,8 @@ static int sc8280xp_add_lpi_link(struct snd_soc_card *card)
 	links[count].num_platforms = 1;
 	links[count].name = Q6APM_LPI_VA_LINK;
 	links[count].stream_name = Q6APM_LPI_VA_LINK;
-	/* Leave topology PCM IDs 0..7 and voice IDs 13..15 untouched. */
-	links[count].id = 12;
+	/* Leave topology PCM IDs 0..7 and voice IDs 14..15 untouched. */
+	links[count].id = 13;
 	links[count].no_pcm = 0;
 	links[count].dynamic = 0;
 	links[count].playback_only = 0;
