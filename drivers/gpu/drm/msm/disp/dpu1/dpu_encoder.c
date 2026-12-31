@@ -1758,8 +1758,10 @@ static void dpu_encoder_off_work(struct work_struct *work)
  * @drm_enc: Pointer to drm encoder structure
  * @phys: Pointer to physical encoder structure
  * @extra_flush_bits: Additional bit mask to include in flush trigger
+ *
+ * Return: true only if the CTL flush callback was invoked.
  */
-static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
+static bool _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
 		struct dpu_encoder_phys *phys, uint32_t extra_flush_bits)
 {
 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
@@ -1769,13 +1771,13 @@ static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
 
 	if (!phys->hw_pp) {
 		DPU_ERROR("invalid pingpong hw\n");
-		return;
+		return false;
 	}
 
 	ctl = phys->hw_ctl;
 	if (!ctl->ops.trigger_flush) {
 		DPU_ERROR("missing trigger cb\n");
-		return;
+		return false;
 	}
 
 	pending_kickoff_cnt = dpu_encoder_phys_inc_pending(phys);
@@ -1785,7 +1787,7 @@ static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
 	    dpu_enc->cwb_mask) {
 		DPU_DEBUG("encoder %d skip flush for concurrent writeback encoder\n",
 				DRMID(drm_enc));
-		return;
+		return false;
 	}
 
 
@@ -1803,6 +1805,8 @@ static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
 			phys->hw_wb ? phys->hw_wb->idx : -1,
 			pending_kickoff_cnt, ctl->idx,
 			extra_flush_bits, ret);
+
+	return true;
 }
 
 /**
@@ -1916,7 +1920,7 @@ static void dpu_encoder_helper_hw_reset(struct dpu_encoder_phys *phys_enc)
  */
 static void _dpu_encoder_kickoff_phys(struct dpu_encoder_virt *dpu_enc)
 {
-	struct dpu_hw_ctl *ctl;
+	struct dpu_hw_ctl *ctl, *flushed_master_ctl = NULL;
 	uint32_t i, pending_flush;
 	unsigned long lock_flags;
 
@@ -1943,10 +1947,29 @@ static void _dpu_encoder_kickoff_phys(struct dpu_encoder_virt *dpu_enc)
 			set_bit(i, dpu_enc->frame_busy_mask);
 
 		if (!phys->ops.needs_single_flush ||
-				!phys->ops.needs_single_flush(phys))
-			_dpu_encoder_trigger_flush(&dpu_enc->base, phys, 0x0);
-		else if (ctl->ops.get_pending_flush)
+		    !phys->ops.needs_single_flush(phys)) {
+			/*
+			 * Dual DSI video interfaces may share a single CTL.
+			 * The master has already flushed both interfaces' bits.
+			 * Do not retrigger that CTL or queue a slave kickoff
+			 * without a matching vblank interrupt.
+			 */
+			if (phys->split_role == ENC_ROLE_SLAVE &&
+			    phys->intf_mode == INTF_MODE_VIDEO &&
+			    ctl && ctl == flushed_master_ctl)
+				continue;
+
+			if (!_dpu_encoder_trigger_flush(&dpu_enc->base, phys, 0x0))
+				continue;
+
+			if (dpu_enc->disp_info.intf_type == INTF_DSI &&
+			    phys == dpu_enc->cur_master &&
+			    phys->split_role == ENC_ROLE_MASTER &&
+			    phys->intf_mode == INTF_MODE_VIDEO)
+				flushed_master_ctl = ctl;
+		} else if (ctl->ops.get_pending_flush) {
 			pending_flush |= ctl->ops.get_pending_flush(ctl);
+		}
 	}
 
 	/* for split flush, combine pending flush masks and send to master */
