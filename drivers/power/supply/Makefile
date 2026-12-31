@@ -60,6 +60,7 @@ obj-$(CONFIG_BATTERY_DA9150)	+= da9150-fg.o
 obj-$(CONFIG_BATTERY_MAX17040)	+= max17040_battery.o
 obj-$(CONFIG_BATTERY_SM5714)	+= sm5714_fuel_gauge.o
 obj-$(CONFIG_CHARGER_SM5714)	+= sm5714_charger.o
+obj-$(CONFIG_CHARGER_SM5440)	+= sm5440_charger.o
 obj-$(CONFIG_BATTERY_MAX17042)	+= max17042_battery.o
 obj-$(CONFIG_BATTERY_MAX1720X)	+= max1720x_battery.o
 obj-$(CONFIG_BATTERY_MAX1721X)	+= max1721x_battery.o
