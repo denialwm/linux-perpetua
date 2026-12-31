@@ -62,6 +62,9 @@
  */
 #define SM5440_MAX_MISSES		3
 
+/* After so many stops, wait for an unplug. */
+#define SM5440_MAX_FAULTS		3
+
 #define SM5440_FREQUENCY_KHZ		450
 #define SM5440_VBATREG_MV		4400
 #define SM5440_IBUS_LIMIT_MA		3000
@@ -99,8 +102,10 @@ struct sm5440 {
 	int target_ma;
 	unsigned int ticks;
 	unsigned int misses;
+	unsigned int faults;
 	bool start_failed;
-	bool active;
+	bool active;		/* the pump may run, or the battery is ours */
+	bool restoring;		/* on the way back to the switching charger */
 };
 
 static int sm5440_update_bits(struct sm5440 *sm, u8 reg, u8 mask, u8 val)
@@ -233,13 +238,80 @@ static int sm5440_send_request(struct sm5440 *sm, int min_mv)
 			      sm->target_mv * 1000);
 }
 
-static void sm5440_restore(struct sm5440 *sm)
+static int sm5440_pump_off(struct sm5440 *sm)
 {
-	sm5440_update_bits(sm, SM5440_REG_CNTL5, SM5440_CNTL5_OP_MODE_MASK, 0);
-	sm5440_update_bits(sm, SM5440_REG_ADCCNTL1, SM5440_ADCCNTL1_ENABLE, 0);
+	int i, ret;
+
+	for (i = 0; i < 5; i++) {
+		ret = sm5440_update_bits(sm, SM5440_REG_CNTL5,
+					 SM5440_CNTL5_OP_MODE_MASK, 0);
+		if (!ret)
+			ret = i2c_smbus_read_byte_data(sm->client,
+						       SM5440_REG_CNTL5);
+		if (ret >= 0 && !(ret & SM5440_CNTL5_OP_MODE_MASK))
+			return 0;
+		usleep_range(5000, 10000);
+	}
+
+	return ret < 0 ? ret : -EIO;
+}
+
+/*
+ * Turn the pump off first. The SM5714 gets the bus only when the source is
+ * back at its fixed voltage, because PPS may stand at 10.5 V. Returns false
+ * while that is not so; the next call goes on.
+ */
+static bool sm5440_restore(struct sm5440 *sm)
+{
+	int ret;
+
+	sm->restoring = true;
+	ret = sm5440_pump_off(sm);
+	if (ret) {
+		/* Nobody serves the watchdog now. It ends the pump in 30 s. */
+		dev_err_ratelimited(sm->dev, "cannot turn the pump off: %d\n",
+				    ret);
+		return false;
+	}
 	sm5440_update_bits(sm, SM5440_REG_CNTL1, SM5440_CNTL1_WDT_EN, 0);
-	sm5440_psy_set(sm->tcpm, POWER_SUPPLY_PROP_ONLINE, TCPM_ONLINE_FIXED);
+	sm5440_update_bits(sm, SM5440_REG_ADCCNTL1, SM5440_ADCCNTL1_ENABLE, 0);
+
+	if (sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_ONLINE) ==
+	    TCPM_ONLINE_PPS) {
+		ret = sm5440_psy_set(sm->tcpm, POWER_SUPPLY_PROP_ONLINE,
+				     TCPM_ONLINE_FIXED);
+		if (ret || sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_ONLINE) ==
+			   TCPM_ONLINE_PPS) {
+			dev_warn_ratelimited(sm->dev,
+					     "the source is still in PPS: %d\n",
+					     ret);
+			return false;
+		}
+	}
+
+	ret = sm5714_battery_set_direct_charge(false);
+	if (ret)
+		dev_err(sm->dev, "cannot restart the switching charger: %d\n",
+			ret);
+	sm->restoring = false;
+	sm->active = false;
+
+	return true;
+}
+
+/* For the ways out that have no next poll */
+static void sm5440_restore_now(struct sm5440 *sm)
+{
+	int i;
+
+	/* Longer than the watchdog of the pump and the PPS time of a source */
+	for (i = 0; i < 70; i++) {
+		if (sm5440_restore(sm))
+			return;
+		msleep(500);
+	}
 	sm5714_battery_set_direct_charge(false);
+	sm->restoring = false;
 	sm->active = false;
 }
 
@@ -354,13 +426,14 @@ static int sm5440_start_pump(struct sm5440 *sm)
 	if (ret)
 		return ret;
 
+	/* The watchdog runs before the pump does. */
+	ret = sm5440_update_bits(sm, SM5440_REG_CNTL1, SM5440_CNTL1_WDT_EN,
+				 SM5440_CNTL1_WDT_EN);
+	if (ret)
+		return ret;
 	ret = sm5440_update_bits(sm, SM5440_REG_CNTL5,
 				 SM5440_CNTL5_OP_MODE_MASK,
 				 SM5440_CNTL5_CHG_ON);
-	if (ret)
-		return ret;
-	ret = sm5440_update_bits(sm, SM5440_REG_CNTL1, SM5440_CNTL1_WDT_EN,
-				 SM5440_CNTL1_WDT_EN);
 	if (ret)
 		return ret;
 
@@ -389,13 +462,14 @@ static int sm5440_start(struct sm5440 *sm)
 	if (ret)
 		return ret;
 
+	sm->active = true;
+
 	ret = sm5440_start_pump(sm);
 	if (ret) {
 		sm5440_restore(sm);
 		return ret;
 	}
 
-	sm->active = true;
 	dev_dbg(sm->dev, "started: PPS %d mV, %d mA\n", sm->target_mv,
 		sm->target_ma);
 
@@ -410,8 +484,12 @@ static bool sm5440_eligible(struct sm5440 *sm)
 	if (online <= 0) {
 		/* The next source gets a log line of its own. */
 		sm->start_failed = false;
+		sm->faults = 0;
 		return false;
 	}
+	if (sm->faults >= SM5440_MAX_FAULTS)
+		return false;
+
 	capacity = sm5714_battery_get_raw_capacity();
 	temp = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_TEMP);
 	voltage = sm5440_psy_get(sm->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW);
@@ -520,6 +598,11 @@ static void sm5440_stop(struct sm5440 *sm, const char *why)
 						    SM5440_REG_INT1 + i);
 	dev_info(sm->dev, "stopped: %s, interrupts %#x %#x %#x %#x\n", why,
 		 latch[0], latch[1], latch[2], latch[3]);
+	/* The end of a charge and an unplug are no faults. */
+	if (sm5440_psy_get(sm->tcpm, POWER_SUPPLY_PROP_ONLINE) > 0 &&
+	    sm5714_battery_get_raw_capacity() < 90 &&
+	    ++sm->faults == SM5440_MAX_FAULTS)
+		dev_warn(sm->dev, "no new start until an unplug\n");
 	sm5440_restore(sm);
 }
 
@@ -531,11 +614,15 @@ static void sm5440_work(struct work_struct *work)
 	const char *why;
 	int ret;
 
-	if (sm->active) {
+	if (sm->restoring) {
+		if (sm5440_restore(sm))
+			delay = SM5440_RETRY_MS;
+	} else if (sm->active) {
 		why = sm5440_run(sm);
 		if (why) {
 			sm5440_stop(sm, why);
-			delay = SM5440_RETRY_MS;
+			if (!sm->restoring)
+				delay = SM5440_RETRY_MS;
 		}
 	} else if (!sm5440_eligible(sm)) {
 		delay = SM5440_RETRY_MS;
@@ -545,7 +632,8 @@ static void sm5440_work(struct work_struct *work)
 			/* Once, not every 30 s for a whole charge */
 			if (!sm->start_failed)
 				dev_warn(sm->dev, "start failed: %d\n", ret);
-			delay = SM5440_RETRY_MS;
+			if (!sm->restoring)
+				delay = SM5440_RETRY_MS;
 		}
 		sm->start_failed = ret;
 	}
@@ -564,7 +652,7 @@ static void sm5440_quiesce(void *data)
 
 	cancel_delayed_work_sync(&sm->work);
 	if (sm->active)
-		sm5440_restore(sm);
+		sm5440_restore_now(sm);
 }
 
 static int sm5440_probe(struct i2c_client *client)
@@ -639,6 +727,11 @@ static int sm5440_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(sm5440_pm_ops, sm5440_suspend, sm5440_resume);
 
+static void sm5440_shutdown(struct i2c_client *client)
+{
+	sm5440_quiesce(i2c_get_clientdata(client));
+}
+
 static const struct of_device_id sm5440_of_match[] = {
 	{ .compatible = "siliconmitus,sm5440" },
 	{ }
@@ -652,6 +745,7 @@ static struct i2c_driver sm5440_driver = {
 		.pm = pm_sleep_ptr(&sm5440_pm_ops),
 	},
 	.probe = sm5440_probe,
+	.shutdown = sm5440_shutdown,
 };
 module_i2c_driver(sm5440_driver);
 
