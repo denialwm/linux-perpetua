@@ -50,6 +50,12 @@ struct q6apm_voice_graph {
 	size_t size;
 };
 
+struct q6apm_voice_route {
+	const char *name;
+	char *profile;
+	struct q6apm_voice_board board;
+};
+
 struct q6apm_voice {
 	struct snd_soc_component *component;
 	struct mutex lock; /* Serialize session state and retained resource cleanup. */
@@ -58,9 +64,10 @@ struct q6apm_voice {
 	struct delayed_work ucm_work;
 	struct task_struct *backend_task;
 	struct snd_pcm_substream *backends[2];
-	/* The profile's name and the board its header gave at probe */
-	char *profile;
-	struct q6apm_voice_board board;
+	/* Installed route profiles and the boards their headers gave at probe */
+	struct q6apm_voice_route routes[Q6APM_VOICE_MAX_ROUTES];
+	u32 num_routes;
+	u32 route;
 	const struct firmware *firmware;
 	struct q6apm_voice_graph graphs[2];
 	struct q6apm_voice_command commands[VOICE_SESSION_MAX_COMMANDS];
@@ -365,10 +372,18 @@ static int q6apm_voice_validate_cal(const struct q6apm_voice_graph *graph,
 	return -EINVAL;
 }
 
+static struct q6apm_voice_route *q6apm_voice_active_route(struct q6apm_voice *voice)
+{
+	return &voice->routes[voice->route];
+}
+
 static void q6apm_voice_patch_volume(struct q6apm_voice *voice)
 {
+	const struct q6apm_voice_board *board = &q6apm_voice_active_route(voice)->board;
+	u32 level = min(voice->volume, board->volume_levels - 1);
+
 	if (voice->keys)
-		put_unaligned_le32(voice->board.volume_levels - 1 - voice->volume,
+		put_unaligned_le32(board->volume_levels - 1 - level,
 				   voice->keys + voice->volume_offset);
 }
 
@@ -421,7 +436,7 @@ static int q6apm_voice_parse_session(struct q6apm_voice *voice)
 
 	/* The voice links were made for the board the profile had at probe. */
 	if (size > SZ_256K || q6apm_voice_board_read(voice->firmware, &board) ||
-	    memcmp(&board, &voice->board, sizeof(board)))
+	    memcmp(&board, &q6apm_voice_active_route(voice)->board, sizeof(board)))
 		return -EINVAL;
 	open_size = get_unaligned_le32(data + 8);
 	count = get_unaligned_le32(data + 12);
@@ -654,6 +669,9 @@ static int q6apm_voice_call_cleanup(struct q6apm_voice *voice)
 {
 	int i, ret;
 
+	if (voice->call_active || voice->pinned)
+		dev_dbg(voice->component->dev, "voice CLEANUP route=%s active=%d\n",
+			 q6apm_voice_active_route(voice)->name, voice->call_active);
 	/* Codecs stop before the graphs stop feeding them. */
 	for (i = 0; i < 2; i++)
 		q6apm_voice_backend_trigger(voice->backends[i], SNDRV_PCM_TRIGGER_STOP);
@@ -679,6 +697,8 @@ static int q6apm_voice_call_put(struct q6apm_voice *voice, bool requested)
 	int i, ret, cleanup;
 
 	if (!requested) {
+		dev_dbg(component->dev, "voice STOP route=%s\n",
+			 q6apm_voice_active_route(voice)->name);
 		ret = q6apm_voice_call_cleanup(voice);
 		return ret ? ret : 1;
 	}
@@ -688,7 +708,8 @@ static int q6apm_voice_call_put(struct q6apm_voice *voice, bool requested)
 			return 0;
 		if (voice->pinned || snd_soc_component_active(component))
 			return -EBUSY;
-		ret = request_firmware(&voice->firmware, voice->profile, component->dev);
+		ret = request_firmware(&voice->firmware,
+				       q6apm_voice_active_route(voice)->profile, component->dev);
 		if (ret)
 			return ret;
 		ret = q6apm_voice_parse_session(voice);
@@ -714,8 +735,8 @@ static int q6apm_voice_call_put(struct q6apm_voice *voice, bool requested)
 	/* ASoC takes pcm_mutex itself; no session lock may be held across its calls. */
 	WRITE_ONCE(voice->backend_task, current);
 	for (i = 0; i < 2; i++) {
-		ret = q6apm_voice_backend_open(component, &voice->board, i,
-					       &voice->backends[i]);
+		ret = q6apm_voice_backend_open(component, &q6apm_voice_active_route(voice)->board,
+					       i, &voice->backends[i]);
 		if (ret)
 			break;
 	}
@@ -728,8 +749,12 @@ static int q6apm_voice_call_put(struct q6apm_voice *voice, bool requested)
 			voice->call_active = true;
 	}
 	if (!ret) {
+		const struct q6apm_voice_route *route = q6apm_voice_active_route(voice);
+
 		for (i = 0; i < 2; i++)
 			q6apm_voice_backend_trigger(voice->backends[i], SNDRV_PCM_TRIGGER_START);
+		dev_dbg(component->dev, "voice START route=%s rx=%u tx=%u\n",
+			 route->name, route->board.rx_port, route->board.tx_port);
 		return 1;
 	}
 out:
@@ -829,7 +854,7 @@ static int q6apm_voice_volume_info(struct snd_kcontrol *control,
 	info->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
 	info->count = 1;
 	info->value.integer.min = 0;
-	info->value.integer.max = voice->board.volume_levels - 1;
+	info->value.integer.max = voice->routes[0].board.volume_levels - 1;
 	return 0;
 }
 
@@ -853,7 +878,7 @@ static int q6apm_voice_volume_put(struct snd_kcontrol *control,
 	u32 previous;
 	int ret;
 
-	if (level < 0 || level >= voice->board.volume_levels)
+	if (level < 0 || level >= voice->routes[0].board.volume_levels)
 		return -EINVAL;
 	guard(mutex)(&voice->lock);
 	if (level == voice->volume)
@@ -871,6 +896,65 @@ static int q6apm_voice_volume_put(struct snd_kcontrol *control,
 		q6apm_voice_patch_volume(voice);
 		return ret;
 	}
+	return 1;
+}
+
+static int q6apm_voice_route_info(struct snd_kcontrol *control,
+				  struct snd_ctl_elem_info *info)
+{
+	struct q6apm_voice *voice = (void *)control->private_value;
+	const char *names[Q6APM_VOICE_MAX_ROUTES];
+	u32 i;
+
+	for (i = 0; i < voice->num_routes; i++)
+		names[i] = voice->routes[i].name;
+	return snd_ctl_enum_info(info, 1, voice->num_routes, names);
+}
+
+static int q6apm_voice_route_get(struct snd_kcontrol *control,
+				 struct snd_ctl_elem_value *value)
+{
+	struct q6apm_voice *voice = (void *)control->private_value;
+
+	guard(mutex)(&voice->lock);
+	value->value.enumerated.item[0] = voice->route;
+	return 0;
+}
+
+static int q6apm_voice_route_put(struct snd_kcontrol *control,
+				 struct snd_ctl_elem_value *value)
+{
+	struct q6apm_voice *voice = (void *)control->private_value;
+	u32 next = value->value.enumerated.item[0];
+	int ret;
+
+	if (next >= voice->num_routes)
+		return -EINVAL;
+	guard(mutex)(&voice->operation_lock);
+	scoped_guard(mutex, &voice->lock) {
+		if (next == voice->route)
+			return 0;
+		dev_dbg(voice->component->dev, "voice ROUTE %s -> %s (active=%d)\n",
+			 voice->routes[voice->route].name, voice->routes[next].name,
+			 voice->call_active);
+		if (!voice->call_active) {
+			voice->route = next;
+			return 1;
+		}
+	}
+	ret = q6apm_voice_call_cleanup(voice);
+	if (ret)
+		return ret;
+	scoped_guard(mutex, &voice->lock)
+		voice->route = next;
+	if (READ_ONCE(voice->ucm_requested)) {
+		/* Let UCM finish enabling/disabling devices before restarting on the new route. */
+		mod_delayed_work(system_long_wq, &voice->ucm_work, msecs_to_jiffies(300));
+		return 1;
+	}
+	ret = q6apm_voice_call_put(voice, true);
+	if (ret < 0)
+		return ret;
 	return 1;
 }
 
@@ -924,7 +1008,7 @@ static const struct file_operations q6apm_voice_get_fops = {
 
 struct q6apm_voice *q6apm_voice_create(struct snd_soc_component *component)
 {
-	struct snd_kcontrol_new controls[3] = { {
+	struct snd_kcontrol_new controls[4] = { {
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "Voice Call Switch",
 		.info = snd_ctl_boolean_mono_info,
@@ -942,43 +1026,79 @@ struct q6apm_voice *q6apm_voice_create(struct snd_soc_component *component)
 		.info = q6apm_voice_volume_info,
 		.get = q6apm_voice_volume_get,
 		.put = q6apm_voice_volume_put,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Route",
+		.info = q6apm_voice_route_info,
+		.get = q6apm_voice_route_get,
+		.put = q6apm_voice_route_put,
 	} };
 	struct q6apm_voice *voice;
-	u32 i;
+	u32 i, num_controls;
 	int ret;
 
 	voice = kzalloc_obj(*voice);
 	if (!voice)
 		return ERR_PTR(-ENOMEM);
 	/* A board without a voice profile has no calls; nor does a broken one. */
-	ret = q6apm_voice_board_load(component->card, &voice->board);
+	ret = q6apm_voice_board_load(component->card, &voice->routes[0].board);
 	if (ret) {
 		if (ret != -ENOENT)
 			dev_err(component->dev, "voice profile unusable: %d\n", ret);
 		kfree(voice);
 		return NULL;
 	}
-	voice->profile = kasprintf(GFP_KERNEL, Q6APM_VOICE_PROFILE,
-				   component->card->driver_name, component->card->name);
-	if (!voice->profile) {
+	voice->routes[0].name = q6apm_voice_route_specs[0].name;
+	voice->routes[0].profile = kasprintf(GFP_KERNEL, Q6APM_VOICE_PROFILE,
+					     component->card->driver_name, component->card->name,
+					     q6apm_voice_route_specs[0].suffix);
+	if (!voice->routes[0].profile) {
 		kfree(voice);
 		return ERR_PTR(-ENOMEM);
+	}
+	voice->num_routes = 1;
+	for (i = 1; i < Q6APM_VOICE_MAX_ROUTES; i++) {
+		struct q6apm_voice_route *route = &voice->routes[voice->num_routes];
+
+		ret = q6apm_voice_board_load_route(component->card,
+						   q6apm_voice_route_specs[i].suffix,
+						   &route->board);
+		if (ret) {
+			if (ret != -ENOENT)
+				dev_warn(component->dev, "voice route %s unusable: %d\n",
+					 q6apm_voice_route_specs[i].name, ret);
+			continue;
+		}
+		route->name = q6apm_voice_route_specs[i].name;
+		route->profile = kasprintf(GFP_KERNEL, Q6APM_VOICE_PROFILE,
+					   component->card->driver_name, component->card->name,
+					   q6apm_voice_route_specs[i].suffix);
+		if (!route->profile) {
+			while (voice->num_routes)
+				kfree(voice->routes[--voice->num_routes].profile);
+			kfree(voice);
+			return ERR_PTR(-ENOMEM);
+		}
+		voice->num_routes++;
 	}
 	voice->component = component;
 	mutex_init(&voice->lock);
 	mutex_init(&voice->operation_lock);
 	mutex_init(&voice->ucm_lock);
 	INIT_DELAYED_WORK(&voice->ucm_work, q6apm_voice_ucm_work);
-	voice->volume = voice->board.volume_levels - 1;
+	voice->volume = voice->routes[0].board.volume_levels - 1;
 	for (i = 0; i < ARRAY_SIZE(voice->controls); i++) {
 		voice->controls[i].voice = voice;
 		voice->controls[i].ucm = i == 1;
 		controls[i].private_value = (unsigned long)&voice->controls[i];
 	}
 	controls[2].private_value = (unsigned long)voice;
-	ret = snd_soc_add_component_controls(component, controls, ARRAY_SIZE(controls));
+	controls[3].private_value = (unsigned long)voice;
+	num_controls = voice->num_routes > 1 ? 4 : 3;
+	ret = snd_soc_add_component_controls(component, controls, num_controls);
 	if (ret) {
-		kfree(voice->profile);
+		while (voice->num_routes)
+			kfree(voice->routes[--voice->num_routes].profile);
 		kfree(voice);
 		return ERR_PTR(ret);
 	}
@@ -1001,6 +1121,7 @@ void q6apm_voice_free(struct q6apm_voice *voice)
 		return;
 	}
 	debugfs_remove(voice->debugfs);
-	kfree(voice->profile);
+	while (voice->num_routes)
+		kfree(voice->routes[--voice->num_routes].profile);
 	kfree(voice);
 }
