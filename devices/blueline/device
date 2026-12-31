@@ -1,0 +1,7 @@
+# Google Pixel 3
+name='Google Pixel 3'
+vendor=qcom
+soc=sdm845
+# The bootloader uses a version 2 image holding kernel, ramdisk and DTB,
+# which devices/boot/android-v2 writes.
+boot=android-v2

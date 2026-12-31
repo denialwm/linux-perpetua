@@ -290,6 +290,27 @@
 #define ENG_SSUPPLY_IVREF_OTG_SS_MASK			GENMASK(2, 0)
 #define OTG_SS_SLOW					0x3
 
+#define DCIN_CMD_IL					0x440
+#define WIRELESS_CHG_DIS_BIT				BIT(3)
+#define SHDN_N_CLEAR_CMD_BIT				BIT(2)
+#define SHDN_N_SET_CMD_BIT				BIT(1)
+#define DCIN_SUSPEND_BIT				BIT(0)
+
+#define DCIN_ADAPTER_ALLOW_CFG				0x460
+#define DCIN_ADAPTER_ALLOW_MASK				GENMASK(3, 0)
+#define DCIN_ADAPTER_ALLOW_5V_TO_9V			0x8
+
+#define DCIN_CURRENT_LIMIT_CFG				0x470
+#define DCIN_CURRENT_LIMIT_MASK				GENMASK(7, 0)
+
+#define DCIN_AICL_OPTIONS_CFG				0x480
+#define SUSPEND_ON_COLLAPSE_DCIN_BIT			BIT(7)
+#define DCIN_AICL_START_AT_MAX_BIT			BIT(5)
+#define DCIN_AICL_ADC_EN_BIT				BIT(3)
+#define DCIN_AICL_EN_BIT				BIT(2)
+#define DCIN_HV_COLLAPSE_RESPONSE_BIT			BIT(1)
+#define DCIN_LV_COLLAPSE_RESPONSE_BIT			BIT(0)
+
 #define DCIN_AICL_REF_SEL_CFG				0x481
 #define DCIN_CONT_AICL_THRESHOLD_CFG_MASK		GENMASK(5, 0)
 
@@ -436,6 +457,22 @@ static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
 	return 0;
 }
 
+static int smb_get_prop_dc_online(struct smb_chip *chip, int *val)
+{
+	unsigned int stat;
+	int rc;
+
+	rc = regmap_read(chip->regmap, chip->base + POWER_PATH_STATUS, &stat);
+	if (rc < 0) {
+		dev_err(chip->dev, "Couldn't read power path status: %d\n", rc);
+		return rc;
+	}
+
+	*val = (stat & P_PATH_USE_DCIN_BIT) &&
+	       (stat & P_PATH_VALID_INPUT_POWER_SOURCE_STS_BIT);
+	return 0;
+}
+
 /*
  * Qualcomm "automatic power source detection" aka APSD
  * tells us what type of charger we're connected to.
@@ -483,13 +520,20 @@ static int smb_apsd_get_charger_type(struct smb_chip *chip, int *val)
 static int smb_get_prop_status(struct smb_chip *chip, int *val)
 {
 	unsigned char stat[2];
-	int usb_online = 0;
+	int usb_online = 0, dc_online = 0;
 	int rc;
 
 	rc = smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online) {
-		*val = POWER_SUPPLY_STATUS_DISCHARGING;
+	if (rc < 0)
 		return rc;
+
+	rc = smb_get_prop_dc_online(chip, &dc_online);
+	if (rc < 0)
+		return rc;
+
+	if (!usb_online && !dc_online) {
+		*val = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
 	}
 
 	rc = regmap_bulk_read(chip->regmap,
@@ -541,6 +585,27 @@ static inline int smb_get_current_limit(struct smb_chip *chip,
 static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 {
 	unsigned char val_raw;
+	int usb_online = 0, dc_online = 0;
+	int rc;
+
+	rc = smb_get_prop_usb_online(chip, &usb_online);
+	if (rc < 0)
+		return rc;
+
+	rc = smb_get_prop_dc_online(chip, &dc_online);
+	if (rc < 0)
+		return rc;
+
+	if (!usb_online) {
+		if (!dc_online)
+			return -ENODEV;
+		if (val > 1500000)
+			val = 1500000;
+		val_raw = val / CURRENT_SCALE_FACTOR;
+		return regmap_write(chip->regmap,
+				    chip->base + DCIN_CURRENT_LIMIT_CFG,
+				    val_raw);
+	}
 
 	if (val > 4800000) {
 		dev_err(chip->dev,
@@ -676,6 +741,7 @@ static int smb_get_prop_charge_behaviour(struct smb_chip *chip, int *val)
 static int smb_set_prop_charge_behaviour(struct smb_chip *chip, int val)
 {
 	unsigned int enable;
+	int rc;
 
 	switch (val) {
 	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
@@ -687,6 +753,11 @@ static int smb_set_prop_charge_behaviour(struct smb_chip *chip, int val)
 	default:
 		return -EINVAL;
 	}
+
+	rc = regmap_update_bits(chip->regmap, chip->base + DCIN_CMD_IL,
+				DCIN_SUSPEND_BIT, 0);
+	if (rc < 0)
+		return rc;
 
 	return regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
 				  CHARGING_ENABLE_CMD_BIT, enable);
@@ -793,6 +864,15 @@ static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
 
 	schedule_delayed_work(&chip->status_change_work,
 			      msecs_to_jiffies(1500));
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t smb_handle_dc_plugin(int irq, void *data)
+{
+	struct smb_chip *chip = data;
+
+	power_supply_changed(chip->chg_psy);
 
 	return IRQ_HANDLED;
 }
@@ -941,6 +1021,32 @@ static const struct smb_init_register smb_init_seq[] = {
 	{ .addr = FAST_CHARGE_CURRENT_CFG,
 	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
 	  .val = 1000000 / CURRENT_SCALE_FACTOR },
+	/*
+	 * Disable legacy A4WP/WiPower mode and configure DCIN for standard
+	 * Qi wireless receivers (e.g. IDT P9221 on Pixel 3).
+	 */
+	{ .addr = WI_PWR_OPTIONS,
+	  .mask = 0xff,
+	  .val = 0x00 },
+	{ .addr = DCIN_CMD_IL,
+	  .mask = WIRELESS_CHG_DIS_BIT | SHDN_N_SET_CMD_BIT | DCIN_SUSPEND_BIT,
+	  .val = 0 },
+	{ .addr = DCIN_ADAPTER_ALLOW_CFG,
+	  .mask = DCIN_ADAPTER_ALLOW_MASK,
+	  .val = DCIN_ADAPTER_ALLOW_5V_TO_9V },
+	{ .addr = DCIN_AICL_REF_SEL_CFG,
+	  .mask = DCIN_CONT_AICL_THRESHOLD_CFG_MASK,
+	  .val = 0x02 },
+	{ .addr = DCIN_AICL_OPTIONS_CFG,
+	  .mask = SUSPEND_ON_COLLAPSE_DCIN_BIT | DCIN_AICL_START_AT_MAX_BIT |
+		  DCIN_AICL_ADC_EN_BIT | DCIN_AICL_EN_BIT |
+		  DCIN_HV_COLLAPSE_RESPONSE_BIT |
+		  DCIN_LV_COLLAPSE_RESPONSE_BIT,
+	  .val = DCIN_HV_COLLAPSE_RESPONSE_BIT |
+		 DCIN_LV_COLLAPSE_RESPONSE_BIT | DCIN_AICL_EN_BIT },
+	{ .addr = DCIN_CURRENT_LIMIT_CFG,
+	  .mask = DCIN_CURRENT_LIMIT_MASK,
+	  .val = 900000 / CURRENT_SCALE_FACTOR },
 };
 
 static int smb_init_hw(struct smb_chip *chip)
@@ -1118,6 +1224,16 @@ skip_float_voltage:
 			   smb_handle_usb_plugin);
 	if (rc < 0)
 		return rc;
+
+	irq = platform_get_irq_byname_optional(pdev, "dc-plugin");
+	if (irq > 0) {
+		rc = devm_request_threaded_irq(chip->dev, irq, NULL,
+					       smb_handle_dc_plugin,
+					       IRQF_ONESHOT, "dc-plugin", chip);
+		if (rc < 0)
+			dev_warn(chip->dev,
+				 "Couldn't request dc-plugin irq: %d\n", rc);
+	}
 
 	rc = smb_init_irq(chip, &irq, "usbin-icl-change",
 			   smb_handle_usb_icl_change);

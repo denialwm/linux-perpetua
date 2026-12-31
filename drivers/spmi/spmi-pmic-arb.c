@@ -783,8 +783,21 @@ static void pmic_arb_chained_irq(struct irq_desc *desc)
 			status &= ~BIT(id);
 			apid = id + i * 32;
 			if (apid < first || apid > last) {
-				WARN_ONCE(true, "spurious spmi irq received for apid=%d\n",
-					apid);
+				u16 ppid = bus->apid_data[apid].ppid;
+				u32 en;
+
+				pr_debug_ratelimited("spurious spmi irq apid=%d ppid=%#x sid=%u per=%#x\n",
+					       apid, ppid, ppid >> 8, ppid & 0xff);
+				/*
+				 * Mask interrupts from peripherals no driver has claimed;
+				 * the bootloader may leave some PMIC interrupts enabled,
+				 * and a level-triggered source would otherwise storm
+				 * before the driver probes.
+				 */
+				en = readl_relaxed(ver_ops->acc_enable(bus, apid));
+				writel_relaxed(en & ~SPMI_PIC_ACC_ENABLE_BIT,
+					       ver_ops->acc_enable(bus, apid));
+				writel_relaxed(BIT(id), ver_ops->irq_clear(bus, apid));
 				continue;
 			}
 			enable = readl_relaxed(

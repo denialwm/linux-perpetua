@@ -20,11 +20,20 @@
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
 
+enum {
+	SW43408_SUPPLY_VDDI,
+	SW43408_SUPPLY_VPNL,
+};
+
 static const struct regulator_bulk_data sw43408_supplies[] = {
-	{ .supply = "vddi", /* 1.8 V */
-	  .init_load_uA = 62000 },
-	{ .supply = "vpnl", /* 3.0 V */
-	  .init_load_uA = 857000 },
+	[SW43408_SUPPLY_VDDI] = {
+		.supply = "vddi", /* 1.8 V */
+		.init_load_uA = 62000,
+	},
+	[SW43408_SUPPLY_VPNL] = {
+		.supply = "vpnl", /* 3.0 V */
+		.init_load_uA = 857000,
+	},
 };
 
 struct sw43408_panel {
@@ -32,6 +41,7 @@ struct sw43408_panel {
 	struct mipi_dsi_device *link;
 
 	struct regulator_bulk_data *supplies;
+	bool vpnl_enabled;
 
 	struct gpio_desc *reset_gpio;
 
@@ -43,11 +53,10 @@ static inline struct sw43408_panel *to_panel_info(struct drm_panel *panel)
 	return container_of(panel, struct sw43408_panel, base);
 }
 
-static int sw43408_unprepare(struct drm_panel *panel)
+static int sw43408_disable(struct drm_panel *panel)
 {
 	struct sw43408_panel *sw43408 = to_panel_info(panel);
 	struct mipi_dsi_multi_context ctx = { .dsi = sw43408->link };
-	int ret;
 
 	mipi_dsi_dcs_set_display_off_multi(&ctx);
 
@@ -55,11 +64,83 @@ static int sw43408_unprepare(struct drm_panel *panel)
 
 	mipi_dsi_msleep(&ctx, 100);
 
-	gpiod_set_value(sw43408->reset_gpio, 1);
+	return ctx.accum_err;
+}
 
-	ret = regulator_bulk_disable(ARRAY_SIZE(sw43408_supplies), sw43408->supplies);
+static int sw43408_maybe_disable_vpnl(struct sw43408_panel *ctx)
+{
+	struct regulator *vddi = ctx->supplies[SW43408_SUPPLY_VDDI].consumer;
+	struct regulator *vpnl = ctx->supplies[SW43408_SUPPLY_VPNL].consumer;
 
-	return ret ? : ctx.accum_err;
+	/*
+	 * On Pixel 3, vddi is shared with the touchscreen and remains
+	 * powered while awake or when touch wakeup is armed. Dropping vpnl
+	 * (3.0 V) or asserting reset while vddi (1.8 V) stays powered leaves
+	 * the DDIC in a state no init sequence recovers from (until a full
+	 * vddi power cycle): it answers DCS commands and reports display-on,
+	 * but never lights up again.
+	 */
+	if (ctx->vpnl_enabled && regulator_is_enabled(vddi) == 0) {
+		int ret = regulator_disable(vpnl);
+
+		if (ret < 0)
+			return ret;
+
+		ctx->vpnl_enabled = false;
+	}
+
+	return 0;
+}
+
+static int sw43408_power_off(struct sw43408_panel *ctx)
+{
+	struct regulator *vddi = ctx->supplies[SW43408_SUPPLY_VDDI].consumer;
+	int ret;
+
+	ret = regulator_disable(vddi);
+	if (ret)
+		return ret;
+
+	ret = sw43408_maybe_disable_vpnl(ctx);
+	if (ret)
+		goto recover_vddi;
+
+	return 0;
+
+recover_vddi:
+	/* vpnl disable failed, thus we need to re-enable vddi */
+	(void)regulator_enable(vddi);
+	return ret;
+}
+
+static int sw43408_suspend_late(struct device *dev)
+{
+	struct sw43408_panel *ctx = dev_get_drvdata(dev);
+	int ret;
+
+	if (ctx->base.prepared)
+		return 0;
+
+	ret = sw43408_maybe_disable_vpnl(ctx);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static void sw43408_cleanup_vpnl(void *data)
+{
+	struct sw43408_panel *ctx = data;
+
+	if (ctx->vpnl_enabled) {
+		regulator_disable(ctx->supplies[SW43408_SUPPLY_VPNL].consumer);
+		ctx->vpnl_enabled = false;
+	}
+}
+
+static int sw43408_unprepare(struct drm_panel *panel)
+{
+	return sw43408_power_off(to_panel_info(panel));
 }
 
 static int sw43408_program(struct drm_panel *panel)
@@ -102,10 +183,6 @@ static int sw43408_program(struct drm_panel *panel)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x55, 0x04, 0x61, 0xdb, 0x04, 0x70, 0xdb);
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xb0, 0xca);
 
-	mipi_dsi_dcs_set_display_on_multi(&ctx);
-
-	mipi_dsi_msleep(&ctx, 50);
-
 	sw43408->link->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	drm_dsc_pps_payload_pack(&pps, sw43408->link->dsc);
@@ -124,6 +201,17 @@ static int sw43408_program(struct drm_panel *panel)
 	return ctx.accum_err;
 }
 
+static int sw43408_enable(struct drm_panel *panel)
+{
+	struct sw43408_panel *sw43408 = to_panel_info(panel);
+	struct mipi_dsi_multi_context ctx = { .dsi = sw43408->link };
+
+	mipi_dsi_dcs_set_display_on_multi(&ctx);
+	mipi_dsi_msleep(&ctx, 50);
+
+	return ctx.accum_err;
+}
+
 static void sw43408_reset(struct sw43408_panel *ctx)
 {
 	gpiod_set_value(ctx->reset_gpio, 0);
@@ -137,11 +225,22 @@ static void sw43408_reset(struct sw43408_panel *ctx)
 static int sw43408_prepare(struct drm_panel *panel)
 {
 	struct sw43408_panel *ctx = to_panel_info(panel);
+	struct regulator *vddi = ctx->supplies[SW43408_SUPPLY_VDDI].consumer;
+	struct regulator *vpnl = ctx->supplies[SW43408_SUPPLY_VPNL].consumer;
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(sw43408_supplies), ctx->supplies);
+	ret = regulator_enable(vddi);
 	if (ret < 0)
 		return ret;
+
+	if (!ctx->vpnl_enabled) {
+		ret = regulator_enable(vpnl);
+		if (ret < 0) {
+			regulator_disable(vddi);
+			return ret;
+		}
+		ctx->vpnl_enabled = true;
+	}
 
 	usleep_range(5000, 6000);
 
@@ -154,8 +253,7 @@ static int sw43408_prepare(struct drm_panel *panel)
 	return 0;
 
 poweroff:
-	gpiod_set_value(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(sw43408_supplies), ctx->supplies);
+	sw43408_power_off(ctx);
 	return ret;
 }
 
@@ -186,10 +284,13 @@ static int sw43408_get_modes(struct drm_panel *panel,
 
 static int sw43408_backlight_update_status(struct backlight_device *bl)
 {
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct sw43408_panel *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
 
-	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	if (!ctx->base.prepared)
+		return 0;
+
+	return mipi_dsi_dcs_set_display_brightness_large(ctx->link, brightness);
 }
 
 static const struct backlight_ops sw43408_backlight_ops = {
@@ -202,11 +303,12 @@ static int sw43408_backlight_init(struct sw43408_panel *ctx)
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_PLATFORM,
 		.brightness = 255,
-		.max_brightness = 255,
+		/* HBM can go up to 1023, stay safe for now */
+		.max_brightness = 900,
 	};
 
 	ctx->base.backlight = devm_backlight_device_register(dev, dev_name(dev), dev,
-							     ctx->link,
+							     ctx,
 							     &sw43408_backlight_ops,
 							     &props);
 
@@ -218,8 +320,10 @@ static int sw43408_backlight_init(struct sw43408_panel *ctx)
 }
 
 static const struct drm_panel_funcs sw43408_funcs = {
+	.disable = sw43408_disable,
 	.unprepare = sw43408_unprepare,
 	.prepare = sw43408_prepare,
+	.enable = sw43408_enable,
 	.get_modes = sw43408_get_modes,
 };
 
@@ -242,6 +346,10 @@ static int sw43408_add(struct sw43408_panel *ctx)
 	if (ret < 0)
 		return ret;
 
+	ret = devm_add_action_or_reset(dev, sw43408_cleanup_vpnl, ctx);
+	if (ret < 0)
+		return ret;
+
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio)) {
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
@@ -254,8 +362,11 @@ static int sw43408_add(struct sw43408_panel *ctx)
 
 	ctx->base.prepare_prev_first = true;
 
-	drm_panel_add(&ctx->base);
-	return ret;
+	ret = devm_drm_panel_add(dev, &ctx->base);
+	if (ret)
+		return ret;
+
+	return 0;
 }
 
 static int sw43408_probe(struct mipi_dsi_device *dsi)
@@ -294,28 +405,20 @@ static int sw43408_probe(struct mipi_dsi_device *dsi)
 
 	dsi->dsc = &ctx->dsc;
 
-	return mipi_dsi_attach(dsi);
+	return devm_mipi_dsi_attach(&dsi->dev, dsi);
 }
 
-static void sw43408_remove(struct mipi_dsi_device *dsi)
-{
-	struct sw43408_panel *ctx = mipi_dsi_get_drvdata(dsi);
-	int ret;
-
-	ret = mipi_dsi_detach(dsi);
-	if (ret < 0)
-		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);
-
-	drm_panel_remove(&ctx->base);
-}
+static const struct dev_pm_ops sw43408_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(sw43408_suspend_late, NULL)
+};
 
 static struct mipi_dsi_driver sw43408_driver = {
 	.driver = {
 		.name = "panel-lg-sw43408",
 		.of_match_table = sw43408_of_match,
+		.pm = pm_sleep_ptr(&sw43408_pm_ops),
 	},
 	.probe = sw43408_probe,
-	.remove = sw43408_remove,
 };
 module_mipi_dsi_driver(sw43408_driver);
 
