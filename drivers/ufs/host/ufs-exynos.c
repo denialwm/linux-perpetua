@@ -2100,6 +2100,13 @@ static int gs201_ufs_pre_link(struct exynos_ufs *ufs)
 	ufshcd_dme_set(hba, UIC_ARG_MIB(0x202), 0x02);
 	ufshcd_dme_set(hba, UIC_ARG_MIB(0x200), 0x0);
 
+	/*
+	 * A retained CPort can still be connected on resume. Allow the
+	 * pre-link sequence to program T_PEERDEVICEID before reconnecting,
+	 * as exynos_ufs_establish_connt() does after link startup.
+	 */
+	ufshcd_dme_set(hba, UIC_ARG_MIB(T_CONNECTIONSTATE), CPORT_IDLE);
+
 	return gs101_ufs_pre_link(ufs);
 }
 
