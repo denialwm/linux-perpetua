@@ -2026,19 +2026,86 @@
 	vdda-pll-supply = <&vreg_l9a_1p2>;
 };
 
-&usb_1 {
-	status = "okay";
-};
+/* Use the combined controller so role changes reach the VBUS override. */
+/delete-node/ &usb_1;
 
-&usb_1_dwc3 {
-	dr_mode = "otg";
-	/* USB2 L1 exits can leave the ECM data endpoints stalled. */
-	snps,usb2-gadget-lpm-disable;
-	usb-role-switch;
-};
+&soc {
+	usb_1: usb@a600000 {
+		compatible = "qcom,sm8250-dwc3", "qcom,snps-dwc3";
+		reg = <0 0x0a600000 0 0x100000>;
 
-&usb_1_dwc3_hs_out {
-	remote-endpoint = <&pm8150b_hs_in>;
+		clocks = <&gcc GCC_CFG_NOC_USB3_PRIM_AXI_CLK>,
+			 <&gcc GCC_USB30_PRIM_MASTER_CLK>,
+			 <&gcc GCC_AGGRE_USB3_PRIM_AXI_CLK>,
+			 <&gcc GCC_USB30_PRIM_SLEEP_CLK>,
+			 <&gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
+			 <&gcc GCC_USB3_SEC_CLKREF_EN>;
+		clock-names = "cfg_noc",
+			      "core",
+			      "iface",
+			      "sleep",
+			      "mock_utmi",
+			      "xo";
+
+		assigned-clocks = <&gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
+				  <&gcc GCC_USB30_PRIM_MASTER_CLK>;
+		assigned-clock-rates = <19200000>, <200000000>;
+
+		interrupts-extended = <&intc GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>,
+				      <&intc GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
+				      <&intc GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+				      <&pdc 14 IRQ_TYPE_EDGE_BOTH>,
+				      <&pdc 15 IRQ_TYPE_EDGE_BOTH>,
+				      <&pdc 17 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dwc_usb3",
+				  "pwr_event",
+				  "hs_phy_irq",
+				  "dp_hs_phy_irq",
+				  "dm_hs_phy_irq",
+				  "ss_phy_irq";
+
+		power-domains = <&gcc USB30_PRIM_GDSC>;
+		wakeup-source;
+
+		resets = <&gcc GCC_USB30_PRIM_BCR>;
+
+		interconnects = <&aggre1_noc MASTER_USB3 0 &mc_virt SLAVE_EBI_CH0 0>,
+				<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_USB3 0>;
+		interconnect-names = "usb-ddr", "apps-usb";
+
+		iommus = <&apps_smmu 0x0 0x0>;
+		snps,dis_u2_susphy_quirk;
+		snps,dis_enblslpm_quirk;
+		snps,dis-u1-entry-quirk;
+		snps,dis-u2-entry-quirk;
+		phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
+		phy-names = "usb2-phy", "usb3-phy";
+		dr_mode = "otg";
+		/* USB2 L1 exits can leave the ECM data endpoints stalled. */
+		snps,usb2-gadget-lpm-disable;
+		usb-role-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				usb_1_dwc3_hs_out: endpoint {
+					remote-endpoint = <&pm8150b_hs_in>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				usb_1_dwc3_ss_out: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_usb_ss_in>;
+				};
+			};
+		};
+	};
 };
 
 &usb_1_hsphy {
