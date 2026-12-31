@@ -23,7 +23,15 @@ properties:
       - qcom,slim-ngd-v2.1.0        # for SDM845
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: NGD controller registers
+      - description: Remote memory for the RX and TX message queues
+
+  reg-names:
+    items:
+      - const: ctrl
+      - const: slimbus_remote_mem
 
   "#address-cells":
     const: 1
@@ -66,6 +74,17 @@ required:
   - dmas
   - dma-names
   - interrupts
+
+if:
+  properties:
+    reg:
+      minItems: 2
+then:
+  required:
+    - reg-names
+else:
+  properties:
+    reg-names: false
 
 additionalProperties: false
 
