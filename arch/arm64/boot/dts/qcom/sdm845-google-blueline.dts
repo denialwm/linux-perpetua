@@ -7,6 +7,24 @@
 / {
 	model = "Google Pixel 3";
 	compatible = "google,blueline", "qcom,sdm845";
+
+	chosen {
+		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
+
+		/*
+		 * The Pixel 3 ABL picks the blueline DTBO (dtbo_idx 8) and copies
+		 * its root model/compatible onto the tree it passes, adding the
+		 * runtime androidboot.* words. Keep the initramfs and the slot
+		 * suffix it booted.
+		 */
+		fdt-handoff {
+			stock-compatible = "google,b1c1-sdm845";
+			stock-model = "Google Inc. MSM sdm845 B1 DVT1.1";
+			stock-bootargs = "androidboot.hardware=blueline";
+			keep-initrd;
+			keep-bootargs = "androidboot.slot_suffix=";
+		};
+	};
 };
 
 &battery {
@@ -26,7 +44,24 @@
 
 	status = "okay";
 
-	/* ST,FTS @ 49 */
+	touchscreen@49 {
+		compatible = "st,stmfts5";
+		reg = <0x49>;
+
+		pinctrl-0 = <&touchscreen_reset &touchscreen_pins &touchscreen_switch>;
+		pinctrl-names = "default";
+
+		interrupts-extended = <&tlmm 125 IRQ_TYPE_LEVEL_LOW>;
+
+		mode-switch-gpios = <&tlmm 136 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l19a_3p3>;
+		vdd-supply = <&vreg_l14a_1p8>;
+
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2160>;
+	};
 };
 
 &mdss_dsi0 {
@@ -67,6 +102,13 @@
 };
 
 &tlmm {
+	touchscreen_switch: ts-switch-state {
+		pins = "gpio136";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	panel_default: panel-default-state {
 		reset-pins {
 			pins = "gpio6";
