@@ -51,6 +51,9 @@
 #define  SM5714_CHG_CNTL2_USB_OTG	0x07
 #define SM5714_CHG_REG_VBUSCNTL		0x15
 #define SM5714_CHG_REG_CHGCNTL2		0x18
+#define SM5714_CHG_REG_CHGCNTL6		0x1c
+#define  SM5714_CHG_CHGCNTL6_DISCHG_MASK	GENMASK(3, 1)
+#define  SM5714_CHG_CHGCNTL6_DISCHG_OFF	(7 << 1)
 #define SM5714_CHG_REG_BSTCNTL1		0x23
 #define  SM5714_CHG_BSTCNTL1_OTG_MASK	(GENMASK(7, 6) | GENMASK(3, 0))
 /*
@@ -154,6 +157,36 @@ static int sm5714_chg_update_bits(struct sm5714_battery *sm, u8 reg,
 		return 0;
 
 	return i2c_smbus_write_byte_data(sm->chg, reg, new);
+}
+
+/*
+ * The charger can cut the battery off above a discharge current, 5.4 A at
+ * setting 0. The processor, the GPU and a large panel can draw more together.
+ * Samsung's device tree turns the limit off (battery,chg_ocp_current = <0>).
+ * The setting is lost when the chip resets, so the poll looks at it too.
+ */
+static void sm5714_disable_discharge_limit(struct sm5714_battery *sm)
+{
+	int old, ret;
+
+	mutex_lock(&sm->chg_lock);
+	old = i2c_smbus_read_byte_data(sm->chg, SM5714_CHG_REG_CHGCNTL6);
+	if (old < 0)
+		ret = old;
+	else
+		ret = sm5714_chg_update_bits(sm, SM5714_CHG_REG_CHGCNTL6,
+					     SM5714_CHG_CHGCNTL6_DISCHG_MASK,
+					     SM5714_CHG_CHGCNTL6_DISCHG_OFF);
+	mutex_unlock(&sm->chg_lock);
+
+	if (ret)
+		dev_warn_ratelimited(sm->dev,
+				     "cannot turn the discharge limit off: %d\n",
+				     ret);
+	else if ((old & SM5714_CHG_CHGCNTL6_DISCHG_MASK) !=
+		 SM5714_CHG_CHGCNTL6_DISCHG_OFF)
+		dev_info(sm->dev, "discharge limit off, CHGCNTL6 was %#04x\n",
+			 old);
 }
 
 /*
@@ -995,6 +1028,8 @@ static void sm5714_poll_work(struct work_struct *work)
 	int temp;
 	int cntl1;
 
+	sm5714_disable_discharge_limit(sm);
+
 	if (sm->poll_count++ % SM5714_CAPACITY_POLL_DIVIDER == 0 &&
 	    sm5714_get_capacity(sm, &capacity))
 		capacity = sm->last_capacity;
@@ -1129,6 +1164,7 @@ static int sm5714_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "no charger at 0x%02x\n",
 				     client->addr);
 	dev_dbg(dev, "SM5714 charger device id 0x%02x\n", ret);
+	sm5714_disable_discharge_limit(sm);
 
 	sm->fg = devm_i2c_new_dummy_device(dev, client->adapter,
 					   SM5714_FG_I2C_ADDR);
