@@ -178,6 +178,19 @@ static void sm5440_update_limits(struct sm5440_policy *p,
 }
 
 /*
+ * On the way up the Request holds the current back, not the voltage: either
+ * the source gives a little more than it was asked for, or the bus is at its
+ * ceiling already.
+ */
+static bool sm5440_can_ramp(const struct sm5440_policy *p,
+			    const struct sm5440_reading *r)
+{
+	return !p->cv && p->request_ma < p->target_ma &&
+	       r->ibus_ma <= p->target_ma &&
+	       (r->ibus_ma > p->request_ma + 50 || p->at_ceiling);
+}
+
+/*
  * The next voltage of the bus. It rises until the wanted current flows. Once
  * the battery limits the current, more voltage is only heat in the pump, so
  * it falls until the chip lets go of the battery's voltage.
@@ -203,6 +216,10 @@ static void sm5440_update_bus(struct sm5440_policy *p,
 	if (held) {
 		p->bus_mv -= r->regulating ? 40 : 20;
 		p->flat = 0;
+	} else if (sm5440_can_ramp(p, r)) {
+		p->flat = 0;
+		p->request_ma = min(p->request_ma + SM5440_RAMP_MA,
+				    p->target_ma);
 	} else if (r->ibus_ma > p->request_ma + 50) {
 		p->bus_mv -= r->ibus_ma > p->request_ma + 200 ? 40 : 20;
 	} else if (p->flat >= 3 && p->request_ma < p->target_ma) {
@@ -236,7 +253,8 @@ static void sm5440_clamp_bus(struct sm5440_policy *p,
 	ceil_mv = r->battery_mv * 2 + max(p->target_ma / 2, SM5440_HEADROOM_MV);
 	ceil_mv = min3(ceil_mv, SM5440_MAX_BUS_MV, r->source_mv);
 
-	if (p->bus_mv >= ceil_mv) {
+	p->at_ceiling = p->bus_mv >= ceil_mv;
+	if (p->at_ceiling) {
 		p->bus_mv = ceil_mv;
 		p->raised = false;
 	}

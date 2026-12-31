@@ -50,6 +50,7 @@ struct sm5440_policy {
 	int target_ma;		/* the current the limits allow */
 	int request_ma;		/* on its way up to that */
 	int bus_mv;
+	bool at_ceiling;
 	int last_ibus_ma;
 	bool raised;
 	int flat, hold;
