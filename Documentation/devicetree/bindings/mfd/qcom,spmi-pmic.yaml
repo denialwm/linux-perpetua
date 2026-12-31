@@ -171,6 +171,7 @@ patternProperties:
   "^fuel-gauge@[0-9a-f]+$":
     type: object
     oneOf:
+      - $ref: /schemas/power/supply/qcom,pmi8998-fg.yaml#
       - $ref: /schemas/power/supply/qcom,pm8150b-fg.yaml#
 
   "gpio@[0-9a-f]+$":
