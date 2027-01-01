@@ -227,18 +227,28 @@ static const struct freq_tbl ftbl_disp_cc_mdss_byte0_clk_src[] = {
 	{ }
 };
 
+static struct clk_init_data disp_cc_mdss_byte0_clk_src_init = {
+	.name = "disp_cc_mdss_byte0_clk_src",
+	.parent_data = disp_cc_parent_data_2,
+	.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_byte2_ops,
+};
+
 static struct clk_rcg2 disp_cc_mdss_byte0_clk_src = {
 	.cmd_rcgr = 0x2110,
 	.mnd_width = 0,
 	.hid_width = 5,
 	.parent_map = disp_cc_parent_map_2,
-	.clkr.hw.init = &(const struct clk_init_data) {
-		.name = "disp_cc_mdss_byte0_clk_src",
-		.parent_data = disp_cc_parent_data_2,
-		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
-		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_byte2_ops,
-	},
+	.clkr.hw.init = &disp_cc_mdss_byte0_clk_src_init,
+};
+
+static struct clk_init_data disp_cc_mdss_byte1_clk_src_init = {
+	.name = "disp_cc_mdss_byte1_clk_src",
+	.parent_data = disp_cc_parent_data_2,
+	.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+	.flags = CLK_SET_RATE_PARENT,
+	.ops = &clk_byte2_ops,
 };
 
 static struct clk_rcg2 disp_cc_mdss_byte1_clk_src = {
@@ -246,13 +256,7 @@ static struct clk_rcg2 disp_cc_mdss_byte1_clk_src = {
 	.mnd_width = 0,
 	.hid_width = 5,
 	.parent_map = disp_cc_parent_map_2,
-	.clkr.hw.init = &(const struct clk_init_data) {
-		.name = "disp_cc_mdss_byte1_clk_src",
-		.parent_data = disp_cc_parent_data_2,
-		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
-		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_byte2_ops,
-	},
+	.clkr.hw.init = &disp_cc_mdss_byte1_clk_src_init,
 };
 
 static struct clk_rcg2 disp_cc_mdss_dp_aux1_clk_src = {
@@ -1375,6 +1379,12 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 	} else {
 		clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
 		clk_lucid_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
+	}
+
+	/* The byte clock sources only switch parents while the new one runs */
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8150-dispcc")) {
+		disp_cc_mdss_byte0_clk_src_init.flags |= CLK_OPS_PARENT_ENABLE;
+		disp_cc_mdss_byte1_clk_src_init.flags |= CLK_OPS_PARENT_ENABLE;
 	}
 
 	/* Enable clock gating for MDP clocks */
