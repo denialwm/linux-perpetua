@@ -800,6 +800,7 @@ static int smb_get_property(struct power_supply *psy,
 			     union power_supply_propval *val)
 {
 	struct smb_chip *chip = power_supply_get_drvdata(psy);
+	int rc;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_MANUFACTURER:
@@ -823,7 +824,13 @@ static int smb_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		return smb_get_prop_health(chip, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		return smb_apsd_get_charger_type(chip, &val->intval);
+		rc = smb_apsd_get_charger_type(chip, &val->intval);
+		/* An error here would drop the whole uevent */
+		if (rc == -EAGAIN) {
+			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			rc = 0;
+		}
+		return rc;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return smb_get_prop_charge_behaviour(chip, &val->intval);
 	default:
