@@ -69,6 +69,21 @@
 		regulator-max-microvolt = <3700000>;
 	};
 
+	/*
+	 * Always on: the picture of the UEFI needs it until the panel driver is
+	 * there, and regulator_late_cleanup could come first.
+	 */
+	panel_vddlcd: regulator-panel-vddlcd {
+		compatible = "regulator-fixed";
+		regulator-name = "octa_vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	/* RPMh does not offer the PM8150 S4: it is always on */
 	vreg_s4a_1p8: pm8150-s4 {
 		compatible = "regulator-fixed";
@@ -398,6 +413,83 @@
 	qcom,halt-status-hidden;
 };
 
+&mdss {
+	status = "okay";
+};
+
+/*
+ * Most commands go to this link only, so there is no qcom,sync-dual-dsi: with
+ * it msm would send every command on both.
+ */
+&mdss_dsi0 {
+	status = "okay";
+	vdda-supply = <&vreg_l3c_1p2>;
+
+	qcom,dual-dsi-mode;
+	qcom,master-dsi;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdss_te_default>;
+
+	panel@0 {
+		compatible = "samsung,ana38401-amsa05rb06";
+		reg = <0>;
+
+		vdd-supply = <&panel_vddlcd>;
+		reset-gpios = <&tlmm 59 GPIO_ACTIVE_LOW>;
+		tcon-rdy-gpios = <&tlmm 140 GPIO_ACTIVE_HIGH>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				panel_in_0: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				panel_in_1: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in_0>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	vdds-supply = <&vreg_l5a_0p875>;
+};
+
+&mdss_dsi1 {
+	status = "okay";
+	vdda-supply = <&vreg_l3c_1p2>;
+
+	qcom,dual-dsi-mode;
+
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+};
+
+&mdss_dsi1_out {
+	remote-endpoint = <&panel_in_1>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi1_phy {
+	status = "okay";
+	vdds-supply = <&vreg_l5a_0p875>;
+};
+
 &pm8150l_gpios {
 	key_vol_up_default: key-vol-up-state {
 		pins = "gpio12";
@@ -444,6 +536,13 @@
 
 &tlmm {
 	gpio-reserved-ranges = <0 4>;
+
+	mdss_te_default: mdss-te-default-state {
+		pins = "gpio8";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 };
 
 &ufs_mem_hc {
