@@ -155,6 +155,8 @@ struct rpmh_vreg_hw_data {
  *				wait for an ACK from RPMh before continuing even
  *				if it corresponds to a strictly lower power
  *				state (e.g. enabled --> disabled).
+ * @no_read:			Boolean flag indicating that the RPMh firmware
+ *				does not answer read requests
  * @enabled:			Flag indicating if the regulator is enabled or
  *				not
  * @bypassed:			Boolean indicating if the regulator is in
@@ -170,6 +172,7 @@ struct rpmh_vreg {
 	struct regulator_desc		rdesc;
 	const struct rpmh_vreg_hw_data	*hw_data;
 	bool				always_wait_for_ack;
+	bool				no_read;
 
 	int				enabled;
 	bool				bypassed;
@@ -279,7 +282,7 @@ static int rpmh_regulator_vrm_get_voltage_sel(struct regulator_dev *rdev)
 	struct rpmh_vreg *vreg = rdev_get_drvdata(rdev);
 	int ret, uV = 0;
 
-	if (vreg->voltage_selector < 0) {
+	if (!vreg->no_read && vreg->voltage_selector < 0) {
 		ret = _rpmh_regulator_vrm_get_voltage(rdev, &uV);
 		if (!ret && uV != 0)
 			vreg->voltage_selector = regulator_map_voltage_linear_range(rdev,
@@ -621,6 +624,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 
 	vreg->always_wait_for_ack = of_property_read_bool(node,
 						"qcom,always-wait-for-ack");
+	vreg->no_read = of_property_read_bool(dev->of_node, "qcom,no-rpmh-read");
 
 	vreg->rdesc.owner	= THIS_MODULE;
 	vreg->rdesc.type	= REGULATOR_VOLTAGE;
@@ -642,9 +646,11 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	 * Read back what the bootloader set before registering: registration
 	 * applies the initial mode, and that request then updates the cache.
 	 */
-	ret = rpmh_regulator_determine_initial_mode(vreg);
-	if (ret < 0)
-		dev_err(dev, "%pOFn: failed to read the initial mode\n", node);
+	if (!vreg->no_read) {
+		ret = rpmh_regulator_determine_initial_mode(vreg);
+		if (ret < 0)
+			dev_err(dev, "%pOFn: failed to read the initial mode\n", node);
+	}
 
 	reg_config.dev		= dev;
 	reg_config.init_data	= init_data;
