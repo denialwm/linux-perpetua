@@ -89,16 +89,17 @@ struct ana6707_mode {
 };
 
 /*
- * The command-mode horizontal blanking includes the transfer budget for
- * both links. At 120 Hz, 1644 pixels compress to 2 * 274 link pixels.
- * With 314 blanking pixels, 902013 kHz * (548 + 314) / 1958 gives the
- * aggregate pixel rate for the panel's 1191.32 Mbit/s per lane.
+ * Both native modes use the same 1.191 Gbit/s per lane. With DSC the
+ * active width is 548 RGB888 link pixels. Model the command transfer
+ * budget as blanking so that both modes use the panel's link rate.
+ * Doubling the compressed line total at 60 Hz keeps the byte clock
+ * unchanged without overriding the shared DSI host clock calculation.
  */
 static const struct ana6707_mode ana6707_modes[] = {
 	{
 		.mode = {
 			DRM_MODE("1644x3840", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-				 406425, 1644, 1644, 1644, 1764, 0, 3840, 3840, 3840, 3840, 0, 0),
+				 649560, 1644, 1644, 1644, 2820, 0, 3840, 3840, 3840, 3840, 0, 0),
 		},
 		.refresh_cmd = { 0x60, 0x00, 0xc0 },
 	}, {
@@ -110,7 +111,7 @@ static const struct ana6707_mode ana6707_modes[] = {
 	},
 };
 
-/* Both DSI clocks change, so select the refresh command on each full modeset. */
+/* Select the refresh command on each full modeset. */
 static const struct ana6707_mode *samsung_ana6707_current_mode(struct samsung_ana6707 *ctx)
 {
 	struct drm_connector *connector = READ_ONCE(ctx->connector);
