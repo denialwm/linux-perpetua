@@ -380,6 +380,7 @@ struct smb_init_register {
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
+ * @port_ua:		Input limit taken from the Type-C port before BC1.2 was done
  */
 struct smb_chip {
 	struct device *dev;
@@ -397,6 +398,7 @@ struct smb_chip {
 	struct iio_channel *usb_in_v_chan;
 
 	struct power_supply *chg_psy;
+	unsigned int port_ua;
 };
 
 static enum power_supply_property smb_properties[] = {
@@ -545,6 +547,23 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+/* Leave the USB 100/500/900 mode for the programmed limit */
+static void smb_program_current_limit(struct smb_chip *chip, unsigned int current_ua)
+{
+	smb_set_current_limit(chip, current_ua);
+
+	regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
+			   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT | USBIN_MODE_CHG_BIT,
+			   USBIN_MODE_CHG_BIT);
+
+	/* AICL has settled at the old limit and does not rerun by itself: toggle it */
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, 0);
+	msleep(20);
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, USBIN_AICL_EN_BIT);
+}
+
 /*
  * A plain data port: the hardware follows the USB 100/500/900 mode unless
  * USBIN_MODE_CHG_BIT selects the programmed limit. Use what the port
@@ -563,52 +582,70 @@ static void smb_set_sdp_current(struct smb_chip *chip)
 	} else {
 		current_ua = USB3_SDP_CURRENT_UA;
 	}
-	smb_set_current_limit(chip, current_ua);
-
-	regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
-			   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT | USBIN_MODE_CHG_BIT,
-			   USBIN_MODE_CHG_BIT);
-
-	/* AICL has settled at the old limit and does not rerun by itself: toggle it */
-	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
-			   USBIN_AICL_EN_BIT, 0);
-	msleep(20);
-	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
-			   USBIN_AICL_EN_BIT, USBIN_AICL_EN_BIT);
+	smb_program_current_limit(chip, current_ua);
 	dev_info(chip->dev, "data port, Type-C status %#x: input limit %u mA\n",
 		 typec, current_ua / 1000);
 }
 
+/* What the Type-C port may draw, where power-supplies names it; 0 if unknown */
+static unsigned int smb_get_port_current(struct power_supply *psy)
+{
+	union power_supply_propval val;
+
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX,
+						    &val) || val.intval < 0)
+		return 0;
+
+	return min(val.intval, TYPEC_3P0_CURRENT_UA);
+}
+
 /*
  * A charger that BC1.2 knows gives at least 1.5 A. One on USB Type-C may offer
- * more, in its PD contract or on CC: ask the port, where the device tree names
- * it in power-supplies. AICL still backs off if VBUS sags.
+ * more, in its PD contract or on CC. AICL still backs off if VBUS sags.
  */
 static void smb_set_charger_current(struct smb_chip *chip,
 				    struct power_supply *psy)
 {
-	union power_supply_propval val;
-	unsigned int current_ua = DCP_CURRENT_UA;
+	smb_set_current_limit(chip, max(DCP_CURRENT_UA, smb_get_port_current(psy)));
+}
 
-	if (!power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX,
-						     &val) &&
-	    val.intval > DCP_CURRENT_UA)
-		current_ua = min(val.intval, TYPEC_3P0_CURRENT_UA);
+/*
+ * BC1.2 may never finish on a port whose data lines are in use already, and the
+ * input would stay at 500 mA. The Type-C port knows better: return whether its
+ * word counts.
+ */
+static bool smb_set_port_current(struct smb_chip *chip, struct power_supply *psy)
+{
+	unsigned int current_ua = smb_get_port_current(psy);
 
-	smb_set_current_limit(chip, current_ua);
+	if (current_ua <= SDP_CURRENT_UA) {
+		if (!chip->port_ua)
+			return false;
+		/* It has taken back what it allowed */
+		current_ua = SDP_CURRENT_UA;
+	}
+
+	if (current_ua != chip->port_ua) {
+		smb_program_current_limit(chip, current_ua);
+		chip->port_ua = current_ua;
+		dev_info(chip->dev, "no BC1.2 result: input limit %u mA from the Type-C port\n",
+			 current_ua / 1000);
+	}
+
+	return true;
 }
 
 /* The Type-C port has agreed on something else, often after BC1.2 is done */
 static void smb_external_power_changed(struct power_supply *psy)
 {
 	struct smb_chip *chip = power_supply_get_drvdata(psy);
-	int charger_type;
+	int charger_type, rc;
 
-	if (smb_apsd_get_charger_type(chip, &charger_type))
-		return;
-
-	if (charger_type == POWER_SUPPLY_USB_TYPE_CDP ||
-	    charger_type == POWER_SUPPLY_USB_TYPE_DCP)
+	rc = smb_apsd_get_charger_type(chip, &charger_type);
+	if (rc == -EAGAIN && chip->port_ua)
+		smb_set_port_current(chip, psy);
+	else if (!rc && (charger_type == POWER_SUPPLY_USB_TYPE_CDP ||
+			 charger_type == POWER_SUPPLY_USB_TYPE_DCP))
 		smb_set_charger_current(chip, psy);
 }
 
@@ -623,6 +660,7 @@ static void smb_status_change_work(struct work_struct *work)
 
 	smb_get_prop_usb_online(chip, &usb_online);
 	if (!usb_online) {
+		chip->port_ua = 0;
 		regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
 				   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT |
 				   USBIN_MODE_CHG_BIT, USB51_MODE_BIT);
@@ -639,6 +677,11 @@ static void smb_status_change_work(struct work_struct *work)
 
 	if (rc < 0 && rc != -EAGAIN) {
 		dev_err(chip->dev, "get charger type failed: %d\n", rc);
+		return;
+	}
+
+	if (rc < 0 && smb_set_port_current(chip, chip->chg_psy)) {
+		power_supply_changed(chip->chg_psy);
 		return;
 	}
 
