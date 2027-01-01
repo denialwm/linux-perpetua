@@ -40,6 +40,10 @@ properties:
 
   monitored-battery: true
 
+  power-supplies:
+    maxItems: 1
+    description: The USB Type-C port, which knows the current the charger offers
+
 required:
   - compatible
   - reg
