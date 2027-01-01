@@ -151,6 +151,16 @@ config VIDEO_HI556
 	  To compile this driver as a module, choose M here: the
 	  module will be called hi556.
 
+config VIDEO_HI1337
+	tristate "Hynix Hi-1337 sensor support"
+	help
+	  This is a Video4Linux2 sensor driver for the Hynix
+	  Hi-1337 camera, for the modules of the Samsung Galaxy
+	  Tab S9 Ultra.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hi1337.
+
 config VIDEO_HI1634Q
 	tristate "Hynix Hi-1634Q sensor support"
 	select V4L2_CCI_I2C
@@ -1457,6 +1467,17 @@ config VIDEO_DW9807_VCM
 	  DW9807 is a 10 bit DAC with 100mA output current sink
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
+
+config VIDEO_DW9808_VCM
+	tristate "DW9808 lens voice coil support"
+	help
+	  This is a driver for the DW9808 camera lens voice coil.
+	  DW9808 is a 10 bit DAC with current sink capability. This
+	  is designed for linear control of voice coil motors,
+	  controlled via I2C serial interface.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called dw9808-vcm.
 
 config VIDEO_LC898129
 	tristate "LC898129 lens focus support"

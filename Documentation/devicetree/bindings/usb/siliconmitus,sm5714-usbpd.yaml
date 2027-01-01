@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/siliconmitus,sm5714-usbpd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silicon Mitus SM5714 USB Type-C port controller
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The USB Type-C and Power Delivery block of the SM5714. The charger block of
+  the chip feeds VBUS, see
+  /schemas/power/supply/siliconmitus,sm5714.yaml#
+
+properties:
+  compatible:
+    const: siliconmitus,sm5714-usbpd
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  otg-det-gpios:
+    maxItems: 1
+    description:
+      Line to the USB 2.0 redriver, high for 130 ms when the port starts to
+      feed VBUS. Without it the redriver of the Galaxy Tab S9 Ultra does not
+      see the pull-up of the device.
+
+  connector:
+    type: object
+    $ref: /schemas/connector/usb-connector.yaml#
+    unevaluatedProperties: false
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - connector
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/usb/pd.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        usb-typec@33 {
+            compatible = "siliconmitus,sm5714-usbpd";
+            reg = <0x33>;
+            interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+            otg-det-gpios = <&tlmm 89 GPIO_ACTIVE_HIGH>;
+
+            connector {
+                compatible = "usb-c-connector";
+                power-role = "dual";
+                data-role = "dual";
+                try-power-role = "sink";
+                op-sink-microwatt = <15000000>;
+                sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+                source-pdos = <PDO_FIXED(5000, 900, PDO_FIXED_USB_COMM)>;
+            };
+        };
+    };
+...

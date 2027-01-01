@@ -9,6 +9,7 @@
 #include <linux/iopoll.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 
@@ -172,6 +173,8 @@ struct snps_eusb2_hsphy {
 	enum phy_mode mode;
 
 	struct phy *repeater;
+
+	u32 pll_cpbias;
 
 	const struct snps_eusb2_phy_drvdata *data;
 };
@@ -372,6 +375,8 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 				    CMN_CTRL_OVERRIDE_EN, CMN_CTRL_OVERRIDE_EN);
 
 	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_UTMI_CTRL5, POR, POR);
+	/* The vendor's driver holds the reset this long too. */
+	usleep_range(10, 20);
 
 	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_HS_PHY_CTRL_COMMON0,
 				    PHY_ENABLE | RETENABLEN, PHY_ENABLE | RETENABLEN);
@@ -391,7 +396,7 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 
 	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_1,
 				    PHY_CFG_PLL_CPBIAS_CNTRL_MASK,
-				    FIELD_PREP(PHY_CFG_PLL_CPBIAS_CNTRL_MASK, 0x0));
+				    FIELD_PREP(PHY_CFG_PLL_CPBIAS_CNTRL_MASK, phy->pll_cpbias));
 
 	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_4,
 				    PHY_CFG_PLL_INT_CNTRL_MASK,
@@ -560,6 +565,8 @@ static int snps_eusb2_hsphy_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to get phy clock(s)\n");
+
+	device_property_read_u32(dev, "qcom,pll-cpbias-cntrl", &phy->pll_cpbias);
 
 	phy->ref_clk = NULL;
 	for (i = 0; i < phy->data->num_clks; ++i) {

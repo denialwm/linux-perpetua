@@ -1131,6 +1131,21 @@ config DRM_PANEL_SAMSUNG_S6E88A0_AMS452EF01
 	select DRM_MIPI_DSI
 	select VIDEOMODE_HELPERS
 
+config DRM_PANEL_SAMSUNG_ANA38407
+	tristate "Samsung AMSA46AS02 panel with the ANA38407 DDIC"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here if you want to enable support for the
+	  Samsung AMSA46AS02 panel (2960x1848@120Hz, CMD mode, DSC)
+	  of the Samsung Galaxy Tab S9 Ultra.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called panel-samsung-ana38407.
+
 config DRM_PANEL_SAMSUNG_ATNA33XC20
 	tristate "Samsung ATNA33XC20 eDP panel"
 	depends on OF

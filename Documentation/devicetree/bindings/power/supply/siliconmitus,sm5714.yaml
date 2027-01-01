@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/siliconmitus,sm5714.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silicon Mitus SM5714 charger, fuel gauge and MUIC
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The charger block of the SM5714, for a board that charges through USB Power
+  Delivery. Its fuel gauge answers at address 0x71 and its MUIC at 0x25 on the
+  same bus. The USB Type-C block has a bus of its own, see
+  siliconmitus,sm5714-usbpd.yaml.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: siliconmitus,sm5714
+
+  reg:
+    maxItems: 1
+
+  io-channels:
+    maxItems: 1
+    description:
+      ADC channel of the battery's thermistor, processed to a temperature. The
+      gauge's own temperature follows the chip, not the cells.
+
+  io-channel-names:
+    const: battery-temp
+
+  monitored-battery: true
+
+required:
+  - compatible
+  - reg
+  - io-channels
+  - io-channel-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        charger@49 {
+            compatible = "siliconmitus,sm5714";
+            reg = <0x49>;
+            io-channels = <&pmk8550_vadc 0x144>;
+            io-channel-names = "battery-temp";
+            monitored-battery = <&battery>;
+        };
+    };
+...

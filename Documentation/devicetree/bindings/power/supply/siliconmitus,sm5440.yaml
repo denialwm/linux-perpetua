@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/siliconmitus,sm5440.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silicon Mitus SM5440 direct charger
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  A 2:1 charge pump that charges a battery directly from a USB Power Delivery
+  source with a programmable supply (PPS). It works next to a switching
+  charger, which has the battery at all other times.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: siliconmitus,sm5440
+
+  reg:
+    maxItems: 1
+
+  power-supplies:
+    maxItems: 1
+    description:
+      The USB Type-C port controller, whose contract sets the voltage and the
+      current at the input of the pump.
+
+required:
+  - compatible
+  - reg
+  - power-supplies
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        charger@63 {
+            compatible = "siliconmitus,sm5440";
+            reg = <0x63>;
+            power-supplies = <&usb_typec>;
+        };
+    };
+...

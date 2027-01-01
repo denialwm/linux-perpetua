@@ -4,9 +4,11 @@
 #include <linux/acpi.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
 #include <media/v4l2-ctrls.h>
@@ -2170,6 +2172,9 @@ static const struct hi847_mode supported_modes[] = {
 struct hi847 {
 	struct device *dev;
 	struct clk *clk;
+	struct regulator *vddio;
+	struct gpio_desc *enable_gpio;
+	struct gpio_desc *reset_gpio;
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -2481,11 +2486,12 @@ static const struct v4l2_ctrl_ops hi847_ctrl_ops = {
 static int hi847_init_controls(struct hi847 *hi847)
 {
 	struct v4l2_ctrl_handler *ctrl_hdlr;
+	struct v4l2_fwnode_device_properties props;
 	s64 exposure_max, h_blank;
 	int ret;
 
 	ctrl_hdlr = &hi847->ctrl_handler;
-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
 	if (ret)
 		return ret;
 
@@ -2540,6 +2546,15 @@ static int hi847_init_controls(struct hi847 *hi847)
 					 V4L2_CID_HFLIP, 0, 1, 1, 0);
 	hi847->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &hi847_ctrl_ops,
 					 V4L2_CID_VFLIP, 0, 1, 1, 0);
+
+	/* Where the camera is and how it is mounted, for libcamera. */
+	ret = v4l2_fwnode_device_parse(hi847->dev, &props);
+	if (ret)
+		return ret;
+	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr,
+					       &hi847_ctrl_ops, &props);
+	if (ret)
+		return ret;
 
 	if (ctrl_hdlr->error)
 		return ctrl_hdlr->error;
@@ -2742,11 +2757,39 @@ static int hi847_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	return 0;
 }
 
+static int hi847_get_selection(struct v4l2_subdev *sd,
+			       const struct v4l2_subdev_client_info *ci,
+			       struct v4l2_subdev_state *state,
+			       struct v4l2_subdev_selection *selection)
+{
+	struct hi847 *hi847 = to_hi847(sd);
+
+	if (selection->pad)
+		return -EINVAL;
+
+	switch (selection->target) {
+	case V4L2_SEL_TGT_CROP:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		mutex_lock(&hi847->mutex);
+		selection->r.left = 0;
+		selection->r.top = 0;
+		selection->r.width = hi847->cur_mode->width;
+		selection->r.height = hi847->cur_mode->height;
+		mutex_unlock(&hi847->mutex);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct v4l2_subdev_video_ops hi847_video_ops = {
 	.s_stream = hi847_set_stream,
 };
 
 static const struct v4l2_subdev_pad_ops hi847_pad_ops = {
+	.get_selection = hi847_get_selection,
 	.set_fmt = hi847_set_format,
 	.get_fmt = hi847_get_format,
 	.enum_mbus_code = hi847_enum_mbus_code,
@@ -2765,6 +2808,49 @@ static const struct media_entity_operations hi847_subdev_entity_ops = {
 static const struct v4l2_subdev_internal_ops hi847_internal_ops = {
 	.open = hi847_open,
 };
+
+/*
+ * The sensor stays powered from probe to remove: the module of the Galaxy Tab
+ * S9 Ultra does not stream a second time after its supply was off.
+ */
+static int hi847_power_on(struct hi847 *hi847)
+{
+	int ret;
+
+	if (hi847->vddio) {
+		ret = regulator_enable(hi847->vddio);
+		if (ret)
+			return ret;
+	}
+
+	gpiod_set_value_cansleep(hi847->enable_gpio, 1);
+	usleep_range(1000, 1500);
+
+	ret = clk_prepare_enable(hi847->clk);
+	if (ret)
+		goto disable_enable;
+
+	usleep_range(1000, 1500);
+	gpiod_set_value_cansleep(hi847->reset_gpio, 0);
+	usleep_range(5000, 6000);
+
+	return 0;
+
+disable_enable:
+	gpiod_set_value_cansleep(hi847->enable_gpio, 0);
+	if (hi847->vddio)
+		regulator_disable(hi847->vddio);
+	return ret;
+}
+
+static void hi847_power_off(struct hi847 *hi847)
+{
+	gpiod_set_value_cansleep(hi847->reset_gpio, 1);
+	clk_disable_unprepare(hi847->clk);
+	gpiod_set_value_cansleep(hi847->enable_gpio, 0);
+	if (hi847->vddio)
+		regulator_disable(hi847->vddio);
+}
 
 static int hi847_identify_module(struct hi847 *hi847)
 {
@@ -2850,6 +2936,7 @@ static void hi847_remove(struct i2c_client *client)
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
 	pm_runtime_disable(hi847->dev);
+	hi847_power_off(hi847);
 	mutex_destroy(&hi847->mutex);
 }
 
@@ -2870,6 +2957,25 @@ static int hi847_probe(struct i2c_client *client)
 		return dev_err_probe(hi847->dev, PTR_ERR(hi847->clk),
 				     "failed to get clock\n");
 
+	hi847->vddio = devm_regulator_get_optional(hi847->dev, "vddio");
+	if (IS_ERR(hi847->vddio)) {
+		if (PTR_ERR(hi847->vddio) != -ENODEV)
+			return dev_err_probe(hi847->dev, PTR_ERR(hi847->vddio),
+					     "failed to get vddio regulator\n");
+		hi847->vddio = NULL;
+	}
+
+	hi847->enable_gpio = devm_gpiod_get_optional(hi847->dev, "enable",
+						     GPIOD_OUT_LOW);
+	if (IS_ERR(hi847->enable_gpio))
+		return dev_err_probe(hi847->dev, PTR_ERR(hi847->enable_gpio),
+				     "failed to get enable GPIO\n");
+	hi847->reset_gpio = devm_gpiod_get_optional(hi847->dev, "reset",
+						    GPIOD_OUT_HIGH);
+	if (IS_ERR(hi847->reset_gpio))
+		return dev_err_probe(hi847->dev, PTR_ERR(hi847->reset_gpio),
+				     "failed to get reset GPIO\n");
+
 	freq = clk_get_rate(hi847->clk);
 	if (freq != HI847_MCLK)
 		return dev_err_probe(hi847->dev, -EINVAL,
@@ -2884,8 +2990,15 @@ static int hi847_probe(struct i2c_client *client)
 	}
 
 	v4l2_i2c_subdev_init(&hi847->sd, client, &hi847_subdev_ops);
+
+	ret = hi847_power_on(hi847);
+	if (ret)
+		return dev_err_probe(hi847->dev, ret,
+				     "failed to power on sensor\n");
+
 	ret = hi847_identify_module(hi847);
 	if (ret) {
+		hi847_power_off(hi847);
 		dev_err(hi847->dev, "failed to find sensor: %d", ret);
 		return ret;
 	}
@@ -2928,6 +3041,7 @@ probe_error_media_entity_cleanup:
 probe_error_v4l2_ctrl_handler_free:
 	v4l2_ctrl_handler_free(hi847->sd.ctrl_handler);
 	mutex_destroy(&hi847->mutex);
+	hi847_power_off(hi847);
 
 	return ret;
 }
@@ -2941,10 +3055,17 @@ static const struct acpi_device_id hi847_acpi_ids[] = {
 MODULE_DEVICE_TABLE(acpi, hi847_acpi_ids);
 #endif
 
+static const struct of_device_id hi847_of_match[] = {
+	{ .compatible = "hynix,hi847" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, hi847_of_match);
+
 static struct i2c_driver hi847_i2c_driver = {
 	.driver = {
 		.name = "hi847",
 		.acpi_match_table = ACPI_PTR(hi847_acpi_ids),
+		.of_match_table = hi847_of_match,
 	},
 	.probe = hi847_probe,
 	.remove = hi847_remove,

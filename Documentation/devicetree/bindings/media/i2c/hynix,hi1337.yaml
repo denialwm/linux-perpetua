@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/hynix,hi1337.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SK Hynix Hi-1337 13M pixel MIPI CSI-2 sensor
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The Hi-1337 is a raw image sensor with a MIPI CSI-2 data interface and an I2C
+  control bus. The output format is raw Bayer. Its registers are tuned per
+  camera module, so the compatible names the module.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    enum:
+      - hynix,hi1337-gts9u-front
+      - hynix,hi1337-gts9u-front-uw
+      - hynix,hi1337-gts9u-rear
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  vddio-supply:
+    description: Supply of the I/O pins, 1.8 V
+
+  vdig-supply:
+    description: Digital supply, 1.1 V
+
+  enable-gpios:
+    description: Switch of the camera module's own regulators.
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    unevaluatedProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - vddio-supply
+  - vdig-supply
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@20 {
+            compatible = "hynix,hi1337-gts9u-front";
+            reg = <0x20>;
+            clocks = <&camcc 7>;
+            vddio-supply = <&vreg_l4b_1p8>;
+            vdig-supply = <&vreg_l11b_1p1>;
+            enable-gpios = <&tlmm 17 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+            orientation = <0>;
+            rotation = <270>;
+
+            port {
+                endpoint {
+                    data-lanes = <0 1 2 3>;
+                    link-frequencies = /bits/ 64 <360200000>;
+                    remote-endpoint = <&csiphy4_ep>;
+                };
+            };
+        };
+    };
+...

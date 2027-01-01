@@ -16,7 +16,11 @@ description:
 
 properties:
   compatible:
-    const: parade,ps5169
+    oneOf:
+      - items:
+          - const: samsung,gts9u-ps5169
+          - const: parade,ps5169
+      - const: parade,ps5169
 
   reg:
     maxItems: 1
@@ -48,14 +52,26 @@ properties:
 required:
   - compatible
   - reg
-  - vcc-supply
-  - enable-gpios
   - orientation-switch
   - retimer-switch
   - ports
 
 allOf:
   - $ref: usb-switch.yaml#
+  # On the Galaxy Tab S9 the chip is always powered and has no enable line.
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,gts9u-ps5169
+    then:
+      properties:
+        vcc-supply: false
+        enable-gpios: false
+    else:
+      required:
+        - vcc-supply
+        - enable-gpios
 
 unevaluatedProperties: false
 

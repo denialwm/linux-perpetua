@@ -25177,6 +25177,26 @@ F:	drivers/input/touchscreen/wacom_w9021.c
 F:	drivers/power/supply/sm5714_fuel_gauge.c
 F:	drivers/regulator/max77816-regulator.c
 
+SAMSUNG GALAXY TAB S9 ULTRA (GTS9UWIFI) SUPPORT
+M:	Simon W. Jackson <simon@simonwjackson.io>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ana38407-amsa46as02.yaml
+F:	Documentation/devicetree/bindings/media/i2c/dongwoon,dw9808-vcm.yaml
+F:	Documentation/devicetree/bindings/media/i2c/hynix,hi1337.yaml
+F:	Documentation/devicetree/bindings/media/i2c/hynix,hi847.yaml
+F:	Documentation/devicetree/bindings/power/supply/siliconmitus,sm5440.yaml
+F:	Documentation/devicetree/bindings/power/supply/siliconmitus,sm5714.yaml
+F:	Documentation/devicetree/bindings/usb/siliconmitus,sm5714-usbpd.yaml
+F:	arch/arm64/boot/dts/qcom/sm8550-samsung-gts9uwifi.dts
+F:	devices/gts9uwifi/
+F:	drivers/gpu/drm/panel/panel-samsung-ana38407.c
+F:	drivers/media/i2c/dw9808-vcm.c
+F:	drivers/media/i2c/hi1337*
+F:	drivers/power/supply/sm5440*
+F:	drivers/power/supply/sm5714_charger.c
+F:	drivers/usb/typec/tcpm/sm5714_usbpd.c
+F:	include/linux/power/sm5714.h
+
 SAMSUNG INTERCONNECT DRIVERS
 M:	Sylwester Nawrocki <s.nawrocki@samsung.com>
 M:	Artur Świgoń <a.swigon@samsung.com>

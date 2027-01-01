@@ -28,6 +28,18 @@ properties:
 
   reset-gpios: true
 
+  nxp,register-overrides:
+    $ref: /schemas/types.yaml#/definitions/uint8-matrix
+    minItems: 1
+    maxItems: 8
+    items:
+      items:
+        - description: register
+        - description: value
+    description:
+      Registers to write after each reset, for a board whose traces need
+      another tuning than the chip's defaults.
+
 required:
   - compatible
   - reg
@@ -50,6 +62,7 @@ examples:
             vdd3v3-supply = <&vreg_3p3>;
             vdd1v8-supply = <&vreg_1p8>;
             reset-gpios = <&gpio_reset GPIO_ACTIVE_LOW>;
+            nxp,register-overrides = /bits/ 8 <0x06 0x20>, /bits/ 8 <0x07 0x21>;
         };
     };
 ...

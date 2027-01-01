@@ -20,6 +20,7 @@ Each release has its own branch, `perpetua/v<version>`: the upstream tag
 | `dodge`         | OnePlus 13                  | Qualcomm SM8750             |
 | `erhai`         | OnePlus Pad 3               | Qualcomm SM8750             |
 | `gts7xllite`    | Samsung Galaxy Tab S7 FE 5G | Qualcomm SM7225             |
+| `gts9uwifi`     | Samsung Galaxy Tab S9 Ultra | Qualcomm SM8550             |
 | `iceland`       | OnePlus Pad 4               | Qualcomm Kaanapali (SM8850) |
 | `instantnoodle` | OnePlus 8                   | Qualcomm SM8250             |
 | `ivan`          | OnePlus Nord CE 2 5G        | MediaTek MT6877             |
