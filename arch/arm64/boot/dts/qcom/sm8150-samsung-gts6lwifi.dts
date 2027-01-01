@@ -11,6 +11,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/soc/qcom,apr.h>
@@ -928,6 +929,32 @@
 	firmware-name = "qcom/sm8150/gts6l/modem.mdt";
 };
 
+&remoteproc_slpi {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/slpi.mdt";
+
+	glink-edge {
+		/*
+		 * The sensor process uses physical addresses, past the SMMU.
+		 * With the context banks of sm8150.dtsi it faults.
+		 */
+		fastrpc {
+			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_MSS_MSA
+				      QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
+			memory-region = <&fastrpc_mem>;
+
+			/delete-node/ compute-cb@1;
+			/delete-node/ compute-cb@2;
+			/delete-node/ compute-cb@3;
+
+			compute-cb@0 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <0>;
+			};
+		};
+	};
+};
+
 /*
  * Samsung's TrustZone refuses to assign this region to the modem, and Samsung's
  * tree does not ask for it.
@@ -938,6 +965,11 @@
 	alignment = <0x0 0x200000>;
 	alloc-ranges = <0x0 0xb0000000 0x0 0x40000000>;
 	qcom,use-guard-pages;
+};
+
+/* Inside the range that TrustZone accepts, and out of the modem's way */
+&slpi_mem {
+	reg = <0x0 0x9b000000 0x0 0x1400000>;
 };
 
 &soc {
@@ -1119,6 +1151,16 @@
  */
 &wlan_mem {
 	reg = <0x0 0xc0000000 0x0 0x100000>;
+};
+
+&{/reserved-memory} {
+	fastrpc_mem: fastrpc {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0xb0000000 0x0 0x40000000>;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+		reusable;
+	};
 };
 
 &q6afedai {
