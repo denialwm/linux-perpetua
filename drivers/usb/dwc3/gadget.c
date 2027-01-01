@@ -2854,7 +2854,6 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 
 	is_on = !!is_on;
 
-	pr_info("lavender-trace: dwc3 pullup %d begin\n", is_on);
 	dwc->softconnect = is_on;
 
 	/*
@@ -2873,9 +2872,7 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 	 * successful resume, the DWC3 runtime PM resume routine will handle
 	 * the run stop sequence, so avoid duplicate operations here.
 	 */
-	pr_info("lavender-trace: dwc3 runtime resume begin\n");
 	ret = pm_runtime_get_sync(dwc->dev);
-	pr_info("lavender-trace: dwc3 runtime resume returned %d\n", ret);
 	if (!ret || ret < 0) {
 		pm_runtime_put(dwc->dev);
 		if (ret < 0)
@@ -2896,7 +2893,6 @@ static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
 		ret = dwc3_gadget_soft_disconnect(dwc);
 	else
 		ret = dwc3_gadget_soft_connect(dwc);
-	pr_info("lavender-trace: dwc3 soft connect/disconnect returned %d\n", ret);
 	mutex_unlock(&dwc->connect_mutex);
 
 	pm_runtime_put(dwc->dev);
@@ -3091,16 +3087,9 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 	int			ret;
 	int			irq;
 
-	pr_info("lavender-trace: DMA mask=%#llx limit=%#llx event=%pad len=%u ep0=%pad hwparams0=%#x\n",
-		(unsigned long long)dma_get_mask(dwc->sysdev),
-		(unsigned long long)dwc->sysdev->bus_dma_limit,
-		&dwc->ev_buf->dma, dwc->ev_buf->length,
-		&dwc->ep0_trb_addr, dwc->hwparams.hwparams0);
 	irq = dwc->irq_gadget;
-	pr_info("lavender-trace: dwc3 request IRQ %d begin\n", irq);
 	ret = request_threaded_irq(irq, dwc3_interrupt, dwc3_thread_interrupt,
 			IRQF_SHARED, "dwc3", dwc->ev_buf);
-	pr_info("lavender-trace: dwc3 request IRQ returned %d\n", ret);
 	if (ret) {
 		dev_err(dwc->dev, "failed to request irq #%d --> %d\n",
 				irq, ret);
@@ -4722,20 +4711,12 @@ static irqreturn_t dwc3_thread_interrupt(int irq, void *_evt)
 	struct dwc3 *dwc = evt->dwc;
 	unsigned long flags;
 	irqreturn_t ret = IRQ_NONE;
-	static atomic_t seen = ATOMIC_INIT(0);
-	unsigned int n = atomic_inc_return(&seen);
 
-	if (n <= 8)
-		pr_info("lavender-trace: IRQ thread entry %u count=%u pos=%u raw=%#x\n",
-			n, evt->count, evt->lpos,
-			le32_to_cpup((__le32 *)(evt->cache + evt->lpos)));
 	local_bh_disable();
 	spin_lock_irqsave(&dwc->lock, flags);
 	ret = dwc3_process_event_buf(evt);
 	spin_unlock_irqrestore(&dwc->lock, flags);
 	local_bh_enable();
-	if (n <= 8)
-		pr_info("lavender-trace: IRQ thread exit %u ret=%u\n", n, ret);
 
 	return ret;
 }
@@ -4817,18 +4798,8 @@ static irqreturn_t dwc3_check_event_buf(struct dwc3_event_buffer *evt)
 static irqreturn_t dwc3_interrupt(int irq, void *_evt)
 {
 	struct dwc3_event_buffer	*evt = _evt;
-	static atomic_t seen = ATOMIC_INIT(0);
-	unsigned int n = atomic_inc_return(&seen);
-	irqreturn_t ret;
 
-	if (n <= 8)
-		pr_info("lavender-trace: IRQ %d entry %u flags=%#x\n",
-			irq, n, evt->flags);
-	ret = dwc3_check_event_buf(evt);
-	if (n <= 8)
-		pr_info("lavender-trace: IRQ %d exit %u ret=%u count=%u\n",
-			irq, n, ret, evt->count);
-	return ret;
+	return dwc3_check_event_buf(evt);
 }
 
 static int dwc3_gadget_get_irq(struct dwc3 *dwc)
@@ -4896,7 +4867,6 @@ static void dwc3_err_recovery_work(struct work_struct *work)
 			goto err_unrecoverable;
 
 		ret = dwc3_gadget_soft_connect(dwc);
-	pr_info("lavender-trace: dwc3 soft connect/disconnect returned %d\n", ret);
 		if (ret)
 			goto err_unrecoverable;
 	}
