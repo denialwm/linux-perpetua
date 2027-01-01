@@ -26,6 +26,11 @@
 	compatible = "samsung,gts6lwifi", "qcom,sm8150p", "qcom,sm8150";
 	chassis-type = "tablet";
 
+	aliases {
+		/* qcom_geni_serial takes the port line from the alias */
+		serial1 = &uart13;
+	};
+
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x1 0x80000000>;
@@ -557,6 +562,11 @@
 	vdds-supply = <&vreg_l5a_0p875>;
 };
 
+/* The modem image of 2023 is 160 MB. */
+&mpss_mem {
+	reg = <0x0 0x8d800000 0x0 0xa000000>;
+};
+
 &pm8150l_gpios {
 	key_vol_up_default: key-vol-up-state {
 		pins = "gpio12";
@@ -593,6 +603,51 @@
 	status = "okay";
 };
 
+/*
+ * Bluetooth. The supplies are those of &wifi: it is one chip, and no GPIO
+ * turns it on.
+ */
+&qupv3_id_2 {
+	uart13: serial@c8c000 {
+		compatible = "qcom,geni-uart";
+		reg = <0 0x00c8c000 0 0x4000>;
+		clock-names = "se";
+		clocks = <&gcc GCC_QUPV3_WRAP2_S3_CLK>;
+		interrupts = <GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&qup_uart13_cts &qup_uart13_rts_tx &qup_uart13_rx>;
+		status = "okay";
+
+		bluetooth {
+			compatible = "qcom,wcn3990-bt";
+
+			vddio-supply = <&vreg_s4a_1p8>;
+			vddxo-supply = <&vreg_l7a_1p8>;
+			vddrf-supply = <&vreg_l2c_1p3>;
+			vddch0-supply = <&vreg_l11c_3p3>;
+
+			max-speed = <3200000>;
+		};
+	};
+};
+
+&remoteproc_mpss {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/modem.mdt";
+};
+
+/*
+ * Samsung's TrustZone refuses to assign this region to the modem, and Samsung's
+ * tree does not ask for it.
+ */
+&rmtfs_mem {
+	/delete-property/ reg;
+	size = <0x0 0x400000>;
+	alignment = <0x0 0x200000>;
+	alloc-ranges = <0x0 0xb0000000 0x0 0x40000000>;
+	qcom,use-guard-pages;
+};
+
 &soc {
 	restart@c264000 {
 		compatible = "qcom,pshold";
@@ -609,6 +664,27 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	qup_uart13_cts: qup-uart13-cts-state {
+		pins = "gpio43";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart13_rts_tx: qup-uart13-rts-tx-state {
+		pins = "gpio44", "gpio45";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart13_rx: qup-uart13-rx-state {
+		pins = "gpio46";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 };
 
@@ -656,4 +732,26 @@
 	status = "okay";
 	vdda-phy-supply = <&vreg_l3c_1p2>;
 	vdda-pll-supply = <&vdda_usb_ss_dp_core_1>;
+};
+
+/* Out of the way of the modem image */
+&venus_mem {
+	reg = <0x0 0x97800000 0x0 0x500000>;
+};
+
+&wifi {
+	status = "okay";
+
+	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
+	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
+};
+
+/*
+ * The usual region belongs to Samsung's firmware, which does not share it. Take
+ * ordinary memory instead.
+ */
+&wlan_mem {
+	reg = <0x0 0xc0000000 0x0 0x100000>;
 };
