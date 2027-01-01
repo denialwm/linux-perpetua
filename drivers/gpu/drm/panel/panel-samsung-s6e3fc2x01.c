@@ -58,10 +58,13 @@ struct samsung_s6e3fc2x01 *to_samsung_s6e3fc2x01(struct drm_panel *panel)
 
 static void s6e3fc2x01_reset(struct samsung_s6e3fc2x01 *ctx)
 {
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(5000, 6000);
+	/* Released, asserted, released: the order and times of the vendor kernel. */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(2000, 3000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(10000, 11000);
 }
 
 static int s6e3fc2x01_on(struct samsung_s6e3fc2x01 *ctx)
@@ -74,9 +77,6 @@ static int s6e3fc2x01_on(struct samsung_s6e3fc2x01 *ctx)
 
 	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x0a);
-	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
-
 	samsung_dsi_test_key_off_lvl1(&dsi_ctx);
 
 	samsung_dsi_test_key_on_lvl2(&dsi_ctx);
@@ -85,9 +85,6 @@ static int s6e3fc2x01_on(struct samsung_s6e3fc2x01 *ctx)
 	samsung_dsi_test_key_off_lvl2(&dsi_ctx);
 
 	mipi_dsi_usleep_range(&dsi_ctx, 15000, 16000);
-
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x0f);
-	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
 
 	samsung_dsi_test_key_on_lvl1(&dsi_ctx);
 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
@@ -135,9 +132,6 @@ static int s6e3fc2x01_on(struct samsung_s6e3fc2x01 *ctx)
 	samsung_dsi_test_key_on_lvl2(&dsi_ctx);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb3, 0x00, 0xc1);
 	samsung_dsi_test_key_off_lvl2(&dsi_ctx);
-
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x78);
-	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x81, 0x90);
 	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
