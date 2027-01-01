@@ -335,7 +335,6 @@
 #define STAT_IRQ_PULSING_EN_BIT				BIT(0)
 
 #define SDP_CURRENT_UA					500000
-#define CDP_CURRENT_UA					1500000
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
 #define USB3_SDP_CURRENT_UA				900000
@@ -580,9 +579,42 @@ static void smb_set_sdp_current(struct smb_chip *chip)
 		 typec, current_ua / 1000);
 }
 
+/*
+ * A charger that BC1.2 knows gives at least 1.5 A. One on USB Type-C may offer
+ * more, in its PD contract or on CC: ask the port, where the device tree names
+ * it in power-supplies. AICL still backs off if VBUS sags.
+ */
+static void smb_set_charger_current(struct smb_chip *chip,
+				    struct power_supply *psy)
+{
+	union power_supply_propval val;
+	unsigned int current_ua = DCP_CURRENT_UA;
+
+	if (!power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX,
+						     &val) &&
+	    val.intval > DCP_CURRENT_UA)
+		current_ua = min(val.intval, TYPEC_3P0_CURRENT_UA);
+
+	smb_set_current_limit(chip, current_ua);
+}
+
+/* The Type-C port has agreed on something else, often after BC1.2 is done */
+static void smb_external_power_changed(struct power_supply *psy)
+{
+	struct smb_chip *chip = power_supply_get_drvdata(psy);
+	int charger_type;
+
+	if (smb_apsd_get_charger_type(chip, &charger_type))
+		return;
+
+	if (charger_type == POWER_SUPPLY_USB_TYPE_CDP ||
+	    charger_type == POWER_SUPPLY_USB_TYPE_DCP)
+		smb_set_charger_current(chip, psy);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
-	unsigned int charger_type, current_ua;
+	unsigned int charger_type;
 	int usb_online = 0;
 	int count, rc;
 	struct smb_chip *chip;
@@ -621,19 +653,15 @@ static void smb_status_change_work(struct work_struct *work)
 
 	switch (charger_type) {
 	case POWER_SUPPLY_USB_TYPE_CDP:
-		current_ua = CDP_CURRENT_UA;
-		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
-		current_ua = DCP_CURRENT_UA;
+		smb_set_charger_current(chip, chip->chg_psy);
 		break;
 	case POWER_SUPPLY_USB_TYPE_SDP:
 	default:
 		smb_set_sdp_current(chip);
-		power_supply_changed(chip->chg_psy);
-		return;
+		break;
 	}
 
-	smb_set_current_limit(chip, current_ua);
 	power_supply_changed(chip->chg_psy);
 }
 
@@ -867,6 +895,7 @@ static const struct power_supply_desc smb_psy_desc = {
 	.get_property = smb_get_property,
 	.set_property = smb_set_property,
 	.property_is_writeable = smb_property_is_writable,
+	.external_power_changed = smb_external_power_changed,
 };
 
 /* Init sequence derived from vendor downstream driver */
