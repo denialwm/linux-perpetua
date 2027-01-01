@@ -1291,6 +1291,16 @@ config TOUCHSCREEN_STMFTS
 	  To compile this driver as a module, choose M here: the
 	  module will be called stmfts.
 
+config TOUCHSCREEN_FTS1BA90A
+	tristate "STMicroelectronics FTS1BA90A touchscreen"
+	depends on I2C
+	help
+	  Say Y here if you want support for the STMicroelectronics
+	  FTS1BA90A touchscreen, as fitted to the Samsung Galaxy Tab S6.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called fts1ba90a.
+
 config TOUCHSCREEN_STMPE
 	tristate "STMicroelectronics STMPE touchscreens"
 	depends on MFD_STMPE
