@@ -465,3 +465,29 @@
 	vdda-phy-supply = <&vdda_ufs_2ln_core_1>;
 	vdda-pll-supply = <&vreg_l3c_1p2>;
 };
+
+&usb_1 {
+	status = "okay";
+};
+
+/*
+ * A device by default. Userspace can switch the role, but nothing here turns on
+ * the 5 V for a device on the port.
+ */
+&usb_1_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+};
+
+&usb_1_hsphy {
+	status = "okay";
+	vdda-pll-supply = <&vdd_usb_hs_core>;
+	vdda33-supply = <&vdda_usb_hs_3p1>;
+	vdda18-supply = <&vdda_usb_hs_1p8>;
+};
+
+&usb_1_qmpphy {
+	status = "okay";
+	vdda-phy-supply = <&vreg_l3c_1p2>;
+	vdda-pll-supply = <&vdda_usb_ss_dp_core_1>;
+};
