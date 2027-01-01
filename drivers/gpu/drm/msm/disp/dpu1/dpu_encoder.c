@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/debugfs.h>
 #include <linux/kthread.h>
+#include <linux/math.h>
 #include <linux/seq_file.h>
 
 #include <drm/drm_atomic.h>
@@ -2120,16 +2121,16 @@ dpu_encoder_dsc_initial_line_calc(struct drm_dsc_config *dsc,
 }
 
 /*
- * In DSC merge mode the outputs of two encoders are multiplexed chunk by
- * chunk into one interface, so each encoder has to buffer a whole chunk on
- * top of its own pipeline latency before the multiplexer starts. This is the
- * DSC 1.2 core latency model for that case, one soft slice per encoder:
- * the sub-stream multiplexer delay for the core's 10 bpc maximum, the
- * output buffer width and the extra chunk.
+ * DSC 1.2 core latency for one soft slice per encoder. The output
+ * multiplexer needs a full chunk from each encoder before starting.
+ * With a dedicated interface the encoder can keep filling the buffer
+ * while the interface drains the first chunk, one output word at a time.
  */
 static u32
-dpu_encoder_dsc_merge_initial_line_calc(struct drm_dsc_config *dsc)
+dpu_encoder_dsc_1_2_initial_line_calc(const struct drm_dsc_config *dsc,
+				      bool multiplex)
 {
+	int chunk_bits = 8 * dsc->slice_chunk_size;
 	int bpp = dsc->bits_per_pixel >> 4;
 	int ob_data_width = 64;
 	int ssm_out_latency, obuf_latency, total_pixels;
@@ -2140,14 +2141,30 @@ dpu_encoder_dsc_merge_initial_line_calc(struct drm_dsc_config *dsc)
 	if (dsc->native_422)
 		bpp *= 2;
 
-	/* 28 cycles pipeline latency, max_ssm_delay = 4 * 11 + 48 - 1 */
+	if (!multiplex)
+		chunk_bits = mult_frac(chunk_bits, ob_data_width - bpp, ob_data_width);
+
+	/* 28 pipeline cycles and a 10 bpc maximum SSM delay of 4 * 11 + 48 - 1 */
 	ssm_out_latency = 28 + 3 * (91 + 2);
 	obuf_latency = DIV_ROUND_UP(9 * ob_data_width + 48, bpp) + 1;
 	total_pixels = dsc->initial_xmit_delay + ssm_out_latency + obuf_latency +
-		       DIV_ROUND_UP(8 * dsc->slice_chunk_size, bpp);
+		       DIV_ROUND_UP(chunk_bits, bpp);
 
 	return DIV_ROUND_UP(total_pixels, dsc->native_422 ?
 			    dsc->slice_width / 2 : dsc->slice_width);
+}
+
+/* Only model single-slice 4:4:4 command streams on separate interfaces. */
+static bool dpu_encoder_dsc_use_split_latency(struct dpu_encoder_phys *phys,
+					      const struct drm_dsc_config *dsc,
+					      u32 enc_ip_width)
+{
+	return phys->dpu_kms->catalog->mdss_ver->core_major_ver >= 7 &&
+	       phys->intf_mode == INTF_MODE_CMD &&
+	       enc_ip_width == dsc->slice_width && dsc->slice_count == 1 &&
+	       !dsc->native_420 && !dsc->native_422 && !dsc->simple_422 &&
+	       dsc->bits_per_component <= 10 && dsc->bits_per_pixel &&
+	       !(dsc->bits_per_pixel & 0xf) && (dsc->bits_per_pixel >> 4) < 64;
 }
 
 static void dpu_encoder_dsc_pipe_cfg(struct dpu_hw_ctl *ctl,
@@ -2216,7 +2233,6 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	intf_ip_w = this_frame_slices * dsc->slice_width;
 
 	enc_ip_w = intf_ip_w / num_dsc;
-	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
 
 	/*
 	 * In DSC merge mode each pair of encoders works in tandem on the part
@@ -2225,11 +2241,17 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	 * width of the whole panel.
 	 */
 	if ((dsc_common_mode & DSC_MODE_MULTIPLEX) && dpu_enc->num_phys_encs > 1) {
-		initial_lines = dpu_encoder_dsc_merge_initial_line_calc(dsc);
+		initial_lines = dpu_encoder_dsc_1_2_initial_line_calc(dsc, true);
 
 		pair_dsc = *dsc;
 		pair_dsc.pic_width = pic_width / dpu_enc->num_phys_encs;
 		dsc = &pair_dsc;
+	} else if (dsc_common_mode == DSC_MODE_SPLIT_PANEL &&
+		   num_dsc == dpu_enc->num_phys_encs &&
+		   dpu_encoder_dsc_use_split_latency(enc_master, dsc, enc_ip_w)) {
+		initial_lines = dpu_encoder_dsc_1_2_initial_line_calc(dsc, false);
+	} else {
+		initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
 	}
 
 	for (i = 0; i < num_dsc; i++)

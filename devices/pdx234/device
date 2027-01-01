@@ -1,0 +1,5 @@
+# Sony Xperia 1 V (XQ-DQ72)
+name='Sony Xperia 1 V'
+vendor=qcom
+soc=sm8550
+boot=android-gki
