@@ -285,17 +285,6 @@
 	compatible = "qcom,sm8475-qmp-gen3x1-pcie-phy";
 };
 
-&ufs_mem_hc {
-	freq-table-hz =
-		<75000000 850000000>,
-		<0 0>,
-		<0 0>,
-		<75000000 850000000>,
-		<75000000 850000000>,
-		<0 0>,
-		<0 0>,
-		<0 0>;
-};
 
 
 /* eUSB2: the board supplies the repeater as this PHY's own phy. */
