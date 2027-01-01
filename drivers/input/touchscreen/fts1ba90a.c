@@ -27,7 +27,13 @@
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
-#define FTS_EVENT_SIZE			16
+/*
+ * READ_ONE_EVENT returns 16 bytes, but an event is 8 (fw 0x0037): the second
+ * half holds the next event of the same scan, and READ_ALL_EVENT continues
+ * after it. Byte 7 counts the events still to come, including the second half.
+ */
+#define FTS_EVENT_SIZE			8
+#define FTS_READ_ONE_SIZE		16
 #define FTS_FIFO_MAX			32
 #define FTS_FINGER_MAX			10
 #define FTS_I2C_RETRY_CNT		3
@@ -170,13 +176,13 @@ static int fts1ba90a_read(struct fts1ba90a *ts, const u8 *cmd, int cmd_len,
 static int fts1ba90a_wait_for_ready(struct fts1ba90a *ts)
 {
 	u8 cmd = FTS_READ_ONE_EVENT;
-	u8 data[FTS_EVENT_SIZE];
+	u8 data[FTS_READ_ONE_SIZE];
 	int err_cnt = 0;
 	int retry = 0;
 	int ret;
 
 	for (;;) {
-		ret = fts1ba90a_read(ts, &cmd, 1, data, FTS_EVENT_SIZE);
+		ret = fts1ba90a_read(ts, &cmd, 1, data, FTS_READ_ONE_SIZE);
 		if (ret < 0)
 			return ret;
 
@@ -217,7 +223,7 @@ static int fts1ba90a_write_wait_echo(struct fts1ba90a *ts, const u8 *cmd,
 				     int echo_timeout_ms)
 {
 	u8 read_cmd = FTS_READ_ONE_EVENT;
-	u8 data[FTS_EVENT_SIZE];
+	u8 data[FTS_READ_ONE_SIZE];
 	int cmp = min(cmd_len, 4);
 	int retry = 0;
 	int ret;
@@ -230,7 +236,7 @@ static int fts1ba90a_write_wait_echo(struct fts1ba90a *ts, const u8 *cmd,
 		msleep(delay_ms);
 
 	for (;;) {
-		ret = fts1ba90a_read(ts, &read_cmd, 1, data, FTS_EVENT_SIZE);
+		ret = fts1ba90a_read(ts, &read_cmd, 1, data, FTS_READ_ONE_SIZE);
 		if (ret < 0)
 			return ret;
 
@@ -446,18 +452,18 @@ static irqreturn_t fts1ba90a_irq_handler(int irq, void *dev_id)
 	u8 cmd = FTS_READ_ONE_EVENT;
 	int left, i;
 
-	if (fts1ba90a_read(ts, &cmd, 1, data, FTS_EVENT_SIZE) < 0)
+	if (fts1ba90a_read(ts, &cmd, 1, data, FTS_READ_ONE_SIZE) < 0)
 		return IRQ_HANDLED;
 
 	left = data[7] & 0x3f;
 	if (left >= FTS_FIFO_MAX)
 		left = FTS_FIFO_MAX - 1;
 
-	if (left > 0) {
+	if (left > 1) {
 		cmd = FTS_READ_ALL_EVENT;
-		if (fts1ba90a_read(ts, &cmd, 1, &data[FTS_EVENT_SIZE],
-				   left * FTS_EVENT_SIZE) < 0)
-			left = 0;
+		if (fts1ba90a_read(ts, &cmd, 1, &data[FTS_READ_ONE_SIZE],
+				   (left - 1) * FTS_EVENT_SIZE) < 0)
+			left = 1;
 	}
 
 	for (i = 0; i <= left; i++) {
