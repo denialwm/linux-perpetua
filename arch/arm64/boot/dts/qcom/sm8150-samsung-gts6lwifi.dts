@@ -417,6 +417,10 @@
 	status = "okay";
 };
 
+&gpi_dma2 {
+	status = "okay";
+};
+
 /*
  * The fuse with the speed bin is left alone, as it belongs to the firmware.
  * Use the clocks that every SM8150 has.
@@ -455,6 +459,25 @@
 /* Samsung's TrustZone takes only the shader that Samsung signed. */
 &gpu_zap_shader {
 	firmware-name = "qcom/sm8150/gts6l/a640_zap.mdt";
+};
+
+&i2c17 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "st,fts1ba90a";
+		reg = <0x49>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
+		avdd-supply = <&vreg_l17a_3p0>;
+		vdd-supply = <&vreg_l14a_1p8>;
+		touchscreen-size-x = <1600>;
+		touchscreen-size-y = <2560>;
+		touchscreen-swapped-x-y;
+		touchscreen-inverted-x;
+	};
 };
 
 &mdss {
