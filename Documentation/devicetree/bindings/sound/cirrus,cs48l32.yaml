@@ -26,6 +26,7 @@ properties:
   compatible:
     enum:
       - cirrus,cs48l32
+      - cirrus,cs48l33
 
   reg:
     description: SPI chip-select number.
