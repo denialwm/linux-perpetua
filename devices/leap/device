@@ -1,0 +1,5 @@
+# Motorola razr ultra 2025 (XT2551 / leap)
+name='Motorola razr ultra 2025'
+vendor=qcom
+soc=sm8750
+boot=android-gki
