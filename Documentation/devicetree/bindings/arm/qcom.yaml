@@ -1257,6 +1257,7 @@ properties:
 
       - items:
           - enum:
+              - motorola,leap
               - oneplus,dodge
               - oneplus,erhai
               - qcom,sm8750-mtp
