@@ -1473,7 +1473,7 @@
 		function = "gpio";
 		bias-pull-up;
 		drive-strength = <2>;
-		input-enable;
+		output-disable;
 	};
 
 	fingerprint_default: fingerprint-default-state {
@@ -1489,7 +1489,7 @@
 			function = "gpio";
 			drive-strength = <2>;
 			bias-disable;
-			input-enable;
+			output-disable;
 		};
 	};
 
