@@ -756,6 +756,7 @@
 };
 
 &pmi8998_charger {
+	power-supplies = <&pmi8998_typec>;
 	status = "okay";
 };
 
