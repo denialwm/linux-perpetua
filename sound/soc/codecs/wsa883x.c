@@ -1743,6 +1743,7 @@ static int wsa883x_runtime_resume(struct device *dev)
 
 static const struct dev_pm_ops wsa883x_pm_ops = {
 	RUNTIME_PM_OPS(wsa883x_runtime_suspend, wsa883x_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 };
 
 static const struct sdw_device_id wsa883x_swr_id[] = {

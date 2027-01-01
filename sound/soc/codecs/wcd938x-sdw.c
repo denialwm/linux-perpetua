@@ -1270,6 +1270,7 @@ static int wcd938x_sdw_runtime_resume(struct device *dev)
 
 static const struct dev_pm_ops wcd938x_sdw_pm_ops = {
 	RUNTIME_PM_OPS(wcd938x_sdw_runtime_suspend, wcd938x_sdw_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 };
 
 
