@@ -13,6 +13,9 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include "sm8150.dtsi"
 #include "pm8150.dtsi"
 /*
@@ -96,6 +99,25 @@
 		regulator-always-on;
 	};
 
+	vreg_cdc_1p8: regulator-cdc-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "CDC_VDD_1P8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vreg_cdc_dcvdd: regulator-cdc-dcvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "CDC_DCVDD_1P2";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
 	/* RPMh does not offer the PM8150 S4: it is always on */
 	vreg_s4a_1p8: pm8150-s4 {
 		compatible = "regulator-fixed";
@@ -109,6 +131,80 @@
 
 		vin-supply = <&vph_pwr>;
 	};
+
+	sound {
+		compatible = "samsung,gts6lwifi-sndcard";
+		model = "SM-T860";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&sec_tdm_active>, <&quin_mi2s_active>;
+
+		/* Samsung turns on the biases 1A and 1B */
+		audio-routing =
+			"IN1LN_1", "MICBIAS1A",
+			"IN1LP_1", "MICBIAS1A",
+			"IN1RN_1", "MICBIAS1B",
+			"IN1RP_1", "MICBIAS1B";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mic-dai-link {
+			link-name = "Quinary MI2S Capture";
+
+			cpu {
+				sound-dai = <&q6afedai QUINARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&cs48l33 0>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Secondary TDM Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_TDM_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				/* left, right, left, right: see the card driver */
+				sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>,
+					    <&cs35l41_bl 0>, <&cs35l41_br 0>;
+			};
+		};
+	};
+};
+
+/*
+ * Samsung's TrustZone takes a region for the audio DSP only when it holds the
+ * whole 39 MB image and overlaps nothing else. The modem starts 26 MB after the
+ * usual address, so the image goes where the unused compute DSP would be.
+ */
+&adsp_mem {
+	reg = <0x0 0x98900000 0x0 0x2700000>;
 };
 
 &apps_rsc {
@@ -421,6 +517,11 @@
 	};
 };
 
+/* Samsung's firmware still takes this region for the audio DSP: keep it free. */
+&cdsp_mem {
+	reg = <0x0 0x8be00000 0x0 0x1a00000>;
+};
+
 &gcc {
 	qcom,halt-status-hidden;
 };
@@ -471,6 +572,108 @@
 /* Samsung's TrustZone takes only the shader that Samsung signed. */
 &gpu_zap_shader {
 	firmware-name = "qcom/sm8150/gts6l/a640_zap.mdt";
+};
+
+/*
+ * The peak current is Samsung's. The inductor and the capacitor are not in
+ * Samsung's tree, and 1000 nH is the reference design of the amplifier.
+ */
+&i2c1 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* top right */
+	cs35l41_r: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "R";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* top left */
+	cs35l41_l: speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "L";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* bottom right */
+	cs35l41_br: speaker-amp@42 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x42>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BR";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* bottom left */
+	cs35l41_bl: speaker-amp@43 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x43>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BL";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
 };
 
 &i2c4 {
@@ -658,6 +861,68 @@
 	};
 };
 
+&remoteproc_adsp {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/adsp.mdt";
+
+	glink-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,glink-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			qcom,intents = <512 20>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				compatible = "qcom,q6core";
+				reg = <APR_SVC_ADSP_CORE>;
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+				};
+
+				q6afecc: clock-controller {
+					compatible = "qcom,q6afe-clocks";
+					#clock-cells = <2>;
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+					/* inferred from the stream IDs of its FastRPC */
+					iommus = <&apps_smmu 0x1b21 0x0>;
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
+};
+
 &remoteproc_mpss {
 	status = "okay";
 	firmware-name = "qcom/sm8150/gts6l/modem.mdt";
@@ -683,8 +948,42 @@
 	};
 };
 
+&spi3 {
+	status = "okay";
+
+	cs48l33: audio-codec@0 {
+		compatible = "cirrus,cs48l33";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+		#sound-dai-cells = <1>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <12 IRQ_TYPE_LEVEL_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs48l33_irq_default>;
+
+		reset-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_HIGH>;
+
+		vdd-a-supply = <&vreg_cdc_1p8>;
+		vdd-io-supply = <&vreg_cdc_1p8>;
+		vdd-cp-supply = <&vreg_cdc_1p8>;
+		vdd-d-supply = <&vreg_cdc_dcvdd>;
+
+		cirrus,in-type = <0 0 0 0>;
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <0 4>;
+
+	cs48l33_irq_default: cs48l33-irq-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-disable;
+	};
 
 	mdss_te_default: mdss-te-default-state {
 		pins = "gpio8";
@@ -712,6 +1011,45 @@
 		function = "qup13";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	quin_mi2s_active: quin-mi2s-active-state {
+		sck-ws-pins {
+			pins = "gpio149", "gpio151";
+			function = "spkr_i2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		sd1-pins {
+			pins = "gpio152";
+			function = "spkr_i2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	sec_tdm_active: sec-tdm-active-state {
+		sck-ws-pins {
+			pins = "gpio126", "gpio127";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
+
+		din-pins {
+			pins = "gpio128";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
+
+		dout-pins {
+			pins = "gpio129";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
 	};
 };
 
@@ -781,4 +1119,42 @@
  */
 &wlan_mem {
 	reg = <0x0 0xc0000000 0x0 0x100000>;
+};
+
+&q6afedai {
+	/* microphones */
+	dai@128 {
+		reg = <QUINARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
+	};
+
+	/* speakers, with the values of Samsung's overlay */
+	dai@40 {
+		reg = <SECONDARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+		/*
+		 * The amplifiers sample on the inverted edge already. With the
+		 * clock inverted as well, all sound is garbled.
+		 */
+		qcom,tdm-clk-no-invert;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+
+	dai@2 {
+		reg = <2>;
+	};
 };
