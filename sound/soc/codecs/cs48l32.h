@@ -13,6 +13,7 @@
 #include "wm_adsp.h"
 
 #define CS48L32_SILICON_ID	0x48a32
+#define CS48L33_SILICON_ID	0x48a33
 
 #define CS48L32_32K_MCLK1		0
 

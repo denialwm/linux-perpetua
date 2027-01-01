@@ -3985,6 +3985,7 @@ static int cs48l32_spi_probe(struct spi_device *spi)
 
 	switch (hwid) {
 	case CS48L32_SILICON_ID:
+	case CS48L33_SILICON_ID:
 		break;
 	default:
 		ret = -ENODEV;
@@ -4065,11 +4066,13 @@ static void cs48l32_spi_remove(struct spi_device *spi)
 
 static const struct of_device_id cs48l32_of_match[] = {
 	{ .compatible = "cirrus,cs48l32", },
+	{ .compatible = "cirrus,cs48l33", },
 	{},
 };
 
 static const struct spi_device_id cs48l32_spi_ids[] = {
 	{ "cs48l32", },
+	{ "cs48l33", },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, cs48l32_spi_ids);
