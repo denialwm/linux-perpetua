@@ -3779,14 +3779,35 @@ static const struct of_device_id gcc_sm8150_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_sm8150_match_table);
 
+/* Clocks whose halt status the firmware can hide, see the binding */
+static struct clk_branch * const gcc_sm8150_hidden_halt_clocks[] = {
+	&gcc_aggre_ufs_phy_axi_clk,
+	&gcc_aggre_usb3_prim_axi_clk,
+	&gcc_cfg_noc_usb3_prim_axi_clk,
+	&gcc_ufs_phy_ahb_clk,
+	&gcc_ufs_phy_axi_clk,
+	&gcc_ufs_phy_ice_core_clk,
+	&gcc_ufs_phy_phy_aux_clk,
+	&gcc_ufs_phy_unipro_core_clk,
+	&gcc_usb30_prim_master_clk,
+	&gcc_usb30_prim_mock_utmi_clk,
+	&gcc_usb3_prim_phy_aux_clk,
+	&gcc_usb3_prim_phy_com_aux_clk,
+};
+
 static int gcc_sm8150_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	unsigned int i;
 	int ret;
 
 	regmap = qcom_cc_map(pdev, &gcc_sm8150_desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
+
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,halt-status-hidden"))
+		for (i = 0; i < ARRAY_SIZE(gcc_sm8150_hidden_halt_clocks); i++)
+			gcc_sm8150_hidden_halt_clocks[i]->halt_check = BRANCH_HALT_SKIP;
 
 	/* Disable the GPLL0 active input to NPU and GPU via MISC registers */
 	regmap_update_bits(regmap, 0x4d110, 0x3, 0x3);
