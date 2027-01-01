@@ -53,6 +53,13 @@
 		format = "a8r8g8b8";
 	};
 
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		charge-full-design-microamp-hours = <7040000>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -464,6 +471,26 @@
 /* Samsung's TrustZone takes only the shader that Samsung signed. */
 &gpu_zap_shader {
 	firmware-name = "qcom/sm8150/gts6l/a640_zap.mdt";
+};
+
+&i2c4 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* SM5705 charger at 0x49 and USB switch at 0x25: no driver yet */
+};
+
+&i2c11 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	fuel-gauge@71 {
+		compatible = "siliconmitus,sm5705-fuelgauge";
+		reg = <0x71>;
+		monitored-battery = <&battery>;
+	};
 };
 
 &i2c17 {
