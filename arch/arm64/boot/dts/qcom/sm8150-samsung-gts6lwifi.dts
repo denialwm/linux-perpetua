@@ -413,6 +413,50 @@
 	qcom,halt-status-hidden;
 };
 
+&gmu {
+	status = "okay";
+};
+
+/*
+ * The fuse with the speed bin is left alone, as it belongs to the firmware.
+ * Use the clocks that every SM8150 has.
+ */
+&gpu {
+	status = "okay";
+
+	/delete-property/ nvmem-cells;
+	/delete-property/ nvmem-cell-names;
+};
+
+&gpu_opp_table {
+	/delete-node/ opp-675000000;
+
+	opp-585000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-499200000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-427000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-345000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-257000000 {
+		/delete-property/ opp-supported-hw;
+	};
+};
+
+/* Samsung's TrustZone takes only the shader that Samsung signed. */
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8150/gts6l/a640_zap.mdt";
+};
+
 &mdss {
 	status = "okay";
 };
