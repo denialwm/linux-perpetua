@@ -1163,6 +1163,12 @@ properties:
 
       - items:
           - enum:
+              - samsung,gts6lwifi
+          - const: qcom,sm8150p
+          - const: qcom,sm8150
+
+      - items:
+          - enum:
               - oneplus,instantnoodle
               - qcom,qrb5165-rb5
               - qcom,sm8250-hdk
