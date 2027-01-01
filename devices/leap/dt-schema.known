@@ -1,0 +1,8 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# chosen/fdt-handoff: the perpetua boot handoff node, on every device (see
+#   devices/ai2202, hawao, lemonade, dodge); no binding for it yet. The fix
+#   is a chosen.yaml patternProperties change that belongs to the handoff
+#   node's own binding, not to one device.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
