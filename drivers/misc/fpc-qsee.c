@@ -27,8 +27,11 @@
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/regulator/consumer.h>
+#include <linux/ktime.h>
 #include <linux/slab.h>
 #include <linux/suspend.h>
+#include <linux/time.h>
+#include <linux/time64.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 
@@ -40,17 +43,19 @@
 
 #define FPC_TA_NAME		"fpctzappfingerprint"
 /*
- * The application uses two of the vendor's host services: the plain file
- * service (0xa, 20 KiB messages) for POSIX-shaped reads, and the
+ * The application uses the vendor's host services: the plain file
+ * service (0xa, 20 KiB messages) for POSIX-shaped reads, the
  * GlobalPlatform secure-file service (0x7000, 504 KiB messages) that backs
- * FPC's gpFileIO/SFS layer. Both live in the same listener node; the header
- * carries the id so the daemon can answer in the right dialect.
+ * FPC's gpFileIO/SFS layer, and on fpcswt QSEE TIME (0x0b), answered in
+ * the kernel so bio_init does not wait for a userspace daemon.
  */
 #define FPC_FS_LISTENER_ID	0xa
 #define FPC_FS_LISTENER_SIZE	FPC_QSEE_LISTENER_SIZE
 #define FPC_GPFS_LISTENER_ID	0x7000
 #define FPC_GPFS_LISTENER_SIZE	(504 * 1024)
-#define FPC_LISTENER_SLOTS	2
+#define FPC_TIME_LISTENER_ID	0x0b
+#define FPC_TIME_LISTENER_SIZE	(20 * 1024)
+#define FPC_LISTENER_SLOTS	3
 #define FPC_LISTENER_MAX_SIZE	FPC_GPFS_LISTENER_SIZE
 #define FPC_TRANSFER_SIZE	64
 #define FPC_TIMEOUT_MS		2000
@@ -60,6 +65,10 @@ struct fpc_qsee_variant {
 	bool req_len_from_user;
 	bool status_from_rsp;
 	bool cycle_vdd;
+	bool time_listener;
+	u32 sh_size;
+	u32 pool_size;
+	u32 timeout_ms;
 	u32 build_info_size_word;
 	u32 build_info_data_offset;
 };
@@ -91,7 +100,8 @@ struct fpc_qsee {
 	bool irq_seen;
 
 	/* The host-service listeners: one request at a time, served by one
-	 * daemon. Slot 0 is the plain file service, slot 1 the GPFS one.
+	 * daemon. Slot 0 is the plain file service, slot 1 the GPFS one,
+	 * slot 2 TIME (kernel) when the variant asks for it.
 	 */
 	struct mutex lst_lock;
 	struct completion lst_done;
@@ -113,6 +123,21 @@ struct fpc_qsee {
 	u32 app_id;
 	bool started;
 };
+
+static u32 fpc_sh_size(const struct fpc_qsee *d)
+{
+	return d->variant->sh_size ?: FPC_QSEE_PAGE_SIZE;
+}
+
+static u32 fpc_pool_size(const struct fpc_qsee *d)
+{
+	return d->variant->pool_size ?: (1024 * 1024);
+}
+
+static u32 fpc_timeout_ms(const struct fpc_qsee *d)
+{
+	return d->variant->timeout_ms ?: FPC_TIMEOUT_MS;
+}
 
 static int fpc_vdd_enable(struct fpc_qsee *d)
 {
@@ -268,14 +293,14 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void 
 		return ret;
 	memset(d->req, 0, FPC_TRANSFER_SIZE);
 	memset(d->rsp, 0, FPC_TRANSFER_SIZE);
-	memset(d->sh, 0, FPC_QSEE_PAGE_SIZE);
+	memset(d->sh, 0, fpc_sh_size(d));
 	memcpy(d->sh, in, in_len);
 	phys = qcom_tzmem_to_phys(d->sh);
 	if (phys > U32_MAX) {
 		mutex_unlock(&d->cmd_lock);
 		return -EINVAL;
 	}
-	d->req[0] = d->variant->req_len_from_user ? in_len : FPC_QSEE_PAGE_SIZE;
+	d->req[0] = d->variant->req_len_from_user ? in_len : fpc_sh_size(d);
 	d->req[1] = (u32)phys;
 	ret = qcom_scm_qseecom_app_send_cb(d->app_id, d->req, FPC_TRANSFER_SIZE,
 					   d->rsp, FPC_TRANSFER_SIZE,
@@ -389,7 +414,74 @@ static int fpc_listener_slot(u32 id)
 		return 0;
 	if (id == FPC_GPFS_LISTENER_ID)
 		return 1;
+	if (id == FPC_TIME_LISTENER_ID)
+		return 2;
 	return -1;
+}
+
+/*
+ * QSEE TIME_SERVICE_ID (0x0b): Mink time_msg.h (0x302..0x306) and the older
+ * qseecom TZ_TIME_GET_UTC_TIME (=3) layout. Answered here so bio_init does
+ * not depend on a userspace daemon being in read().
+ */
+static int fpc_time_serve(struct fpc_qsee *d)
+{
+	int slot = fpc_listener_slot(FPC_TIME_LISTENER_ID);
+	u32 *b, cmd;
+	struct timespec64 ts;
+	u64 ms;
+
+	if (slot < 0 || !d->lst_buf[slot] || d->lst_size[slot] < 44)
+		return -EINVAL;
+	b = d->lst_buf[slot];
+	cmd = b[0];
+	ktime_get_real_ts64(&ts);
+	memset(d->lst_buf[slot], 0, d->lst_size[slot]);
+	b[0] = cmd;
+	if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= NSEC_PER_SEC) {
+		b[1] = (u32)-1;
+		b[3] = (u32)-1;
+		return 0;
+	}
+	ms = (u64)ts.tv_sec * 1000u + (u64)ts.tv_nsec / 1000000u;
+	switch (cmd) {
+	case 0x303: {
+		struct tm tm;
+
+		time64_to_tm(ts.tv_sec, 0, &tm);
+		b[1] = tm.tm_sec;
+		b[2] = tm.tm_min;
+		b[3] = tm.tm_hour;
+		b[4] = tm.tm_mday;
+		b[5] = tm.tm_mon;
+		b[6] = tm.tm_year;
+		b[7] = tm.tm_wday;
+		b[8] = tm.tm_yday;
+		b[9] = 0;
+		b[10] = 0;
+		break;
+	}
+	case 0x304:
+		memcpy(&b[1], &ms, sizeof(ms));
+		break;
+	case 0x306:
+		b[1] = 0;
+		break;
+	case 0x302:
+	case 0x305:
+	case 3: /* TZ_TIME_GET_UTC_TIME */
+	default:
+		if (ts.tv_sec <= U32_MAX) {
+			b[1] = (u32)ts.tv_sec;
+			b[2] = (u32)ts.tv_nsec;
+			b[3] = 0;
+			memcpy(&b[4], &ms, sizeof(ms));
+		} else {
+			b[3] = (u32)-1;
+		}
+		break;
+	}
+	return 0;
 }
 
 /*
@@ -404,6 +496,8 @@ static int fpc_listener_serve(u32 id, void *priv)
 	unsigned long left;
 	int slot = fpc_listener_slot(id);
 
+	if (id == FPC_TIME_LISTENER_ID)
+		return fpc_time_serve(d);
 	if (slot < 0)
 		return -EINVAL;
 	if (d->removing || !READ_ONCE(d->lst_open))
@@ -419,13 +513,13 @@ static int fpc_listener_serve(u32 id, void *priv)
 	wake_up_interruptible(&d->lst_wq);
 
 	left = wait_for_completion_timeout(&d->lst_done,
-					   msecs_to_jiffies(FPC_TIMEOUT_MS));
+					   msecs_to_jiffies(fpc_timeout_ms(d)));
 	mutex_lock(&d->lst_lock);
 	d->lst_pending = false;
 	mutex_unlock(&d->lst_lock);
 	if (!left) {
-		dev_warn(d->dev, "listener %#x: no answer in %d ms\n", id,
-			 FPC_TIMEOUT_MS);
+		dev_warn(d->dev, "listener %#x: no answer in %u ms\n", id,
+			 fpc_timeout_ms(d));
 		return -ETIMEDOUT;
 	}
 	return d->lst_status;
@@ -603,8 +697,8 @@ static int fpc_start_ta(struct fpc_qsee *d)
 	if (!d->pool) {
 		struct qcom_tzmem_pool_config cfg = {
 			.policy = QCOM_TZMEM_POLICY_STATIC,
-			.initial_size = 1024 * 1024,
-			.max_size = 1024 * 1024,
+			.initial_size = fpc_pool_size(d),
+			.max_size = fpc_pool_size(d),
 		};
 
 		d->pool = qcom_tzmem_pool_new(&cfg);
@@ -627,7 +721,7 @@ static int fpc_start_ta(struct fpc_qsee *d)
 
 	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
 	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
-	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
+	d->sh = qcom_tzmem_alloc(d->pool, fpc_sh_size(d), GFP_KERNEL);
 	if (!d->req || !d->rsp || !d->sh) {
 		ret = -ENOMEM;
 		goto err_listener;
@@ -700,15 +794,19 @@ static int fpc_listener_setup(struct fpc_qsee *d)
 	 * the registration still succeeds, but the application's secure-file
 	 * layer fails before it sends a request.
 	 */
-	static const int order[FPC_LISTENER_SLOTS] = { 1, 0 };
-	int k, i, ret;
+	static const int order[] = { 1, 0, 2 };
+	int k, i, ret, nslots = d->variant->time_listener ? 3 : 2;
 
 	d->lst_id[0] = FPC_FS_LISTENER_ID;
 	d->lst_size[0] = FPC_FS_LISTENER_SIZE;
 	d->lst_id[1] = FPC_GPFS_LISTENER_ID;
 	d->lst_size[1] = FPC_GPFS_LISTENER_SIZE;
+	if (d->variant->time_listener) {
+		d->lst_id[2] = FPC_TIME_LISTENER_ID;
+		d->lst_size[2] = FPC_TIME_LISTENER_SIZE;
+	}
 
-	for (k = 0; k < FPC_LISTENER_SLOTS; k++) {
+	for (k = 0; k < nslots; k++) {
 		i = order[k];
 		d->lst_buf[i] = qcom_tzmem_alloc(d->pool, d->lst_size[i],
 						 GFP_KERNEL);
@@ -735,7 +833,7 @@ static int fpc_listener_setup(struct fpc_qsee *d)
 			 * the firmware refuses it, the sensor still works but
 			 * its database cannot be persisted across reloads.
 			 */
-			if (i == 0)
+			if (i == 0 || i == 2)
 				goto err;
 			dev_warn(d->dev,
 				 "cannot register listener %#x: %d (phys %#llx len %zu)\n",
@@ -925,7 +1023,18 @@ static const struct fpc_qsee_variant fpc1264_variant = {
 	.build_info_data_offset = 24,
 };
 
+static const struct fpc_qsee_variant fpcswt_variant = {
+	.status_from_rsp = true,
+	.time_listener = true,
+	.sh_size = 0x80000,
+	.pool_size = 2 * 1024 * 1024,
+	.timeout_ms = 5000,
+	.build_info_size_word = 4,
+	.build_info_data_offset = 20,
+};
+
 static const struct of_device_id fpc_of_match[] = {
+	{ .compatible = "fpc,fpcswt", .data = &fpcswt_variant },
 	{ .compatible = "fpc,fpc1020", .data = &fpc1020_variant },
 	{ .compatible = "fpc,fpc1264", .data = &fpc1264_variant },
 	{}
@@ -943,5 +1052,5 @@ static struct platform_driver fpc_driver = {
 module_platform_driver(fpc_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("FPC1020/FPC1264 QSEECOM trusted-application loader and client");
+MODULE_DESCRIPTION("FPC1020/FPC1264/fpcswt QSEECOM trusted-application loader and client");
 MODULE_AUTHOR("Bronson Mathews");

@@ -11,7 +11,7 @@ maintainers:
 
 description: |
   Power, reset and interrupt wiring for an FPC1020-family fingerprint sensor
-  (FPC1020 or FPC1264).
+  (FPC1020, FPC1264, or the fpcswt trusted application on sweet_k6a).
   The sensor is driven entirely by the signed
   trusted application named by firmware-name, which this driver loads at
   runtime through QSEECOM; biometric commands and templates stay inside the
@@ -22,6 +22,7 @@ properties:
     enum:
       - fpc,fpc1020
       - fpc,fpc1264
+      - fpc,fpcswt
 
   reset-gpios:
     maxItems: 1
