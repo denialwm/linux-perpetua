@@ -1009,7 +1009,6 @@
 			spi0: spi@880000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00880000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S0_CLK>;
 				dmas = <&gpi_dma0 0 0 QCOM_GPI_SPI>,
@@ -1018,7 +1017,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi0_default>;
 				interrupts = <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1043,7 +1041,6 @@
 			spi1: spi@884000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00884000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S1_CLK>;
 				dmas = <&gpi_dma0 0 1 QCOM_GPI_SPI>,
@@ -1052,7 +1049,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi1_default>;
 				interrupts = <GIC_SPI 602 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1077,7 +1073,6 @@
 			spi2: spi@888000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00888000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S2_CLK>;
 				dmas = <&gpi_dma0 0 2 QCOM_GPI_SPI>,
@@ -1086,7 +1081,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi2_default>;
 				interrupts = <GIC_SPI 603 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1111,7 +1105,6 @@
 			spi3: spi@88c000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x0088c000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S3_CLK>;
 				dmas = <&gpi_dma0 0 3 QCOM_GPI_SPI>,
@@ -1120,7 +1113,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi3_default>;
 				interrupts = <GIC_SPI 604 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1145,7 +1137,6 @@
 			spi4: spi@890000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00890000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S4_CLK>;
 				dmas = <&gpi_dma0 0 4 QCOM_GPI_SPI>,
@@ -1154,7 +1145,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi4_default>;
 				interrupts = <GIC_SPI 605 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1179,7 +1169,6 @@
 			spi5: spi@894000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00894000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S5_CLK>;
 				dmas = <&gpi_dma0 0 5 QCOM_GPI_SPI>,
@@ -1188,7 +1177,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi5_default>;
 				interrupts = <GIC_SPI 606 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1213,7 +1201,6 @@
 			spi6: spi@898000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00898000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S6_CLK>;
 				dmas = <&gpi_dma0 0 6 QCOM_GPI_SPI>,
@@ -1222,7 +1209,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi6_default>;
 				interrupts = <GIC_SPI 607 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1247,7 +1233,6 @@
 			spi7: spi@89c000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x0089c000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP0_S7_CLK>;
 				dmas = <&gpi_dma0 0 7 QCOM_GPI_SPI>,
@@ -1256,7 +1241,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi7_default>;
 				interrupts = <GIC_SPI 608 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1317,7 +1301,6 @@
 			spi8: spi@a80000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a80000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S0_CLK>;
 				dmas = <&gpi_dma1 0 0 QCOM_GPI_SPI>,
@@ -1326,7 +1309,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi8_default>;
 				interrupts = <GIC_SPI 353 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1351,7 +1333,6 @@
 			spi9: spi@a84000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a84000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S1_CLK>;
 				dmas = <&gpi_dma1 0 1 QCOM_GPI_SPI>,
@@ -1360,7 +1341,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi9_default>;
 				interrupts = <GIC_SPI 354 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1396,7 +1376,6 @@
 			spi10: spi@a88000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a88000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S2_CLK>;
 				dmas = <&gpi_dma1 0 2 QCOM_GPI_SPI>,
@@ -1405,7 +1384,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi10_default>;
 				interrupts = <GIC_SPI 355 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1430,7 +1408,6 @@
 			spi11: spi@a8c000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a8c000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S3_CLK>;
 				dmas = <&gpi_dma1 0 3 QCOM_GPI_SPI>,
@@ -1439,7 +1416,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi11_default>;
 				interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1473,7 +1449,6 @@
 			spi12: spi@a90000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a90000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S4_CLK>;
 				dmas = <&gpi_dma1 0 4 QCOM_GPI_SPI>,
@@ -1482,7 +1457,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi12_default>;
 				interrupts = <GIC_SPI 357 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1507,7 +1481,6 @@
 			spi16: spi@a94000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00a94000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP1_S5_CLK>;
 				dmas = <&gpi_dma2 0 5 QCOM_GPI_SPI>,
@@ -1516,7 +1489,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi16_default>;
 				interrupts = <GIC_SPI 358 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1578,7 +1550,6 @@
 			spi17: spi@c80000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c80000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S0_CLK>;
 				dmas = <&gpi_dma2 0 0 QCOM_GPI_SPI>,
@@ -1587,7 +1558,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi17_default>;
 				interrupts = <GIC_SPI 373 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1612,7 +1582,6 @@
 			spi18: spi@c84000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c84000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S1_CLK>;
 				dmas = <&gpi_dma2 0 1 QCOM_GPI_SPI>,
@@ -1621,7 +1590,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi18_default>;
 				interrupts = <GIC_SPI 583 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1646,7 +1614,6 @@
 			spi19: spi@c88000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c88000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S2_CLK>;
 				dmas = <&gpi_dma2 0 2 QCOM_GPI_SPI>,
@@ -1655,7 +1622,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi19_default>;
 				interrupts = <GIC_SPI 584 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1680,7 +1646,6 @@
 			spi13: spi@c8c000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c8c000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S3_CLK>;
 				dmas = <&gpi_dma2 0 3 QCOM_GPI_SPI>,
@@ -1689,7 +1654,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi13_default>;
 				interrupts = <GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1723,7 +1687,6 @@
 			spi14: spi@c90000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c90000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S4_CLK>;
 				dmas = <&gpi_dma2 0 4 QCOM_GPI_SPI>,
@@ -1732,7 +1695,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi14_default>;
 				interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
@@ -1757,7 +1719,6 @@
 			spi15: spi@c94000 {
 				compatible = "qcom,geni-spi";
 				reg = <0 0x00c94000 0 0x4000>;
-				reg-names = "se";
 				clock-names = "se";
 				clocks = <&gcc GCC_QUPV3_WRAP2_S5_CLK>;
 				dmas = <&gpi_dma2 0 5 QCOM_GPI_SPI>,
@@ -1766,7 +1727,6 @@
 				pinctrl-names = "default";
 				pinctrl-0 = <&qup_spi15_default>;
 				interrupts = <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>;
-				spi-max-frequency = <50000000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
