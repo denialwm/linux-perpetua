@@ -157,6 +157,11 @@ struct msm_dsi_phy_clk_request {
 	 * PHY and its PLL carry it and stay as they run.
 	 */
 	bool boot_stream;
+	/*
+	 * Host opted into restarting the bootloader stream cleanly while still
+	 * preserving the bootloader's PHY lane timings across PLL teardown.
+	 */
+	bool restart_boot_stream;
 };
 
 void msm_dsi_phy_driver_register(void);

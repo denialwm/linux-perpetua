@@ -2155,6 +2155,7 @@
 	qcom,dual-dsi-mode;
 	qcom,sync-dual-dsi;
 	qcom,master-dsi;
+	qcom,restart-boot-stream;
 
 	status = "okay";
 
@@ -2219,6 +2220,7 @@
 
 	qcom,dual-dsi-mode;
 	qcom,sync-dual-dsi;
+	qcom,restart-boot-stream;
 
 	/* The second controller is in sync with the first, so its PLL
 	 * clocks come from the first PHY.
