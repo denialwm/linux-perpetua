@@ -28,6 +28,7 @@
 
 /* CCS standard registers */
 #define IMX519_REG_MODE_SELECT		CCI_REG8(0x0100)
+#define IMX519_REG_SOFTWARE_RESET	CCI_REG8(0x0103)
 #define IMX519_MODE_STANDBY		0x00
 #define IMX519_MODE_STREAMING		0x01
 
@@ -965,6 +966,9 @@ static const char * const imx519_supply_name[] = {
 #define IMX519_XCLR_MIN_DELAY_US	8000
 #define IMX519_XCLR_DELAY_RANGE_US	1000
 
+/* From the software reset to standby, as on the IMX371 */
+#define IMX519_RESET_DELAY_US		12000
+
 struct imx519 {
 	struct v4l2_subdev sd;
 	struct media_pad pad[NUM_PADS];
@@ -994,7 +998,6 @@ struct imx519 {
 
 	struct mutex mutex;
 	bool streaming;
-	bool common_regs_written;
 
 	/* Current long exposure factor in use. Set through V4L2_CID_VBLANK */
 	unsigned int long_exp_shift;
@@ -1448,15 +1451,25 @@ static int imx519_start_streaming(struct imx519 *imx519)
 	const struct imx519_reg_list *reg_list;
 	int ret;
 
-	if (!imx519->common_regs_written) {
-		ret = cci_multi_reg_write(imx519->regmap, mode_common_regs,
-					  ARRAY_SIZE(mode_common_regs), NULL);
-		if (ret) {
-			dev_err(&client->dev, "%s failed to set common settings\n",
-				__func__);
-			return ret;
-		}
-		imx519->common_regs_written = true;
+	/*
+	 * After the power-up alone the sensor sometimes never starts: it accepts
+	 * all registers, but the frame counter stays at 0xff in streaming mode
+	 * and only a reset helps.
+	 */
+	ret = cci_write(imx519->regmap, IMX519_REG_SOFTWARE_RESET, 0x01, NULL);
+	if (ret) {
+		dev_err(&client->dev, "%s failed to reset sensor\n", __func__);
+		return ret;
+	}
+	fsleep(IMX519_RESET_DELAY_US);
+
+	/* The reset clears the common registers as well */
+	ret = cci_multi_reg_write(imx519->regmap, mode_common_regs,
+				  ARRAY_SIZE(mode_common_regs), NULL);
+	if (ret) {
+		dev_err(&client->dev, "%s failed to set common settings\n",
+			__func__);
+		return ret;
 	}
 
 	/* Apply PHY-specific registers (PLL, signaling, link rate) */
@@ -1593,9 +1606,6 @@ static int imx519_power_off(struct device *dev)
 	gpiod_set_value_cansleep(imx519->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(imx519_supply_name), imx519->supplies);
 	clk_disable_unprepare(imx519->xclk);
-
-	/* Force reprogramming of the common registers when powered up again. */
-	imx519->common_regs_written = false;
 
 	return 0;
 }

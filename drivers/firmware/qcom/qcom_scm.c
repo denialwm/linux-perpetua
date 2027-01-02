@@ -3253,7 +3253,8 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	 */
 	if (of_property_match_string(scm->dev->of_node, "memory-region-names",
 				     "qseecom") >= 0)
-		pool_config.max_size = SZ_8M;
+		/* Local (enchilada): room for a 4 MiB app image beside boot buffers. */
+		pool_config.max_size = SZ_12M;
 	else
 		pool_config.max_size = SZ_256K;
 

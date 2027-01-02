@@ -51,9 +51,9 @@
 #define IMX376_REG_R_DIGITAL_GAIN	CCI_REG16(0x0210)
 #define IMX376_REG_B_DIGITAL_GAIN	CCI_REG16(0x0212)
 #define IMX376_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
-#define IMX376_DGTL_GAIN_MIN		0
-#define IMX376_DGTL_GAIN_MAX		4096	/* Max = 0xFFF */
-#define IMX376_DGTL_GAIN_DEFAULT	1024
+#define IMX376_DGTL_GAIN_MIN		256	/* 1x */
+#define IMX376_DGTL_GAIN_MAX		4095
+#define IMX376_DGTL_GAIN_DEFAULT	256
 #define IMX376_DGTL_GAIN_STEP		1
 
 /* HDR control */
@@ -1358,7 +1358,7 @@ static int imx376_probe(struct i2c_client *client)
 	struct v4l2_fwnode_endpoint ep = {
 		.bus_type = V4L2_MBUS_CSI2_DPHY
 	};
-	int ret;
+	int ret, tries;
 	u32 val = 0;
 
 	imx376 = devm_kzalloc(&client->dev, sizeof(*imx376), GFP_KERNEL);
@@ -1448,13 +1448,23 @@ static int imx376_probe(struct i2c_client *client)
 	/* Initialize subdev */
 	v4l2_i2c_subdev_init(&imx376->sd, client, &imx376_subdev_ops);
 
-	/* Will be powered off via pm_runtime_idle */
-	ret = imx376_power_on(&client->dev);
-	if (ret)
-		goto error_endpoint_free;
+	/*
+	 * Will be powered off via pm_runtime_idle. Now and then the first read
+	 * after the power-up times out: power the sensor up again.
+	 */
+	for (tries = 3; tries; tries--) {
+		ret = imx376_power_on(&client->dev);
+		if (ret)
+			goto error_endpoint_free;
 
-	/* Check module identity */
-	ret = imx376_identify_module(imx376);
+		/* Check module identity */
+		ret = imx376_identify_module(imx376);
+		if (ret != -ETIMEDOUT || tries == 1)
+			break;
+
+		imx376_power_off(&client->dev);
+		usleep_range(5000, 6000);
+	}
 	if (ret)
 		goto error_identify;
 
