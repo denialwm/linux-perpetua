@@ -137,6 +137,20 @@
 	};
 
 	reserved-memory {
+		/*
+		 * Local (enchilada fingerprint): the SCM's shared buffers and
+		 * legacy QSEECOM app images live in TZ's stock qseecom heap.
+		 * That heap starts at 0x8ab00000, but the upstream image loader
+		 * wants a 4 MiB aligned image address. Use the 19 MiB above the
+		 * first MiB as the SCM coherent pool; the first MiB stays
+		 * reserved for the bootloader/secure world and unused by Linux.
+		 */
+		qseecom_scm_mem: qseecom-scm@8ac00000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x8ac00000 0 0x1300000>;
+			no-map;
+		};
+
 		cont_splash_mem: splash@9d400000 {
 			reg = <0 0x9d400000 0 0x02400000>;
 			no-map;
@@ -1151,4 +1165,20 @@
 	qcom,snoc-host-cap-8bit-quirk;
 
 	status = "okay";
+};
+
+/* Local (enchilada fingerprint): keep only the first MiB of the stock
+ * 20 MiB qseecom heap as plain reserved memory; the rest is the SCM
+ * coherent pool above.
+ */
+&qseecom_mem {
+	reg = <0 0x8ab00000 0 0x100000>;
+};
+
+/* Local (enchilada fingerprint): place QSEECOM images and shared
+ * buffers in the qseecom heap, which sdm845 TrustZone checks.
+ */
+&{/firmware/scm} {
+	memory-region = <&qseecom_scm_mem>;
+	memory-region-names = "qseecom";
 };

@@ -588,3 +588,49 @@
 &wifi {
 	qcom,msa-secure-size = <0x4000>;
 };
+
+/*
+ * Local (enchilada fingerprint): Goodix GF5288 rear capacitive sensor.
+ * The secure world owns its SPI bus and runs the legacy QSEECOM
+ * gfp5288 trusted app; /dev/tee_fp only controls power, reset and IRQ.
+ * GPIO80 powers the sensor, GPIO35 is active-low reset, GPIO121 is the
+ * active-high interrupt (same wiring as OrangeXarot's working 7.3.10
+ * fpc-qsee port and the downstream OnePlus 6 device tree).
+ */
+&{/} {
+	fingerprint_vdd: regulator-fingerprint-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "fingerprint_vdd";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
+	fingerprint {
+		compatible = "goodix,gf3626";
+		vdd-supply = <&fingerprint_vdd>;
+		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fpc_reset_default>, <&fpc_irq_default>;
+	};
+};
+
+&tlmm {
+	fpc_reset_default: fpc-reset-default-state {
+		pins = "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
+
+	fpc_irq_default: fpc-irq-default-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
