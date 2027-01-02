@@ -9,6 +9,8 @@
 #ifndef CS48L32_H
 #define CS48L32_H
 
+#include <linux/regulator/consumer.h>
+
 /* pll_id for snd_soc_component_set_pll() */
 #define CS48L32_FLL1_REFCLK			1
 
