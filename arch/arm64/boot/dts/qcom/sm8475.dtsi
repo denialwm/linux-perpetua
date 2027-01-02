@@ -245,6 +245,11 @@
 	compatible = "qcom,sm8475-gpucc";
 };
 
+&ice {
+	compatible = "qcom,sm8475-inline-crypto-engine",
+		     "qcom,inline-crypto-engine";
+};
+
 /* The DSI PHYs are revision 4.3.2, on 4nm. */
 &mdss {
 	compatible = "qcom,sm8475-mdss", "qcom,sm8450-mdss";
