@@ -54,6 +54,13 @@ properties:
     type: object
     $ref: /schemas/watchdog/qcom,pm8916-wdt.yaml
 
+  qcom,select-ps-hold-action:
+    type: boolean
+    description:
+      The firmware leaves the PMIC set to a warm reset when PS_HOLD drops, and
+      to power on again after a short loss of power. The operating system has
+      to select the shutdown or the reset before it releases PS_HOLD.
+
 required:
   - compatible
   - reg

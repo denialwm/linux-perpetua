@@ -17,6 +17,7 @@ description:
 properties:
   compatible:
     enum:
+      - st,fts1ba90a
       - st,stmfts
       - st,stmfts5
 

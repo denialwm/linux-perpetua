@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/siliconmitus,sm5705-fuelgauge.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silicon Mitus SM5705 battery fuel gauge
+
+maintainers:
+  - Simon W. Jackson <simon@simonwjackson.io>
+
+description:
+  The fuel gauge block of the SM5705, a charger, fuel gauge and USB switch in
+  one package. Each block has an I2C address of its own.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: siliconmitus,sm5705-fuelgauge
+
+  reg:
+    maxItems: 1
+
+  monitored-battery: true
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        fuel-gauge@71 {
+            compatible = "siliconmitus,sm5705-fuelgauge";
+            reg = <0x71>;
+            monitored-battery = <&battery>;
+        };
+    };
+...

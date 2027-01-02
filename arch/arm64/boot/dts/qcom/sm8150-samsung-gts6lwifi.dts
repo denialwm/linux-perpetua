@@ -1,0 +1,1202 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Samsung Galaxy Tab S6 Wi-Fi (SM-T860)
+ *
+ * Copyright (C) 2021, Microsoft Corporation
+ *
+ * The regulators started from the Surface Duo. The board's own parts follow
+ * Samsung's device tree for T860XXS5DWH1. Project Aloha's UEFI starts the
+ * kernel, so this tree comes with it and not from Samsung's bootloader.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/firmware/qcom,scm.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+#include "sm8150.dtsi"
+#include "pm8150.dtsi"
+/*
+ * No pm8150b.dtsi: the SPMI arbiter denies the applications processor every
+ * register of that PMIC. An SM5705 charges the battery instead.
+ */
+#include "pm8150l.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S6 Wi-Fi";
+	compatible = "samsung,gts6lwifi", "qcom,sm8150p", "qcom,sm8150";
+	chassis-type = "tablet";
+
+	aliases {
+		/* qcom_geni_serial takes the port line from the alias */
+		serial1 = &uart13;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x1 0x80000000>;
+	};
+
+	reserved-memory {
+		fb_mem: framebuffer@9c400000 {
+			reg = <0x0 0x9c400000 0x0 0x02000000>;
+			no-map;
+		};
+	};
+
+	/* The picture of the UEFI, until the display driver takes the panel over */
+	framebuffer0: framebuffer@9c400000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x9c400000 0x0 (2560 * 1600 * 4)>;
+		width = <2560>;
+		height = <1600>;
+		stride = <(2560 * 4)>;
+		format = "a8r8g8b8";
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		charge-full-design-microamp-hours = <7040000>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_vol_up_default>;
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150l_gpios 12 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+	};
+
+	vph_pwr: vph-pwr-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+	};
+
+	/*
+	 * Always on: the picture of the UEFI needs it until the panel driver is
+	 * there, and regulator_late_cleanup could come first.
+	 */
+	panel_vddlcd: regulator-panel-vddlcd {
+		compatible = "regulator-fixed";
+		regulator-name = "octa_vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vreg_cdc_1p8: regulator-cdc-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "CDC_VDD_1P8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vreg_cdc_dcvdd: regulator-cdc-dcvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "CDC_DCVDD_1P2";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+
+	/* RPMh does not offer the PM8150 S4: it is always on */
+	vreg_s4a_1p8: pm8150-s4 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_s4a_1p8";
+
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+
+		regulator-always-on;
+		regulator-boot-on;
+
+		vin-supply = <&vph_pwr>;
+	};
+
+	sound {
+		compatible = "samsung,gts6lwifi-sndcard";
+		model = "SM-T860";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&sec_tdm_active>, <&quin_mi2s_active>;
+
+		/* Samsung turns on the biases 1A and 1B */
+		audio-routing =
+			"IN1LN_1", "MICBIAS1A",
+			"IN1LP_1", "MICBIAS1A",
+			"IN1RN_1", "MICBIAS1B",
+			"IN1RP_1", "MICBIAS1B";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mic-dai-link {
+			link-name = "Quinary MI2S Capture";
+
+			cpu {
+				sound-dai = <&q6afedai QUINARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&cs48l33 0>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Secondary TDM Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_TDM_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				/* left, right, left, right: see the card driver */
+				sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>,
+					    <&cs35l41_bl 0>, <&cs35l41_br 0>;
+			};
+		};
+	};
+};
+
+/*
+ * Samsung's TrustZone takes a region for the audio DSP only when it holds the
+ * whole 39 MB image and overlaps nothing else. The modem starts 26 MB after the
+ * usual address, so the image goes where the unused compute DSP would be.
+ */
+&adsp_mem {
+	reg = <0x0 0x98900000 0x0 0x2700000>;
+};
+
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8150-rpmh-regulators";
+		qcom,pmic-id = "a";
+		qcom,no-rpmh-read;
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+
+		vdd-l1-l8-l11-supply = <&vreg_s6a_0p9>;
+		vdd-l2-l10-supply = <&vreg_bob>;
+		vdd-l3-l4-l5-l18-supply = <&vreg_s6a_0p9>;
+		vdd-l6-l9-supply = <&vreg_s8c_1p3>;
+		vdd-l7-l12-l14-l15-supply = <&vreg_s5a_2p0>;
+		vdd-l13-l16-l17-supply = <&vreg_bob>;
+
+		vreg_s5a_2p0: smps5 {
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2000000>;
+		};
+
+		vreg_s6a_0p9: smps6 {
+			regulator-min-microvolt = <920000>;
+			regulator-max-microvolt = <1128000>;
+		};
+
+		vdda_wcss_pll:
+		vreg_l1a_0p75: ldo1 {
+			regulator-min-microvolt = <752000>;
+			regulator-max-microvolt = <752000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vdd_pdphy:
+		vdda_usb_hs_3p1:
+		vreg_l2a_3p1: ldo2 {
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l3a_0p8: ldo3 {
+			regulator-min-microvolt = <480000>;
+			regulator-max-microvolt = <932000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vdd_usb_hs_core:
+		vdda_csi_0_0p9:
+		vdda_csi_1_0p9:
+		vdda_csi_2_0p9:
+		vdda_csi_3_0p9:
+		vdda_dsi_0_0p9:
+		vdda_dsi_1_0p9:
+		vdda_dsi_0_pll_0p9:
+		vdda_dsi_1_pll_0p9:
+		vdda_pcie_1ln_core:
+		vdda_pcie_2ln_core:
+		vdda_pll_hv_cc_ebi01:
+		vdda_pll_hv_cc_ebi23:
+		vdda_qrefs_0p875_5:
+		vdda_sp_sensor:
+		vdda_ufs_2ln_core_1:
+		vdda_ufs_2ln_core_2:
+		vdda_usb_ss_dp_core_1:
+		vdda_usb_ss_dp_core_2:
+		vdda_qlink_lv:
+		vdda_qlink_lv_ck:
+		vreg_l5a_0p875: ldo5 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l6a_1p2: ldo6 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7a_1p8: ldo7 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vddpx_10:
+		vreg_l9a_1p2: ldo9 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l10a_2p5: ldo10 {
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l11a_0p8: ldo11 {
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vdd_qfprom:
+		vdd_qfprom_sp:
+		vdda_apc_cs_1p8:
+		vdda_gfx_cs_1p8:
+		vdda_usb_hs_1p8:
+		vdda_qrefs_vref_1p8:
+		vddpx_10_a:
+		vreg_l12a_1p8: ldo12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l13a_2p7: ldo13 {
+			regulator-min-microvolt = <2704000>;
+			regulator-max-microvolt = <2704000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l14a_1p8: ldo14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-always-on;
+			regulator-boot-on;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l15a_1p7: ldo15 {
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <1704000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l16a_2p7: ldo16 {
+			regulator-min-microvolt = <2704000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l17a_3p0: ldo17 {
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-always-on;
+			regulator-boot-on;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+		qcom,no-rpmh-read;
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+
+		vdd-l1-l8-supply = <&vreg_s4a_1p8>;
+		vdd-l2-l3-supply = <&vreg_s8c_1p3>;
+		vdd-l4-l5-l6-supply = <&vreg_bob>;
+		vdd-l7-l11-supply = <&vreg_bob>;
+		vdd-l9-l10-supply = <&vreg_bob>;
+
+		vdd-bob-supply = <&vph_pwr>;
+		vdd-flash-supply = <&vreg_bob>;
+		vdd-rgb-supply = <&vreg_bob>;
+
+		vreg_bob: bob {
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <4000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+			regulator-allow-bypass;
+		};
+
+		vreg_s8c_1p3: smps8 {
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		vreg_l1c_1p8: ldo1 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vdda_wcss_adcdac_1:
+		vdda_wcss_adcdac_22:
+		vreg_l2c_1p3: ldo2 {
+			regulator-min-microvolt = <1304000>;
+			regulator-max-microvolt = <1304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vdda_hv_ebi0:
+		vdda_hv_ebi1:
+		vdda_hv_ebi2:
+		vdda_hv_ebi3:
+		vdda_hv_refgen0:
+		vdda_qlink_hv_ck:
+		vreg_l3c_1p2: ldo3 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vddpx_5:
+		vreg_l4c_1p8: ldo4 {
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <2928000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vddpx_6:
+		vreg_l5c_1p8: ldo5 {
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <2928000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vddpx_2:
+		vreg_l6c_2p9: ldo6 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7c_3p0: ldo7 {
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <3104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l8c_1p8: ldo8 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l9c_2p9: ldo9 {
+			regulator-min-microvolt = <2704000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l10c_3p3: ldo10 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l11c_3p3: ldo11 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pm8009-rpmh-regulators";
+		qcom,pmic-id = "f";
+		qcom,no-rpmh-read;
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vreg_bob>;
+
+		vdd-l2-supply = <&vreg_s8c_1p3>;
+		vdd-l5-l6-supply = <&vreg_bob>;
+
+		vreg_l2f_1p2: ldo2 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l5f_2p85: ldo5 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l6f_2p85: ldo6 {
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <2856000>;
+		};
+	};
+};
+
+/* Samsung's firmware still takes this region for the audio DSP: keep it free. */
+&cdsp_mem {
+	reg = <0x0 0x8be00000 0x0 0x1a00000>;
+};
+
+&gcc {
+	qcom,halt-status-hidden;
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+/*
+ * The fuse with the speed bin is left alone, as it belongs to the firmware.
+ * Use the clocks that every SM8150 has.
+ */
+&gpu {
+	status = "okay";
+
+	/delete-property/ nvmem-cells;
+	/delete-property/ nvmem-cell-names;
+};
+
+&gpu_opp_table {
+	/delete-node/ opp-675000000;
+
+	opp-585000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-499200000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-427000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-345000000 {
+		/delete-property/ opp-supported-hw;
+	};
+
+	opp-257000000 {
+		/delete-property/ opp-supported-hw;
+	};
+};
+
+/* Samsung's TrustZone takes only the shader that Samsung signed. */
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8150/gts6l/a640_zap.mdt";
+};
+
+/*
+ * The peak current is Samsung's. The inductor and the capacitor are not in
+ * Samsung's tree, and 1000 nH is the reference design of the amplifier.
+ */
+&i2c1 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* top right */
+	cs35l41_r: speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "R";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* top left */
+	cs35l41_l: speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "L";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* bottom right */
+	cs35l41_br: speaker-amp@42 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x42>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BR";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	/* bottom left */
+	cs35l41_bl: speaker-amp@43 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x43>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "BL";
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+};
+
+&i2c4 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* SM5705 charger at 0x49 and USB switch at 0x25: no driver yet */
+};
+
+&i2c11 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	fuel-gauge@71 {
+		compatible = "siliconmitus,sm5705-fuelgauge";
+		reg = <0x71>;
+		monitored-battery = <&battery>;
+	};
+};
+
+&i2c17 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "st,fts1ba90a";
+		reg = <0x49>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
+		avdd-supply = <&vreg_l17a_3p0>;
+		vdd-supply = <&vreg_l14a_1p8>;
+		touchscreen-size-x = <1600>;
+		touchscreen-size-y = <2560>;
+		touchscreen-swapped-x-y;
+		touchscreen-inverted-x;
+	};
+};
+
+&mdss {
+	status = "okay";
+};
+
+/*
+ * Most commands go to this link only, so there is no qcom,sync-dual-dsi: with
+ * it msm would send every command on both.
+ */
+&mdss_dsi0 {
+	status = "okay";
+	vdda-supply = <&vreg_l3c_1p2>;
+
+	qcom,dual-dsi-mode;
+	qcom,master-dsi;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdss_te_default>;
+
+	panel@0 {
+		compatible = "samsung,ana38401-amsa05rb06";
+		reg = <0>;
+
+		vdd-supply = <&panel_vddlcd>;
+		reset-gpios = <&tlmm 59 GPIO_ACTIVE_LOW>;
+		tcon-rdy-gpios = <&tlmm 140 GPIO_ACTIVE_HIGH>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				panel_in_0: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				panel_in_1: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in_0>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	vdds-supply = <&vreg_l5a_0p875>;
+};
+
+&mdss_dsi1 {
+	status = "okay";
+	vdda-supply = <&vreg_l3c_1p2>;
+
+	qcom,dual-dsi-mode;
+
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+};
+
+&mdss_dsi1_out {
+	remote-endpoint = <&panel_in_1>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi1_phy {
+	status = "okay";
+	vdds-supply = <&vreg_l5a_0p875>;
+};
+
+/* The modem image of 2023 is 160 MB. */
+&mpss_mem {
+	reg = <0x0 0x8d800000 0x0 0xa000000>;
+};
+
+&pm8150l_gpios {
+	key_vol_up_default: key-vol-up-state {
+		pins = "gpio12";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <0>;
+	};
+};
+
+&pon {
+	qcom,select-ps-hold-action;
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+/*
+ * Bluetooth. The supplies are those of &wifi: it is one chip, and no GPIO
+ * turns it on.
+ */
+&qupv3_id_2 {
+	uart13: serial@c8c000 {
+		compatible = "qcom,geni-uart";
+		reg = <0 0x00c8c000 0 0x4000>;
+		clock-names = "se";
+		clocks = <&gcc GCC_QUPV3_WRAP2_S3_CLK>;
+		interrupts = <GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&qup_uart13_cts &qup_uart13_rts_tx &qup_uart13_rx>;
+		status = "okay";
+
+		bluetooth {
+			compatible = "qcom,wcn3990-bt";
+
+			vddio-supply = <&vreg_s4a_1p8>;
+			vddxo-supply = <&vreg_l7a_1p8>;
+			vddrf-supply = <&vreg_l2c_1p3>;
+			vddch0-supply = <&vreg_l11c_3p3>;
+
+			max-speed = <3200000>;
+		};
+	};
+};
+
+&remoteproc_adsp {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/adsp.mdt";
+
+	glink-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,glink-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			qcom,intents = <512 20>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				compatible = "qcom,q6core";
+				reg = <APR_SVC_ADSP_CORE>;
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+				};
+
+				q6afecc: clock-controller {
+					compatible = "qcom,q6afe-clocks";
+					#clock-cells = <2>;
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+					/* inferred from the stream IDs of its FastRPC */
+					iommus = <&apps_smmu 0x1b21 0x0>;
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
+};
+
+&remoteproc_mpss {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/modem.mdt";
+};
+
+&remoteproc_slpi {
+	status = "okay";
+	firmware-name = "qcom/sm8150/gts6l/slpi.mdt";
+
+	glink-edge {
+		/*
+		 * The sensor process uses physical addresses, past the SMMU.
+		 * With the context banks of sm8150.dtsi it faults.
+		 */
+		fastrpc {
+			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_MSS_MSA
+				      QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
+			memory-region = <&fastrpc_mem>;
+
+			/delete-node/ compute-cb@1;
+			/delete-node/ compute-cb@2;
+			/delete-node/ compute-cb@3;
+
+			compute-cb@0 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <0>;
+			};
+		};
+	};
+};
+
+/*
+ * Samsung's TrustZone refuses to assign this region to the modem, and Samsung's
+ * tree does not ask for it.
+ */
+&rmtfs_mem {
+	/delete-property/ reg;
+	size = <0x0 0x400000>;
+	alignment = <0x0 0x200000>;
+	alloc-ranges = <0x0 0xb0000000 0x0 0x40000000>;
+	qcom,use-guard-pages;
+};
+
+/* Inside the range that TrustZone accepts, and out of the modem's way */
+&slpi_mem {
+	reg = <0x0 0x9b000000 0x0 0x1400000>;
+};
+
+&soc {
+	restart@c264000 {
+		compatible = "qcom,pshold";
+		reg = <0x0 0x0c264000 0x0 0x4>;
+		qcom,firmware-cannot-power-off;
+	};
+};
+
+&spi3 {
+	status = "okay";
+
+	cs48l33: audio-codec@0 {
+		compatible = "cirrus,cs48l33";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+		#sound-dai-cells = <1>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <12 IRQ_TYPE_LEVEL_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs48l33_irq_default>;
+
+		reset-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_HIGH>;
+
+		vdd-a-supply = <&vreg_cdc_1p8>;
+		vdd-io-supply = <&vreg_cdc_1p8>;
+		vdd-cp-supply = <&vreg_cdc_1p8>;
+		vdd-d-supply = <&vreg_cdc_dcvdd>;
+
+		cirrus,in-type = <0 0 0 0>;
+	};
+};
+
+&tlmm {
+	gpio-reserved-ranges = <0 4>;
+
+	cs48l33_irq_default: cs48l33-irq-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-disable;
+	};
+
+	mdss_te_default: mdss-te-default-state {
+		pins = "gpio8";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	qup_uart13_cts: qup-uart13-cts-state {
+		pins = "gpio43";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart13_rts_tx: qup-uart13-rts-tx-state {
+		pins = "gpio44", "gpio45";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart13_rx: qup-uart13-rx-state {
+		pins = "gpio46";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	quin_mi2s_active: quin-mi2s-active-state {
+		sck-ws-pins {
+			pins = "gpio149", "gpio151";
+			function = "spkr_i2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		sd1-pins {
+			pins = "gpio152";
+			function = "spkr_i2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	sec_tdm_active: sec-tdm-active-state {
+		sck-ws-pins {
+			pins = "gpio126", "gpio127";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
+
+		din-pins {
+			pins = "gpio128";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
+
+		dout-pins {
+			pins = "gpio129";
+			function = "sec_mi2s";
+			drive-strength = <12>;
+			bias-disable;
+		};
+	};
+};
+
+&ufs_mem_hc {
+	status = "okay";
+
+	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
+
+	vcc-supply = <&vreg_l10a_2p5>;
+	vcc-max-microamp = <750000>;
+	vccq-supply = <&vreg_l9a_1p2>;
+	vccq-max-microamp = <700000>;
+	vccq2-supply = <&vreg_s4a_1p8>;
+	vccq2-max-microamp = <750000>;
+};
+
+&ufs_mem_phy {
+	status = "okay";
+
+	vdda-phy-supply = <&vdda_ufs_2ln_core_1>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+};
+
+&usb_1 {
+	status = "okay";
+};
+
+/*
+ * A device by default. Userspace can switch the role, but nothing here turns on
+ * the 5 V for a device on the port.
+ */
+&usb_1_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+};
+
+&usb_1_hsphy {
+	status = "okay";
+	vdda-pll-supply = <&vdd_usb_hs_core>;
+	vdda33-supply = <&vdda_usb_hs_3p1>;
+	vdda18-supply = <&vdda_usb_hs_1p8>;
+};
+
+&usb_1_qmpphy {
+	status = "okay";
+	vdda-phy-supply = <&vreg_l3c_1p2>;
+	vdda-pll-supply = <&vdda_usb_ss_dp_core_1>;
+};
+
+/* Out of the way of the modem image */
+&venus_mem {
+	reg = <0x0 0x97800000 0x0 0x500000>;
+};
+
+&wifi {
+	status = "okay";
+
+	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
+	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
+};
+
+/*
+ * The usual region belongs to Samsung's firmware, which does not share it. Take
+ * ordinary memory instead.
+ */
+&wlan_mem {
+	reg = <0x0 0xc0000000 0x0 0x100000>;
+};
+
+&{/reserved-memory} {
+	fastrpc_mem: fastrpc {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0xb0000000 0x0 0x40000000>;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+		reusable;
+	};
+};
+
+&q6afedai {
+	/* microphones */
+	dai@128 {
+		reg = <QUINARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
+	};
+
+	/* speakers, with the values of Samsung's overlay */
+	dai@40 {
+		reg = <SECONDARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+		/*
+		 * The amplifiers sample on the inverted edge already. With the
+		 * clock inverted as well, all sound is garbled.
+		 */
+		qcom,tdm-clk-no-invert;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+
+	dai@2 {
+		reg = <2>;
+	};
+};

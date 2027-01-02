@@ -34,6 +34,13 @@ properties:
     items:
       - description: CX power domain
 
+  qcom,halt-status-hidden:
+    type: boolean
+    description:
+      The firmware hides the halt status of the UFS and USB branch clocks from
+      the operating system. They read as halted while they run, so the status
+      cannot tell whether an enable took effect.
+
 required:
   - compatible
   - clocks

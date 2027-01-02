@@ -1,0 +1,6 @@
+# Samsung Galaxy Tab S6 Wi-Fi
+name='Samsung Galaxy Tab S6 Wi-Fi (SM-T860)'
+vendor=qcom
+soc=sm8150
+boot=uefi
+dtb=qcom/sm8150-samsung-gts6lwifi

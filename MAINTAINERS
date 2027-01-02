@@ -25160,6 +25160,17 @@ S:	Maintained
 F:	Documentation/admin-guide/laptops/samsung-galaxybook.rst
 F:	drivers/platform/x86/samsung-galaxybook.c
 
+SAMSUNG GALAXY TAB S6 WI-FI (GTS6LWIFI) SUPPORT
+M:	Simon W. Jackson <simon@simonwjackson.io>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ana38401-amsa05rb06.yaml
+F:	Documentation/devicetree/bindings/power/supply/siliconmitus,sm5705-fuelgauge.yaml
+F:	arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi.dts
+F:	devices/gts6lwifi/
+F:	drivers/gpu/drm/panel/panel-samsung-ana38401.c
+F:	drivers/input/touchscreen/fts1ba90a.c
+F:	drivers/power/supply/sm5705_fuelgauge.c
+
 SAMSUNG GALAXY TAB S7 FE (GTS7XLLITE) SUPPORT
 M:	rafroad <rafan.second@gmail.com>
 S:	Maintained

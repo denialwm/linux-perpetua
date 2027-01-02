@@ -7,6 +7,7 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <sound/cs48l32.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -37,6 +38,11 @@ struct sm8250_snd_data {
 	 * samples in 32-bit slots (64fs bit clock) as on stock.
 	 */
 	bool is_hawao;
+	/*
+	 * Galaxy Tab S6: four CS35L41 amps on the secondary TDM port and a
+	 * CS48L33 with the microphones on the quinary MI2S port.
+	 */
+	bool is_gts6lwifi;
 	/* Optional primary MI2S pin states, selected per stream */
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *mi2s_active;
@@ -81,6 +87,13 @@ static const int tdm_clk_rate = 12288000;
 /* Stock sets the PRI TDM interface clock through LPAIF_DIG_CLK (clk_id 0 in
  * the vendor driver), not through the LPASS TDM IBIT clock id. */
 static const int tdm_pri_clk_id = LPAIF_DIG_CLK;
+
+/* Galaxy Tab S6: four slots of 32 bits, 6.144 MHz at 48 kHz as on stock */
+#define GTS6L_TDM_SLOTS		4
+#define GTS6L_TDM_SLOT_WIDTH	32
+/* FLL1 and SYSCLK of the CS48L33, from Samsung's card node */
+#define GTS6L_MIC_FLL_RATE	49152000
+#define GTS6L_MIC_SYSCLK_RATE	98304000
 
 static int sm8250_tert_tdm_set_clk(struct sm8250_snd_data *data, bool enable)
 {
@@ -226,7 +239,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	 * format would still win.  Clear the mask to actually force the BE
 	 * format (stock barbet runs QUIN TDM RX as S24_LE).
 	 */
-	if (data->is_barbet || data->is_hawao)
+	if (data->is_barbet || data->is_hawao ||
+	    (data->is_gts6lwifi && cpu_dai && cpu_dai->id == SECONDARY_TDM_RX_0))
 		snd_mask_none(fmt);
 	snd_mask_set_format(fmt, format);
 
@@ -278,6 +292,116 @@ static void sm8250_barbet_clks_disable(struct sm8250_snd_data *data, int id)
 
 	clk_disable_unprepare(clk);
 	clk_bulk_disable_unprepare(ARRAY_SIZE(data->votes), data->votes);
+}
+
+/*
+ * The CS48L33 has no clock but the bit clock: FLL1 locks to it and gives
+ * SYSCLK, as on stock.
+ */
+static int sm8250_gts6l_mic_startup(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	struct snd_soc_component *codec = codec_dai->component;
+	int ret;
+
+	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
+				     MI2S_BCLK_RATE, SNDRV_PCM_STREAM_CAPTURE);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_fmt(cpu_dai, SND_SOC_DAIFMT_BP_FP |
+				  SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_BC_FC |
+				  SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S);
+	if (ret)
+		return ret;
+	ret = snd_soc_component_set_pll(codec, CS48L32_FLL1_REFCLK,
+					CS48L32_FLL_SRC_ASP1_BCLK,
+					MI2S_BCLK_RATE, GTS6L_MIC_FLL_RATE);
+	if (ret)
+		return ret;
+
+	return snd_soc_component_set_sysclk(codec, CS48L32_CLK_SYSCLK_1,
+					    CS48L32_CLK_SRC_FLL1,
+					    GTS6L_MIC_SYSCLK_RATE,
+					    SND_SOC_CLOCK_IN);
+}
+
+/*
+ * The amps sample on the inverted edge of the bit clock. The port takes its
+ * format from the device tree.
+ */
+static int sm8250_gts6l_spk_startup(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *codec_dai;
+	int i, ret;
+
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		ret = snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_BC_FC |
+					  SND_SOC_DAIFMT_IB_NF |
+					  SND_SOC_DAIFMT_DSP_A);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int sm8250_gts6l_spk_hw_params(struct snd_soc_pcm_runtime *rtd,
+				      struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int channels = params_channels(params);
+	unsigned int width = params_width(params);
+	/* The DSP wants the start of each channel in bytes, not in slots. */
+	unsigned int offsets[] = { 0, GTS6L_TDM_SLOT_WIDTH / 8 };
+	struct snd_soc_dai *codec_dai;
+	unsigned int bclk;
+	int i, ret;
+
+	if (!channels || channels > ARRAY_SIZE(offsets) ||
+	    !width || GTS6L_TDM_SLOT_WIDTH % width)
+		return -EINVAL;
+
+	bclk = GTS6L_TDM_SLOTS * GTS6L_TDM_SLOT_WIDTH * params_rate(params);
+	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_SEC_TDM_IBIT,
+				     bclk, SNDRV_PCM_STREAM_PLAYBACK);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, GENMASK(channels - 1, 0),
+				       GTS6L_TDM_SLOTS, GTS6L_TDM_SLOT_WIDTH);
+	if (ret)
+		return ret;
+	ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, channels, offsets);
+	if (ret)
+		return ret;
+
+	for_each_rtd_codec_dais(rtd, i, codec_dai) {
+		/*
+		 * The amps are in the order left, right, left, right. Each
+		 * counts slots as wide as a sample, the DSP as wide as
+		 * GTS6L_TDM_SLOT_WIDTH.
+		 */
+		unsigned int slot = (i % channels) *
+				    (GTS6L_TDM_SLOT_WIDTH / width);
+
+		/* One sets the PLL of the amp, the other its clock monitor. */
+		ret = snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
+						   bclk, SND_SOC_CLOCK_IN);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk,
+					     SND_SOC_CLOCK_IN);
+		if (ret)
+			return ret;
+		ret = snd_soc_dai_set_channel_map(codec_dai, 1, &slot, 1, &slot);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 static int __sm8250_snd_startup(struct snd_pcm_substream *substream);
@@ -364,6 +488,20 @@ static int __sm8250_snd_startup(struct snd_pcm_substream *substream)
 			ret = snd_soc_dai_set_fmt(cpu_dai, fmt);
 		if (!ret)
 			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		if (ret)
+			return ret;
+		break;
+	case QUINARY_MI2S_TX:
+		if (!data->is_gts6lwifi)
+			break;
+		ret = sm8250_gts6l_mic_startup(rtd);
+		if (ret)
+			return ret;
+		break;
+	case SECONDARY_TDM_RX_0:
+		if (!data->is_gts6lwifi)
+			break;
+		ret = sm8250_gts6l_spk_startup(rtd);
 		if (ret)
 			return ret;
 		break;
@@ -544,9 +682,13 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *codec_dai;
 	unsigned int bclk_rate;
 	int i, ret;
+
+	if (data->is_gts6lwifi && cpu_dai->id == SECONDARY_TDM_RX_0)
+		return sm8250_gts6l_spk_hw_params(rtd, params);
 
 	if (cpu_dai->id != TERTIARY_TDM_RX_0)
 		return 0;
@@ -756,6 +898,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 						"google,barbet-sndcard");
 	data->is_hawao = of_device_is_compatible(dev->of_node,
 					       "motorola,hawao-sndcard");
+	data->is_gts6lwifi = of_device_is_compatible(dev->of_node,
+						     "samsung,gts6lwifi-sndcard");
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
 	snd_soc_card_set_drvdata(card, data);
@@ -797,6 +941,7 @@ static const struct of_device_id snd_sm8250_dt_match[] = {
 	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },
 	{ .compatible = "qcom,sdm660-sndcard", .data = "sdm660" },
 	{ .compatible = "qcom,sm8250-sndcard", .data = "sm8250" },
+	{ .compatible = "samsung,gts6lwifi-sndcard", .data = "sm8250" },
 	{}
 };
 

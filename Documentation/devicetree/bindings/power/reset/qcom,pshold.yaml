@@ -21,6 +21,12 @@ properties:
   reg:
     maxItems: 1
 
+  qcom,firmware-cannot-power-off:
+    type: boolean
+    description:
+      The PSCI or EFI calls of the firmware hang instead of cutting the power.
+      The operating system has to release PS_HOLD before it would call them.
+
 required:
   - compatible
   - reg

@@ -124,6 +124,13 @@ properties:
         strictly lower power state.
     $ref: /schemas/types.yaml#/definitions/flag
 
+  qcom,no-rpmh-read:
+    description: |
+        Boolean flag which indicates that the RPMh firmware does not
+        answer read requests. The state that the bootloader left cannot
+        be read back then.
+    $ref: /schemas/types.yaml#/definitions/flag
+
   vdd-flash-supply:
     description: Input supply phandle of flash.
 

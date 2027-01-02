@@ -1131,6 +1131,17 @@ config DRM_PANEL_SAMSUNG_S6E88A0_AMS452EF01
 	select DRM_MIPI_DSI
 	select VIDEOMODE_HELPERS
 
+config DRM_PANEL_SAMSUNG_ANA38401
+	tristate "Samsung AMSA05RB06 / Anapass ANA38401 dual-DSI panel"
+	depends on GPIOLIB
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y or M here to enable the Samsung AMSA05RB06 AMOLED panel with
+	  an Anapass ANA38401 T-CON: 2560x1600 over two bonded DSI links in
+	  command mode, as fitted to the Galaxy Tab S6 (SM-T860).
+
 config DRM_PANEL_SAMSUNG_ATNA33XC20
 	tristate "Samsung ATNA33XC20 eDP panel"
 	depends on OF
