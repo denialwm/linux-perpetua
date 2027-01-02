@@ -9,6 +9,7 @@
  */
 
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
@@ -100,18 +101,6 @@
 #define USBIN_UV_RT_STS_BIT				BIT(2)
 #define USBIN_LT_3P6V_RT_STS_BIT			BIT(1)
 #define USBIN_COLLAPSE_RT_STS_BIT			BIT(0)
-
-#define OTG_CFG						0x153
-#define OTG_RESERVED_MASK				GENMASK(7, 6)
-#define DIS_OTG_ON_TLIM_BIT				BIT(5)
-#define QUICKSTART_OTG_FASTROLESWAP_BIT			BIT(4)
-#define INCREASE_DFP_TIME_BIT				BIT(3)
-#define ENABLE_OTG_IN_DEBUG_MODE_BIT			BIT(2)
-#define OTG_EN_SRC_CFG_BIT				BIT(1)
-#define CONCURRENT_MODE_CFG_BIT				BIT(0)
-
-#define OTG_ENG_OTG_CFG					0x1C0
-#define ENG_BUCKBOOST_HALT1_8_MODE_BIT			BIT(0)
 
 #define APSD_STATUS					0x307
 #define APSD_STATUS_7_BIT				BIT(7)
@@ -346,9 +335,12 @@
 #define STAT_IRQ_PULSING_EN_BIT				BIT(0)
 
 #define SDP_CURRENT_UA					500000
-#define CDP_CURRENT_UA					1500000
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
+#define USB3_SDP_CURRENT_UA				900000
+#define TYPEC_1P5_CURRENT_UA				1500000
+#define TYPEC_3P0_CURRENT_UA				3000000
+
 
 /* pmi8998 registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR				25000
@@ -388,6 +380,7 @@ struct smb_init_register {
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
+ * @port_ua:		Input limit taken from the Type-C port before BC1.2 was done
  */
 struct smb_chip {
 	struct device *dev;
@@ -405,6 +398,7 @@ struct smb_chip {
 	struct iio_channel *usb_in_v_chan;
 
 	struct power_supply *chg_psy;
+	unsigned int port_ua;
 };
 
 static enum power_supply_property smb_properties[] = {
@@ -553,9 +547,111 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+/* Leave the USB 100/500/900 mode for the programmed limit */
+static void smb_program_current_limit(struct smb_chip *chip, unsigned int current_ua)
+{
+	smb_set_current_limit(chip, current_ua);
+
+	regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
+			   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT | USBIN_MODE_CHG_BIT,
+			   USBIN_MODE_CHG_BIT);
+
+	/* AICL has settled at the old limit and does not rerun by itself: toggle it */
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, 0);
+	msleep(20);
+	regmap_update_bits(chip->regmap, chip->base + USBIN_AICL_OPTIONS_CFG,
+			   USBIN_AICL_EN_BIT, USBIN_AICL_EN_BIT);
+}
+
+/*
+ * A plain data port: the hardware follows the USB 100/500/900 mode unless
+ * USBIN_MODE_CHG_BIT selects the programmed limit. Use what the port
+ * advertises on CC (Type-C Rp 1.5 A / 3.0 A), else the USB 3.x default
+ * 900 mA. AICL still backs off if VBUS sags.
+ */
+static void smb_set_sdp_current(struct smb_chip *chip)
+{
+	unsigned int typec = 0, current_ua;
+
+	regmap_read(chip->regmap, chip->base + TYPE_C_STATUS_1, &typec);
+
+	if (typec & (UFP_TYPEC_RD3P0_BIT | UFP_TYPEC_RD1P5_BIT)) {
+		current_ua = (typec & UFP_TYPEC_RD3P0_BIT) ?
+			     TYPEC_3P0_CURRENT_UA : TYPEC_1P5_CURRENT_UA;
+	} else {
+		current_ua = USB3_SDP_CURRENT_UA;
+	}
+	smb_program_current_limit(chip, current_ua);
+	dev_info(chip->dev, "data port, Type-C status %#x: input limit %u mA\n",
+		 typec, current_ua / 1000);
+}
+
+/* What the Type-C port may draw, where power-supplies names it; 0 if unknown */
+static unsigned int smb_get_port_current(struct power_supply *psy)
+{
+	union power_supply_propval val;
+
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX,
+						    &val) || val.intval < 0)
+		return 0;
+
+	return min(val.intval, TYPEC_3P0_CURRENT_UA);
+}
+
+/*
+ * A charger that BC1.2 knows gives at least 1.5 A. One on USB Type-C may offer
+ * more, in its PD contract or on CC. AICL still backs off if VBUS sags.
+ */
+static void smb_set_charger_current(struct smb_chip *chip,
+				    struct power_supply *psy)
+{
+	smb_set_current_limit(chip, max(DCP_CURRENT_UA, smb_get_port_current(psy)));
+}
+
+/*
+ * BC1.2 may never finish on a port whose data lines are in use already, and the
+ * input would stay at 500 mA. The Type-C port knows better: return whether its
+ * word counts.
+ */
+static bool smb_set_port_current(struct smb_chip *chip, struct power_supply *psy)
+{
+	unsigned int current_ua = smb_get_port_current(psy);
+
+	if (current_ua <= SDP_CURRENT_UA) {
+		if (!chip->port_ua)
+			return false;
+		/* It has taken back what it allowed */
+		current_ua = SDP_CURRENT_UA;
+	}
+
+	if (current_ua != chip->port_ua) {
+		smb_program_current_limit(chip, current_ua);
+		chip->port_ua = current_ua;
+		dev_info(chip->dev, "no BC1.2 result: input limit %u mA from the Type-C port\n",
+			 current_ua / 1000);
+	}
+
+	return true;
+}
+
+/* The Type-C port has agreed on something else, often after BC1.2 is done */
+static void smb_external_power_changed(struct power_supply *psy)
+{
+	struct smb_chip *chip = power_supply_get_drvdata(psy);
+	int charger_type, rc;
+
+	rc = smb_apsd_get_charger_type(chip, &charger_type);
+	if (rc == -EAGAIN && chip->port_ua)
+		smb_set_port_current(chip, psy);
+	else if (!rc && (charger_type == POWER_SUPPLY_USB_TYPE_CDP ||
+			 charger_type == POWER_SUPPLY_USB_TYPE_DCP))
+		smb_set_charger_current(chip, psy);
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
-	unsigned int charger_type, current_ua;
+	unsigned int charger_type;
 	int usb_online = 0;
 	int count, rc;
 	struct smb_chip *chip;
@@ -563,8 +659,13 @@ static void smb_status_change_work(struct work_struct *work)
 	chip = container_of(work, struct smb_chip, status_change_work.work);
 
 	smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online)
+	if (!usb_online) {
+		chip->port_ua = 0;
+		regmap_update_bits(chip->regmap, chip->base + USBIN_ICL_OPTIONS,
+				   CFG_USB3P0_SEL_BIT | USB51_MODE_BIT |
+				   USBIN_MODE_CHG_BIT, USB51_MODE_BIT);
 		return;
+	}
 
 	for (count = 0; count < 3; count++) {
 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
@@ -579,6 +680,11 @@ static void smb_status_change_work(struct work_struct *work)
 		return;
 	}
 
+	if (rc < 0 && smb_set_port_current(chip, chip->chg_psy)) {
+		power_supply_changed(chip->chg_psy);
+		return;
+	}
+
 	if (rc < 0) {
 		rc = regmap_update_bits(chip->regmap, chip->base + CMD_APSD,
 					APSD_RERUN_BIT, APSD_RERUN_BIT);
@@ -590,18 +696,15 @@ static void smb_status_change_work(struct work_struct *work)
 
 	switch (charger_type) {
 	case POWER_SUPPLY_USB_TYPE_CDP:
-		current_ua = CDP_CURRENT_UA;
-		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
-		current_ua = DCP_CURRENT_UA;
+		smb_set_charger_current(chip, chip->chg_psy);
 		break;
 	case POWER_SUPPLY_USB_TYPE_SDP:
 	default:
-		current_ua = SDP_CURRENT_UA;
+		smb_set_sdp_current(chip);
 		break;
 	}
 
-	smb_set_current_limit(chip, current_ua);
 	power_supply_changed(chip->chg_psy);
 }
 
@@ -697,6 +800,7 @@ static int smb_get_property(struct power_supply *psy,
 			     union power_supply_propval *val)
 {
 	struct smb_chip *chip = power_supply_get_drvdata(psy);
+	int rc;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_MANUFACTURER:
@@ -720,7 +824,13 @@ static int smb_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		return smb_get_prop_health(chip, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		return smb_apsd_get_charger_type(chip, &val->intval);
+		rc = smb_apsd_get_charger_type(chip, &val->intval);
+		/* An error here would drop the whole uevent */
+		if (rc == -EAGAIN) {
+			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			rc = 0;
+		}
+		return rc;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return smb_get_prop_charge_behaviour(chip, &val->intval);
 	default:
@@ -835,19 +945,12 @@ static const struct power_supply_desc smb_psy_desc = {
 	.get_property = smb_get_property,
 	.set_property = smb_set_property,
 	.property_is_writeable = smb_property_is_writable,
+	.external_power_changed = smb_external_power_changed,
 };
 
 /* Init sequence derived from vendor downstream driver */
 static const struct smb_init_register smb_init_seq[] = {
 	{ .addr = AICL_RERUN_TIME_CFG, .mask = AICL_RERUN_TIME_MASK, .val = 0 },
-	/*
-	 * By default configure us as an upstream facing port
-	 * FIXME: This will be handled by the type-c driver
-	 */
-	{ .addr = TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
-	  .mask = TYPEC_POWER_ROLE_CMD_MASK | VCONN_EN_SRC_BIT |
-		  VCONN_EN_VALUE_BIT,
-	  .val = VCONN_EN_SRC_BIT },
 	/*
 	 * Disable Type-C factory mode and stay in Attached.SRC state when VCONN
 	 * over-current happens
@@ -855,8 +958,6 @@ static const struct smb_init_register smb_init_seq[] = {
 	{ .addr = TYPE_C_CFG,
 	  .mask = FACTORY_MODE_DETECTION_EN_BIT | VCONN_OC_CFG_BIT,
 	  .val = 0 },
-	/* Configure VBUS for software control */
-	{ .addr = OTG_CFG, .mask = OTG_EN_SRC_CFG_BIT, .val = 0 },
 	/*
 	 * Use VBAT to determine the recharge threshold when battery is full
 	 * rather than the state of charge.
@@ -997,6 +1098,36 @@ static int smb_init_irq(struct smb_chip *chip, int *irq, const char *name,
 	return 0;
 }
 
+/*
+ * The init sequence caps the battery at 1 A. Take the battery's
+ * constant-charge-current-max instead (at most 2 A), but only while the
+ * PMIC's JEITA hard limit is on, so a hot or cold battery is still cut off
+ * and its soft limits still take the compensation off the current.
+ */
+static void smb_set_fast_charge_current(struct smb_chip *chip)
+{
+	unsigned int jeita = 0;
+	int ua;
+
+	if (!power_supply_battery_info_has_prop(chip->batt_info,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX))
+		return;
+	if (regmap_read(chip->regmap, chip->base + JEITA_EN_CFG, &jeita) ||
+	    !(jeita & JEITA_EN_HARDLIMIT_BIT)) {
+		dev_info(chip->dev, "JEITA hard limit off: battery stays at 1 A\n");
+		return;
+	}
+
+	ua = min(chip->batt_info->constant_charge_current_max_ua, 2000000);
+	if (ua <= 0)
+		return;
+	regmap_update_bits(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+			   FAST_CHARGE_CURRENT_SETTING_MASK,
+			   ua / CURRENT_SCALE_FACTOR);
+	dev_info(chip->dev, "battery charge current %d mA (JEITA %#x)\n",
+		 ua / 1000, jeita);
+}
+
 static int smb_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -1110,6 +1241,8 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
 
 skip_float_voltage:
+	smb_set_fast_charge_current(chip);
+
 	rc = smb_init_irq(chip, &irq, "bat-ov", smb_handle_batt_overvoltage);
 	if (rc < 0)
 		return rc;

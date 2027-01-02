@@ -13,6 +13,7 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -292,6 +293,46 @@ out:
 	return ret;
 }
 
+/* The image of a load request, for kvfree() */
+static void *qseecom_copy_image(const struct qcom_qseecom_load *load)
+{
+	void *img;
+
+	if (load->reserved || !load->img_len || load->img_len > QSEECOM_MAX_IMAGE ||
+	    load->mdt_len > load->img_len)
+		return ERR_PTR(-EINVAL);
+
+	img = kvmalloc(load->img_len, GFP_KERNEL);
+	if (!img)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(img, u64_to_user_ptr(load->img_ptr), load->img_len)) {
+		kvfree(img);
+		return ERR_PTR(-EFAULT);
+	}
+
+	return img;
+}
+
+static long qseecom_ioc_load_cmnlib(void __user *argp)
+{
+	struct qcom_qseecom_load load;
+	void *img;
+	int ret;
+
+	if (copy_from_user(&load, argp, sizeof(load)))
+		return -EFAULT;
+	if (load.app_id)
+		return -EINVAL;
+
+	img = qseecom_copy_image(&load);
+	if (IS_ERR(img))
+		return PTR_ERR(img);
+
+	ret = qcom_scm_qseecom_load_cmnlib(img, load.mdt_len, load.img_len);
+	kvfree(img);
+	return ret;
+}
+
 static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
 			     void __user *argp)
 {
@@ -301,17 +342,10 @@ static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
 
 	if (copy_from_user(&load, argp, sizeof(load)))
 		return -EFAULT;
-	if (load.reserved || !load.img_len || load.img_len > QSEECOM_MAX_IMAGE ||
-	    load.mdt_len > load.img_len)
-		return -EINVAL;
 
-	img = kvmalloc(load.img_len, GFP_KERNEL);
-	if (!img)
-		return -ENOMEM;
-	if (copy_from_user(img, u64_to_user_ptr(load.img_ptr), load.img_len)) {
-		kvfree(img);
-		return -EFAULT;
-	}
+	img = qseecom_copy_image(&load);
+	if (IS_ERR(img))
+		return PTR_ERR(img);
 
 	mutex_lock(&priv->lock);
 	if (priv->app_id || priv->loading) {
@@ -345,6 +379,7 @@ static long qseecom_ioc_load(struct qcom_qseecom_file *priv,
 
 static long qseecom_ioc_send_data(void __user *argp)
 {
+	struct qcom_tzmem_pool *data_pool = qseecom_pool;
 	struct qcom_qseecom_send_data sd;
 	size_t req_aligned, rsp_aligned, total;
 	void *buf, *rsp, *data;
@@ -358,7 +393,7 @@ static long qseecom_ioc_send_data(void __user *argp)
 		return -EINVAL;
 	if (sd.send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
 	    sd.send.rsp_len > QCOM_QSEECOM_MAX_SEND_BUF ||
-	    sd.data_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+	    sd.data_len > QCOM_QSEECOM_MAX_SIDE_BUF ||
 	    sd.data_offset > sd.send.req_len - sizeof(u32))
 		return -EINVAL;
 
@@ -368,10 +403,27 @@ static long qseecom_ioc_send_data(void __user *argp)
 	buf = qcom_tzmem_alloc(qseecom_pool, total, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
-	data = qcom_tzmem_alloc(qseecom_pool, sd.data_len, GFP_KERNEL);
+	/*
+	 * Megabytes, as an optical sensor's algorithm takes for its working
+	 * state, would stay in the shared pool for good: give them their own.
+	 */
+	if (sd.data_len > QCOM_QSEECOM_MAX_SEND_BUF) {
+		struct qcom_tzmem_pool_config cfg = {
+			.initial_size	= PAGE_ALIGN(sd.data_len),
+			.policy		= QCOM_TZMEM_POLICY_STATIC,
+			.max_size	= PAGE_ALIGN(sd.data_len),
+		};
+
+		data_pool = qcom_tzmem_pool_new(&cfg);
+		if (IS_ERR(data_pool)) {
+			qcom_tzmem_free(buf);
+			return PTR_ERR(data_pool);
+		}
+	}
+	data = qcom_tzmem_alloc(data_pool, sd.data_len, GFP_KERNEL);
 	if (!data) {
-		qcom_tzmem_free(buf);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_pool;
 	}
 	memset(buf, 0, total);
 	rsp = buf + req_aligned;
@@ -399,6 +451,9 @@ static long qseecom_ioc_send_data(void __user *argp)
 out:
 	memzero_explicit(data, sd.data_len);
 	qcom_tzmem_free(data);
+out_pool:
+	if (data_pool != qseecom_pool)
+		qcom_tzmem_pool_free(data_pool);
 	memzero_explicit(buf, total);
 	qcom_tzmem_free(buf);
 	return ret;
@@ -624,6 +679,8 @@ static long qseecom_app_ioctl(struct file *file, unsigned int cmd,
 		return qseecom_ioc_load(priv, argp);
 	case QCOM_QSEECOM_IOC_SEND_DATA:
 		return qseecom_ioc_send_data(argp);
+	case QCOM_QSEECOM_IOC_LOAD_CMNLIB:
+		return qseecom_ioc_load_cmnlib(argp);
 	default:
 		return -ENOTTY;
 	}

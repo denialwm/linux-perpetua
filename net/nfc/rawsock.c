@@ -76,6 +76,16 @@ static int rawsock_release(struct socket *sock)
 		sk->sk_shutdown |= SEND_SHUTDOWN;
 		cancel_work_sync(&nfc_rawsock(sk)->tx_work);
 		rawsock_write_queue_purge(sk);
+
+		/* Not in rawsock_destruct(): the last reference may be dropped
+		 * by the end of a data exchange, in the NCI receive work. The
+		 * deactivation would then wait there for an answer that only
+		 * this work can deliver, until NCI_RF_DEACTIVATE_TIMEOUT, with
+		 * the device locked.
+		 */
+		nfc_deactivate_target(nfc_rawsock(sk)->dev,
+				      nfc_rawsock(sk)->target_idx,
+				      NFC_TARGET_MODE_IDLE);
 	}
 
 	sock_orphan(sk);
@@ -316,12 +326,8 @@ static void rawsock_destruct(struct sock *sk)
 {
 	pr_debug("sk=%p\n", sk);
 
-	if (sk->sk_state == TCP_ESTABLISHED) {
-		nfc_deactivate_target(nfc_rawsock(sk)->dev,
-				      nfc_rawsock(sk)->target_idx,
-				      NFC_TARGET_MODE_IDLE);
+	if (sk->sk_state == TCP_ESTABLISHED)
 		nfc_put_device(nfc_rawsock(sk)->dev);
-	}
 
 	skb_queue_purge(&sk->sk_receive_queue);
 

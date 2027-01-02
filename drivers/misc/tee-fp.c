@@ -457,6 +457,13 @@ static const struct tee_fp_data tee_fp_5ms_retain_data = {
 	.retain_in_suspend = true,
 };
 
+/* The GF9508's stock driver: reset low 5 ms, then 30 ms before use. */
+static const struct tee_fp_data tee_fp_gfp9508_data = {
+	.settle_us = 30000,
+	.reset_us = 5000,
+	.retain_in_suspend = true,
+};
+
 static const struct tee_fp_data tee_fp_10ms_data = {
 	.settle_us = 10000,
 };
@@ -497,6 +504,7 @@ static const struct of_device_id tee_fp_of_match[] = {
 	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
 	{ .compatible = "goodix,g7-udfps", .data = &tee_fp_10ms_retain_data },
+	{ .compatible = "goodix,gfp9508", .data = &tee_fp_gfp9508_data },
 	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
 	{ .compatible = "qcom,qfs4008", .data = &tee_fp_10ms_retain_data },

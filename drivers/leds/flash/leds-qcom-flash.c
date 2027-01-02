@@ -629,13 +629,22 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
 	u32 current_ma = brightness * led->max_torch_current_ma / LED_FULL;
 	bool enable = !!brightness;
+	bool restart = led->flash_data->hw_type == QCOM_MVFLASH_3CH;
+	u32 step_ma = qcom_flash_torch_step_ua(led) / UA_PER_MA;
 	int rc;
+
+	/* The same hardware step again: leave the LED alone. */
+	if (restart && enable && led->torch_enabled &&
+	    current_ma / step_ma == led->current_in_use_ma / step_ma)
+		return 0;
 
 	/*
 	 * Avoid disabling the torch LED while adjusting its brightness so the
-	 * channels update in place without a visible off/on blink.
+	 * channels update in place without a visible off/on blink. The
+	 * three-channel block takes a new current only when a channel is
+	 * enabled, so there the LED has to be restarted.
 	 */
-	if (!enable || !led->torch_enabled) {
+	if (!enable || !led->torch_enabled || restart) {
 		rc = set_flash_strobe(led, SW_STROBE, false);
 		if (rc)
 			return rc;

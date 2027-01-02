@@ -2165,6 +2165,59 @@ static int bq27xxx_simple_value(int value,
 	return 0;
 }
 
+/*
+ * Full charge capacity as the battery's health: the learned chemical capacity
+ * (Qmax) of the bq27411/bq27421/bq27441 family, in data memory subclass 82
+ * (State), offset 0, normalised to 16384 = Design Capacity. FullChargeCapacity
+ * is the capacity usable at the recent load and temperature, so it swings by
+ * 10% between gaming and idle; Qmax only changes after the gauge learns from a
+ * relaxed charge or discharge. Read under the lock (the gauge must be unsealed)
+ * at most every ten minutes; fall back to FullChargeCapacity on any failure.
+ */
+#define BQ27XXX_QMAX_SUBCLASS	82
+#define BQ27XXX_QMAX_UNITY	16384
+
+static int bq27xxx_battery_read_qmax(struct bq27xxx_device_info *di,
+				     union power_supply_propval *val)
+{
+	struct bq27xxx_dm_buf buf = { .class = BQ27XXX_QMAX_SUBCLASS, .block = 0 };
+	union power_supply_propval design;
+	int ret, qmax;
+
+	if (di->chip != BQ27411 && di->chip != BQ27421 && di->chip != BQ27441)
+		return -ENODEV;
+
+	if (di->qmax_uah > 0 && time_before(jiffies, di->qmax_time + 600 * HZ)) {
+		val->intval = di->qmax_uah;
+		return 0;
+	}
+
+	ret = bq27xxx_battery_read_dcap(di, &design);
+	if (ret < 0 || design.intval <= 0)
+		return -ENODEV;
+
+	mutex_lock(&di->lock);
+	ret = bq27xxx_battery_unseal(di);
+	if (ret == 0) {
+		ret = bq27xxx_battery_read_dm_block(di, &buf);
+		bq27xxx_battery_seal(di);
+	}
+	mutex_unlock(&di->lock);
+
+	if (ret < 0 || !buf.has_data)
+		return -EIO;
+
+	qmax = be16_to_cpup((__be16 *)buf.data);
+	/* Sanity: 30% to 120% of design. */
+	if (qmax < BQ27XXX_QMAX_UNITY * 3 / 10 || qmax > BQ27XXX_QMAX_UNITY * 6 / 5)
+		return -EINVAL;
+
+	di->qmax_uah = (int)div_u64((u64)design.intval * qmax, BQ27XXX_QMAX_UNITY);
+	di->qmax_time = jiffies;
+	val->intval = di->qmax_uah;
+	return 0;
+}
+
 static int bq27xxx_battery_get_property(struct power_supply *psy,
 					enum power_supply_property psp,
 					union power_supply_propval *val)
@@ -2224,7 +2277,9 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 			ret = bq27xxx_battery_read_rc(di, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		ret = bq27xxx_battery_read_fcc(di, val);
+		ret = bq27xxx_battery_read_qmax(di, val);
+		if (ret < 0)
+			ret = bq27xxx_battery_read_fcc(di, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		ret = bq27xxx_battery_read_dcap(di, val);

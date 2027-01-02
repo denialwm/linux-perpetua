@@ -7,15 +7,76 @@
 
 #include "sdm845-oneplus-common.dtsi"
 
+/delete-node/ &qseecom_mem;
+
 / {
 	model = "OnePlus 6T";
 	compatible = "oneplus,fajita", "qcom,sdm845";
 	qcom,board-id = <8 0 18801 41>;
 
+	chosen {
+		bootargs = "rdinit=/init panic=0 clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			/*
+			 * The bootloader passes the tree appended to the boot
+			 * image's kernel. The project number in its boot
+			 * arguments is the 6T's.
+			 */
+			stock-compatible = "oneplus,fajita";
+			stock-bootargs = "androidboot.project_name=18801";
+			keep-initrd;
+		};
+	};
+
+	firmware {
+		scm {
+			memory-region = <&qseecom_mem>;
+			memory-region-names = "qseecom";
+		};
+	};
+
+	/*
+	 * The heap for trusted applications. The secure world takes an
+	 * application's image only at a multiple of 4 MiB, so the heap has to
+	 * start at one, unlike the SoC's default region.
+	 */
+	reserved-memory {
+		qseecom-head@8ab00000 {
+			reg = <0 0x8ab00000 0 0x100000>;
+			no-map;
+		};
+
+		qseecom_mem: qseecom@8ac00000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x8ac00000 0 0x1300000>;
+			no-map;
+		};
+	};
+
+	fingerprint {
+		compatible = "goodix,gfp9508";
+		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_fp_3p2>;
+	};
+
+	vreg_fp_3p2: regulator-fp-3p2 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_fp_3p2";
+
+		vin-supply = <&vreg_l22a_3p2>;
+		gpio = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+	};
+
 	battery: battery {
 		compatible = "simple-battery";
 
 		charge-full-design-microamp-hours = <3700000>;
+		/* 3700 mAh at 3.85 V nominal; without it bq27xxx skips the energy field */
+		energy-full-design-microwatt-hours = <14245000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
 
@@ -26,6 +87,16 @@
 		 * yet supported.
 		 */
 		constant-charge-current-max-microamp = <1800000>;
+	};
+};
+
+&apps_rsc {
+	regulators-0 {
+		vreg_l22a_3p2: ldo22 {
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 };
 
@@ -40,7 +111,18 @@
 };
 
 &i2c4 {
-	/* nxp,tfa9894 @ 0x34 */
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	tfa9894_codec: audio-codec@34 {
+		compatible = "nxp,tfa9894";
+		reg = <0x34>;
+		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&speaker_default>;
+		pinctrl-names = "default";
+		#sound-dai-cells = <0>;
+	};
 };
 
 &bq27441_fg {
@@ -61,16 +143,15 @@
 	monitored-battery = <&battery>;
 };
 
-/*
- * The TFA9894 codec is currently unsupported.
- * We need to delete the node to allow the soundcard
- * to probe for headphones/earpiece.
- */
-/delete-node/ &speaker_playback_dai;
-
 &rmi4_f12 {
 	touchscreen-y-mm = <148>;
 	syna,clip-y-high = <2339>;
+};
+
+&speaker_playback_dai {
+	codec {
+		sound-dai = <&tfa9894_codec>;
+	};
 };
 
 &wcd9340 {
@@ -78,4 +159,8 @@
 	qcom,micbias2-microvolt = <2700000>;
 	qcom,micbias3-microvolt = <2700000>;
 	qcom,micbias4-microvolt = <2700000>;
+};
+
+&wifi {
+	qcom,msa-secure-size = <0x4000>;
 };

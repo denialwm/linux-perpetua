@@ -12,6 +12,7 @@
 #define QCOM_QSEECOM_IOC_MAGIC		0x97
 #define QCOM_QSEECOM_APP_NAME_MAX	64
 #define QCOM_QSEECOM_MAX_SEND_BUF	(1024 * 1024)
+#define QCOM_QSEECOM_MAX_SIDE_BUF	(4 * 1024 * 1024)
 #define QCOM_QSEECOM_MAX_LISTENER_BUF	(1024 * 1024)
 
 struct qcom_qseecom_lookup {
@@ -75,7 +76,9 @@ struct qcom_qseecom_load {
  * @send:	as for %QCOM_QSEECOM_IOC_SEND
  * @data_ptr:	user pointer to the side buffer; it is copied in before the
  *		call and back out after it
- * @data_len:	length of the side buffer, at most %QCOM_QSEECOM_MAX_SEND_BUF
+ * @data_len:	length of the side buffer, at most %QCOM_QSEECOM_MAX_SIDE_BUF;
+ *		kernels before %QCOM_QSEECOM_IOC_LOAD_CMNLIB existed took at
+ *		most %QCOM_QSEECOM_MAX_SEND_BUF
  * @data_offset: offset in the request where the side buffer's 32-bit
  *		physical address is written (the legacy QSEECom
  *		"modified command" convention)
@@ -91,5 +94,12 @@ struct qcom_qseecom_send_data {
 	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 6, struct qcom_qseecom_load)
 #define QCOM_QSEECOM_IOC_SEND_DATA \
 	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 7, struct qcom_qseecom_send_data)
+/*
+ * Load the library that 32-bit applications link against, on a phone whose
+ * bootloader does not. Takes the image as LOAD does, with app_id 0. It stays
+ * until the next boot; loading it again does nothing.
+ */
+#define QCOM_QSEECOM_IOC_LOAD_CMNLIB \
+	_IOW(QCOM_QSEECOM_IOC_MAGIC, 8, struct qcom_qseecom_load)
 
 #endif /* _UAPI_LINUX_QCOM_QSEECOM_H */

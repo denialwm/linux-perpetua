@@ -155,6 +155,7 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
 			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx);
 int qcom_scm_qseecom_app_shutdown(u32 app_id, qcom_scm_qseecom_listener_cb cb,
 				  void *ctx);
+int qcom_scm_qseecom_load_cmnlib(const void *img, size_t mdt_len, size_t img_len);
 
 #else /* CONFIG_QCOM_QSEECOM */
 
@@ -208,6 +209,12 @@ static inline int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len,
 static inline int qcom_scm_qseecom_app_shutdown(u32 app_id,
 						qcom_scm_qseecom_listener_cb cb,
 						void *ctx)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_load_cmnlib(const void *img, size_t mdt_len,
+					       size_t img_len)
 {
 	return -EINVAL;
 }

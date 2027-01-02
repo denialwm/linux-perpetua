@@ -2,6 +2,10 @@
 /*
  * ON Semiconductor LC898217 / LC898217XC / LC898219XI closed-loop Hall voice
  * coil motor driver.
+ *
+ * Some camera modules carry an SA3103 instead of the LC898217XC. It is a closed
+ * loop voice coil motor driver too, at an address of its own, which the device
+ * tree gives as a second "reg" entry named "sa3103".
  */
 
 #include <linux/delay.h>
@@ -30,6 +34,11 @@
 #define LC898217_CHIP_ID		0x72
 #define LC898217_FOCUS_STEPS		1
 
+#define SA3103_REG_ENABLE		0x81
+#define SA3103_REG_POS_MSB		0x82
+#define SA3103_REG_POS_LSB		0x83
+#define SA3103_REG_HALL_MSB		0x84
+
 struct lc898217_chip {
 	const char * const *supply_names;
 	unsigned int max_focus_pos;
@@ -38,6 +47,7 @@ struct lc898217_chip {
 	bool init_sequence;
 	bool load_sequence;	/* Only the calibration load at power-up */
 	bool autosuspend;
+	bool sa3103;
 };
 
 static const char * const lc898217_supply_names[] = {
@@ -75,11 +85,21 @@ static const struct lc898217_chip lc898219xi_chip = {
 	.load_sequence = true,
 };
 
+static const struct lc898217_chip sa3103_chip = {
+	.supply_names = lc898217xc_supply_names,
+	.max_focus_pos = 4095,
+	.default_focus = 0,
+	.power_on_delay_us = 8000,
+	.autosuspend = true,
+	.sa3103 = true,
+};
+
 struct lc898217_device {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_subdev sd;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(lc898217_supply_names)];
 	const struct lc898217_chip *chip;
+	struct i2c_client *client;	/* the fitted chip's address */
 	struct v4l2_ctrl *focus;
 	unsigned int num_supplies;
 	bool calibrated;
@@ -133,7 +153,7 @@ static int lc898217_read_reg(struct i2c_client *client, u8 reg, u8 *val)
 
 static int lc898217_set_position(struct lc898217_device *vcm, u16 pos)
 {
-	struct i2c_client *client = v4l2_get_subdevdata(&vcm->sd);
+	struct i2c_client *client = vcm->client;
 	u8 buf[] = { LC898217_REG_POS_MSB, pos >> 8, pos };
 	int ret;
 
@@ -143,6 +163,13 @@ static int lc898217_set_position(struct lc898217_device *vcm, u16 pos)
 		if (ret < 0)
 			return ret;
 		return ret == sizeof(buf) ? 0 : -EIO;
+	}
+
+	if (vcm->chip->sa3103) {
+		ret = lc898217_write_reg(client, SA3103_REG_POS_MSB, pos >> 8);
+		if (ret)
+			return ret;
+		return lc898217_write_reg(client, SA3103_REG_POS_LSB, pos & 0xff);
 	}
 
 	ret = lc898217_write_reg(client, LC898217_REG_POS_MSB, (pos >> 8) & 0x07);
@@ -319,6 +346,14 @@ static int lc898217_runtime_resume(struct device *dev)
 		usleep_range(1000, 2000);
 	}
 
+	if (vcm->chip->sa3103) {
+		/* The coil does not move before its servo is enabled. */
+		ret = lc898217_write_reg(vcm->client, SA3103_REG_ENABLE, 0x01);
+		if (ret)
+			goto disable;
+		usleep_range(400, 600);
+	}
+
 	if (vcm->focus && !vcm->calibrated)
 		lc898217_set_position(vcm, vcm->focus->val);
 
@@ -385,6 +420,61 @@ static int lc898217xc_limits(struct device *dev, u16 *min, u16 *max)
 	return 0;
 }
 
+/* The second "reg" entry: an I2C address is one cell. */
+static u16 lc898217_sa3103_addr(struct device *dev)
+{
+	int index = device_property_match_string(dev, "reg-names", "sa3103");
+	u32 addr = 0;
+
+	of_property_read_u32_index(dev->of_node, "reg", index, &addr);
+	return addr;
+}
+
+/*
+ * Take the SA3103 when the device tree names its address and the LC898217XC
+ * does not answer. Both have the same supplies.
+ */
+static int lc898217_detect(struct lc898217_device *vcm, struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct i2c_client *second;
+	u8 val;
+	int ret;
+
+	if (vcm->calibrated ||
+	    device_property_match_string(dev, "reg-names", "sa3103") < 0)
+		return 0;
+
+	ret = regulator_bulk_enable(vcm->num_supplies, vcm->supplies);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable regulators\n");
+	usleep_range(vcm->chip->power_on_delay_us,
+		     vcm->chip->power_on_delay_us + 2000);
+
+	if (!lc898217_read_reg(client, LC898217_REG_POS_MSB, &val))
+		goto out;	/* the LC898217XC is fitted */
+
+	second = devm_i2c_new_dummy_device(dev, client->adapter,
+					   lc898217_sa3103_addr(dev));
+	if (IS_ERR(second)) {
+		ret = dev_err_probe(dev, PTR_ERR(second),
+				    "failed to claim the SA3103 address\n");
+		goto out;
+	}
+
+	ret = lc898217_read_reg(second, SA3103_REG_HALL_MSB, &val);
+	if (ret) {
+		dev_err_probe(dev, ret, "neither LC898217XC nor SA3103 answers\n");
+		goto out;
+	}
+
+	vcm->client = second;
+	vcm->chip = &sa3103_chip;
+out:
+	regulator_bulk_disable(vcm->num_supplies, vcm->supplies);
+	return ret;
+}
+
 static int lc898217_probe(struct i2c_client *client)
 {
 	const struct lc898217_chip *chip;
@@ -402,9 +492,8 @@ static int lc898217_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	vcm->chip = chip;
+	vcm->client = client;
 
-	max = chip->max_focus_pos;
-	def = chip->default_focus;
 	vcm->calibrated = chip == &lc898217xc_chip &&
 			  device_property_present(&client->dev, "nvmem-cells");
 	vcm->num_supplies = vcm->calibrated ? 1 : ARRAY_SIZE(lc898217_supply_names);
@@ -415,7 +504,16 @@ static int lc898217_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(&client->dev, ret, "failed to get regulators\n");
 
+	ret = lc898217_detect(vcm, client);
+	if (ret)
+		return ret;
+	chip = vcm->chip;
+	max = chip->max_focus_pos;
+	def = chip->default_focus;
+
 	v4l2_i2c_subdev_init(&vcm->sd, client, &lc898217_ops);
+	if (chip->sa3103)
+		v4l2_i2c_subdev_set_name(&vcm->sd, client, "sa3103", NULL);
 	vcm->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	vcm->sd.internal_ops = &lc898217_int_ops;
 

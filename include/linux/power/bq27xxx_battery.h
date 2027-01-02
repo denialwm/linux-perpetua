@@ -63,6 +63,8 @@ struct bq27xxx_device_info {
 	struct bq27xxx_access_methods bus;
 	struct bq27xxx_reg_cache cache;
 	int charge_design_full;
+	int qmax_uah;
+	unsigned long qmax_time;
 	int voltage_min_design;
 	int voltage_max_design;
 	bool removed;

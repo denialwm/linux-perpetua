@@ -1612,6 +1612,7 @@ static void nci_cmd_work(struct work_struct *work)
 {
 	struct nci_dev *ndev = container_of(work, struct nci_dev, cmd_work);
 	struct sk_buff *skb;
+	int rc;
 
 	pr_debug("cmd_cnt %d\n", atomic_read(&ndev->cmd_cnt));
 
@@ -1630,10 +1631,19 @@ static void nci_cmd_work(struct work_struct *work)
 			 nci_opcode_oid(nci_opcode(skb->data)),
 			 nci_plen(skb->data));
 
-		nci_send_frame(ndev, skb);
-
-		mod_timer(&ndev->cmd_timer,
-			  jiffies + msecs_to_jiffies(NCI_CMD_TIMEOUT));
+		rc = nci_send_frame(ndev, skb);
+		if (rc < 0) {
+			/* The controller did not take the command, so no answer
+			 * will come. Do not let the request wait for one.
+			 */
+			atomic_set(&ndev->cmd_cnt, 1);
+			nci_req_cancel(ndev, -rc);
+			if (!skb_queue_empty(&ndev->cmd_q))
+				queue_work(ndev->cmd_wq, &ndev->cmd_work);
+		} else {
+			mod_timer(&ndev->cmd_timer,
+				  jiffies + msecs_to_jiffies(NCI_CMD_TIMEOUT));
+		}
 		kcov_remote_stop();
 	}
 }

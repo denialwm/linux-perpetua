@@ -14,7 +14,17 @@ properties:
     const: onnn,lc898217xc
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: Address of the LC898217XC.
+      - description:
+          Address of the SA3103 that some modules carry instead of the
+          LC898217XC.
+
+  reg-names:
+    items:
+      - const: lc898217
+      - const: sa3103
 
   nvmem-cells:
     description: Macro and infinity positions as two little-endian 16-bit values.
@@ -39,6 +49,10 @@ oneOf:
   - required: [ nvmem-cells, nvmem-cell-names ]
 
 dependencies:
+  reg-names:
+    properties:
+      reg:
+        minItems: 2
   nvmem-cells: [ nvmem-cell-names ]
   nvmem-cell-names: [ nvmem-cells ]
 

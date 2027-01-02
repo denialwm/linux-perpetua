@@ -55,7 +55,7 @@
 #define IMX371_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
 #define IMX371_DGTL_GAIN_MIN		0
 #define IMX371_DGTL_GAIN_MAX		4096	/* Max = 0xFFF */
-#define IMX371_DGTL_GAIN_DEFAULT	1024
+#define IMX371_DGTL_GAIN_DEFAULT	256
 #define IMX371_DGTL_GAIN_STEP		1
 
 /* HDR control */
@@ -615,7 +615,7 @@ static const struct imx371_link_freq_config link_freq_configs_24[] = {
 static const struct imx371_mode supported_modes[] = {
 	{
 		.width = IMX371_PIXEL_ARRAY_WIDTH,
-		.height = IMX371_PIXEL_ARRAY_HEIGHT,
+		.height = 3456,
 		.vts_def = IMX371_VTS_30FPS,
 		.vts_min = IMX371_VTS_30FPS,
 		.reg_list = {

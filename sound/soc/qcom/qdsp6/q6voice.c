@@ -86,6 +86,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 	const struct q6voice_port *rx = &p->port[0], *tx = &p->port[1];
 	struct q6core_svc_api_info cvp_api = {};
 	unsigned int major = 0, minor = 0, cvd;
+	bool short_format = false;
 	struct q6voice_session *mvm, *cvs, *cvp;
 	int ret, i;
 
@@ -124,10 +125,14 @@ static int q6voice_path_start(struct q6voice_path *p)
 		ret = q6cvp_set_dev_channels(cvp, tx->channels);
 	else
 		ret = 0;
+	if (ret == -EIO && cvd == CVD_VERSION(2, 3)) {
+		short_format = true;
+		ret = q6cvp_set_short_format(cvp, tx, rx);
+	}
 	if (ret)
 		goto err_cvp;
 
-	if (cvd >= CVD_VERSION(2, 3)) {
+	if (cvd >= CVD_VERSION(2, 3) && !short_format) {
 		ret = q6cvp_set_media_format(cvp, tx, rx);
 		if (ret)
 			goto err_cvp;
@@ -140,7 +145,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 	}
 
 	p->rx_mixer = false;
-	if (rx->channels > 1 && cvp_api.api_version >= 2) {
+	if (rx->channels > 1 && cvp_api.api_version >= 2 && !short_format) {
 		if (q6cvp_set_rx_mfc(cvp, rx, q6voice_volume_q14[p->volume]))
 			dev_warn(p->dev, "failed to configure the RX channel mixer\n");
 		else
