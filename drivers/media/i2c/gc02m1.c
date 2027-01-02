@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * GalaxyCore GC02M1 2MP macro CMOS image sensor driver.
+ *
+ * 24 MHz xclk tables are the original path. sweet_k6a runs the ofilm
+ * module at 19.2 MHz (PLL 0xf8=0x46); probe selects that table from
+ * the xclk rate, the same way ov02b1b picks 19.2 vs 24 MHz.
  */
 
 #include <linux/clk.h>
@@ -33,13 +37,16 @@
 #define GC02M1_REG_AGAIN_IDX		CCI_REG8(0xb6)
 
 #define GC02M1_XCLK_FREQ		24000000
+#define GC02M1_XCLK_FREQ_19P2		19200000
 #define GC02M1_LINK_FREQ		336000000LL
 #define GC02M1_PIXEL_RATE		84000000ULL
+#define GC02M1_PIXEL_RATE_19P2		67200000ULL
 
 #define GC02M1_WIDTH			1600
 #define GC02M1_HEIGHT			1200
 #define GC02M1_HTS			2192
 #define GC02M1_VTS_DEF			1276
+#define GC02M1_VTS_DEF_19P2		1268
 #define GC02M1_VTS_MAX			0x3fff
 #define GC02M1_EXPOSURE_MIN		4
 #define GC02M1_EXPOSURE_MARGIN		16
@@ -165,6 +172,8 @@ static const struct cci_reg_sequence gc02m1_init_regs[] = {
 	{ CCI_REG8(0x3e), 0x00 },
 };
 
+#include "gc02m1-sweet-k6a.h"
+
 struct gc02m1 {
 	struct device *dev;
 	struct regmap *regmap;
@@ -178,6 +187,11 @@ struct gc02m1 {
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *gain;
+
+	const struct cci_reg_sequence *init_regs;
+	unsigned int init_num;
+	u64 pixel_rate;
+	u32 vts_def;
 };
 
 static inline struct gc02m1 *to_gc02m1(struct v4l2_subdev *sd)
@@ -324,8 +338,8 @@ static int gc02m1_enable_streams(struct v4l2_subdev *sd,
 	if (ret < 0)
 		return ret;
 
-	ret = cci_multi_reg_write(gc02m1->regmap, gc02m1_init_regs,
-				  ARRAY_SIZE(gc02m1_init_regs), NULL);
+	ret = cci_multi_reg_write(gc02m1->regmap, gc02m1->init_regs,
+				  gc02m1->init_num, NULL);
 	if (ret)
 		goto err_pm;
 
@@ -463,8 +477,8 @@ static int gc02m1_init_controls(struct gc02m1 *gc02m1)
 		link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops, V4L2_CID_PIXEL_RATE,
-			  GC02M1_PIXEL_RATE, GC02M1_PIXEL_RATE, 1,
-			  GC02M1_PIXEL_RATE);
+			  gc02m1->pixel_rate, gc02m1->pixel_rate, 1,
+			  gc02m1->pixel_rate);
 
 	hblank = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
 				   V4L2_CID_HBLANK, hb, hb, 1, hb);
@@ -473,14 +487,14 @@ static int gc02m1_init_controls(struct gc02m1 *gc02m1)
 
 	gc02m1->vblank = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
 					   V4L2_CID_VBLANK,
-					   GC02M1_VTS_DEF - GC02M1_HEIGHT,
+					   gc02m1->vts_def - GC02M1_HEIGHT,
 					   GC02M1_VTS_MAX - GC02M1_HEIGHT,
-					   1, GC02M1_VTS_DEF - GC02M1_HEIGHT);
+					   1, gc02m1->vts_def - GC02M1_HEIGHT);
 
 	gc02m1->exposure = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
 					     V4L2_CID_EXPOSURE,
 					     GC02M1_EXPOSURE_MIN,
-					     GC02M1_VTS_DEF - GC02M1_EXPOSURE_MARGIN,
+					     gc02m1->vts_def - GC02M1_EXPOSURE_MARGIN,
 					     1, 600);
 
 	gc02m1->gain = v4l2_ctrl_new_std(hdl, &gc02m1_ctrl_ops,
@@ -501,6 +515,7 @@ static int gc02m1_init_controls(struct gc02m1 *gc02m1)
 static int gc02m1_probe(struct i2c_client *client)
 {
 	struct gc02m1 *gc02m1;
+	unsigned long xclk;
 	unsigned int i;
 	int ret;
 
@@ -515,10 +530,21 @@ static int gc02m1_probe(struct i2c_client *client)
 		return dev_err_probe(gc02m1->dev, PTR_ERR(gc02m1->xclk),
 				     "failed to get xclk\n");
 
-	if (clk_get_rate(gc02m1->xclk) != GC02M1_XCLK_FREQ)
+	xclk = clk_get_rate(gc02m1->xclk);
+	if (xclk == GC02M1_XCLK_FREQ_19P2) {
+		gc02m1->init_regs = gc02m1_init_regs_19p2;
+		gc02m1->init_num = ARRAY_SIZE(gc02m1_init_regs_19p2);
+		gc02m1->pixel_rate = GC02M1_PIXEL_RATE_19P2;
+		gc02m1->vts_def = GC02M1_VTS_DEF_19P2;
+	} else if (xclk == GC02M1_XCLK_FREQ) {
+		gc02m1->init_regs = gc02m1_init_regs;
+		gc02m1->init_num = ARRAY_SIZE(gc02m1_init_regs);
+		gc02m1->pixel_rate = GC02M1_PIXEL_RATE;
+		gc02m1->vts_def = GC02M1_VTS_DEF;
+	} else {
 		return dev_err_probe(gc02m1->dev, -EINVAL,
-				     "unsupported xclk rate %lu\n",
-				     clk_get_rate(gc02m1->xclk));
+				     "unsupported xclk rate %lu\n", xclk);
+	}
 
 	for (i = 0; i < ARRAY_SIZE(gc02m1_supply_names); i++)
 		gc02m1->supplies[i].supply = gc02m1_supply_names[i];
